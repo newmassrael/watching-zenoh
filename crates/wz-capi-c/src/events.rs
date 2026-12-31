@@ -82,11 +82,12 @@ use crate::abi::{
     z_closure_drop_callback_t, z_loaned_session_t, z_moved_string_t, z_owned_string_array_t,
     z_owned_string_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
+use crate::declared::{leave, Declared, FaceWatch};
 use crate::ffi::{guard_val, guarded, CClosure};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
 use crate::result::{watch_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
+use crate::session::{session_handle, ZENOH_UDP_MTU};
 use crate::zid::z_id_t;
 
 // ---------------------------------------------------------------------------
@@ -646,16 +647,7 @@ unsafe impl<C> Sync for EventClosure<C> {}
 /// has dropped its session handle — upstream's listeners are independently
 /// owned, and a listener that could not undeclare itself once its session
 /// variable went out of scope would leak the C closure's context forever.
-struct ListenerState {
-    engine: EngineHold,
-    watcher: u64,
-}
-
-impl Drop for ListenerState {
-    fn drop(&mut self) {
-        wz_capi_port::SessionApi::unwatch_faces(&*self.engine, self.watcher);
-    }
-}
+type ListenerState = Declared<FaceWatch>;
 
 // ---------------------------------------------------------------------------
 // Options
@@ -2161,7 +2153,10 @@ unsafe fn declare_link_listener(
         }
         closure.finish_history(deliver_link_event);
     }
-    Ok(Box::into_raw(Box::new(ListenerState { engine, watcher })) as Handle)
+    Ok(Box::into_raw(Box::new(Declared {
+        engine,
+        row: FaceWatch(watcher),
+    })) as Handle)
 }
 
 /// Declare a link-events listener (zenoh-c `z_declare_link_events_listener`).
@@ -2199,9 +2194,8 @@ pub unsafe extern "C" fn z_declare_link_events_listener(
 /// Declare a link-events listener with no handle (zenoh-c
 /// `z_declare_background_link_events_listener`).
 ///
-/// The listener lives as long as the session: the `ListenerState` is LEAKED
-/// deliberately, which is what "background" means here. There is no handle to
-/// undeclare it with, so nothing else could end it.
+/// The listener lives as long as the session, which ends it as it closes: there is no handle to
+/// undeclare it with.
 ///
 /// # Safety
 /// As [`z_declare_link_events_listener`].
@@ -2217,10 +2211,8 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
         // SAFETY: the caller's contract, delegated.
         match unsafe { declare_link_listener(session, ask) } {
             Ok(handle) => {
-                // The `Box<ListenerState>` behind it stays leaked, which is what
-                // "background" means: `ListenerState::drop` is the only thing
-                // that unwatches, and no handle exists to reach it.
-                let _ = handle;
+                // SAFETY: the handle just made, which no owned value holds.
+                unsafe { leave::<ListenerState>(handle) };
                 Z_OK
             }
             Err(rc) => rc,
@@ -2277,7 +2269,10 @@ unsafe fn declare_transport_listener(
         }
         closure.finish_history(deliver_transport_event);
     }
-    Ok(Box::into_raw(Box::new(ListenerState { engine, watcher })) as Handle)
+    Ok(Box::into_raw(Box::new(Declared {
+        engine,
+        row: FaceWatch(watcher),
+    })) as Handle)
 }
 
 /// A group member as zenoh ANNOUNCES it, which is not as zenoh lists it: the announced
@@ -2344,10 +2339,8 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
         // SAFETY: the caller's contract, delegated.
         match unsafe { declare_transport_listener(session, closure, options) } {
             Ok(handle) => {
-                // The `Box<ListenerState>` behind it stays leaked, which is what
-                // "background" means: `ListenerState::drop` is the only thing
-                // that unwatches, and no handle exists to reach it.
-                let _ = handle;
+                // SAFETY: the handle just made, which no owned value holds.
+                unsafe { leave::<ListenerState>(handle) };
                 Z_OK
             }
             Err(rc) => rc,
@@ -2385,7 +2378,7 @@ pub unsafe extern "C" fn z_transport_events_listener_loan(
 #[inline]
 unsafe fn drop_listener(handle: Handle) {
     if !handle.is_null() {
-        // SAFETY: the caller's contract. `ListenerState::drop` unwatches.
+        // SAFETY: the caller's contract. Its drop unwatches.
         drop(unsafe { Box::from_raw(handle as *mut ListenerState) });
     }
 }

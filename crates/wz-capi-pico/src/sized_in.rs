@@ -171,10 +171,11 @@ pub(crate) unsafe fn read_judged(at: *const u8, into: *mut u8, own: usize, base:
 }
 
 /// The checks every door that reads a sized struct is held to: `full`, this build's struct whole,
-/// is taken; its first [`SizedIn::BASE`] bytes in a buffer exactly that long, `struct_size` the
-/// base, are taken (a read past them is a fault the sanitizer and Miri lanes see); a `struct_size`
-/// a byte under the base, and 0, answer `Z_EINVAL`; a struct longer than this build's is taken
-/// when its bytes past it are zero and answers `ZEXT_ERR_UNSUPPORTED` when one is not. `door`
+/// is taken; its first [`SizedIn::BASE`] bytes, `struct_size` the base, are taken; a `struct_size` a
+/// byte and a word under the base, of itself alone, and 0, answer `Z_EINVAL`; a struct longer than this
+/// build's is taken when its bytes past it are zero and answers `ZEXT_ERR_UNSUPPORTED` when one is not.
+/// Each has the bytes its `struct_size` says, and that word itself whatever it says, and ends where its
+/// page does, so a door that reads past them ends the test (`wz_host_test_support::page_end`). `door`
 /// is called with each and answers its code, letting go of what it made. And `full` with any one
 /// byte of [`SizedIn::RESERVED`] set answers `ZEXT_ERR_UNSUPPORTED`, whatever else it states.
 #[cfg(test)]
@@ -234,45 +235,39 @@ fn the_size_is_judged<T: SizedIn>(
     taken: ZResult,
     door: &mut impl FnMut(*const T) -> ZResult,
 ) {
+    const WORD: usize = size_of::<usize>();
     let own = size_of::<T>();
     let bytes = bytes_of(full);
-    let sized = |size: usize, mut bytes: Vec<u8>| {
-        if let Some(word) = bytes.get_mut(..size_of::<usize>()) {
-            word.copy_from_slice(&size.to_ne_bytes());
-        }
-        bytes.into_boxed_slice()
+    let sized = |size: usize, of: &[u8]| {
+        let mut bytes = of[..size.max(WORD)].to_vec();
+        bytes[..WORD].copy_from_slice(&size.to_ne_bytes());
+        wz_host_test_support::page_end::PageEnd::of(&bytes, align_of::<T>())
     };
-    let whole = sized(own, bytes.clone());
-    assert_eq!(door(whole.as_ptr().cast()), taken, "this build's struct");
-    let base = sized(T::BASE, bytes[..T::BASE].to_vec());
-    assert_eq!(base.len(), T::BASE);
-    assert_eq!(
-        door(base.as_ptr().cast()),
-        taken,
-        "a struct of the base alone"
-    );
-    for short in [T::BASE - 1, 0] {
-        let held = sized(short, bytes.clone());
-        assert_eq!(
-            door(held.as_ptr().cast()),
-            Z_EINVAL,
-            "a struct_size of {short}"
-        );
+    let whole = sized(own, &bytes);
+    assert_eq!(door(whole.at().cast()), taken, "this build's struct");
+    let base = sized(T::BASE, &bytes);
+    assert_eq!(door(base.at().cast()), taken, "a struct of the base alone");
+    for short in [T::BASE - 1, T::BASE - WORD, WORD, 0] {
+        // A base of the size word alone has no shorter struct that holds it.
+        if short < T::BASE {
+            let held = sized(short, &bytes);
+            assert_eq!(door(held.at().cast()), Z_EINVAL, "a struct_size of {short}");
+        }
     }
     let mut longer = bytes.clone();
     longer.extend_from_slice(&[0; 16]);
-    let zero_tail = sized(own + 16, longer.clone());
+    let zero_tail = sized(own + 16, &longer);
     assert_eq!(
-        door(zero_tail.as_ptr().cast()),
+        door(zero_tail.at().cast()),
         taken,
         "a longer struct, its tail zero"
     );
     if let Some(last) = longer.last_mut() {
         *last = 1;
     }
-    let set_tail = sized(own + 16, longer);
+    let set_tail = sized(own + 16, &longer);
     assert_eq!(
-        door(set_tail.as_ptr().cast()),
+        door(set_tail.at().cast()),
         ZEXT_ERR_UNSUPPORTED,
         "a longer struct with a field this build does not have"
     );

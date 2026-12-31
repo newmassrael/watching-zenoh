@@ -89,9 +89,9 @@ mod port {
     use crate::abi::{
         z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
     };
+    use crate::declared::{Declared, FaceWatch};
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::result::watch_refusal;
-    use crate::session::EngineHold;
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_port::SessionApi;
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
@@ -160,16 +160,7 @@ mod port {
     }
 
     /// A watch of the session's transports ([`watch_closed`]), which stops as it is let go of.
-    pub(super) struct ClosedWatch {
-        engine: EngineHold,
-        watcher: u64,
-    }
-
-    impl Drop for ClosedWatch {
-        fn drop(&mut self) {
-            SessionApi::unwatch_faces(&*self.engine, self.watcher);
-        }
-    }
+    pub(super) type ClosedWatch = Declared<FaceWatch>;
 
     /// Tell `told` the node of each transport of the session that closes from now on, until the
     /// watch is let go of; `Err` with the code of the watch refused, `told` let go of. The
@@ -198,7 +189,10 @@ mod port {
                 refusal => watch_refusal(refusal),
             },
         )?;
-        Ok(ClosedWatch { engine, watcher })
+        Ok(Declared {
+            engine,
+            row: FaceWatch(watcher),
+        })
     }
 
     /// The node at the far end of the link `sample` came over; `None` for one that came over a

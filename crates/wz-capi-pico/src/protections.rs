@@ -146,6 +146,8 @@ fn within(place: usize) -> &'static str {
 }
 
 /// The name at `place` of [`NAMES`].
+// Out of line where a table is written of the names too, which asks for one at three places.
+#[cfg_attr(feature = "open-table-tool", inline(never))]
 fn name_at(place: usize) -> &'static str {
     split_byte(NAMES, b'\n').nth(place).unwrap_or_default()
 }
@@ -436,7 +438,7 @@ mod table {
 
         /// A row for each thing stated: what it is, and its name in two pieces.
         #[cfg(feature = "open-table-tool")]
-        pub(crate) fn each_row(&self, mut write: impl FnMut(u32, &'static str, &'static str)) {
+        pub(crate) fn each_row(&self, write: &mut dyn FnMut(u32, &'static str, &'static str)) {
             // Destructured whole, so a member added is refused here until a table holds it.
             let Self {
                 stated,
@@ -559,7 +561,8 @@ impl core::fmt::Display for Unkept {
     }
 }
 
-#[cfg(test)]
+// The open refuses an endpoint of a link the build lacks before it asks for these.
+#[cfg(all(test, any(feature = "link-tcp", feature = "link-udp")))]
 mod tests {
     use super::*;
     use crate::config::Z_CONFIG_CONNECT_KEY;
@@ -571,9 +574,14 @@ mod tests {
     /// by a key held in silence, by an empty text taken for a user, or by a value in the line.
     #[test]
     fn a_user_or_a_password_refuses_the_open_and_an_empty_one_does_not() {
+        let endpoint = if cfg!(feature = "link-tcp") {
+            "tcp/127.0.0.1:7447"
+        } else {
+            "udp/127.0.0.1:7447"
+        };
         let refusal = |keys: &[(u8, &str)]| {
             let mut cfg = ConfigState::default();
-            assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"), Z_OK);
+            assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, endpoint), Z_OK);
             for (key, value) in keys {
                 assert_eq!(cfg.insert(*key, value), Z_OK);
             }

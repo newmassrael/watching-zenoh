@@ -152,6 +152,7 @@ wz-cdylib-runtime = { path = "../wz-cdylib-runtime" }
 # file they read through this crate's resolver.
 [dev-dependencies]
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 [lints]
 workspace = true

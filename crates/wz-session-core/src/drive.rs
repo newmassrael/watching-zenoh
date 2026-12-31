@@ -1631,7 +1631,7 @@ impl RequestStay {
     /// Whether a stop anywhere in a datagram of `len` bytes has a place here. One of none is read to
     /// its end.
     fn holds(len: usize) -> bool {
-        len < u16::MAX as usize - 1
+        len < usize::from(u16::MAX).saturating_sub(1)
     }
 
     fn is_some(self) -> bool {

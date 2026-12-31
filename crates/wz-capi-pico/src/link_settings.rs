@@ -1255,7 +1255,7 @@ mod tests {
             let mut cfg = config(false);
             let listens = [LISTEN, second]
                 .map(|listen| (Z_CONFIG_LISTEN_KEY, listen.to_str().expect("UTF-8")));
-            assert_eq!(cfg.entries.insert_each(listens.into_iter()), Z_OK);
+            assert_eq!(cfg.entries.insert_each(&listens.into_iter()), Z_OK);
             cfg
         };
         let raw = statement(ZEXT_SN_RESOLUTION_BITS_16, None, ZEXT_LINK_CARRIER_CONFIG);

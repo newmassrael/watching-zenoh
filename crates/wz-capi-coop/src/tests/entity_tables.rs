@@ -2303,11 +2303,9 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
                 }
                 let unsent = match made {
                     Made::Key(hold) => hold.release(&*engine),
-                    Made::Entity(row) => {
-                        engine.undeclare_entity(row) == wz_capi_port::Retraction::Unsent
-                    }
+                    Made::Entity(row) => engine.undeclare_entity(row),
                     Made::Filter => continue,
-                };
+                } == wz_capi_port::Retraction::Unsent;
                 assert_eq!(
                     unsent,
                     lost == Lost::Undeclaration,
@@ -2374,7 +2372,9 @@ fn a_call_behind_a_key_its_lost_link_was_owed_answers_the_failure() {
                         refused == Some(Refusal::ExceedsCapacity)
                             && engine.key_counts().used == used
                     }
-                    Some(Made::Key(hold)) => hold.release(&*engine),
+                    Some(Made::Key(hold)) => {
+                        hold.release(&*engine) == wz_capi_port::Retraction::Unsent
+                    }
                     Some(Made::Entity(row)) => {
                         engine.undeclare_entity(row) == wz_capi_port::Retraction::Unsent
                     }

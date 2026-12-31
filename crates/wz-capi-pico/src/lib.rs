@@ -508,6 +508,18 @@ mod advanced_refusals;
     feature = "time-base"
 ))]
 mod vacated_entities;
+// What ends a declaration made in the background, on the sessions of the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod background_entities;
 // The history doors: an advanced publisher's cache in bytes the program lends
 // (`advanced-lent-storage`), and a clock one session's history stamps are read from (`zext.h`).
 #[cfg(feature = "advanced")]

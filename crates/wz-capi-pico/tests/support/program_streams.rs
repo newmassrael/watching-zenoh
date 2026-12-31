@@ -195,7 +195,7 @@ struct Carried {
     sends: usize,
     /// How many of them the other end had no room for.
     refused_for_room: usize,
-    /// How many sends more the links of a transport take ([`Streams::give_room`]), by its index;
+    /// How many sends more the links and groups of a transport take ([`Streams::give_room`]), by its index;
     /// one not here takes every send.
     room: Vec<(usize, usize)>,
     /// The links nothing is taken on ([`Streams::stop_reading`]), each by the index of the transport
@@ -790,8 +790,10 @@ impl Streams {
                 return ZEXT_LINK_OK;
             }
         }
-        if self.send_to_group(from, bytes) {
-            return ZEXT_LINK_OK;
+        match self.send_to_group(from, bytes) {
+            Some(true) => return ZEXT_LINK_OK,
+            Some(false) => return ZEXT_LINK_WOULD_BLOCK,
+            None => {}
         }
         let toward = self.carried().toward(from);
         if let Some(under_way) = &mut self.carried().under_way {
@@ -815,18 +817,13 @@ impl Streams {
         };
         {
             let mut carried = self.carried();
-            let of = from.transport;
-            if carried.stopped.contains(&(of, to.transport)) {
+            if carried.stopped.contains(&(from.transport, to.transport)) {
                 carried.refused_for_room += 1;
                 return ZEXT_LINK_WOULD_BLOCK;
             }
-            if let Some((_, room)) = carried.room.iter_mut().find(|(at, _)| *at == of) {
-                let Some(left) = room.checked_sub(1) else {
-                    carried.refused_for_room += 1;
-                    return ZEXT_LINK_WOULD_BLOCK;
-                };
-                *room = left;
-            }
+        }
+        if !self.takes_one(from.transport) {
+            return ZEXT_LINK_WOULD_BLOCK;
         }
         match self.bring(to, bytes, source.as_deref()) {
             Z_OK => {
@@ -859,13 +856,27 @@ impl Streams {
         }
     }
 
-    /// Carry `bytes` from `from` to every other member of its group, one datagram each: whether
-    /// `from` is of a group. A member with no room for it, in its session or in what its stack keeps
-    /// ([`Self::keep_refused`]), does not hear it, as a datagram is lost.
-    fn send_to_group(&self, from: End, bytes: &[u8]) -> bool {
-        let Some((others, source)) = self.carried().members_beside(from) else {
-            return false;
+    /// Take one send of the room the test gave the transport at index `of` ([`Self::give_room`]):
+    /// whether there was any, as there is where the test gave none a bound.
+    fn takes_one(&self, of: usize) -> bool {
+        let mut carried = self.carried();
+        let Some((_, room)) = carried.room.iter_mut().find(|(at, _)| *at == of) else {
+            return true;
         };
+        let taken = *room > 0;
+        *room = room.saturating_sub(1);
+        carried.refused_for_room += usize::from(!taken);
+        taken
+    }
+
+    /// Carry `bytes` from `from` to every other member of its group, one datagram each: whether
+    /// the group took them, `None` for an end of no group. A member with no room for it, in its session or in what its stack keeps
+    /// ([`Self::keep_refused`]), does not hear it, as a datagram is lost.
+    fn send_to_group(&self, from: End, bytes: &[u8]) -> Option<bool> {
+        let (others, source) = self.carried().members_beside(from)?;
+        if !self.takes_one(from.transport) {
+            return Some(false);
+        }
         self.carried().note(from, Handed::Bytes(bytes.to_vec()));
         for to in others {
             if let Some(under_way) = &mut self.carried().under_way {
@@ -874,7 +885,7 @@ impl Streams {
             }
             let _ = self.bring(to, bytes, Some(&source));
         }
-        true
+        Some(true)
     }
 
     /// Hand the session of `to` `bytes` on that link, from `source` on a datagram pair: what
@@ -979,7 +990,7 @@ impl Streams {
         ends.into_iter().map(|end| carried.kept_at(end)).sum()
     }
 
-    /// The links of the transport at index `of` take `sends` sends more, all from here on for `None`,
+    /// The links and groups of the transport at index `of` take `sends` sends more, all from here on for `None`,
     /// and the session is told that they may be written to: a peer that reads as it is told to.
     pub(crate) fn give_room(&self, of: usize, sends: Option<usize>) {
         let writers: Vec<End> = {
@@ -987,6 +998,7 @@ impl Streams {
             carried.room.retain(|(at, _)| *at != of);
             carried.room.extend(sends.map(|sends| (of, sends)));
             let ends = carried.streams.iter().flatten();
+            let ends = ends.chain(carried.members.iter().map(|(_, end, _)| end));
             ends.filter(|end| end.transport == of).copied().collect()
         };
         if sends != Some(0) {

@@ -44,7 +44,7 @@ pub(crate) struct ReportOut {
     /// can be said: an engine that notes none of the write's sends.
     #[cfg(feature = "publication-fallback")]
     there: core::cell::Cell<bool>,
-    /// The sends settled as taken by their links, those past the array's room among them.
+    /// The sends taken by their links, those past the array's room among them.
     #[cfg(feature = "publication-reached-targets")]
     took: core::cell::Cell<usize>,
 }
@@ -133,8 +133,27 @@ impl ReportOut {
         Self::counting(None, false)
     }
 
-    /// How many sends were noted, and how many of them were settled as taken: a write's faces are
-    /// each noted as its leg is decided and settled once its link took it.
+    /// Count a send that came to `outcome`, noted with its end or settled at it. A face's leg is
+    /// noted dropped as it is decided, which counts nothing of its end, and settled once its link
+    /// made more of it; a group's is noted once it was sent, with its end, and settled no more.
+    #[cfg(feature = "publication-fallback")]
+    fn count_end(&self, outcome: wz_session_core::link_report::LinkOutcome) {
+        use wz_session_core::link_report::LinkOutcome;
+        match outcome {
+            LinkOutcome::NoRoute | LinkOutcome::Aborted => {
+                self.gone.set(self.gone.get().saturating_add(1));
+            }
+            LinkOutcome::Dropped => {}
+            LinkOutcome::Sent | LinkOutcome::Refused(_) => self.there.set(true),
+        }
+        #[cfg(feature = "publication-reached-targets")]
+        if outcome == LinkOutcome::Sent {
+            self.took.set(self.took.get().saturating_add(1));
+        }
+    }
+
+    /// How many sends were noted, and how many of them were taken by their links
+    /// (`Self::count_end`).
     #[cfg(feature = "publication-reached-targets")]
     pub(crate) fn sends(&self) -> (usize, usize) {
         (self.made.get(), self.took.get())
@@ -217,13 +236,6 @@ fn outcome_code(outcome: wz_session_core::link_report::LinkOutcome) -> u8 {
     }
 }
 
-/// Whether `outcome` says that the link of the send was gone before it took it.
-#[cfg(feature = "publication-fallback")]
-const fn is_gone(outcome: wz_session_core::link_report::LinkOutcome) -> bool {
-    use wz_session_core::link_report::LinkOutcome;
-    matches!(outcome, LinkOutcome::NoRoute | LinkOutcome::Aborted)
-}
-
 /// The code a get or a write answers for a send that came to `outcome`, as its door answers it for
 /// the whole operation: a send no link took, its link gone, ended within the call or out of room,
 /// is pico's failed send at both doors (`crate::refusal::refusal_code`'s `Door::Get`,
@@ -259,9 +271,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         #[cfg(feature = "publication-fallback")]
         {
             self.made.set(self.made.get().saturating_add(1));
-            if is_gone(outcome) {
-                self.gone.set(self.gone.get().saturating_add(1));
-            }
+            self.count_end(outcome);
         }
         let report = self.read();
         let at = report.count;
@@ -287,15 +297,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
 
     fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
         #[cfg(feature = "publication-fallback")]
-        if is_gone(outcome) {
-            self.gone.set(self.gone.get().saturating_add(1));
-        } else if outcome != wz_session_core::link_report::LinkOutcome::Dropped {
-            self.there.set(true);
-        }
-        #[cfg(feature = "publication-reached-targets")]
-        if outcome == wz_session_core::link_report::LinkOutcome::Sent {
-            self.took.set(self.took.get().saturating_add(1));
-        }
+        self.count_end(outcome);
         let report = self.read();
         if entry >= report.count {
             return;
@@ -507,7 +509,8 @@ mod tests {
     /// said to have reached some. Only a report no program handed lets a write go on without it. The
     /// CONTROLS: one link that took it, had no room for it, or was never settled. Turned red by a
     /// link that was there read as gone, by a gone one past the room read as there, and by an engine
-    /// that notes nothing read as one that had no link. It says apart that the links that were there had
+    /// that notes nothing read as one that had no link, or by a send noted with its end read as one no
+    /// link had room for. It says apart that the links that were there had
     /// no room, each settled so or left as noted, and never of one a link took, refused, or that
     /// notes nothing.
     #[cfg(feature = "publication-fallback")]
@@ -545,9 +548,19 @@ mod tests {
             assert_eq!(read(&handed, ends), says, "handed: {ends:?}");
             assert!(!handed.goes_without(true), "a program's report");
         }
-        let group = ReportOut::unread();
-        let _ = group.note(None, None, NoRoute);
-        assert!(group.reached_none(), "noted as gone and settled no more");
+        // A group's send is noted once it was made, with its end, and settled no more.
+        let made = Refused(LinkRefusal::TooLarge);
+        for (end, says) in [
+            (NoRoute, (true, false)),
+            (Dropped, (false, true)),
+            (Sent, (false, false)),
+            (made, (false, false)),
+        ] {
+            let group = ReportOut::unread();
+            let _ = group.note(None, None, end);
+            let read = (group.reached_none(), group.found_no_room());
+            assert_eq!(read, says, "noted as {end:?} and settled no more");
+        }
 
         let out = ReportOut::unread();
         assert!(out.goes_without(true) && out.reached_none(), "noted");
@@ -569,6 +582,8 @@ mod tests {
         out.settle(first.expect("an index to settle"), LinkOutcome::Sent);
         out.settle(second.expect("an index to settle"), LinkOutcome::Dropped);
         assert_eq!(out.sends(), (2, 1), "one of the two was taken");
+        let _ = out.note(LinkSlot::new(2), None, LinkOutcome::Sent);
+        assert_eq!(out.sends(), (3, 2), "a group's, noted as taken");
     }
 
     /// A report says how it notes a group: once where it states nothing, a program's built before

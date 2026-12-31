@@ -1960,6 +1960,33 @@ fn judge_material(
     Ok(())
 }
 
+/// The config of an open judged, what it runs on written at `place`: its last judgement
+/// ([`judge_material`]) and then what the opening reads of it ([`JudgedOpen::of`]). A frame of its
+/// own where the values lie in the open's room, so the open's deepest step runs over neither what
+/// was judged in nor a second [`JudgedOpen`].
+#[cfg_attr(wz_open_ahead, inline(never))]
+#[cfg_attr(not(wz_open_ahead), inline(always))]
+fn judge<'a, 't, 'r: 't, 'cfg>(
+    cfg: &'t ConfigState,
+    purpose: crate::open_purpose::OpenPurpose,
+    reading: &'t mut OpenReading<'r, 'cfg>,
+    place: ValuePlace<'a, JudgedOpen<'t, 'cfg>>,
+) -> Result<ValueWritten<'a, JudgedOpen<'t, 'cfg>>, ZResult> {
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    judge_material(cfg, purpose, reading)?;
+    #[cfg(not(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    )))]
+    let _ = purpose;
+    Ok(place.write(JudgedOpen::of(cfg, reading)?))
+}
+
 /// What the tables of a config state for its open, each admitted for the config's endpoints, its
 /// policies and its limits.
 #[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
@@ -4249,7 +4276,7 @@ mod listen_set_open_tests {
     fn listening(listens: &[&str]) -> ConfigState {
         let mut cfg = ConfigState::default();
         let values = listens.iter().map(|listen| (Z_CONFIG_LISTEN_KEY, *listen));
-        assert_eq!(cfg.entries.insert_each(values), Z_OK);
+        assert_eq!(cfg.entries.insert_each(&values), Z_OK);
         cfg
     }
 
@@ -8481,20 +8508,13 @@ unsafe fn place_in<'a>(
         purpose.admit_held(&held),
         crate::process_pool::OpenRefusal::code
     );
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
     let mut reading = reading;
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    judge_material(placed, purpose, &mut reading)?;
-    let judged =
-        ValuePlace::new(place_within(&mut room.judged)).write(JudgedOpen::of(placed, &reading)?);
+    let judged = judge(
+        placed,
+        purpose,
+        &mut reading,
+        ValuePlace::new(place_within(&mut room.judged)),
+    )?;
     let mut beside = ValuePlace::new(place_within(&mut room.beside)).write(OpenBeside::none());
     #[cfg(feature = "session-groups")]
     let mut listed = Vec::new();
@@ -9979,8 +9999,10 @@ mod host_channel_tests {
             limits: &limits,
             tls,
             #[cfg(feature = "transport-link-quic")]
-            quic: wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())
-                .unwrap_or_else(|_| panic!("a session of no material has its quic")),
+            quic: Box::new(
+                wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())
+                    .unwrap_or_else(|_| panic!("a session of no material has its quic")),
+            ),
             policy: &policy,
             #[cfg(feature = "transport-link-ws")]
             accept_pending: 1,

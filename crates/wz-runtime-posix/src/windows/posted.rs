@@ -450,6 +450,10 @@ struct Slot {
     owed: AtomicU32,
     /// A listener's: [`ACCEPT_UNASKED`], [`ACCEPT_FOUND`] or [`ACCEPT_NONE`].
     accepting: AtomicU8,
+    /// Whether the system said an address of the host changed and no read looked since
+    /// ([`AddressNotices`]).
+    #[cfg(feature = "host-multicast")]
+    noticed: AtomicBool,
     /// A listener's `AcceptEx`, where [`ACCEPT_FOUND`]: written by its own accept once.
     accept_ex: UnsafeCell<Option<AcceptEx>>,
     /// The socket the standing `AcceptEx` connects, `INVALID_SOCKET` while none stands.
@@ -518,6 +522,8 @@ impl Slot {
             refused: AtomicBool::new(false),
             owed: AtomicU32::new(0),
             accepting: AtomicU8::new(ACCEPT_UNASKED),
+            #[cfg(feature = "host-multicast")]
+            noticed: AtomicBool::new(false),
             accept_ex: UnsafeCell::new(None),
             taken: AtomicUsize::new(ws::INVALID_SOCKET),
             run: AtomicPtr::new(ptr::null_mut()),
@@ -1450,6 +1456,99 @@ impl Posted {
     }
 }
 
+/// The system's notices that an address of the host came, went or changed
+/// (`NotifyUnicastIpAddressChange`), told to the waits of one socket a session's port holds: each
+/// marks the socket, so the wait over its session's links ends and the socket's read looks.
+///
+/// Let go of before the socket ends ([`Posted::end`]), whose count of its session's port the notice
+/// reaches the port by.
+#[cfg(feature = "host-multicast")]
+pub(crate) struct AddressNotices {
+    slot: &'static Slot,
+    asked: HANDLE,
+}
+
+// SAFETY: the handle names what was asked of the system, which any thread may take back, and the slot
+// is `Sync`.
+#[cfg(feature = "host-multicast")]
+unsafe impl Send for AddressNotices {}
+// SAFETY: a shared reference reads atomics of the slot alone.
+#[cfg(feature = "host-multicast")]
+unsafe impl Sync for AddressNotices {}
+
+#[cfg(feature = "host-multicast")]
+impl AddressNotices {
+    /// The notices told to `socket`; `None` where no session's port holds it yet, and the system's
+    /// code where it gives none.
+    pub(crate) fn of(socket: ws::SOCKET) -> Option<Result<Self, u32>> {
+        find(socket).map(|slot| Self::asked(slot, false))
+    }
+
+    /// The notices told to `slot`'s socket, the first at once where `first`.
+    fn asked(slot: &'static Slot, first: bool) -> Result<Self, u32> {
+        use windows_sys::Win32::NetworkManagement::IpHelper::NotifyUnicastIpAddressChange;
+        let mut asked: HANDLE = ptr::null_mut();
+        // SAFETY: the callback reads the slot alone, which is never given back; the handle is a live
+        // local the call writes.
+        let code = unsafe {
+            NotifyUnicastIpAddressChange(
+                ws::AF_UNSPEC,
+                Some(address_changed),
+                ptr::from_ref(slot).cast(),
+                first,
+                &mut asked,
+            )
+        };
+        if code == 0 {
+            Ok(Self { slot, asked })
+        } else {
+            Err(code)
+        }
+    }
+
+    /// Whether a notice came since this was last asked.
+    pub(crate) fn came(&self) -> bool {
+        // Read before it is written: it is asked at every read that finds the socket empty.
+        self.slot.noticed.load(Ordering::Acquire) && self.slot.noticed.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[cfg(feature = "host-multicast")]
+impl Drop for AddressNotices {
+    fn drop(&mut self) {
+        use windows_sys::Win32::NetworkManagement::IpHelper::CancelMibChangeNotify2;
+        // SAFETY: the handle the system gave, taken back once. The call returns once no notice is
+        // being told, and none is told after.
+        unsafe { CancelMibChangeNotify2(self.asked) };
+    }
+}
+
+/// An address of the host changed, told on a thread of the system's, which takes no lock of a
+/// port: in a build of one thread that is a flag its one thread sets. Noted before the socket is
+/// marked, so the read the mark asks for finds the note.
+///
+/// # Safety
+///
+/// `slot` is the one an [`AddressNotices`] that stands was asked with.
+#[cfg(feature = "host-multicast")]
+unsafe extern "system" fn address_changed(
+    slot: *const core::ffi::c_void,
+    _row: *const windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW,
+    _what: windows_sys::Win32::NetworkManagement::IpHelper::MIB_NOTIFICATION_TYPE,
+) {
+    // SAFETY: a slot is never given back.
+    let slot: &'static Slot = unsafe { &*slot.cast::<Slot>() };
+    slot.noticed.store(true, Ordering::Release);
+    // A move between ports is held back, so the packet goes to the port the socket is on.
+    #[cfg(feature = "owner-ports")]
+    let _moving = slot.moving.lock();
+    if let Some(port) = slot.port() {
+        if windows_marks::ask(&slot.bits) {
+            port.queue_mark(slot);
+        }
+    }
+}
+
 /// The provider's `AcceptEx` for `listener`, asked as Winsock asks a program to ask for it, so a
 /// layered provider's is the one called; `None` where the provider gives none.
 fn accept_ex_of(listener: ws::SOCKET) -> Option<AcceptEx> {
@@ -1643,12 +1742,16 @@ impl Port {
     /// still queued tells of this one ([`windows_marks`]). A packet the system refuses leaves the
     /// socket to the next completion or the wait's bound.
     fn mark(&self, slot: &'static Slot) {
-        if !self.with_state(|_| windows_marks::ask(&slot.bits)) {
-            return;
+        if self.with_state(|_| windows_marks::ask(&slot.bits)) {
+            self.queue_mark(slot);
         }
+    }
+
+    /// Queue the packet of a mark [`windows_marks::ask`] asked for.
+    fn queue_mark(&self, slot: &'static Slot) {
         slot.owe();
         if !self.port.post(slot.key.load(Ordering::Relaxed)) {
-            self.with_state(|_| windows_marks::refused(&slot.bits));
+            windows_marks::refused(&slot.bits);
             slot.paid();
         }
     }
@@ -1818,6 +1921,8 @@ impl HeldPort {
         slot.refused.store(false, Ordering::Relaxed);
         slot.accepting.store(ACCEPT_UNASKED, Ordering::Relaxed);
         slot.taken.store(ws::INVALID_SOCKET, Ordering::Relaxed);
+        #[cfg(feature = "host-multicast")]
+        slot.noticed.store(false, Ordering::Relaxed);
         #[cfg(feature = "owner-ports")]
         {
             slot.away.store(ptr::null_mut(), Ordering::Relaxed);
@@ -3133,6 +3238,38 @@ mod tests {
         assert_eq!(owed, 1, "the hold's mark and eight more");
         assert!(found, "the one packet readies the socket");
         assert_eq!(left, 0, "nothing is queued behind it");
+    }
+
+    /// A notice the system tells of its addresses ends the wait of the session that holds the
+    /// socket, is read once, and leaves the socket's slot owing nothing once it was let go of: the
+    /// system is asked to tell one at once, so no address of the host is touched. CONTROL: the wait
+    /// before it finds nothing. Turned red by a notice that marks no socket, by one kept once it was
+    /// read, and by notices the system refuses.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    fn a_notice_of_the_systems_addresses_ends_the_wait_and_is_read_once() {
+        let (port, posted, socket) = held_datagram_socket();
+        let slot = posted.slot().expect("held");
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which `end` ends below.
+        let read = unsafe { posted.read(own(), &mut buf) };
+        assert!(matches!(read, Some(Ok(None))), "CONTROL: a receive stands");
+        assert!(!finds(&port, socket, 0), "CONTROL: nothing is ready");
+        let notices = AddressNotices::asked(slot, true).expect("the system gives its notices");
+        let found = finds(&port, socket, HOUR_MS);
+        // SAFETY: as above, the same buffer.
+        let read = unsafe { posted.read(own(), &mut buf) };
+        let (came, again) = (notices.came(), notices.came());
+        drop(notices);
+        let quiet = !finds(&port, socket, 0);
+        let life = slot.owed.load(Ordering::SeqCst);
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+        assert!(found, "the notice ends the wait");
+        assert!(matches!(read, Some(Ok(None))), "and is no datagram");
+        assert!(came && !again, "it is read once");
+        assert!(quiet, "none is told after they were let go of");
+        assert_eq!(life, 1, "the receive standing alone is owed its packet");
     }
 
     /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's
