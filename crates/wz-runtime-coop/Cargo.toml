@@ -902,6 +902,7 @@ reader-never-waits = "use: A link that keeps what its peer has not taken says ho
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
 datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+sends-wait = "use: A node on a stack whose sockets answer a send at once has a datagram wait for the stack's next free buffer, in place of losing it at the first refusal."
 call-cause = "use: A program whose datagram the network refused learns the stack's own number for it, though the link stands and tells nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 
