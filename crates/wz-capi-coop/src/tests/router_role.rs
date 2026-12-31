@@ -712,11 +712,12 @@ fn a_session_that_states_a_node_routes_from_its_open() {
     });
 }
 
-/// The router's keys are the two words the session's source gives once the open drew the keys
-/// before them (its groups' member index where its groups keep one, its namespace's where it
-/// states one), none drawn for the zid its config states: the router a node makes at its open
-/// hashes alike in every run of one seed. Turned red by keys drawn of another source or at another
-/// place among the open's draws (`Session::assemble`).
+/// The router's keys are the two words the session's source gives once the open drew what goes
+/// before them (the place it counts its entities from, as its zid is its config's, its groups'
+/// member index where its groups keep one, its namespace's where it states one), none drawn for the
+/// zid its config states: the router a node makes at its open hashes alike in every run of one seed.
+/// Turned red by keys drawn of another source or at another place among the open's draws
+/// (`Session::assemble`).
 #[test]
 fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
     use std::hash::BuildHasher as _;
@@ -732,6 +733,9 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
         });
         let engine = sim.open_ip_on(hub_host(), config);
         let mut source = sim.entropy_on(hub_host());
+        #[cfg(any(feature = "group", feature = "advanced"))]
+        let _entities_from = wz_session_core::entropy::EntropySource::try_next_u64(&mut source)
+            .expect("the seed gives");
         #[cfg(all(feature = "group", feature = "grow-with-peers"))]
         let _member_keys =
             <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
