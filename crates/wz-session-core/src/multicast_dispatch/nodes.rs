@@ -690,7 +690,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             life: life.into(),
             was: was.into(),
             far,
-            first: next == 0,
+            first: next == 0 || join.begins,
+            begins: join.begins,
             stood: self.owes_join.stood(self.config.lease_ms, now_ms),
             awaited: self.owes_join.next.is(NextAsk::HELD),
         };
@@ -715,7 +716,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             (false, true) => sn::JoinBegins::Perhaps,
             (false, false) => sn::JoinBegins::No,
         };
-        let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
+        // What a session begins with states its numbers for good, whatever the rule reads of a member's
+        // later JOINs.
+        let stands_on =
+            found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin && !join.begins;
         if let Some(slot) = self.peers.get_mut(row) {
             if doubted || !stands_on {
                 slot.reseed(ring, &baseline, qos_next_sns, begins);

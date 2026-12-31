@@ -3026,6 +3026,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             } else {
                 Departs::Falls
             };
+            // One that a session begins over is told gone as by its own Close.
+            let reason = if begins {
+                MulticastPeerLostReason::Closed
+            } else {
+                reason
+            };
             left = self.departs(idx, reason, how, now_ms, OnEvict::new(&mut on_evict));
             if !replaced {
                 return refused(left, JoinRefuse::TermsChanged);
