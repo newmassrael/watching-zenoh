@@ -1982,7 +1982,7 @@ mod interned {
 
         /// List the row that keeps this key where it lies among those that say it
         /// (`super::postings`).
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(all(feature = "peer-row-pools", feature = "codec-declare"))]
         pub(crate) fn join(&self, posting: super::postings::Posting) {
             self.0.join(posting);
         }
