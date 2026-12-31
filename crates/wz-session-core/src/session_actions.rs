@@ -19067,11 +19067,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Some(self.key_table_reading())
     }
 
-    /// Tell the log that the peer declared `what`, by which it is known to hold no dictionary, and
-    /// whether the deployment stated that it does.
+    /// Tell the log that the peer declared `what`, by which it is known to hold no dictionary, where the
+    /// deployment said that it does, and whether it stated so by the peer's zid. Of any other a key of
+    /// its own is what a peer without the dictionary declares.
     #[cfg(feature = "shared-key-ids")]
     #[cold]
     fn tell_no_holder(&self, what: &str) {
+        if !self.with_facts(|facts| facts.link_keys.is_vouched_for()) {
+            return;
+        }
         let stated = self.with_facts(|facts| facts.link_keys.is_stated_holder());
         crate::diag_warn!(
             target: crate::diag::LINK_TARGET,
@@ -19102,10 +19106,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The link's reliable channel jumped over a number, by which the peer may have declared one of its
-    /// own (`crate::shared_key_ids::LinkKeys::miss`).
+    /// own (`crate::shared_key_ids::LinkKeys::miss`): the reading of the link's records from here on
+    /// where its numbers are read in the dictionary no more by it.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-frame"))]
-    pub(crate) fn miss_declaration(&self) {
-        self.with_facts(|facts| facts.link_keys.miss());
+    pub(crate) fn miss_declaration(&self) -> Option<crate::driver_loop::KeyTableReading> {
+        self.with_facts(|facts| facts.link_keys.miss())
+            .then(|| self.key_table_reading())
     }
 
     /// The deployment states that the link's peer, whose node its handshake named, holds the

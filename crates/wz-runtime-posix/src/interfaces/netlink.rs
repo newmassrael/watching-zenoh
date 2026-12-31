@@ -15,7 +15,8 @@
 use core::mem::size_of;
 use core::net::IpAddr;
 
-use super::asked::{InterfaceRequest, Socket};
+use super::asked::Socket;
+use super::request::InterfaceRequest;
 use super::Entry;
 
 /// The most bytes a read of a dump takes: a dump's datagram is never longer than the larger of

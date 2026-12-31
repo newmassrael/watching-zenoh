@@ -33,6 +33,9 @@
 //! scouting window takes is answered as could not be read, which leaves the socket on the interface
 //! the system's routing picks, as the host crate answers it there.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) mod request;
+
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod asked;
 // Without that list, what a group's receive half asks of its interface is all that asks it.
@@ -1168,6 +1171,18 @@ pub(crate) fn standing(index: u32, laid: LaidOn<'_>, v6: bool) -> Standing {
         return Standing::Away;
     }
     listed
+}
+
+/// The length of the prefix of `own` on the interface of index `index`: `None` of an IPv6 address,
+/// on a host whose links read none, and where the host does not say.
+#[cfg(feature = "host-multicast")]
+pub(crate) fn prefix(index: u32, own: IpAddr) -> Option<u8> {
+    #[cfg(target_os = "linux")]
+    if let IpAddr::V4(own) = own {
+        return asked::prefix_v4(index, own);
+    }
+    let _ = (index, own);
+    None
 }
 
 /// [`standing`] as the host's list tells it: `named` answers what a link laid by a name would stand

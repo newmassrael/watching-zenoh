@@ -69,8 +69,6 @@ pub const ZEXT_TRANSFER_PUT_LATER: zext_transfer_put_outcome_t = 2;
 
 /// What an event tells.
 pub type zext_transfer_endpoint_event_kind_t = u8;
-/// The name [`zext_transfer_endpoint_event_kind_t`] had first.
-pub type zext_transfer_event_kind_t = zext_transfer_endpoint_event_kind_t;
 /// No event: what a door that found none leaves.
 pub const ZEXT_TRANSFER_EVENT_NONE: zext_transfer_endpoint_event_kind_t = 0;
 /// A message was received whole; see the event's `asks`.
@@ -86,8 +84,6 @@ pub const ZEXT_TRANSFER_EVENT_OFFERED: zext_transfer_endpoint_event_kind_t = 5;
 
 /// How a receiver of a message sent came out.
 pub type zext_transfer_endpoint_end_t = u8;
-/// The name [`zext_transfer_endpoint_end_t`] had first.
-pub type zext_transfer_end_t = zext_transfer_endpoint_end_t;
 pub const ZEXT_TRANSFER_END_RELEASED: zext_transfer_endpoint_end_t = 0;
 pub const ZEXT_TRANSFER_END_SENT: zext_transfer_endpoint_end_t = 1;
 pub const ZEXT_TRANSFER_END_UNCONFIRMED: zext_transfer_endpoint_end_t = 2;

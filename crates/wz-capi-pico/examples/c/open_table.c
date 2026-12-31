@@ -7,7 +7,8 @@
  *
  *   1. where the device's program is built, a config is stated from a document, made into a table
  *      (zext_open_table_from_config), shown to a person as text (zext_open_table_to_text) and
- *      printed as a const array of C. A project compiles that array into the device's program;
+ *      printed as a const array of C, in a union with the head of a table so that it lies as one
+ *      does. A project compiles it into the device's program;
  *   2. on the device, a session is opened from the table (zext_open_from), which hands it the one
  *      thing the document leaves to the device, its port, under the name the document gives it. No
  *      config text is read there. A dialling session then sends a sample to a subscriber on it.
@@ -53,8 +54,8 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     ex_counter_add(&heard, 1);
 }
 
-/* The table of what `config` states, at a multiple of 4 as an open takes it, its bytes in `len`;
- * NULL when none was made. The caller frees it. */
+/* The table of what `config` states, in memory that may hold any type, its bytes in `len`; NULL when
+ * none was made. The caller frees it. */
 static uint32_t *table_of(z_owned_config_t *config, size_t *len) {
     z_owned_slice_t made;
     z_result_t rc = zext_open_table_from_config(&made, z_config_loan(config), 0);
@@ -83,11 +84,12 @@ static int print_table(const uint32_t *table, size_t len, const char *value) {
     }
     z_string_drop(z_string_move(&text));
 
-    printf("static const uint32_t open_table[%u] = {", (unsigned)(len / sizeof *table));
+    printf("static const union {\n    uint32_t words[%u];\n    zext_open_table_t head;\n} open_table = {{",
+           (unsigned)(len / sizeof *table));
     for (size_t at = 0; at < len / sizeof *table; at++) {
         printf("%s0x%08lxu,", at % 6 == 0 ? "\n    " : " ", (unsigned long)table[at]);
     }
-    printf("\n};\n");
+    printf("\n}};\n");
     return named;
 }
 
@@ -145,8 +147,8 @@ int main(int argc, char **argv) {
     device.values = values;
     device.value_count = 1;
     z_owned_session_t listener;
-    rc = zext_open_from(&listener, (const zext_open_table_t *)(const void *)table, &device, NULL,
-                        NULL);
+    rc = zext_open_from(&listener, (const zext_open_table_t *)(const void *)table, len, &device,
+                        NULL, NULL);
     CHECK(rc == Z_OK, "the session from the table did not open on %s (rc %d)", locator, (int)rc);
     if (rc != Z_OK) {
         free(table);

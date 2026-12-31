@@ -314,7 +314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|&at| row.owed().owes(at));
                 // A leg a column's get waits to ask was asked of nobody the router could wait for.
                 #[cfg(wz_asks_again)]
-                let owing = owing.filter(|&at| !(row.waits_for_room() && full.owes(at)));
+                let owing = owing.filter(|&at| !(row.waits_for_room() && full.contains(at)));
                 (get, row.deadline(), owing.collect())
             })
             .collect();
