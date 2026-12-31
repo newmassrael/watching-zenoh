@@ -53,6 +53,8 @@ use super::sim::{each_seed, SetClock, Sim, SimUdpSocket, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
+#[cfg(all(feature = "model", feature = "push", feature = "threads"))]
+mod closing;
 #[cfg(all(
     feature = "push",
     feature = "listen",
@@ -1163,6 +1165,20 @@ fn open_on_program_socket_under(
     open_on_program_socket_stating(sim, holds, |_| {}, select)
 }
 
+/// [`open_on_program_socket_under`], of a member of `config`.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_of(
+    sim: &Sim,
+    holds: bool,
+    config: crate::tests::Stated,
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
+    open_on_program_socket_from(sim, holds, config, |_| {}, select)
+}
+
 /// [`open_on_program_socket_under`], its config changed by `state` first.
 #[cfg(all(
     feature = "app-transport",
@@ -1174,10 +1190,26 @@ fn open_on_program_socket_stating(
     state: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
 ) -> OnProgramSocket {
+    let config = super::group_stack::member_config(1, super::group_stack::GROUP);
+    open_on_program_socket_from(sim, holds, config, state, select)
+}
+
+/// [`open_on_program_socket_under`], of a member of `config`, changed by `state` first.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_from(
+    sim: &Sim,
+    holds: bool,
+    mut config: crate::tests::Stated,
+    state: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    use super::group_stack::{member_config, GROUP};
+    use super::group_stack::GROUP;
     use crate::tests::app_links;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -1221,7 +1253,6 @@ fn open_on_program_socket_stating(
     let socket = Arc::<ProgramSocket>::default();
     let transport =
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
-    let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
     state(&mut config);
     let mut policy = crate::engine::resolve_policy(&config);
