@@ -11,6 +11,7 @@
 use core::alloc::Layout;
 use core::borrow::Borrow;
 use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::task::{RawWaker, RawWakerVTable, Waker};
@@ -216,18 +217,23 @@ impl<T> Shared<T> {
     /// `value` in memory of the heap, freed with it, or `value` handed back when the heap
     /// refuses its memory.
     pub fn try_boxed(value: T) -> Result<Self, T> {
-        let Some(head) = box_head(Self::layout(), Self::last_boxed) else {
+        let Some(mut room) = Self::try_room() else {
             return Err(value);
         };
-        let at = head.cast::<Held<T>>();
+        room.place().write(value);
+        // SAFETY: written whole just above.
+        Ok(unsafe { room.filled() })
+    }
+
+    /// Memory of the heap for a value yet to be written there: how a held value too long for the
+    /// frame of its maker is made. `None` when the heap refuses it.
+    pub fn try_room() -> Option<Room<T>> {
+        let at = box_head(Self::layout(), Self::last_boxed)?.cast::<Held<T>>();
         // SAFETY: the memory holds a `Held<T>` whose head was written; the place of its value lies
         // inside it, which is not null.
-        let place = unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*at.as_ptr()).value)) };
-        // SAFETY: the value's place is written once, here.
-        unsafe { place.as_ptr().write(value) };
-        // SAFETY: the head's count of one holder, written by `box_head`, is handed over once; the
-        // value's last holder may run on any thread, which `Owed` allows only where `T` is sent.
-        Ok(Self(unsafe { Owed::from_raw(place) }))
+        Some(Room(unsafe {
+            NonNull::new_unchecked(ptr::addr_of_mut!((*at.as_ptr()).value))
+        }))
     }
 
     /// The bytes and alignment [`Self::placed`] writes.
@@ -353,6 +359,38 @@ impl<T> Shared<T> {
     unsafe fn last_placed(kept: NonNull<Kept>) {
         // SAFETY: the caller's: the value lies `VALUE_AT` bytes in, a `T`.
         unsafe { end_placed(kept, Self::VALUE_AT, Self::DROP) }
+    }
+}
+
+/// Memory of the heap taken for a held value yet to be written there ([`Shared::try_room`]), given
+/// back where none is.
+pub struct Room<T>(NonNull<T>);
+
+impl<T> Room<T> {
+    /// Where the value is to lie.
+    pub fn place(&mut self) -> &mut MaybeUninit<T> {
+        // SAFETY: the place of a `T`, reached by this alone, and promising no value.
+        unsafe { self.0.cast().as_mut() }
+    }
+
+    /// The first holder of the value written there since.
+    ///
+    /// # Safety
+    /// A whole `T` was written at [`Self::place`].
+    pub unsafe fn filled(self) -> Shared<T> {
+        let place = self.0;
+        core::mem::forget(self);
+        // SAFETY: the head's count of one holder, written by `box_head`, is handed over once; the
+        // value's last holder may run on any thread, which `Owed` allows only where `T` is sent.
+        Shared(unsafe { Owed::from_raw(place) })
+    }
+}
+
+impl<T> Drop for Room<T> {
+    fn drop(&mut self) {
+        // SAFETY: `box_head` took the memory for this layout, whose head it wrote; no value and no
+        // holder was made of it.
+        unsafe { free_boxed(Shared::<T>::held_of(self.0).cast(), Shared::<T>::layout()) };
     }
 }
 
@@ -735,7 +773,6 @@ mod tests {
     use alloc::boxed::Box;
     use alloc::vec::Vec;
     use core::cell::{Cell, RefCell};
-    use core::mem::MaybeUninit;
     use wz_own::Under;
 
     /// Counts its drops in the cell it names.
@@ -804,6 +841,23 @@ mod tests {
         assert!(core::ptr::eq((*second).0, &drops));
         drop(second);
         assert_eq!(drops.get(), 1, "dropped once, by the last");
+    }
+
+    /// A value written where it stays is reached there, held by one holder, and dropped by its last,
+    /// and memory nothing was written in is given back with no value dropped. Turned red by a holder
+    /// of another place than the one written, or a count that starts past one.
+    #[test]
+    fn a_value_written_in_its_memory_is_dropped_by_its_last_holder() {
+        let drops = Cell::new(0);
+        drop(Shared::<Counted<'_>>::try_room());
+        let mut room = Shared::try_room().expect("CONTROL: the heap has room");
+        let at = core::ptr::from_ref(room.place().write(Counted(&drops)));
+        // SAFETY: written whole just above.
+        let held = unsafe { room.filled() };
+        assert!(core::ptr::eq(at, &*held));
+        assert_eq!((Shared::holders(&held), drops.get()), (1, 0));
+        drop(held);
+        assert_eq!(drops.get(), 1);
     }
 
     /// A holder handed out as its value's place keeps its count until it is taken back, once, and

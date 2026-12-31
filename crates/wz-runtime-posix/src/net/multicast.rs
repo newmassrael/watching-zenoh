@@ -328,7 +328,10 @@ impl PosixUdpSocket {
     /// (`SO_ATTACH_FILTER`, [`GroupFilter`]) in the place of the one it had: `true` when the kernel
     /// took it. What it drops wakes no receive, which would pay a system call and a reading of the
     /// clock for each. One the filter cannot say is left to the receive, and nothing is set.
+    // Out of line: the program is laid out in this frame, which a link's two sockets are made in none
+    // of.
     #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[inline(never)]
     pub(crate) fn hear(&self, hears: &Hears) -> bool {
         let on = hears.on.and_then(|on| self.joined_on(on));
         let Some(mut filter) = GroupFilter::of(hears, on) else {
