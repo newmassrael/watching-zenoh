@@ -35,9 +35,7 @@ use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use wz_runtime_coop::datagram_loss::{socket_rows, DatagramLoss, LossRows};
-#[cfg(test)]
-use wz_runtime_coop::group_transport::GroupSend;
-use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
+use wz_runtime_coop::group_transport::{GroupInterface, GroupSend, GroupTransport};
 pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
 use wz_runtime_coop::udp_link::Received;
 pub use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS, UDP_RX_CAPACITY};
@@ -55,7 +53,7 @@ use zephyr_sys::socket::{
     IPV6_MULTICAST_IF,
 };
 
-use crate::calls::{sendto, setsockopt};
+use crate::calls::{hold_us, sendto, setsockopt};
 
 extern "C" {
     /// `k_msleep(ms)` — a `static inline` in Zephyr's headers, so the board
@@ -689,6 +687,13 @@ impl ZephyrUdpSocket {
 
     /// Send one datagram to `to`. A short or refused send is an error:
     /// UDP either takes the whole datagram or none of it.
+    ///
+    /// The send waits for nothing, as each socket of the link's does: a stack with no buffer for the
+    /// datagram refuses it (`ENOBUFS`), and how long it is offered again is its sender's to say
+    /// ([`DatagramSocket::wait_to_send`]). Asked to wait, Zephyr tries for ten seconds unless its
+    /// image says otherwise, and holds the thread for all of it (`CONFIG_NET_SOCKET_MAX_SEND_WAIT`).
+    /// Asked not to, a stack without the fix of deploy/zephyr-patches/0004 still allocates the
+    /// datagram's packet with a wait of its own, a second at most.
     pub fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), ZephyrNetError> {
         let mut dest = RawAddr::empty();
         dest.set(to)?;
@@ -698,7 +703,7 @@ impl ZephyrUdpSocket {
                 self.fd,
                 bytes.as_ptr() as *const c_void,
                 bytes.len(),
-                0,
+                MSG_DONTWAIT,
                 dest.as_ptr(),
                 dest.size(),
             )
@@ -853,6 +858,19 @@ impl DatagramSocket for ZephyrUdpSocket {
 
     fn wait_readable(&self, timeout_ms: c_int) {
         ZephyrUdpSocket::wait_readable(self, timeout_ms);
+    }
+
+    // Zephyr says to no one that a buffer came free: its `poll` answers every datagram socket
+    // writable at once (`subsys/net/lib/sockets/sockets_inet.c`, `zsock_poll_prepare_ctx`), and its
+    // own waiting send sleeps between two tries (`send_check_and_wait`). So a wait holds the thread
+    // for one tick of the loop's, after which the send that follows says whether there is one, and
+    // an ask that may not wait is answered as `poll` answers it.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        const TICK_US: u32 = SERVICE_WAIT_MS.unsigned_abs() * 1_000;
+        match u32::try_from(timeout_us).unwrap_or(TICK_US).min(TICK_US) {
+            0 => (true, 0),
+            us => (true, u64::from(hold_us(us))),
+        }
     }
 
     fn times_out(&self) -> bool {
@@ -1071,7 +1089,12 @@ impl<const RX: usize> GroupTransport for ZephyrGroupTransport<RX> {
     /// condition the loop must read as a lost link. Zephyr reports an interface
     /// going down through events this thread does not wait on, and the address
     /// hook is the one read the profile already has: the one of the group's family.
+    ///
+    /// A group whose socket is gone, closed or refused for good, has none.
     fn carrier_up(&self) -> bool {
+        if self.socket.is_none() {
+            return false;
+        }
         // `join` makes no group of a family the image's stack has not: its bind is refused.
         match self.group {
             #[cfg(wz_net_ipv4)]
@@ -1088,9 +1111,22 @@ impl<const RX: usize> GroupTransport for ZephyrGroupTransport<RX> {
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as the trait says: multicast UDP has no acknowledgement
         // and the next cadence retries.
-        if let Some(socket) = &self.socket {
-            let _ = socket.send_to(self.group, datagram);
+        let _ = self.try_send_to_group(datagram);
+    }
+
+    fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
+        let Some(socket) = &self.socket else {
+            return GroupSend::Failed;
+        };
+        let Err(error) = socket.send_to(self.group, datagram) else {
+            return GroupSend::Sent;
+        };
+        let made = GroupSend::from(ZephyrUdpSocket::lost_datagram(&error));
+        // A socket that sends no more is the group's no longer, and its carrier goes with it.
+        if made == GroupSend::Lost {
+            self.leave();
         }
+        made
     }
 
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
@@ -1179,7 +1215,7 @@ impl<const RX: usize> Drop for ZephyrGroupTransport<RX> {
 mod tests {
     use super::*;
 
-    use crate::calls::in_memory::{break_stream, make_room, stream};
+    use crate::calls::in_memory::{break_stream, holds, make_room, stream};
 
     /// The board's address hook, which the carrier of a group is read by: an interface that is up.
     #[no_mangle]
@@ -1218,6 +1254,22 @@ mod tests {
         );
         make_room(socket.fd, 100);
         assert_eq!(socket.send_to(peer, b"second"), Ok(()));
+    }
+
+    /// A wait for a buffer is one tick of the loop's, counted as long as the kernel held it, so a
+    /// sender spends its own wait by the kernel's clock whatever the kernel's tick, and it is asked
+    /// for no more than the sender has left; an ask that may not wait holds nothing. Turned red by
+    /// the provided answer (`DatagramSocket::wait_to_send`), which has a link offer its datagram
+    /// again at once for as long as its sender may wait, or by a hold counted as what it was asked.
+    #[test]
+    fn a_wait_for_a_buffer_is_a_tick_counted_as_the_kernel_held_it() {
+        let socket = bound(0);
+        assert_eq!(socket.wait_to_send(5_000_000), (true, 10_000));
+        assert_eq!(socket.wait_to_send(u64::MAX), (true, 10_000));
+        assert_eq!(socket.wait_to_send(400), (true, 10_000));
+        assert_eq!(holds(), [1_000, 1_000, 400]);
+        assert_eq!(socket.wait_to_send(0), (true, 0));
+        assert_eq!(holds(), [0_u32; 0]);
     }
 
     /// A group tells its sender what the socket made of each datagram: taken, refused for want of a

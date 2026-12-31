@@ -7,7 +7,9 @@
 //! they are another stack's, whose address families number otherwise and whose room is its own.
 
 #[cfg(test)]
-pub(crate) use in_memory::{close, errno, getsockopt, poll, recv, send, sendto, setsockopt};
+pub(crate) use in_memory::{
+    close, errno, getsockopt, hold_us, poll, recv, send, sendto, setsockopt,
+};
 #[cfg(not(test))]
 pub(crate) use zephyr_sys::socket::{close, getsockopt, poll, recv, send, sendto, setsockopt};
 
@@ -21,6 +23,19 @@ pub(crate) fn errno() -> core::ffi::c_int {
     }
     // SAFETY: reads the calling thread's own `errno`.
     unsafe { wz_net_errno() }
+}
+
+/// Hold the calling thread for `us` microseconds and answer how many the hold took, which the
+/// kernel rounds up to its tick.
+#[cfg(not(test))]
+pub(crate) fn hold_us(us: u32) -> u32 {
+    extern "C" {
+        /// The kernel's sleep, timed by its own clock: both are `static inline` in Zephyr's
+        /// headers, so the board answers it from C.
+        fn wz_net_hold_us(us: u32) -> u32;
+    }
+    // SAFETY: plain FFI with a value argument; blocks this thread alone.
+    unsafe { wz_net_hold_us(us) }
 }
 
 /// A stack of the test's own: sockets whose bytes and room it sets, and the polls made on them.
@@ -59,6 +74,8 @@ pub(crate) mod in_memory {
         streams: BTreeMap<c_int, Stream>,
         opened: c_int,
         polled: Option<Polled>,
+        /// The holds asked for, in microseconds.
+        held: Vec<u32>,
         /// What a `poll` fails with; `0` for one that answers.
         unpolled: c_int,
         errno: c_int,
@@ -125,6 +142,20 @@ pub(crate) mod in_memory {
     /// Whether `fd` was set to be kept alive.
     pub(crate) fn keeps_alive(fd: c_int) -> bool {
         on(fd, |stream| stream.keeps_alive)
+    }
+
+    /// The kernel's tick, at which every hold ends.
+    const TICK_US: u32 = 10_000;
+
+    /// Every hold ends at the tick after the time asked.
+    pub(crate) fn hold_us(us: u32) -> u32 {
+        STACK.with_borrow_mut(|stack| stack.held.push(us));
+        us.next_multiple_of(TICK_US)
+    }
+
+    /// The holds asked for since the last look, taken.
+    pub(crate) fn holds() -> Vec<u32> {
+        STACK.with_borrow_mut(|stack| core::mem::take(&mut stack.held))
     }
 
     /// The last poll the stack was asked, taken.
