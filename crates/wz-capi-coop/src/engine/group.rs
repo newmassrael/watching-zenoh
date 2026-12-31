@@ -2359,8 +2359,8 @@ pub(super) trait GroupFaces<
 }
 
 /// The list the numbers of the members of the config's group `row` are read by, where the session
-/// holds one: those of a member that says the list, and of one that says none where either form of
-/// the group says its members share it. `told` is what the session tells the group of its
+/// holds one, whatever form names its own keys: either form that says the group's members share the
+/// list vouches for a member that says none. `told` is what the session tells the group of its
 /// declarations, and so what it asks its members for.
 #[cfg(feature = "group-key-form")]
 fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -2376,7 +2376,7 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     let names = state.engine.policy.group_key_form() == GroupKeyForm::Shared;
     let forms = GroupForms {
         names,
-        reads_silent: names || form == KeyWireForm::Shared,
+        vouched: names || form == KeyWireForm::Shared,
         asks_keys: told.declares_keyexprs(),
     };
     let holders = state.engine.transport.key_forms.holders().clone();

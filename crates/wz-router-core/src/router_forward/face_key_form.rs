@@ -37,14 +37,15 @@ pub(super) struct FaceKeyForm {
     /// (`KeyTableReading::dictionary`).
     ids: Option<KeyIds>,
     /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`
-    /// (`LinkKeys::form`), the peer announced that dictionary (`LinkKeys::vouches`), and it did not
+    /// (`LinkKeys::form`), the peer announced that dictionary (`LinkKeys::may_hold`), and it did not
     /// announce itself a router, which keeps the mappings it was declared and is sent the declared
     /// form (the rule of `wz_session_core::shared_key_ids`).
     names_by_ids: bool,
-    /// Whether the peer is taken to hold the dictionary on the deployment's word alone
-    /// (`LinkKeys::vouches`), which its declarations may show wrong.
-    vouched: bool,
-    /// Whether they did: no id of the peer's is read in the dictionary. Set by the face's
+    /// Whether the peer may hold the dictionary for all it said (`LinkKeys::may_hold`), which its
+    /// declarations may show wrong.
+    may_hold: bool,
+    /// Whether they did, or a loss nothing tells the face of may hide that they would
+    /// (`LinkKeys::reads_while_whole`): no id of the peer's is read in the dictionary. Set by the face's
     /// declarations, read by every key it sends.
     numbers_own: AtomicBool,
 }
@@ -56,21 +57,22 @@ impl FaceKeyForm {
         let shared = keys
             .as_ref()
             .is_some_and(|keys| keys.form() == KeyWireForm::Shared);
-        let vouched = keys.as_ref().is_some_and(LinkKeys::vouches);
+        let may_hold = keys.as_ref().is_some_and(LinkKeys::may_hold);
+        let unheard = keys.as_ref().is_some_and(LinkKeys::reads_while_whole);
         let ids = keys.and_then(|keys| keys.ids().cloned());
         Self {
-            names_by_ids: shared && !vouched && !peer_is_router && ids.is_some(),
-            vouched,
-            numbers_own: AtomicBool::new(false),
+            names_by_ids: shared && !may_hold && !peer_is_router && ids.is_some(),
+            may_hold,
+            numbers_own: AtomicBool::new(unheard),
             ids,
         }
     }
 
     /// Take the peer's declaration of `key` under `id`, as `LinkKeys::hear_key_declared` takes one
-    /// on a link: another key than the dictionary's under one of its ids shows that a peer vouched
-    /// for numbers keys of its own.
+    /// on a link: another key than the dictionary's under one of its ids shows that a peer that
+    /// may hold it numbers keys of its own.
     pub(super) fn hear_key_declared(&self, id: ExprId, key: &str) {
-        let against = self.vouched
+        let against = self.may_hold
             && self
                 .ids
                 .as_ref()
@@ -80,7 +82,7 @@ impl FaceKeyForm {
         }
     }
 
-    /// Whether the peer's declarations showed that it numbers keys of its own.
+    /// Whether the peer is read as one that numbers keys of its own.
     pub(super) fn numbers_own(&self) -> bool {
         self.numbers_own.load(Ordering::Relaxed)
     }
