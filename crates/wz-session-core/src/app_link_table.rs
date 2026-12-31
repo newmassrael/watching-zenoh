@@ -57,12 +57,12 @@ use alloc::vec::Vec;
 use core::hint::cold_path;
 use core::num::NonZeroU8;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
+use crate::atomic::{AtomicU32, Ordering};
 use crate::bounded::{push_heap_text, CapacityFull, PlacedText};
 
 mod rows;
@@ -8119,6 +8119,69 @@ mod tests {
                 );
             }
             program.join();
+        });
+    }
+
+    /// Two stages raised at once, with no lock held, leave the higher one in every schedule the
+    /// model checker searches: a session whose links count no calls raises its stages so, from each
+    /// thread that closes it, and a stage lost there is a close that is never seen to end. Turned
+    /// red by a raise that reads the word and writes it apart ([`LinkCallsWord::raise`]).
+    #[cfg(feature = "model")]
+    #[test]
+    fn two_stages_raised_at_once_leave_the_higher() {
+        use wz_host_sync::{model, spawn_fn};
+        model::check(|| {
+            let word = Arc::new(LinkCallsWord::new());
+            word.raise(1);
+            let first = {
+                let word = Arc::clone(&word);
+                spawn_fn(move || {
+                    word.raise(4);
+                    word.raise(6);
+                })
+                .expect("a thread of the model")
+            };
+            word.raise(3);
+            first.join();
+            let stands = word.load(Ordering::Acquire);
+            assert_eq!(
+                LinkCallsWord::stage(stands),
+                6,
+                "the stage the first came to"
+            );
+        });
+    }
+
+    /// What each thread writes in a session's word stands beside what another writes there at once,
+    /// with no lock held, in every schedule the model checker searches: the stage, a call and what
+    /// is left to do. Turned red by any of the word's writes made as a read and a write apart.
+    #[cfg(feature = "model")]
+    #[test]
+    fn the_parts_of_a_sessions_word_written_at_once_all_stand() {
+        use wz_host_sync::{model, spawn_fn};
+        model::check(|| {
+            let word = Arc::new(LinkCallsWord::new());
+            // SAFETY: the word stands until the run ends, past both threads' calls.
+            let calls = unsafe { CallsAt::of(NonNull::from(&*word)) };
+            let beside = |what: fn(&LinkCallsWord, CallsAt)| {
+                let word = Arc::clone(&word);
+                spawn_fn(move || what(&word, calls)).expect("a thread of the model")
+            };
+            let caller = beside(|word, calls| {
+                calls.begin();
+                word.leave();
+            });
+            word.raise(2);
+            caller.join();
+            let stands = word.load(Ordering::Acquire);
+            assert!(LinkCallsWord::calls(stands), "the call");
+            assert!(LinkCallsWord::left(stands), "what is left");
+            assert_eq!(LinkCallsWord::stage(stands), 2, "the stage");
+
+            let caller = beside(|_, calls| calls.end());
+            word.take_left();
+            caller.join();
+            assert_eq!(word.load(Ordering::Acquire), 2, "the stage alone");
         });
     }
 
