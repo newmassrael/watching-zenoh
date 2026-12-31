@@ -18,7 +18,7 @@
 //!
 //! ## Dropping a token RETRACTS it
 //!
-//! The retraction lives in `TokenState`'s `Drop`, so the explicit
+//! The retraction lives in the token's holder (`crate::declared::Declared`), so the explicit
 //! `z_liveliness_undeclare_token` and the implicit `z_drop(z_move(token))` take
 //! the identical path and cannot drift. That is upstream's contract and
 //! `z_liveliness.c` depends on it — its explicit undeclare sits after an infinite
@@ -45,12 +45,13 @@ use crate::abi::{
     z_moved_closure_sample_t, z_moved_liveliness_token_t, z_owned_liveliness_token_t,
     z_owned_subscriber_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
+use crate::declared::{leave, Declared};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::SampleMarshal;
-use crate::sub::{CClosure, StatePlace, SubscriberHolder};
+use crate::sub::{CClosure, StatePlace, SubscriberState};
 
 /// zenoh-c `z_liveliness_token_options_t` (`zenoh_commons.h:859-861`) — a single
 /// `uint8_t _dummy`, i.e. no options yet. Reproduced rather than skipped because
@@ -77,20 +78,8 @@ const _: () = {
 };
 
 /// Behind a `z_owned_liveliness_token_t` handle: the token's row in the session's engine, the
-/// registry's or a node's. It holds the engine counted, so that the token can be retracted after
-/// the session handle has been let go of.
-///
-/// `Drop` RETRACTS — see the module note.
-struct TokenState {
-    engine: crate::session::EngineHold,
-    row: EntityRow,
-}
-
-impl Drop for TokenState {
-    fn drop(&mut self) {
-        self.engine.undeclare_entity(self.row);
-    }
-}
+/// registry's or a node's. Its drop RETRACTS — see the module note.
+type TokenState = Declared<EntityRow>;
 
 /// The zenoh-c sample kind a liveliness transition maps onto.
 fn liveliness_kind_of(kind: LivelinessSampleKind) -> z_sample_kind_t {
@@ -253,7 +242,7 @@ pub(crate) unsafe fn declare_token_on(
             }
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let state = Box::into_raw(Box::write(place, TokenState { engine, row }));
+        let state = Box::into_raw(Box::write(place, Declared { engine, row }));
         // SAFETY: the caller's contract; the slot was gravestoned above.
         unsafe { *token = z_owned_liveliness_token_t::from_handle(state as Handle) };
         Z_OK
@@ -353,9 +342,14 @@ pub unsafe extern "C" fn z_liveliness_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    let mut sink = z_owned_subscriber_t::null_value();
-    // SAFETY: the caller's contract, delegated.
-    unsafe { z_liveliness_declare_subscriber(session, &mut sink, key_expr, callback, options) }
+    let mut owned = z_owned_subscriber_t::null_value();
+    // SAFETY: the caller's contract, delegated; the local is what the owned door wrote, handed on.
+    unsafe {
+        let code =
+            z_liveliness_declare_subscriber(session, &mut owned, key_expr, callback, options);
+        leave::<SubscriberState>(owned.handle);
+        code
+    }
 }
 
 /// Declare a subscriber on liveliness tokens (zenoh-c
@@ -461,7 +455,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             }
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = place.handle(SubscriberHolder { engine, row });
+        let handle = place.handle(Declared { engine, row });
         // SAFETY: the caller's contract; the slot was gravestoned above.
         unsafe { *subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK

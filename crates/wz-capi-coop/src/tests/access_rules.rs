@@ -140,7 +140,7 @@ fn a_put_the_ingress_rules_deny_is_handed_nowhere_and_one_they_allow_is_handed()
 
 /// A link that answers no Interest is handed one all the same where the session's ingress rules judge
 /// what it reads, so the rules see it. The CONTROL is the same Interest to a session that states no
-/// policy, whose read passes it. Turned red by a read that passes a judged record
+/// policy, whose read passes it in a build that asks for no declaration a link lost. Turned red by a read that passes a judged record
 /// (`DirectSink::passes_interests`).
 #[cfg(wz_initial_final)]
 #[test]
@@ -149,10 +149,10 @@ fn an_interest_the_ingress_rules_judge_is_handed_where_no_link_answers_it() {
     use wz_session_core::driver_loop::RecordKind;
 
     use super::sim::STAND_IN_AT;
-    use super::{CatchAll, Command, PASSED_AND_HANDED, ROUTER_ZID};
+    use super::{CatchAll, Command, PASSED_AND_HANDED_LOSSY, ROUTER_ZID};
 
     each_seed(|seed| {
-        for (judged, passed_and_handed) in [(false, PASSED_AND_HANDED), (true, (0, 1))] {
+        for (judged, passed_and_handed) in [(false, PASSED_AND_HANDED_LOSSY), (true, (0, 1))] {
             let sim = Sim::new(seed);
             // Announced as a client, so the session asks it nothing and it answers nothing.
             let peer = sim.stand_in_announcing(

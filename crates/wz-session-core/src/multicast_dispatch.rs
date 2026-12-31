@@ -141,10 +141,8 @@ use core::sync::atomic::AtomicU8 as SharedBits;
 #[cfg(all(feature = "interest-answer", not(target_has_atomic = "8")))]
 use portable_atomic::AtomicU8 as SharedBits;
 
-#[cfg(all(feature = "group-key-form", wz_group_frames))]
-use crate::peer_list::Shown;
 #[cfg(feature = "group-key-form")]
-use crate::peer_list::{GroupNaming, PeerList, Said};
+use crate::peer_list::{GroupNaming, PeerList, Said, Shown};
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The id the session's machine is built under (SCE ADR 0045: the host gives a machine its id, and the
@@ -3287,6 +3285,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
     /// one was met since that may not have heard it.
     pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
+        self.stands_from(now_ms);
         self.owes_join.left(now_ms, to_all);
     }
 

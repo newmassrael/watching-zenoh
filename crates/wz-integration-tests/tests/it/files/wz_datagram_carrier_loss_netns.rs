@@ -89,11 +89,7 @@ fn member() -> GroupHalves<HostGroupTransport<UdpSocket>> {
     )
     .expect("join the group on the veth host end");
     let rx = GroupRx::lent_or_own(None, || vec![0; UDP_RX_CAPACITY]);
-    let mut halves =
-        HostGroupTransport::halves(link.read, link.write, link.group, rx, 1, link.destinations)
-            .expect("the heap has room");
-    halves.receive.stand_on(link.stands);
-    halves
+    HostGroupTransport::laid(link, rx, 1).expect("the host has room")
 }
 
 /// The next datagram `joined` reads within `within`, or `None`.

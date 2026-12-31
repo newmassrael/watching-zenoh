@@ -437,9 +437,9 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
     ///
     /// # Safety
     /// Every engine put in the table is an `E`.
-    #[cfg(all(
-        feature = "query",
-        any(feature = "threads", all(test, feature = "std"))
+    #[cfg(any(
+        all(any(feature = "query", feature = "send-wait"), feature = "threads"),
+        all(test, feature = "std", feature = "query")
     ))]
     unsafe fn any<E>(&'static self, ask: impl Fn(&E) -> bool) -> bool {
         let mut from: usize = 0;
@@ -518,7 +518,7 @@ static ENGINES: <Profile as RowSource>::Rows = EngineRows::new();
 /// # Safety
 /// Every session the process opens is an `E`.
 // Out of line: asked where a wait is about to be made, and nowhere else.
-#[cfg(all(feature = "query", feature = "threads"))]
+#[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
 #[inline(never)]
 pub(super) unsafe fn any_open<E>(ask: impl Fn(&E) -> bool) -> bool {
     // SAFETY: the caller's.
@@ -589,14 +589,14 @@ impl<E> ReachEngine<E> {
     /// [`Self::close`] of a session a call of which may run still: every reach ends as there, and the
     /// engine stays in its row, asked whether a thread is inside a call of it ([`any_open`]), until it
     /// is taken out ([`Self::vacate`]), the row vacant from then on.
-    #[cfg(all(feature = "query", feature = "threads"))]
+    #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
     pub(super) fn leave(&self, next_floor: Option<u32>) {
         end_row(self.row(), self.at.generation, next_floor, true);
     }
 
     /// Take `engine` out of the row of this reach where its close left it there ([`Self::leave`]):
     /// nothing where its row holds none, or a later session's.
-    #[cfg(all(feature = "query", feature = "threads"))]
+    #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
     pub(super) fn vacate(&self, engine: NonNull<E>) {
         vacate_row(self.row(), engine.cast());
     }
@@ -683,7 +683,7 @@ fn end_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>, stays
 }
 
 /// [`ReachEngine::vacate`], of no engine's type.
-#[cfg(all(feature = "query", feature = "threads"))]
+#[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
 #[inline(never)]
 fn vacate_row(row: Option<&'static Row>, engine: NonNull<()>) {
     let Some(row) = row else {

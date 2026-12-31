@@ -733,6 +733,23 @@ impl Debts {
         self.0 & (OWES | LATE) != 0
     }
 
+    /// Whether the session holds something for the face that was handed to it for the wire: an answer or
+    /// a put kept for the link's room, a change of the declarations and, for one whose link is `up`, the
+    /// rest of the declarations it is told as it comes up.
+    #[cfg(feature = "send-wait")]
+    pub(super) fn holds_unsent(self, up: bool) -> bool {
+        let owed = false;
+        #[cfg(not(wz_told_at_once))]
+        let owed = owed || self.told();
+        #[cfg(wz_owes_answers)]
+        let owed = owed || self.answers_left();
+        #[cfg(wz_holds_chains)]
+        let owed = owed || (up && self.amid());
+        #[cfg(not(wz_holds_chains))]
+        let _ = up;
+        owed
+    }
+
     /// Whether an answer of the face waits past its wait for room ([`LATE`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]

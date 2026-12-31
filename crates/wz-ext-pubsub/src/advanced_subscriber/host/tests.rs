@@ -18,8 +18,8 @@ use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::{
     BatchStep, Comers, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    GetOutcome, ListenerAsk, LivelinessSink, MatchId, MatchingSink, NextNode, Refusal,
-    ReplyCallback, SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
+    GetOutcome, LegLeft, LegsLeft, ListenerAsk, LivelinessSink, MatchId, MatchingSink, NextNode,
+    Refusal, ReplyCallback, SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -184,14 +184,18 @@ pub(crate) struct Script {
     opening: Mutex<Vec<(u32, Option<SessionZid>)>>,
     /// The nodes that came once it was over, so.
     after_opening: Mutex<Vec<(u32, Option<SessionZid>)>>,
-    /// The nodes whose link had no room for a get and has some since, so.
-    roomed: Mutex<Vec<(u32, Option<SessionZid>)>>,
     /// The nodes that lie behind another, which a get addressed to one alone does not reach.
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
+    /// Whether the node of an answer has one cache alone to answer with, and of whom and on what key that was
+    /// asked.
+    one_cache: AtomicBool,
+    caches_asked: Mutex<Vec<(Vec<u8>, String)>>,
     /// The nodes that gave all of their answer to each get that is out.
     answered: Mutex<Vec<SessionZid>>,
+    /// The nodes a get that is out waits for.
+    owing: Mutex<Vec<SessionZid>>,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -239,6 +243,9 @@ pub(crate) struct Script {
     /// The peers the session holds, which [`SessionApi::next_peer`] lists.
     #[cfg(feature = "link-history-gate")]
     peers: Mutex<Vec<SessionZid>>,
+    /// Those of them that are routers.
+    #[cfg(feature = "link-history-gate")]
+    routers: Mutex<Vec<SessionZid>>,
     /// A node a link comes to as the faces are watched, told no earlier than the test tells it.
     #[cfg(feature = "link-history-gate")]
     comes_at_watch: Mutex<Option<SessionZid>>,
@@ -259,6 +266,11 @@ impl ScriptColumn {
     fn held_here(&self) -> bool {
         *self.holder.lock().unwrap() == Some(std::thread::current().id())
     }
+}
+
+/// The node of the one byte `zid`, as a leg names it.
+fn named(zid: u8) -> Option<SessionZid> {
+    SessionZid::new(&[zid]).ok()
 }
 
 impl Script {
@@ -422,11 +434,25 @@ impl Script {
         self.end_leg(get, leg);
     }
 
-    /// End leg `leg` of get `get`, its last, as a node its link had no room to ask does once that
-    /// has some.
-    fn leave_unasked(&self, get: usize, leg: usize) {
-        self.calling(get, leg).note_end(GetOutcome::UNASKED);
+    /// End leg `leg` of get `get`, its last, as `end` says and with the legs `left`, as an engine that
+    /// keeps them does.
+    fn end_with(&self, get: usize, leg: usize, end: GetOutcome, left: &[LegLeft]) {
+        let callback = self.calling(get, leg);
+        callback.note_end(end);
+        let mut left = left.iter().copied();
+        callback.tell_end(LegsLeft::new(&mut || left.next()));
+        drop(callback);
         self.end_leg(get, leg);
+    }
+
+    /// End leg `leg` of get `get`, its last, as the nodes of the one byte `zids` have it end whose links
+    /// had no room for it, once those have some: none of them where its link refused it for more.
+    fn leave_unasked(&self, get: usize, leg: usize, zids: &[u8]) {
+        let left: Vec<_> = zids
+            .iter()
+            .map(|zid| LegLeft::Unasked(named(*zid)))
+            .collect();
+        self.end_with(get, leg, GetOutcome::UNASKED, &left);
     }
 
     /// End leg `leg` of get `get`, its last, as the get's time running out does.
@@ -450,13 +476,6 @@ impl Script {
         let count = self.came.fetch_add(1, Ordering::SeqCst) + 2;
         let node = SessionZid::new(&[zid]).unwrap();
         self.after_opening.lock().unwrap().push((count, Some(node)));
-    }
-
-    /// The link of the node of the one byte `zid` has room for a get again.
-    fn node_has_room(&self, zid: u8) {
-        let count = self.came.fetch_add(1, Ordering::SeqCst) + 2;
-        let node = SessionZid::new(&[zid]).unwrap();
-        self.roomed.lock().unwrap().push((count, Some(node)));
     }
 
     /// The key of each get asked past the first `from`, and the node it is addressed to.
@@ -948,7 +967,6 @@ impl wz_capi_port::SessionApi for Script {
         match of {
             Comers::Opening => {}
             Comers::Later => comers.extend(self.after_opening.lock().unwrap().iter()),
-            Comers::Roomed => comers.clone_from(&self.roomed.lock().unwrap()),
         }
         // The count wraps.
         let after = |count: u32| (1..=u32::MAX / 2).contains(&count.wrapping_sub(since));
@@ -959,7 +977,11 @@ impl wz_capi_port::SessionApi for Script {
         }
     }
 
-    fn node_answered(&self, _: wz_capi_port::GetsOwner, node: &[u8], _: u32) -> bool {
+    fn node_answered(&self, _: wz_capi_port::GetsOwner, node: &[u8], since: Option<u32>) -> bool {
+        if since.is_none() {
+            let owing = self.owing.lock().unwrap();
+            return !owing.iter().any(|one| one.as_slice() == node);
+        }
         let answered = self.answered.lock().unwrap();
         answered.iter().any(|one| one.as_slice() == node)
     }
@@ -972,6 +994,12 @@ impl wz_capi_port::SessionApi for Script {
         assert!(node != &ZID[..], "a publisher of this session");
         assert_eq!(since, self.links_moved(), "as they were at the declare");
         self.telling.load(Ordering::SeqCst)
+    }
+
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        let mut asked = self.caches_asked.lock().unwrap();
+        asked.push((node.to_vec(), keyexpr.to_owned()));
+        self.one_cache.load(Ordering::SeqCst)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -1099,7 +1127,8 @@ impl wz_capi_port::SessionApi for Script {
     fn next_peer(&self, from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
         let at = usize::try_from(from).ok()?;
         let zid = *self.peers.lock().unwrap().get(at)?;
-        Some((from, wz_capi_port::PeerIdentity { zid, whatami: 1 }))
+        let whatami = u8::from(!self.routers.lock().unwrap().contains(&zid));
+        Some((from, wz_capi_port::PeerIdentity { zid, whatami }))
     }
 
     fn reaches_node(&self, _node: &[u8], _falls_back: bool) -> bool {
@@ -3404,12 +3433,6 @@ fn a_gets_end_runs_the_finish_its_tag_names() {
         super::Finish::Source(source).tag(0),
         "the kind is in the tag"
     );
-    // A history's says the nodes come as it was asked beside them ([`super::tag_now`]).
-    let nodes = u32::MAX - 1;
-    let tag = super::Finish::History.tag(5) | (u64::from(nodes) << super::FINISH_BITS);
-    assert_eq!(super::Finish::of_tag(tag), super::Finish::History);
-    assert_eq!(super::Finish::need_of_tag(tag), 5);
-    assert_eq!(super::Finish::nodes_of_tag(tag), nodes);
 }
 
 /// A get's one callback, a reply keyed outside the subscription and the get's end take no memory:
@@ -4297,44 +4320,52 @@ fn a_numbered_history_cut_short_is_counted_unless_a_node_comes_to_ask() {
 /// A history whose answer is short of more than one thing is asked for again for each, none hiding
 /// another: the node that was not asked is asked alone, what may have a hole or was not over in its time
 /// once more, and a node that went is counted once unless another comes to ask, whatever the others
-/// answer to that; one whose link had no room to the end of the time is counted at once. The CONTROLs are
-/// the ends of one thing. Turned red by an end that is read for one of
-/// them alone (`get_ended`).
+/// answer to that. A node silent to the end, or whose link was full to it, is counted at once unless it is
+/// asked once more itself, and so is one whose link refused the request. The CONTROLs are the ends of one thing. Turned red by an end that
+/// is read for one of them alone (`get_ended`), or by a node asked again that hides the silence of another
+/// (`count_silent`).
 #[test]
 fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
     use wz_capi_port::ShortOf;
-    let roomed = SessionZid::new(&[0x04]).unwrap();
-    // Each end, the gets asked for it, whether one of them asks the node with room alone, and what is
-    // counted of it at once.
-    let ends = [
-        (ShortOf::UNASKED, 1, true, 0),
-        (ShortOf::HOLED, 1, false, 0),
-        (ShortOf::TIMED_OUT, 1, false, 0),
-        (ShortOf::UNASKED.with(ShortOf::HOLED), 2, true, 0),
-        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 2, true, 0),
-        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 1, false, 1),
-        (ShortOf::HOLED.with(ShortOf::TIMED_OUT), 1, false, 0),
+    let (unasked, begun) = (LegLeft::Unasked(named(4)), LegLeft::Silent(named(2)));
+    let (silent, unnamed) = (LegLeft::Silent(named(4)), LegLeft::Silent(None));
+    let (lacks_room, late) = (ShortOf::UNASKED, ShortOf::TIMED_OUT);
+    // Each end with the legs left, the gets asked for it, whether one of them asks the node with room
+    // alone, and what is counted of it at once.
+    let full = |zid| LegLeft::Full(named(zid));
+    let ends: [(ShortOf, &[LegLeft], usize, bool, u64); 15] = [
+        (lacks_room, &[unasked], 1, true, 0),
+        (ShortOf::HOLED, &[], 1, false, 0),
+        (late, &[begun], 1, false, 0),
+        (late, &[], 1, false, 0),
+        (late, &[unasked], 2, true, 0),
+        (late, &[begun, unnamed], 1, false, 0),
+        (late, &[begun, silent], 1, false, 1),
+        (late, &[silent, unasked, begun], 2, true, 1),
+        (lacks_room.with(ShortOf::HOLED), &[unasked], 2, true, 0),
+        (lacks_room.with(late), &[unasked, begun], 2, true, 0),
+        (lacks_room.with(late), &[], 1, false, 1),
+        (lacks_room.with(late), &[begun], 1, false, 1),
+        (lacks_room.with(late), &[full(2)], 1, false, 0),
+        (lacks_room.with(late), &[full(4), begun], 1, false, 1),
+        (ShortOf::HOLED.with(late), &[begun], 1, false, 0),
     ];
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
     let mut wrong = Vec::new();
-    for (short, asked, alone, at_once) in ends {
+    for (short, left, asked, alone, at_once) in ends {
         for (went, comes) in [(false, false), (true, false), (true, true)] {
             let end = if went {
                 short.with(ShortOf::CUT)
             } else {
                 short
             };
-            let run = format!("{end:?}, comes {comes}");
+            let run = format!("{end:?} with {left:?}, comes {comes}");
             counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
                 script.time_comes(1_000);
                 script.reply(0, 0, &reply(3, 13));
-                if alone {
-                    script.node_has_room(0x04);
-                }
-                script.calling(0, 0).note_end(GetOutcome::Short(end));
-                script.end_leg(0, 0);
+                script.end_with(0, 0, GetOutcome::Short(end), left);
                 let of = script.asked_of(1);
-                let is_asked = of.iter().any(|(_, of)| *of == Some(roomed));
+                let is_asked = of.iter().any(|(_, of)| *of == named(4));
                 let answers = || {
                     for get in script.gets_out().collect::<Vec<_>>() {
                         script.reply(get, 0, &reply(3, 13));
@@ -4366,6 +4397,164 @@ fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A node that said nothing to the end is counted beside one that is asked again, and no number of that
+/// one's takes it off the count, as they do of a history short of that one's alone. Turned red by a silent
+/// node counted as one whose numbers tell (`State::count_silent`).
+#[test]
+fn no_numbers_of_another_take_back_the_count_of_a_silent_node() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let (begun, silent) = (LegLeft::Silent(named(2)), LegLeft::Silent(named(4)));
+    for (left, lost) in [
+        (&[begun][..], 0),
+        (&[begun, silent], 1),
+        (&[silent, begun], 1),
+    ] {
+        counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+            let mut live = script.callback(0);
+            live(&sample(5, 15).record());
+            script.reply(0, 0, &reply(3, 13));
+            script.end_with(0, 0, GetOutcome::TIMED_OUT, left);
+            let asked = script.asked_of(1);
+            assert_eq!(asked.len(), 1, "CONTROL: {asked:?}");
+            assert_eq!(asked[0].1, named(2), "CONTROL: the one that began");
+            script.reply(1, 0, &reply(4, 14));
+            script.answer_leg(1, 0);
+            live(&sample(6, 16).record());
+            assert_eq!(*delivered.lock().unwrap(), [13, 14, 15, 16]);
+            assert_eq!(losses.load(Ordering::SeqCst), lost, "{left:?}");
+        });
+    }
+}
+
+/// A node that went before it was heard to the end is counted beside one that answered, whose numbers do
+/// not take it back; and one that went with a part of its own answer heard is counted no more once its
+/// numbers go on, as it is back. Turned red by a history cut from its node that is counted as one numbers
+/// tell of (`count_gone`), or by one counted for good whoever it came of.
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn no_numbers_of_another_take_back_the_count_of_a_node_that_went() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let late: &[LegLeft] = &[LegLeft::Gone];
+    for (end, left) in [(GetOutcome::CUT, &[][..]), (GetOutcome::TIMED_OUT, late)] {
+        for stays in [true, false] {
+            let case = format!("{end:?}, the one that answered stays {stays}");
+            counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+                let mut live = script.callback(0);
+                script.time_comes(1_000);
+                if stays {
+                    script.peers.lock().unwrap().push(named(2).unwrap());
+                }
+                (0..3).for_each(|sn| script.reply(0, 0, &reply(sn, 10 + sn as u8)));
+                script.end_with(0, 0, end, left);
+                for get in script.gets_out().collect::<Vec<_>>() {
+                    script.answer_leg(get, 0);
+                }
+                script.time_comes(1_000 + get_timeout());
+                tell_room(script, true);
+                assert_eq!(losses.load(Ordering::SeqCst), 1, "CONTROL: {case}");
+                live(&sample(3, 13).record());
+                assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13], "{case}");
+                assert_eq!(losses.load(Ordering::SeqCst), u64::from(stays), "{case}");
+            });
+        }
+    }
+}
+
+/// A node whose answer never came is counted once the time of a history is over that was asked again as
+/// it fell silent, though its engine waits on for the one that answers, and no number of that one's takes
+/// it back. The CONTROL is the one that answered, its end alone lost. Turned red by gets given up for
+/// silent whose nodes nobody asks about (`owing`).
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn a_silent_node_is_counted_as_the_gets_that_wait_for_it_are_given_up() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    for (owes, lost) in [(2, 0), (4, 1)] {
+        let room = (64 * 1024, SILENCE as u32);
+        counting_where_silent(room, &options, |script, delivered, losses| {
+            (script.peers.lock().unwrap()).extend([2, 4].map(|zid| named(zid).unwrap()));
+            script.owing.lock().unwrap().push(named(owes).unwrap());
+            (0..3).for_each(|sn| script.reply(0, 0, &reply(sn, 10 + sn as u8)));
+            let over = get_timeout();
+            (1..)
+                .map(|nth| nth * SILENCE)
+                .take_while(|&now| now < over)
+                .for_each(|now| silence_comes(script, now));
+            assert!(script.get_count() > 1, "CONTROL: asked again");
+            assert_eq!(losses.load(Ordering::SeqCst), 0, "CONTROL: {owes}");
+            // Its gets are out still, as an engine has them that waits for one that speaks.
+            script.now.store(over, Ordering::SeqCst);
+            tell_room(script, false);
+            script.callback(0)(&sample(3, 13).record());
+            script.time_comes(2 * over);
+            assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13], "{owes}");
+            assert_eq!(losses.load(Ordering::SeqCst), lost, "{owes} owes");
+        });
+    }
+}
+
+/// What came of a node behind a router came of the router's leg: the router is not counted where that
+/// node is asked again, and is where the node has a link of its own, whose leg says so. Turned red by a
+/// router taken for a node of its own alone, or by one every node lies behind (`count_silent`).
+#[cfg(feature = "link-history-gate")]
+#[test]
+fn a_silent_router_is_counted_unless_a_node_behind_it_is_asked_again() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let router = named(0x0A).unwrap();
+    let node = named(2).unwrap();
+    for (routes, linked, lost) in [(true, false, 0), (true, true, 1), (false, false, 1)] {
+        let case = format!("routes {routes}, linked {linked}");
+        counting_where_silent((64 * 1024, 0), &options, |script, _delivered, losses| {
+            script.peers.lock().unwrap().push(router);
+            if routes {
+                script.routers.lock().unwrap().push(router);
+            }
+            if linked {
+                script.peers.lock().unwrap().push(node);
+            }
+            script.reply(0, 0, &reply(3, 13));
+            let left = [LegLeft::Silent(Some(router))];
+            script.end_with(0, 0, GetOutcome::TIMED_OUT, &left);
+            assert_eq!(script.get_count(), 2, "CONTROL: {case}: asked again");
+            assert_eq!(losses.load(Ordering::SeqCst), lost, "{case}");
+        });
+    }
+}
+
+/// A node named as one with room that goes before it is asked leaves the history to the next that comes,
+/// and is counted where none does, though another named beside it is asked and answers. Turned red by an
+/// asking that reached nobody taken for one that is out (`read_left`).
+#[test]
+fn a_node_that_goes_as_it_is_asked_is_counted_unless_a_node_comes() {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    for comes in [true, false] {
+        counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.time_comes(1_000);
+            script.behind.lock().unwrap().push(named(4).unwrap());
+            script.leave_unasked(0, 0, &[4, 2]);
+            let out: Vec<usize> = script.gets_out().collect();
+            assert_eq!(out.len(), 1, "CONTROL: {:?}", script.asked_of(1));
+            script.reply(out[0], 0, &reply(3, 13));
+            script.answer_leg(out[0], 0);
+            assert_eq!(*delivered.lock().unwrap(), [13]);
+            if comes {
+                script.came.fetch_add(1, Ordering::SeqCst);
+                tell_room(script, false);
+                let next: Vec<usize> = script.gets_out().collect();
+                assert_eq!(next.len(), 1, "the next node is asked");
+                script.answer_leg(next[0], 0);
+            }
+            let by = 1_000 + get_timeout();
+            script.time_comes(by - 1);
+            tell_room(script, false);
+            assert_eq!(losses.load(Ordering::SeqCst), 0, "CONTROL: not over");
+            script.time_comes(by);
+            tell_room(script, true);
+            assert_eq!(losses.load(Ordering::SeqCst), u64::from(!comes));
+        });
+    }
 }
 
 /// A node that came while the get was out may be the one that went, back again: the cut get's
@@ -4670,8 +4859,7 @@ fn a_late_publishers_history_cut_short_is_asked_of_the_next_node() {
     assert!(misses.lock().unwrap().is_empty());
 }
 
-/// A history get a node was not asked by, its link having had no room, is asked again of each node with
-/// room since, of it alone, at once: a live sample held for the first get stays held
+/// A history get nodes were not asked by, their links having had no room, is asked again of each, of it alone, at once: a live sample held for the first get stays held
 /// for those, and what they bring goes before it and once. A get of them left the same way is asked
 /// again, and one whose node was asked no more. Turned red by a get left unasked taken for one that
 /// was answered or cut (`ask_unasked`), or by one asked of every node again.
@@ -4680,15 +4868,12 @@ fn a_history_a_node_was_not_asked_is_asked_of_that_node_alone() {
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = recovering_nothing(&script);
     script.callback(0)(&sample(5, 15).record());
-    script.node_has_room(0x02);
-    script.node_has_room(0x04);
-    script.leave_unasked(0, 0);
+    script.leave_unasked(0, 0, &[2, 4]);
     let whole = "demo/data/@adv/**".to_owned();
     let node = |zid| Some(SessionZid::new(&[zid]).unwrap());
     let both = [(whole.clone(), node(0x02)), (whole.clone(), node(0x04))];
     assert_eq!(script.asked_of(1), both);
-    script.node_has_room(0x04);
-    script.leave_unasked(2, 0);
+    script.leave_unasked(2, 0, &[4]);
     assert_eq!(script.asked_of(3), [(whole, node(0x04))], "once more");
     for sn in 3..=5 {
         script.reply(1, 0, &reply(sn, 10 + sn as u8));
@@ -4707,7 +4892,7 @@ fn a_history_a_node_was_not_asked_is_asked_of_that_node_alone() {
 fn a_history_left_unasked_of_a_node_that_went_is_asked_of_the_next() {
     let script = Script::new(1);
     let (_subscriber, delivered, _misses) = recovering_nothing(&script);
-    script.leave_unasked(0, 0);
+    script.end_with(0, 0, GetOutcome::UNASKED, &[LegLeft::Gone]);
     tell_room(&script, false);
     assert_eq!(script.get_count(), 1, "CONTROL: no node came since");
     script.came.fetch_add(1, Ordering::SeqCst);
@@ -4720,12 +4905,23 @@ fn a_history_left_unasked_of_a_node_that_went_is_asked_of_the_next() {
 
 /// A history whose node went before its link had room for the get, the first of every publisher's or the
 /// second that node was asked by, is counted as one its link was cut from: at the end of a get's time, or
-/// not at all where a node came to ask over. The CONTROL is the count a millisecond before. Turned red by
-/// such a get taken for one that was answered (`AskedOver::Gone`), whose short history nothing counts.
+/// not at all where a node came to ask over. So is one whose link refused it for more than room, and one
+/// that went as it was asked again. The CONTROL is the count a millisecond before. Turned red by
+/// such a get taken for one that was answered (`read_left`), whose short history nothing counts.
 #[test]
 fn a_history_left_unasked_of_a_node_that_went_is_counted_unless_a_node_comes() {
-    for (second, comes) in [(false, true), (false, false), (true, true), (true, false)] {
-        let case = format!("second {second}, comes {comes}");
+    let (gone, refused): (&[_], &[_]) = (&[LegLeft::Gone], &[]);
+    let cases = [
+        (false, gone),
+        (true, gone),
+        (false, refused),
+        (true, refused),
+    ];
+    let each = cases
+        .into_iter()
+        .flat_map(|case| [(case, true), (case, false)]);
+    for ((second, left), comes) in each {
+        let case = format!("second {second}, {left:?}, comes {comes}");
         let losses = AtomicU64::new(0);
         let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
         let mut words = Vec::new();
@@ -4750,7 +4946,7 @@ fn a_history_left_unasked_of_a_node_that_went_is_counted_unless_a_node_comes() {
         }
         let get = usize::from(second);
         assert_eq!(script.get_count(), get + 1, "CONTROL: {case}");
-        script.leave_unasked(get, 0);
+        script.end_with(get, 0, GetOutcome::UNASKED, left);
         let brought: &[u8] = if second { &[13, 14] } else { &[] };
         assert_eq!(*delivered.lock().unwrap(), brought, "{case}");
         assert_eq!(script.get_count(), get + 1, "nobody to ask, {case}");
@@ -4779,7 +4975,7 @@ fn a_history_left_unasked_of_a_node_that_went_is_counted_unless_a_node_comes() {
 fn a_recovery_its_node_was_not_asked_is_asked_again() {
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = holding(&script);
-    script.leave_unasked(0, 0);
+    script.leave_unasked(0, 0, &[2]);
     let asked = |at: usize| {
         let gets = script.gets.lock().unwrap();
         (gets[at].keyexpr.clone(), gets[at].parameters.clone())
@@ -4817,7 +5013,7 @@ fn a_late_publishers_history_its_node_was_not_asked_is_asked_again() {
         if held {
             script.callback(0)(&sample(5, 15).record());
         }
-        script.leave_unasked(1, 0);
+        script.leave_unasked(1, 0, &[2]);
         assert_eq!(script.get_count(), 3, "held: {held}");
         assert!(delivered.lock().unwrap().is_empty(), "held for it");
         script.reply(2, 0, &reply(4, 14));
@@ -4996,8 +5192,8 @@ fn a_sample_waits_no_third_get() {
 }
 
 /// A node a history get left out for want of room is asked by that get's end though another came, and
-/// was asked, between its link's room and that end. Turned red by an end that asks of the nodes with room
-/// past the last node noted (`State::rooms_since`), which the one that came is, so nobody is asked.
+/// was asked, between its link's room and that end. Turned red by an end that asks the nodes past the last
+/// one noted (`State::nodes_at_ask`), which the one that came is, so nobody is asked.
 #[test]
 fn a_node_with_room_is_asked_though_a_later_one_was_asked_ahead_of_it() {
     let script = Script::new(1);
@@ -5005,13 +5201,12 @@ fn a_node_with_room_is_asked_though_a_later_one_was_asked_ahead_of_it() {
     let (_subscriber, delivered, misses) = recovering_nothing(&script);
     script.callback(0)(&sample(5, 15).record());
     let node = |zid| Some(SessionZid::new(&[zid]).unwrap());
-    script.node_has_room(0x02);
     let came = script.came.fetch_add(1, Ordering::SeqCst) + 2;
     (script.opening.lock().unwrap()).push((came, node(0x04)));
     tell_room(&script, false);
     let whole = |of| ("demo/data/@adv/**".to_owned(), node(of));
     assert_eq!(script.asked_of(1), [whole(0x04)], "CONTROL: as it comes");
-    script.leave_unasked(0, 0);
+    script.leave_unasked(0, 0, &[2]);
     assert_eq!(script.asked_of(1), [whole(0x04), whole(0x02)]);
     script.reply(2, 0, &reply(4, 14));
     script.end_leg(2, 0);
@@ -5023,8 +5218,7 @@ fn a_node_with_room_is_asked_though_a_later_one_was_asked_ahead_of_it() {
 
 /// The second get of a node whose link had no room for it is asked again as the second once that has
 /// some, whether or not another node came since, which is asked by itself: what is held waits for the
-/// answer, and goes on at that get's end with no third asked. Turned red by a node with room again taken
-/// for one that came (`Comers::Roomed`), whichever the column is told of first, or by a get left
+/// answer, and goes on at that get's end with no third asked. Turned red by a get left
 /// unasked that ends the node's wait (`State::node_unasked`), which hands the held sample on and drops
 /// the older.
 #[test]
@@ -5042,7 +5236,6 @@ fn a_second_get_a_full_link_did_not_take_is_asked_again_as_the_second() {
         );
         let second = std::slice::from_ref(&again);
         assert_eq!(script.asked_of(1), second, "CONTROL: the second");
-        script.node_has_room(0x02);
         if beside {
             script.node_comes(0x04);
         }
@@ -5050,7 +5243,7 @@ fn a_second_get_a_full_link_did_not_take_is_asked_again_as_the_second() {
         let came = ("demo/data/@adv/**".to_owned(), node(0x04));
         let of_the_one_that_came = if beside { vec![came] } else { vec![] };
         assert_eq!(script.asked_of(2), of_the_one_that_came);
-        script.leave_unasked(1, 0);
+        script.leave_unasked(1, 0, &[2]);
         let get = 2 + of_the_one_that_came.len();
         assert_eq!(script.asked_of(get), [again], "beside {beside}");
         assert!(delivered.lock().unwrap().is_empty(), "held, {beside}");
@@ -5089,11 +5282,9 @@ fn two_second_gets_full_links_did_not_take_are_each_asked_again() {
     let node = |zid| Some(SessionZid::new(&[zid]).unwrap());
     let nodes: Vec<_> = seconds.iter().map(|(_, node)| *node).collect();
     assert_eq!(nodes, [node(0x02), node(0x04)], "CONTROL: one of each");
-    script.node_has_room(0x02);
-    script.node_has_room(0x04);
-    script.leave_unasked(1, 0);
+    script.leave_unasked(1, 0, &[2]);
     assert_eq!(script.asked_of(3), seconds[..1]);
-    script.leave_unasked(2, 0);
+    script.leave_unasked(2, 0, &[4]);
     assert_eq!(script.asked_of(3), seconds);
     assert!(delivered.lock().unwrap().is_empty(), "held");
     script.reply(3, 0, &reply(4, 14));
@@ -5108,8 +5299,8 @@ fn two_second_gets_full_links_did_not_take_are_each_asked_again() {
 
 /// A node whose link had no room for a hole's get is asked for the hole again and for nothing else,
 /// though the subscriber waits for the next node to come since a history of its ran out of time.
-/// Turned red by a node with room again taken for that one (`Comers::Roomed`), whose every history is
-/// then asked for.
+/// Turned red by a node with room again whose every history is asked for (`read_left`), as one source's get
+/// names no other's.
 #[test]
 fn a_node_with_room_again_is_not_the_next_that_comes() {
     let script = Script::new(1);
@@ -5118,10 +5309,9 @@ fn a_node_with_room_again_is_not_the_next_that_comes() {
     script.callback(0)(&sample(0, 10).record());
     script.callback(0)(&sample(2, 12).record());
     assert_eq!(script.get_count(), 2, "CONTROL: the hole's");
-    script.node_has_room(0x02);
     tell_room(&script, false);
     assert_eq!(script.get_count(), 2, "nobody came");
-    script.leave_unasked(1, 0);
+    script.leave_unasked(1, 0, &[2]);
     tell_room(&script, false);
     let asked = script.asked_of(1);
     assert_eq!(asked.len(), 2, "the hole's once more: {asked:?}");
@@ -5290,8 +5480,8 @@ fn two_gets_of_a_publisher_refused_a_row_owe_it_one() {
     });
     assert_eq!(script.get_count(), 3, "CONTROL: a recovery and a history");
     with_gets_refused(&script, || {
-        script.leave_unasked(1, 0);
-        script.leave_unasked(2, 0);
+        script.leave_unasked(1, 0, &[2]);
+        script.leave_unasked(2, 0, &[2]);
     });
     assert_eq!(script.get_count(), 3, "CONTROL: both refused");
     assert_eq!(*delivered.lock().unwrap(), [10], "CONTROL: held for them");
@@ -6744,7 +6934,7 @@ fn what_went_for_the_room_is_asked_again_of_a_node_not_reached() {
             script.came.fetch_add(1, Ordering::SeqCst);
             tell_room(&script, false);
         } else {
-            script.leave_unasked(1, 0);
+            script.leave_unasked(1, 0, &[2]);
         }
         assert_eq!(script.get_count(), 3, "asked again, {cut}");
         assert_eq!(*delivered.lock().unwrap(), before, "held for it, {cut}");
@@ -7971,6 +8161,161 @@ fn reading_its_count_in(
     runs(&script, &read, &losses);
     drop(subscriber);
     drop(script);
+}
+
+/// The live [`stamped`] of the same publisher's node.
+fn stamped_live(v: u8) -> Sample {
+    let mut sample = sample(0, v);
+    sample.source_info = None;
+    sample.timestamp = TimestampHint::new(u64::from(v) << 32, &[0x02]);
+    sample
+}
+
+/// A subscriber that asks for the history, of an engine that tells of room, the node of whose answers has
+/// one cache alone to answer with where `one`.
+fn asking_caches(one: bool) -> (Arc<Script>, Recorded) {
+    let script = Script::new(1);
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.one_cache.store(one, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let recorded = recording(&script, options);
+    (script, recorded)
+}
+
+/// What the one cache of a node answers goes on as it comes, from the second sample on, which tells that
+/// the oldest come first; a live one waits for the answer's end, as one between two of the answer is
+/// older than what is still to come. The node is asked of once an answer, on the history's key. The
+/// CONTROL is a node of which nothing is known, whose samples all wait. Turned red by a source that waits
+/// for its history's end whoever answers (`SourceState::runs`), or by a live sample that goes on with
+/// the answer's.
+#[test]
+fn what_one_cache_answers_goes_on_as_it_comes() {
+    for one in [false, true] {
+        let (script, (_subscriber, delivered, _misses)) = asking_caches(one);
+        let so_far = |on: &[u8]| {
+            let on = if one { on } else { &[] };
+            assert_eq!(*delivered.lock().unwrap(), on, "one {one}");
+        };
+        script.reply(0, 0, &stamped(10));
+        so_far(&[]);
+        script.reply(0, 0, &stamped(20));
+        so_far(&[10, 20]);
+        script.callback(0)(&stamped_live(35).record());
+        script.reply(0, 0, &stamped(30));
+        so_far(&[10, 20, 30]);
+        script.reply(0, 0, &stamped(40));
+        so_far(&[10, 20, 30]);
+        script.answer_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 35, 40]);
+        let asked = script.caches_asked.lock().unwrap().clone();
+        assert_eq!(asked, [(vec![0x02], "demo/data/@adv/**".to_owned())]);
+    }
+}
+
+/// A cache that answers with the latest first tells it by its second sample: all of it waits for the end
+/// and goes on in the order of the times. Turned red by an answer handed on before two samples of it tell
+/// its order (`Held::ascends`).
+#[test]
+fn what_one_cache_answers_the_latest_first_waits_for_its_end() {
+    let (script, (_subscriber, delivered, _misses)) = asking_caches(true);
+    for v in [30, 20, 10] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert!(delivered.lock().unwrap().is_empty());
+    script.answer_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 30]);
+}
+
+/// The end of the link amid what one cache answers leaves nothing of it held, and the next answer goes on
+/// from there as it comes, each sample once. Where the next link's node has another cache too, what comes
+/// waits for the end of the answer, whose older ones may be on their way. Turned red by a node taken for
+/// what it was over the link before (`State::note_alone`).
+#[test]
+fn what_one_cache_answered_before_its_link_ended_is_on_before_the_next() {
+    for still_one in [true, false] {
+        let (script, (_subscriber, delivered, _misses)) = asking_caches(true);
+        for v in [10, 20] {
+            script.reply(0, 0, &stamped(v));
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 20]);
+        script.cut_leg(0, 0);
+        script.one_cache.store(still_one, Ordering::SeqCst);
+        script.came.fetch_add(1, Ordering::SeqCst);
+        tell_room(&script, false);
+        assert_eq!(script.get_count(), 2, "CONTROL: asked again");
+        for v in [10, 20, 40, 50] {
+            script.reply(1, 0, &stamped(v));
+        }
+        let on: &[u8] = if still_one {
+            &[10, 20, 40, 50]
+        } else {
+            &[10, 20]
+        };
+        assert_eq!(*delivered.lock().unwrap(), on, "one still {still_one}");
+        if !still_one {
+            script.reply(1, 0, &stamped(30));
+            script.answer_leg(1, 0);
+            assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 40, 50]);
+        }
+    }
+}
+
+/// A second cache a node declares amid the answer of its one cache is asked by its token, and from the first
+/// sample of its own on what both answer waits for the end of both, with what is live: each is handed on
+/// once, in the order it was put. What went before is the older cache's, put before the second was there.
+/// Turned red by a node read once for all its answers (`Run::begins`).
+#[test]
+fn a_second_cache_declared_amid_the_answer_of_one_is_waited_for() {
+    let script = Script::new(1);
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.one_cache.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    for v in [10, 20] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 20], "CONTROL: one cache");
+    script.one_cache.store(false, Ordering::SeqCst);
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex()),
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 2, "CONTROL: the second's is asked");
+    script.callback(0)(&stamped_live(45).record());
+    script.reply(1, 0, &stamped(35));
+    for v in [30, 40] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 20]);
+    script.end_leg(0, 0);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 20],
+        "the second answers yet"
+    );
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 35, 40, 45]);
+}
+
+/// A node that had several caches as an answer to the subscriber began is not taken for one with one
+/// cache while it waits: what another gave may be on its way still, though its publisher is gone since.
+/// Turned red by the last word alone read (`Run::begins`).
+#[test]
+fn a_node_that_had_two_caches_is_waited_for_though_one_is_gone() {
+    let (script, (_subscriber, delivered, _misses)) = asking_caches(false);
+    script.reply(0, 0, &stamped(20));
+    script.cut_leg(0, 0);
+    script.one_cache.store(true, Ordering::SeqCst);
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    for v in [20, 30] {
+        script.reply(1, 0, &stamped(v));
+    }
+    assert!(delivered.lock().unwrap().is_empty());
+    script.answer_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [20, 30]);
 }
 
 /// A program that reads the count of losses from inside its sample callback reads what was lost before
@@ -9796,41 +10141,43 @@ mod link_gates {
         }
     }
 
-    /// A new link with no room for the request is asked once it has some, which the engine tells, and
-    /// asked no more until then: what its history holds goes before what is live once it is out. Another
-    /// link's history meanwhile is its own. Turned red by a request that is asked over and over while
-    /// there is no room, one that is given up, or a wait that another link's asking ends
-    /// (`links::ask_lapsed`, `links::note_room`).
+    /// A new link with no room for the request is asked once it has some, as the get that waited for it ends:
+    /// what its history holds goes before what is live once it is out. Another link's history meanwhile is
+    /// its own. A link that refused the request for more than room is asked no more, and holds nothing live
+    /// back. Turned red by a request that is asked over and over where there is no room, one that is given
+    /// up, or a gate no answer opens (`links::reads`).
     #[test]
     fn a_new_link_with_no_room_for_the_request_is_asked_once_it_has_some() {
-        for beside in [false, true] {
+        for (beside, refused) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("beside {beside}, refused {refused}");
             let script = Script::new(1);
             script.tells_room.store(true, Ordering::SeqCst);
             let (_subscriber, delivered, _misses) = gating(&script);
             script.face(FaceEventKind::Up, node(0x0B), false);
-            script.leave_unasked(1, 0);
-            assert_eq!(script.get_count(), 2, "no room yet");
-            tell_room(&script, false);
-            assert_eq!(script.get_count(), 2, "nor told of any");
             if beside {
                 script.face(FaceEventKind::Up, node(0x0C), false);
                 assert_eq!(script.addressed(2).0, Some(node(0x0C).to_padded()));
                 script.answer_leg(2, 0);
             }
             let from = script.get_count();
-            let count = script.came.fetch_add(1, Ordering::SeqCst) + 2;
-            (script.roomed.lock().unwrap()).push((count, Some(node(0x0B))));
-            tell_room(&script, false);
-            assert_eq!(script.get_count(), from + 1, "beside {beside}");
-            assert_eq!(script.addressed(from).0, Some(node(0x0B).to_padded()));
+            script.leave_unasked(1, 0, if refused { &[] } else { &[0x0B] });
             let mut live = script.callback(0);
+            if refused {
+                over(&mut live, &sample(5, 15), node(0x0B));
+                assert_eq!(*delivered.lock().unwrap(), [15], "{case}");
+                tell_room(&script, false);
+                assert_eq!(script.get_count(), from, "{case}");
+                continue;
+            }
+            assert_eq!(script.get_count(), from + 1, "{case}");
+            assert_eq!(script.addressed(from).0, Some(node(0x0B).to_padded()));
             over(&mut live, &sample(5, 15), node(0x0B));
             script.reply(from, 0, &reply(4, 14));
-            assert!(delivered.lock().unwrap().is_empty());
+            assert!(delivered.lock().unwrap().is_empty(), "{case}");
             script.answer_leg(from, 0);
-            assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+            assert_eq!(*delivered.lock().unwrap(), [14, 15], "{case}");
             tell_room(&script, false);
-            assert_eq!(script.get_count(), from + 1, "asked once");
+            assert_eq!(script.get_count(), from + 1, "asked once, {case}");
         }
     }
 
@@ -9860,9 +10207,7 @@ mod link_gates {
         let (_subscriber, delivered, _misses) = gating(&script);
         script.tells_room.store(true, Ordering::SeqCst);
         script.face(FaceEventKind::Up, node(0x0B), false);
-        let count = script.came.fetch_add(1, Ordering::SeqCst) + 2;
-        (script.roomed.lock().unwrap()).push((count, Some(node(0x0B))));
-        script.leave_unasked(1, 0);
+        script.leave_unasked(1, 0, &[0x0B]);
         assert_eq!(script.get_count(), 3);
         assert_eq!(
             script.addressed(2),

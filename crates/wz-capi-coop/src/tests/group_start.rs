@@ -372,7 +372,8 @@ fn an_ask_made_again_takes_no_join_ahead() {
             let mut joins = Vec::new();
             for _ in 0..4 * lease_ms / WINDOW_MS {
                 let before = network.beacons_of(1);
-                hand_in(&network, 1, STOCK, &beacon(STOCK));
+                // One that sent something before it was met, which is asked for.
+                hand_in(&network, 1, STOCK, &join_at(STOCK, 5));
                 turns.for_ms(WINDOW_MS);
                 joins.push(network.beacons_of(1) - before);
             }
@@ -458,7 +459,8 @@ impl Crowd {
 struct Carried {
     datagrams: usize,
     joins: usize,
-    /// The Interests that ask, and those that end one.
+    /// The asks, each of up to three Interests in one datagram (`docs/group-token-knowledge.md`, rules
+    /// 2 and 5), and the Interests that end one.
     asks: usize,
     ends: usize,
     /// The declarations, and the ends of answers.
@@ -569,12 +571,11 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     };
     for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
         carried.datagrams += 1;
+        let mut asks = 0;
         walk_datagram(datagram, |message| {
             let of = match message {
                 None => &mut carried.joins,
-                Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => {
-                    &mut carried.asks
-                }
+                Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => &mut asks,
                 Some(NetworkMessage::Interest(_)) => &mut carried.ends,
                 Some(NetworkMessage::Declare(declare)) => match &declare.body {
                     DeclareVariantIn::CodecZenohDeclFinal(_) => &mut carried.finals,
@@ -584,6 +585,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
             };
             *of += 1;
         });
+        carried.asks += usize::from(asks != 0);
     }
     let heard = heard.lock().unwrap();
     for by in 1..=count {
@@ -606,8 +608,9 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// they bore go with the number of the members: which are lost is drawn, so the seeds are held to it
 /// by their mean ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members'
 /// own values. Turned red by a member that takes no other's ask as its own
-/// (`MulticastDispatcher::takes_anothers`), or by an answer to each ask (`GroupNotes::keep_asked`).
-/// Run under each seed of `SEEDS`.
+/// (`MulticastDispatcher::takes_anothers`), by an answer to each ask (`GroupNotes::keep_asked`), or by
+/// an asker that answers ahead of its last ask (`Groups::ask_returned`), which the others read as
+/// one that lost its end. Run under each seed of `SEEDS`.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
@@ -635,8 +638,8 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 }
 
 /// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
-/// carried by their mean no more than six asks a member: ten make 48 and twenty 100 at most, where
-/// members that take no other's ask make 188 and 451 at least.
+/// carried by their mean no more than four asks a member: the one of its subscriber, its first of the
+/// group, and two for what was lost.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
     let seeds = wz_host_test_support::seeds::run_seeds().len();
@@ -654,7 +657,7 @@ fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
             _ => 2_100,
         };
         let said = format!("{crowd:?}: a mean of {asks} asks in {datagrams} datagrams");
-        assert!(asks <= 6 * usize::from(crowd.count), "{said}");
+        assert!(asks <= 4 * usize::from(crowd.count), "{said}");
         assert!(datagrams <= most, "{said}");
     }
 }
@@ -717,7 +720,7 @@ fn holds(crowd: Crowd, carried: &Carried) {
     assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
     // One that loses the answers asks on by the lease, whichever the number of the members; where
     // datagrams are lost, one seed is held here and their mean by `hold_on_the_mean`.
-    let asks = if lossless { 3 * members } else { 12 * members };
+    let asks = if lossless { 3 * members } else { 7 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
     // A value lost is told by nothing.
     let unheard = if lossless { carried.unheard.1 } else { 0 };
@@ -2746,11 +2749,10 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 }
 
 /// A token whose one datagram the group loses is told at its member's next JOIN, which states a
-/// number past it, and once: the member says its tokens again to an ask that no other node reads as one
-/// for those that stand. It is so right after the two opened and once they stood, whether or not the
+/// number past it, and once, by one ask for the tokens that stand (`docs/group-token-knowledge.md`, row
+/// 1 and rule 3). It is so right after the two opened and once they stood, whether or not the
 /// subscriber asked for history, and at a JOIN each second and at zenoh-pico's interval alike. The
-/// CONTROLs are nothing told before that JOIN, and no ask made for the tokens that stand but the
-/// subscriber's own. Turned red by a JOIN's number read past (`MulticastDispatcher::meet_join_seated`),
+/// CONTROL is nothing told before that JOIN. Turned red by a JOIN's number read past (`MulticastDispatcher::meet_join_seated`),
 /// by an ask ahead of which none for the tokens goes (`NodeDebt::may_have_said`), or by one lost before
 /// the member answered read as one that stood before the session joined (`NodeDebt::lost`). Run under
 /// each seed of `SEEDS`.
@@ -2783,7 +2785,65 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
             assert_eq!(*heard.lock().unwrap(), [LOST], "{case}");
             turns.for_ms(8 * join_ms);
             assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
-            assert_eq!(standing_tokens_asks(&network), asks, "CONTROL: {case}");
+            assert_eq!(standing_tokens_asks(&network), asks + 1, "{case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A session with a liveliness subscriber on each of thirty-two keys, two of them with a chunk that
+/// begins with `@`, which no wildcard stands for, is told the token on each once, though the group lost
+/// all thirty-two: a member's next JOIN has the session ask, and no key of it is one too many. So it is
+/// whether the subscribers asked for history or not, and where the first answer is lost too. The
+/// CONTROL is nothing told while the member is not heard. Turned red by an ask for the tokens of a part
+/// of the subscribers' keys, or for none on the keys apart. Run under each seed of `SEEDS`.
+#[test]
+fn the_tokens_lost_on_each_of_many_keys_are_told() {
+    const JOIN_MS: u64 = 1_000;
+    let mut keys: Vec<String> = (0..30).map(|nth| format!("demo/many/{nth}")).collect();
+    keys.extend(["demo/@one/many", "@two/many"].map(String::from));
+    each_seed(|seed| {
+        for (history, answer_lost) in [(false, false), (true, false), (false, true), (true, true)] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = open_members(&turns, &network, 2, 0, JOIN_MS);
+            turns.for_ms(3 * JOIN_MS + 300);
+            let told: Vec<_> = keys
+                .iter()
+                .map(|key| watch_alive_with(&members[0], key, history))
+                .collect();
+            turns.for_ms(50);
+            let of_each = || -> Vec<Vec<bool>> {
+                told.iter()
+                    .map(|told| told.lock().unwrap().clone())
+                    .collect()
+            };
+            let case = format!("history {history}, answer lost {answer_lost}");
+            network.unheard.lock().unwrap().push((2, 1));
+            for key in &keys {
+                says(&members[1], key);
+            }
+            turns.for_ms(5);
+            assert_eq!(of_each(), vec![vec![]; keys.len()], "CONTROL: {case}");
+            network.unheard.lock().unwrap().clear();
+            if answer_lost {
+                // Till the session asked, so its JOIN is heard and what the ask brings is not.
+                let asks = asks_of(&network, 1);
+                for _ in 0..2 * JOIN_MS {
+                    if asks_of(&network, 1) > asks {
+                        break;
+                    }
+                    turns.for_ms(1);
+                }
+                assert!(asks_of(&network, 1) > asks, "CONTROL: asked, {case}");
+                network.unheard.lock().unwrap().push((2, 1));
+                turns.for_ms(JOIN_MS / 2);
+                network.unheard.lock().unwrap().clear();
+            }
+            turns.for_ms(8 * JOIN_MS);
+            assert_eq!(of_each(), vec![vec![true]; keys.len()], "{case}");
             for session in &members {
                 SessionDrive::close(&**session);
             }

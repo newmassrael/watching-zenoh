@@ -234,6 +234,7 @@ pub unsafe extern "C" fn zext_config_get_plan(
     out: *mut zext_config_plan_t,
 ) -> ZResult {
     guarded(|| {
+        let _told = crate::ffi::HandsOn;
         let out = match Out::of(out) {
             Ok(out) => out,
             Err(code) => return code,
@@ -244,10 +245,7 @@ pub unsafe extern "C" fn zext_config_get_plan(
             return Z_ERR_NULL;
         };
         // SAFETY: the caller's: the config is live and unchanged for the call.
-        let planned = unsafe { plan_of(config) };
-        // What the open told the library's log is handed on as it returns, as `z_open` does.
-        wz_session_core::diag::flush();
-        match planned {
+        match unsafe { plan_of(config) } {
             Ok(plan) => {
                 out.put(&plan);
                 Z_OK

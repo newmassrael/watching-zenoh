@@ -424,18 +424,11 @@ mod tests {
     /// An ended get, taken with nothing left of it in the tables but its callback, as the end's
     /// walk reads it.
     fn taken(row: CoopGet<Port>) -> TakenGet<Port> {
-        TakenGet::<Port> {
-            handle: wz_session_core::session_tables::PendingGetHandle::from_bits(
-                core::num::NonZeroU32::MIN,
-            )
-            .expect("an index half that is not zero"),
-            end: row.fate(),
-            told: true,
-            expose: row.exposes(),
-            callback: Some(row.into_callback()),
-            held: wz_session_core::reply_hold::HeldLentChain::none(),
-            more: false,
-        }
+        let handle = wz_session_core::session_tables::PendingGetHandle::from_bits(
+            core::num::NonZeroU32::MIN,
+        )
+        .expect("an index half that is not zero");
+        TakenGet::<Port>::left_alone(handle, row.fate(), row.exposes(), row.into_callback())
     }
 
     /// An ended get whose row the tables let go of is handed its timeout through the callback the

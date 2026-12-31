@@ -732,11 +732,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
-    /// Why the send that ended the link's sends failed, a word of
-    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
-    /// learns of the link's end is told, and no other send reads. Cleared by [`SessionLinkActions::reset_for_reopen`].
-    #[cfg(feature = "call-cause")]
-    send_ended: AtomicU64,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`) and the `lose-link` time of
     /// `declaration-sync-timeout`: `0` while it has sent none, and `u64::MAX` while no engine has
@@ -2868,8 +2863,7 @@ impl DispatchStage {
     /// A message of the group this link sends to, its sender asking for room as `ask` says. It holds
     /// the group's send place and no other lock, so one that waits has its link wait for the room in
     /// place whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), within
-    /// the message's own wait, where zenoh-pico's multicast put blocks on its socket for as long as
-    /// that takes nothing. One that tries is a probe where its sender is
+    /// the message's own wait. One that tries is a probe where its sender is
     /// `named` and so comes back for a chain cut (`SessionLinkActions::set_chain_sender`), else sent
     /// as one whose wait was spent, since a probe that names none begins no chain. Where every send
     /// ends in its call, each waits for its room there. A message that finds no room is told its sender and closes nothing, blocking
@@ -5518,8 +5512,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 closed_whole => crate::bounded::left_empty,
                 #[cfg(feature = "call-cause")]
                 link_slot => crate::bounded::left_empty,
-                #[cfg(feature = "call-cause")]
-                send_ended => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
                 peer_sync_bits => crate::bounded::left_empty,
                 #[cfg(feature = "alloc")]
@@ -13002,27 +12994,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The link did not take the calling thread's write, whose send failed on it: noted for the
     /// cause the link ended for ([`Self::lost_for`]), the one its stack gave the send where the link
-    /// stands or its end names none ([`crate::link::LinkCause::met_by_a_send`]), and `otherwise` where neither says why. A send the link refuses once an
-    /// earlier one ended it is told what that one met.
+    /// stands, and `otherwise` where neither says why. What a stack said of a send is that send's
+    /// alone, so a link that takes no more is told by its own end or by none.
     #[cfg(feature = "call-cause")]
     #[cold]
     #[inline(never)]
     pub fn note_send_failed(&self, otherwise: crate::link::LinkCauseKind) {
-        use crate::link::LinkCause;
-        // Read first whichever is told, so a later write does not meet this one's.
-        let mut refused = crate::write_failure::refusal();
-        if !self.sends_open() {
-            match refused {
-                Some(cause) => self.send_ended.store(cause.to_bits(), Ordering::Relaxed),
-                None => refused = LinkCause::from_bits(self.send_ended.load(Ordering::Relaxed)),
-            }
+        use crate::link::{LinkCause, LinkCauseKind};
+        let lost = Some(self.lost_for()).filter(|lost| lost.is_stated());
+        // A link that stands and lacked room alone met no refusal of its own but one for room: any
+        // other the thread keeps is of a send whose sender asked no reason, on whichever link.
+        if matches!(otherwise, LinkCauseKind::SendRoom) && lost.is_none() && self.sends_open() {
+            crate::write_failure::no_room(true);
         }
-        let lost = self.lost_for();
-        self.note_unsent(if lost.is_stated() {
-            refused.map_or(lost, |said| lost.met_by_a_send(said))
-        } else {
-            refused.unwrap_or(LinkCause::new(otherwise, 0))
+        let cause = lost.or_else(|| {
+            self.sends_open()
+                .then(crate::write_failure::refusal)
+                .flatten()
         });
+        self.note_unsent(cause.unwrap_or(LinkCause::new(otherwise, 0)));
     }
 
     /// Why the link takes no more: what its session was told of its end, which the link's departure
@@ -22845,8 +22835,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Why the closed transport's link ended is the closed transport's: the replacement's
             // next end is told anew.
             self.end_cause.store(0, Ordering::Release);
-            #[cfg(feature = "call-cause")]
-            self.send_ended.store(0, Ordering::Relaxed);
             #[cfg(feature = "transport-closed-whole")]
             self.closed_whole.store(false, Ordering::Release);
             #[cfg(any(

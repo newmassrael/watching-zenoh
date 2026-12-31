@@ -350,7 +350,18 @@ impl<F: FarPlaces> RowWords<F> {
         let Some(was) = self.set(on) else {
             return false;
         };
-        let mut gone = set_mark_word(was, now) & !now;
+        let gone = set_mark_word(was, now) & !now;
+        if gone != 0 {
+            self.let_go(on, gone);
+        }
+        HAS_FAR && on >= NEAR_SET && now != 0
+    }
+
+    /// Clear the words at the places `gone` names, one bit at least, in word `on` of them.
+    // Out of line: each walk settles a word of the places where it leaves one and at its end.
+    #[cold]
+    #[inline(never)]
+    fn let_go(&self, on: usize, mut gone: u32) {
         while gone != 0 {
             let at = on
                 .wrapping_mul(32)
@@ -361,7 +372,6 @@ impl<F: FarPlaces> RowWords<F> {
                 word.store(0, Ordering::Release);
             }
         }
-        HAS_FAR && on >= NEAR_SET && now != 0
     }
 
     /// Clear every word written, with nothing stored where none was.
