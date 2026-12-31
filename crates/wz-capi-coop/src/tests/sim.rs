@@ -2238,6 +2238,16 @@ impl Net {
             let full = on.iter().filter_map(|&on| state.end_full_for_us(on)).min();
             #[cfg(not(feature = "push"))]
             let full = None;
+            #[cfg(feature = "group")]
+            let full = on
+                .iter()
+                .filter_map(|on| match on {
+                    WaitOn::Socket(id) => Some(state.group_full_for_us(*id)),
+                    _ => None,
+                })
+                .filter(|&left_us| left_us != u64::MAX)
+                .chain(full)
+                .min();
             state
                 .rooms_at
                 .iter()
