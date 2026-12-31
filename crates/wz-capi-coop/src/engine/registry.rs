@@ -4879,8 +4879,9 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
             let mut row = place;
             known.own
                 && read
-                && (app.tables.tokens().next_from(&mut row))
-                    .is_some_and(|token| row == place + 1 && token.id() <= known.given)
+                && (app.tables.tokens().next_from(&mut row)).is_some_and(|token| {
+                    row == place.saturating_add(1) && token.id() <= known.given
+                })
         }
         TokenRow::Peer { face, id, .. } => {
             !own && (face, Some(id)) < (at.place, at.after)

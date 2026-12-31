@@ -144,8 +144,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             return holders;
         }
-        // Those of a face that went and owes no retraction say nothing.
-        let tells = |place: &registry::FacePlace<_>| !place.told.departed() || place.row.retracting;
         // SAFETY: the session's state is borrowed for the whole of this, and no row is written meanwhile.
         for token in unsafe { registry::tokens_on(&LentKeys::from(self.keys), key) } {
             match token {
@@ -154,7 +152,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if but == Some(TokenAt::Face(face, id)) {
                         continue;
                     }
-                    if let Some(place) = self.faces.get(face).filter(|place| tells(place)) {
+                    // Those of a face that went and owes no retraction say nothing.
+                    let place = self.faces.get(face);
+                    if let Some(place) =
+                        place.filter(|place| !place.told.departed() || place.row.retracting)
+                    {
                         holders.hold(link_sets::face_link(&place.row));
                     }
                 }
