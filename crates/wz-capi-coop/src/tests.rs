@@ -652,6 +652,7 @@ enum Command {
     /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
     /// end that answer where `whole`.
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -668,6 +669,7 @@ enum Command {
     /// From now on answer each Interest with these entities, each key named by the number it was
     /// given before and said no more, as zenoh does.
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -1765,6 +1767,7 @@ struct StandInSession<C: ClockSource + 'static> {
     /// What each Interest is answered with, if anything but what the session core says
     /// ([`Command::AnswersByNumber`]).
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -1854,6 +1857,7 @@ fn request_publication(
 
 /// The entities a stand-in declares, each by its id and the number its key was given on the link.
 #[cfg(all(
+    feature = "lost-declarations-asked",
     feature = "push",
     feature = "udp-listen",
     feature = "query",
@@ -1868,6 +1872,7 @@ struct ByNumber {
 }
 
 #[cfg(all(
+    feature = "lost-declarations-asked",
     feature = "push",
     feature = "udp-listen",
     feature = "query",
@@ -1983,6 +1988,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         #[cfg(feature = "liveliness-get")]
         let (strayed, stray_sink) = (stray.clone(), actions.clone());
         #[cfg(all(
+            feature = "lost-declarations-asked",
             feature = "push",
             feature = "udp-listen",
             feature = "query",
@@ -1992,6 +1998,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         ))]
         let numbered = std::rc::Rc::new(std::cell::Cell::new(None::<ByNumber>));
         #[cfg(all(
+            feature = "lost-declarations-asked",
             feature = "push",
             feature = "udp-listen",
             feature = "query",
@@ -2536,6 +2543,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         return;
                     }
                     #[cfg(all(
+                        feature = "lost-declarations-asked",
                         feature = "push",
                         feature = "udp-listen",
                         feature = "query",
@@ -2592,6 +2600,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(feature = "liveliness-get")]
             stray,
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3260,6 +3269,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
             }
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3285,6 +3295,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
             }
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
