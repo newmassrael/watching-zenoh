@@ -34,11 +34,10 @@
 //! in `plugins_loading/search_dirs` while `plugins_loading/enabled` is on; with the key off it is not
 //! looked up, and stays declared, as upstream's empty library loader leaves it.
 //!
-//! A library is a wz plugin: its entry passes the ABI gate (`wz_plugin_abi::PluginEntry::compatibility`)
-//! before the host reads its call table, so a shared object that is not one runs nothing beyond its
-//! entry. The node holds each library it loaded until it lets go of its plugins: a stopped plugin's
-//! library stays loaded, since a pointer into its mapping may outlive the stop, as upstream holds a
-//! library for its manager's life.
+//! A library is a wz plugin (`wz-plugin-abi`), opened, judged, started and stopped as every library a
+//! host loads is (`wz-library-host`). Each node that loads it runs an instance of its own. The node
+//! holds each library it loaded until it lets go of its plugins, a stopped plugin's too, as upstream
+//! holds one for its manager's life.
 //!
 //! Where wz departs from upstream:
 //! * a required plugin that fails when the node opens refuses the open, where upstream panics; one
@@ -57,246 +56,44 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, CString},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde_json::Value;
 use wz_admin::adminspace::{AdminPlugin, AdminPluginState, NOT_LOADED_PLUGIN_PATH};
+use wz_library_abi::Text;
+use wz_library_host::{Opened, Running};
 use wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX;
-use wz_plugin_abi::{
-    Compatibility, EntryFn, LongVersionFn, PluginEntry, PluginVTable, ENTRY_SYMBOL,
-    LONG_VERSION_SYMBOL, OK,
-};
+use wz_plugin_abi::{PluginTable, ENTRY_SYMBOL};
 use wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN;
 use zenoh_util::LibLoader;
 
 use crate::api::plugin_control::PluginReport;
 
-/// Why a library was refused or a plugin did not start or stop. Each one names its operand.
-#[derive(Debug)]
-pub(crate) enum PluginError {
-    /// The library loaded but exports no `wz_plugin_entry`.
-    NoEntrySymbol { path: PathBuf, source: String },
-    /// The entry function returned null.
-    NullEntry { path: PathBuf },
-    /// The ABI gate refused the library's entry.
-    Incompatible {
-        path: PathBuf,
-        verdict: Compatibility,
-    },
-    /// The entry carries a null call table.
-    NullVTable { path: PathBuf },
-    /// A metadata getter returned null or a string that is not UTF-8.
-    BadMetadata { path: PathBuf, field: &'static str },
-    /// `start` returned non-zero.
-    StartRefused { id: String, code: i32 },
-    /// `stop` returned non-zero.
-    StopRefused { id: String, code: i32 },
+/// Whether the library was loaded from one of `paths`: the same file, however it is named.
+fn loaded_from_one_of(library: &Opened<PluginTable>, paths: &[String]) -> bool {
+    paths.iter().any(|path| {
+        Path::new(path)
+            .canonicalize()
+            .is_ok_and(|named| named == library.path())
+    })
 }
 
-impl std::fmt::Display for PluginError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoEntrySymbol { path, source } => write!(
-                f,
-                "{} exports no `wz_plugin_entry`: {source} -- is it a wz plugin?",
-                path.display()
-            ),
-            Self::NullEntry { path } => {
-                write!(f, "{}'s wz_plugin_entry returned null", path.display())
-            }
-            Self::Incompatible { path, verdict } => write!(
-                f,
-                "{} failed the ABI gate: {verdict:?} -- rebuild it against this host's \
-                 wz-plugin-abi",
-                path.display()
-            ),
-            Self::NullVTable { path } => {
-                write!(f, "{}'s entry carries a null vtable", path.display())
-            }
-            Self::BadMetadata { path, field } => {
-                write!(f, "{}'s `{field}` is not valid UTF-8", path.display())
-            }
-            Self::StartRefused { id, code } => {
-                write!(f, "plugin `{id}` refused to start (code {code})")
-            }
-            Self::StopRefused { id, code } => {
-                write!(f, "plugin `{id}` refused to stop (code {code})")
-            }
-        }
-    }
+/// The library at `path`, one of a plugin's `__path__`, as upstream's by-path source opens it
+/// (`commons/zenoh-util/src/lib_loader.rs` @ `pub unsafe fn load_file(path: &str)`): the canonical
+/// path of a file that exists.
+fn open(path: &str) -> Result<Opened<PluginTable>, String> {
+    // SAFETY: opening a library runs its initialisers, code from a file the configuration named.
+    // That is the trust a plugin's `__path__` states, and nothing of the library but its entry runs
+    // until its gate has passed.
+    let (library, path) = unsafe { LibLoader::load_file(path) }.map_err(|e| e.to_string())?;
+    Opened::from_library(library, path, ENTRY_SYMBOL).map_err(|e| e.to_string())
 }
 
-impl std::error::Error for PluginError {}
-
-/// A library loaded for a plugin, whose entry passed the ABI gate.
-///
-/// `_library` is declared last so that it is dropped last, after every field that could refer
-/// into its mapping. None does: every string the plugin hands over is copied when it loads.
-pub(crate) struct Library {
-    name: String,
-    version: String,
-    long_version: Option<String>,
-    path: PathBuf,
-    vtable: *const PluginVTable,
-    _library: libloading::Library,
-}
-
-// SAFETY: `vtable` is an address into the mapping `_library` owns, valid for as long as the
-// value lives. The host calls through it one call at a time, under the lock of the node's
-// plugins, and the ABI's functions are C functions over the plugin's own statics, which belong to
-// no thread; moving the value to another thread moves nothing the plugin holds.
-unsafe impl Send for Library {}
-
-impl std::fmt::Debug for Library {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Library")
-            .field("name", &self.name)
-            .field("version", &self.version)
-            .field("path", &self.path)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Copy a NUL-terminated string out of a plugin's getter.
-///
-/// # Safety
-/// `ptr` is null or a NUL-terminated string valid for the duration of the call.
-unsafe fn copy_cstr(
-    ptr: *const std::ffi::c_char,
-    path: &Path,
-    field: &'static str,
-) -> Result<String, PluginError> {
-    if ptr.is_null() {
-        return Err(PluginError::BadMetadata {
-            path: path.to_path_buf(),
-            field,
-        });
-    }
-    // SAFETY: the caller's contract, and the ABI's: a NUL-terminated string valid for the
-    // library's lifetime, copied out at once.
-    let raw = unsafe { CStr::from_ptr(ptr) };
-    raw.to_str()
-        .map(str::to_owned)
-        .map_err(|_| PluginError::BadMetadata {
-            path: path.to_path_buf(),
-            field,
-        })
-}
-
-/// The long version a plugin states through the ABI's optional symbol, or `None` for a library
-/// that exports none, which a plugin built before the symbol is. Asked only after the entry
-/// passed the gate, so that a library that is no plugin runs nothing beyond its entry.
-fn stated_long_version(
-    library: &libloading::Library,
-    path: &Path,
-) -> Result<Option<String>, PluginError> {
-    // SAFETY: the symbol's type is the ABI's `LongVersionFn`, the trust the entry symbol is
-    // resolved under.
-    let Ok(getter) = (unsafe { library.get::<LongVersionFn>(LONG_VERSION_SYMBOL) }) else {
-        return Ok(None);
-    };
-    // SAFETY: a NUL-terminated UTF-8 string valid for the library's lifetime, copied at once.
-    unsafe { copy_cstr(getter(), path, "long_version") }.map(Some)
-}
-
-impl Library {
-    /// The library at `path`, one of a plugin's `__path__`, as upstream's by-path source opens it
-    /// (`commons/zenoh-util/src/lib_loader.rs` @ `pub unsafe fn load_file(path: &str)`): the
-    /// canonical path of a file that exists.
-    fn open(path: &str) -> Result<Self, String> {
-        // SAFETY: opening a library runs its initialisers, code from a file the configuration
-        // named. That is the trust a plugin's `__path__` states, and nothing of the library runs
-        // after it until the gate below has passed.
-        let (library, path) = unsafe { LibLoader::load_file(path) }.map_err(|e| e.to_string())?;
-        Self::gated(library, path).map_err(|e| e.to_string())
-    }
-
-    /// The plugin `library`, opened from `path`: its entry resolved, the ABI gate passed, and its
-    /// metadata copied out. Nothing of it is started.
-    fn gated(library: libloading::Library, path: PathBuf) -> Result<Self, PluginError> {
-        // SAFETY: the symbol's type is the ABI's `EntryFn`; were the library to export something
-        // else under that name, the gate below is what stands before it, which is why an entry
-        // does nothing but return a pointer.
-        let entry_fn = unsafe { library.get::<EntryFn>(ENTRY_SYMBOL) }.map_err(|e| {
-            PluginError::NoEntrySymbol {
-                path: path.clone(),
-                source: e.to_string(),
-            }
-        })?;
-        // SAFETY: the entry's contract is to return a pointer to a `static` and run nothing else.
-        let entry: *const PluginEntry = unsafe { entry_fn() };
-        if entry.is_null() {
-            return Err(PluginError::NullEntry { path });
-        }
-        // SAFETY: non-null and valid for the library's lifetime; only its plain fields are read
-        // before the gate passes.
-        let entry_ref = unsafe { &*entry };
-        let verdict = entry_ref.compatibility();
-        if !verdict.is_ok() {
-            return Err(PluginError::Incompatible { path, verdict });
-        }
-        let vtable = entry_ref.vtable;
-        if vtable.is_null() {
-            return Err(PluginError::NullVTable { path });
-        }
-        // SAFETY: the gate passed, so the host's call table and the plugin's agree on ABI, size
-        // and alignment; non-null and valid for the library's lifetime.
-        let vt = unsafe { &*vtable };
-        // SAFETY (x2): the gated table's getters, whose contract is a NUL-terminated UTF-8 string
-        // valid for the library's lifetime, copied at once.
-        let name = unsafe { copy_cstr((vt.name)(), &path, "name") }?;
-        let version = unsafe { copy_cstr((vt.version)(), &path, "version") }?;
-        let long_version = stated_long_version(&library, &path)?;
-        Ok(Self {
-            name,
-            version,
-            long_version,
-            path,
-            vtable,
-            _library: library,
-        })
-    }
-
-    /// Start the plugin `id` with its document `config` (JSON).
-    fn start(&self, id: &str, config: &str) -> Result<(), PluginError> {
-        let config = CString::new(config).unwrap_or_default();
-        // SAFETY: the gated table's `start`, handed a NUL-terminated string that outlives the call.
-        let code = unsafe { ((*self.vtable).start)(config.as_ptr()) };
-        if code == OK {
-            Ok(())
-        } else {
-            Err(PluginError::StartRefused {
-                id: id.to_owned(),
-                code,
-            })
-        }
-    }
-
-    /// Stop the plugin `id`, which a `start` that returned OK started.
-    fn stop(&self, id: &str) -> Result<(), PluginError> {
-        // SAFETY: the gated table's `stop`, called only after a `start` that returned OK, as the
-        // ABI asks.
-        let code = unsafe { ((*self.vtable).stop)() };
-        if code == OK {
-            Ok(())
-        } else {
-            Err(PluginError::StopRefused {
-                id: id.to_owned(),
-                code,
-            })
-        }
-    }
-
-    /// Whether the library was loaded from one of `paths`: the same file, however it is named.
-    fn loaded_from_one_of(&self, paths: &[String]) -> bool {
-        paths.iter().any(|path| {
-            Path::new(path)
-                .canonicalize()
-                .is_ok_and(|named| named == self.path)
-        })
-    }
+/// A copy of one of the texts of `library`'s table, or `None` for one it does not state.
+fn stated(library: &Opened<PluginTable>, text: impl Fn(&PluginTable) -> Text) -> Option<String> {
+    // SAFETY: the library's own text, which lives for as long as `library` holds it loaded.
+    unsafe { text(library.table()).as_str() }.map(str::to_owned)
 }
 
 /// What the `plugins` section asks of one plugin: upstream's `PluginLoad`.
@@ -388,10 +185,10 @@ pub(crate) struct Failure {
 enum Slot {
     /// Named, with no library loaded for it: not found, refused, or not looked up.
     Declared { name: String, report: PluginReport },
-    /// A library loaded for it; `started` from a start that returned OK to the next stop.
+    /// A library loaded for it, with the instance of it that runs, which stops as it is dropped.
     Live {
-        library: Library,
-        started: bool,
+        library: Opened<PluginTable>,
+        running: Option<Running<PluginTable>>,
         report: PluginReport,
     },
 }
@@ -440,14 +237,14 @@ impl Libraries {
         for (request, document) in requests {
             if let Some(Slot::Live {
                 library,
-                started: true,
+                running: Some(_),
                 ..
             }) = self.slots.get(&request.id)
             {
                 let unchanged = request
                     .paths
                     .as_ref()
-                    .is_none_or(|paths| library.loaded_from_one_of(paths));
+                    .is_none_or(|paths| loaded_from_one_of(library, paths));
                 if unchanged {
                     continue;
                 }
@@ -456,13 +253,7 @@ impl Libraries {
             starts.push((request, document));
         }
         for id in stops {
-            if let Err(e) = self.stop(&id) {
-                failures.push(Failure {
-                    plugin: id,
-                    required: false,
-                    message: e.to_string(),
-                });
-            }
+            self.stop(&id);
         }
         for (request, document) in starts {
             if let Err(message) = self.start(&request, document, loader) {
@@ -506,61 +297,61 @@ impl Libraries {
             tracing::debug!(
                 "Plugin {} loaded from {}",
                 request.id,
-                library.path.display()
+                library.path().display()
             );
             let report = std::mem::take(self.declare(request));
             self.slots.insert(
                 request.id.clone(),
                 Slot::Live {
                     library,
-                    started: false,
+                    running: None,
                     report,
                 },
             );
         }
         let Some(Slot::Live {
             library,
-            started,
+            running,
             report,
         }) = self.slots.get_mut(&request.id)
         else {
             return Ok(());
         };
-        if *started {
+        if running.is_some() {
             tracing::warn!("Plugin `{}` already started", request.id);
             return Ok(());
         }
         if let Some(paths) = &request.paths {
-            if !library.loaded_from_one_of(paths) {
+            if !loaded_from_one_of(library, paths) {
                 tracing::warn!(
                     "Plugin `{}`: `__path__` names {paths:?}, but a loaded library is not \
                      replaced while the node lives; starting the one loaded from {}",
                     request.id,
-                    library.path.display()
+                    library.path().display()
                 );
             }
         }
-        library
-            .start(&request.id, &document.to_string())
-            .map_err(|e| {
-                report.add_error(e.to_string());
-                format!("Plugin \"{}\" failed to start: {e}", request.id)
+        let started = library
+            .begin(&request.id, Some(&document.to_string()))
+            .map_err(|refused| {
+                report.add_error(refused.to_string());
+                format!("Plugin \"{}\" failed to start: {refused}", request.id)
             })?;
-        *started = true;
+        *running = Some(started);
         tracing::info!(
             "Successfully started plugin {} from {:?}",
             request.id,
-            library.path
+            library.path()
         );
         Ok(())
     }
 
     /// The first of `paths` that loads, upstream's `ByPaths` source; none loading is one error
     /// naming each path and why it failed.
-    fn open_first(paths: &[String]) -> Result<Library, String> {
+    fn open_first(paths: &[String]) -> Result<Opened<PluginTable>, String> {
         let mut tried = Vec::new();
         for path in paths {
-            match Library::open(path) {
+            match open(path) {
                 Ok(library) => return Ok(library),
                 Err(e) => {
                     tracing::debug!("Attempt to load {} failed: {}", path, e);
@@ -576,13 +367,14 @@ impl Libraries {
 
     /// The library of the plugin `name` in the loader's directories, upstream's `ByName` source:
     /// `None` for a loader that searches nowhere, which `plugins_loading/enabled` off makes.
-    fn search(loader: &LibLoader, name: &str) -> Result<Option<Library>, String> {
-        // SAFETY: as `Library::open`, for the file the configuration's search names.
+    fn search(loader: &LibLoader, name: &str) -> Result<Option<Opened<PluginTable>>, String> {
+        // SAFETY: as in `open`, for the file the configuration's search names.
         let found = unsafe { loader.search_and_load(&format!("{PLUGIN_LIBRARY_PREFIX}{name}")) }
             .map_err(|e| e.to_string())?;
         found
-            .map(|(library, path)| Library::gated(library, path).map_err(|e| e.to_string()))
+            .map(|(library, path)| Opened::from_library(library, path, ENTRY_SYMBOL))
             .transpose()
+            .map_err(|e| e.to_string())
     }
 
     /// Record `request` as declared with no library, unless a library is loaded for it, and hand
@@ -605,43 +397,43 @@ impl Libraries {
     }
 
     /// Stop the plugin `id` when it runs; its library stays loaded.
-    pub(crate) fn stop(&mut self, id: &str) -> Result<(), PluginError> {
+    pub(crate) fn stop(&mut self, id: &str) {
         if let Some(Slot::Live {
-            library,
-            started,
-            report,
+            running, report, ..
         }) = self.slots.get_mut(id)
         {
-            if *started {
-                *started = false;
+            if running.take().is_some() {
                 report.clear();
-                library.stop(id)?;
                 tracing::debug!("Plugin `{}` stopped", id);
             }
         }
-        Ok(())
     }
 
     /// Stop every plugin that runs, as the node closes.
     pub(crate) fn stop_all(&mut self) {
         let running: Vec<String> = self.running().map(str::to_owned).collect();
         for id in running {
-            if let Err(e) = self.stop(&id) {
-                tracing::error!("{e}");
-            }
+            self.stop(&id);
         }
     }
 
     /// The keys of the plugins that run, in key order.
     pub(crate) fn running(&self) -> impl Iterator<Item = &str> {
         self.slots.iter().filter_map(|(id, slot)| {
-            matches!(slot, Slot::Live { started: true, .. }).then_some(id.as_str())
+            matches!(
+                slot,
+                Slot::Live {
+                    running: Some(_),
+                    ..
+                }
+            )
+            .then_some(id.as_str())
         })
     }
 
     /// Whether the plugin `id` runs from a library.
     pub(crate) fn runs(&self, id: &str) -> bool {
-        matches!(self.slots.get(id), Some(Slot::Live { started: true, .. }))
+        self.running().any(|running| running == id)
     }
 
     /// The admin space's record of each plugin the section named, in key order: the library's
@@ -665,22 +457,22 @@ impl Libraries {
                 },
                 Slot::Live {
                     library,
-                    started,
+                    running,
                     report,
                 } => AdminPlugin {
                     id: id.clone(),
-                    name: library.name.clone(),
-                    version: Some(library.version.clone()),
-                    long_version: library.long_version.clone(),
-                    path: library.path.display().to_string(),
-                    state: if *started {
+                    name: stated(library, |table| table.name).unwrap_or_default(),
+                    version: stated(library, |table| table.version),
+                    long_version: stated(library, |table| table.long_version),
+                    path: library.path().display().to_string(),
+                    state: if running.is_some() {
                         AdminPluginState::Started
                     } else {
                         AdminPluginState::Loaded
                     },
                     // The ABI carries no getter of a running plugin's report, of its own part of
                     // the space or of its sub-plugins.
-                    report: if *started {
+                    report: if running.is_some() {
                         None
                     } else {
                         serde_json::to_string(report).ok()
@@ -697,6 +489,7 @@ impl Libraries {
 mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{json, Value};
     use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
@@ -709,6 +502,8 @@ mod tests {
     /// built from is in no dep-info: its sources and its build script's are declared beside it.
     fn example_plugin() -> PathBuf {
         wz_codegen_build::data_dir("crates/wz-plugin-example");
+        wz_codegen_build::data_dir("crates/wz-plugin-abi");
+        wz_codegen_build::data_dir("crates/wz-library-abi");
         wz_codegen_build::data_dir("crates/wz-cdylib-build");
         wz_codegen_build::ensure_fixture("wz-plugin-example")
     }
@@ -730,6 +525,41 @@ mod tests {
             || json!({ "level": "Info" }),
             |report| serde_json::from_str(report).expect("a report is JSON"),
         )
+    }
+
+    /// Run `test` with each line the example logs on this thread kept, its name and level with it.
+    fn with_lines<R>(test: impl FnOnce(&dyn Fn() -> Vec<String>) -> R) -> R {
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Clone, Default)]
+        struct Keeping(Arc<Mutex<Vec<String>>>);
+
+        struct Message(String);
+
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+
+        impl<S: tracing::Subscriber> Layer<S> for Keeping {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target().starts_with("wz_library_host") {
+                    let mut message = Message(String::new());
+                    event.record(&mut message);
+                    let line = format!("{} {}", event.metadata().level(), message.0);
+                    self.0.lock().unwrap().push(line);
+                }
+            }
+        }
+
+        let kept = Keeping::default();
+        let subscriber = tracing_subscriber::registry().with(kept.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            test(&|| std::mem::take(&mut *kept.0.lock().unwrap()))
+        })
     }
 
     fn the_example(so: &Path) -> Value {
@@ -897,41 +727,6 @@ mod tests {
         assert!(libraries.records().is_empty());
     }
 
-    /// A shared object that is no wz plugin is refused at its entry, before any of its code but
-    /// the entry runs. The object is this test program's own. Turned red by a gate that reads past
-    /// a missing entry.
-    #[cfg(unix)]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
-                  does not have"
-    )]
-    fn a_shared_object_that_is_no_plugin_is_refused_at_its_entry() {
-        let this: libloading::Library = libloading::os::unix::Library::this().into();
-        let refused =
-            super::Library::gated(this, PathBuf::from("this program")).expect_err("no entry");
-        assert!(
-            matches!(refused, super::PluginError::NoEntrySymbol { .. }),
-            "{refused}"
-        );
-        assert!(refused.to_string().contains("wz_plugin_entry"), "{refused}");
-    }
-
-    /// A library that exports no long version states none, which is no refusal.
-    #[cfg(unix)]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
-                  does not have"
-    )]
-    fn a_library_without_the_long_version_symbol_states_none() {
-        let this: libloading::Library = libloading::os::unix::Library::this().into();
-        let stated = super::stated_long_version(&this, Path::new("this program"));
-        assert!(matches!(stated, Ok(None)), "got {stated:?}");
-    }
-
     /// Turned red by a plugin that does not start from the path its document names, a record that
     /// does not carry that path and the plugin's versions, a stop that unloads or forgets it, or
     /// a second start that loads it again.
@@ -1056,7 +851,7 @@ mod tests {
         assert!(
             messages[1]
                 .as_str()
-                .is_some_and(|why| why.contains("refused to start")),
+                .is_some_and(|why| why == "its document asks it to refuse"),
             "{messages:?}"
         );
 
@@ -1135,5 +930,66 @@ mod tests {
         let restarted = record(&records, "wz_example");
         assert_eq!(restarted.state, AdminPluginState::Started);
         assert_eq!(restarted.path, canonical(&so));
+    }
+
+    /// Two nodes run one library, each with its own document, and one goes on when the other's
+    /// stops.
+    ///
+    /// Turned red by a plugin that keeps its document in a `static`, or by a stop that reaches the
+    /// other node's.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn two_nodes_run_one_library_with_their_own_documents() {
+        let so = example_plugin();
+        let named = |greeting: &str| json!({ "wz_example": { "__path__": so.display().to_string(), "greeting": greeting } });
+        let line = |did: &str, greeting: &str| format!("INFO `wz_example`: {did}: {greeting}");
+        with_lines(|lines| {
+            let (mut one, mut two) = (Libraries::default(), Libraries::default());
+            for (node, greeting) in [(&mut one, "one"), (&mut two, "two")] {
+                let failures = node.apply(&named(greeting), &LibLoader::empty(), &none());
+                assert!(failures.is_empty(), "{failures:?}");
+            }
+            assert_eq!(lines(), [line("started", "one"), line("started", "two")]);
+            one.stop_all();
+            assert_eq!(lines(), [line("stopped", "one")]);
+            assert!(two.runs("wz_example"));
+            two.stop_all();
+            assert_eq!(lines(), [line("stopped", "two")]);
+        });
+    }
+
+    /// A plugin is stopped once for each time it started: by the section, by the node's close, or as
+    /// the node goes; a refused start is not stopped.
+    ///
+    /// Turned red by a stop of a plugin that never started, a second one, or none.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn a_plugin_is_stopped_once_for_each_time_it_started() {
+        let so = example_plugin();
+        let refusing =
+            json!({ "wz_example": { "__path__": so.display().to_string(), "refuse": true } });
+        with_lines(|lines| {
+            let mut node = Libraries::default();
+            assert_eq!(node.apply(&refusing, &LibLoader::empty(), &none()).len(), 1);
+            node.stop_all();
+            assert_eq!(lines(), ["WARN `wz_example`: refused to start"]);
+            for _ in 0..2 {
+                node.apply(&the_example(&so), &LibLoader::empty(), &none());
+                node.apply(&json!({}), &LibLoader::empty(), &none());
+                node.stop_all();
+                assert_eq!(lines().len(), 2);
+            }
+            node.apply(&the_example(&so), &LibLoader::empty(), &none());
+            drop(node);
+            assert_eq!(lines().len(), 2);
+        });
     }
 }

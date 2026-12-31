@@ -3,153 +3,114 @@
 
 //! A real loadable plugin, written the way a third party would write one.
 //!
-//! Its whole dependency list is `wz-plugin-abi`. That is the demonstration: the
-//! ABI crate is sufficient to author a plugin, with no session, no runtime and
-//! no wz internals behind it. If this file ever needs another wz crate to
-//! compile, the ABI has leaked and the leak is the bug.
+//! Its whole dependency list is the ABI's two crates: `wz-library-abi`, which every loaded library
+//! shares, and `wz-plugin-abi`. That is the demonstration: they are sufficient to author a plugin,
+//! with no session, no runtime and no wz internals behind it. If this file ever needs another wz
+//! crate to compile, the ABI has leaked and the leak is the bug.
 //!
 //! Its version and long version are the ones upstream's plugins state
 //! (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `macro_rules! plugin_version` and
-//! `macro_rules! plugin_long_version`): the crate's version, and `v` with what
-//! `git describe` answers of the build, which the build script asks. The long
-//! version is the ABI's optional symbol (`wz_plugin_abi::LONG_VERSION_SYMBOL`),
-//! not a vtable entry.
+//! `macro_rules! plugin_long_version`): the crate's version, and `v` with what `git describe` answers
+//! of the build, which the build script asks.
 //!
-//! ## What it does, and why it does anything at all
-//!
-//! `start` records that it ran, in a process-global counter the plugin owns, and
-//! `stop` records the same. A plugin that only returned `OK` would let a loader
-//! that never called through the vtable still pass every test — the counters are
-//! what make "the host called into the `.so`" observable rather than assumed,
-//! and the example exposes them through an extra exported symbol so a test can
-//! read them WITHOUT going through the vtable it is trying to check.
-//!
-//! `start` also honours its `config` argument: a JSON object containing
-//! `"refuse": true` makes it return [`wz_plugin_abi::ERR`]. That is not
-//! decoration either — a plugin that cannot refuse gives the host's
-//! start-failure path no way to be exercised, and an unexercised error path is
-//! the one that is wrong when it finally runs.
+//! What it does is what a test can see: it says to the host's log that it started and that it stopped,
+//! with the `greeting` its document states, and refuses a document that states `"refuse": true`, so
+//! a host's way with a plugin that will not start is one a test can take.
 
 #[cfg(test)]
 use wz_test_panics as _;
 
-use core::ffi::{c_char, c_int};
-use core::sync::atomic::{AtomicU32, Ordering};
+use std::ffi::c_int;
 
-use wz_plugin_abi::{PluginEntry, PluginVTable, ERR, OK};
+use wz_library_abi::{
+    read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, LOG_WARN, OK,
+};
+use wz_plugin_abi::PluginTable;
 
-/// Times `start` has returned [`OK`]. Read via [`wz_plugin_example_starts`].
-static STARTS: AtomicU32 = AtomicU32::new(0);
-/// Times `stop` has been called.
-static STOPS: AtomicU32 = AtomicU32::new(0);
-
-const ID: &[u8] = b"wz_example\0";
-const NAME: &[u8] = b"wz_example\0";
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
-const LONG_VERSION: &str = concat!(env!("WZ_PLUGIN_LONG_VERSION"), "\0");
-
-unsafe extern "C" fn id() -> *const c_char {
-    ID.as_ptr().cast()
+/// One started plugin. The host may start several of one library, each with a document of its own.
+struct Plugin {
+    /// The host's table, which stands until the plugin is stopped.
+    host: *const HostTable,
+    greeting: String,
 }
 
-unsafe extern "C" fn name() -> *const c_char {
-    NAME.as_ptr().cast()
-}
-
-unsafe extern "C" fn version() -> *const c_char {
-    VERSION.as_ptr().cast()
-}
-
-/// Activate.
+/// Writes one line to the host's log.
 ///
 /// # Safety
-/// `config` is null or a NUL-terminated C string owned by the caller for the
-/// duration of the call.
-unsafe extern "C" fn start(config: *const c_char) -> c_int {
-    // The refusal path, driven by the host's own config rather than by a build
-    // flag, so ONE loaded `.so` can exercise both arms of the loader's
-    // start-failure handling in one test process.
-    if !config.is_null() {
-        let mut len = 0usize;
-        // SAFETY: the caller's contract is a NUL-terminated string; walk to it.
-        while unsafe { *config.add(len) } != 0 {
-            len += 1;
-            if len > 4096 {
-                // A config this long is not one we wrote; refuse rather than
-                // walk further into memory we were handed on trust.
-                return ERR;
-            }
-        }
-        // SAFETY: `len` bytes before the NUL, from a pointer valid for the call.
-        let bytes = unsafe { core::slice::from_raw_parts(config.cast::<u8>(), len) };
-        if let Ok(text) = core::str::from_utf8(bytes) {
-            if text.contains("\"refuse\"") && text.contains("true") {
-                return ERR;
-            }
-        }
+/// `host` is the table the host hands `start`, of a plugin that is not stopped.
+unsafe fn tell(host: *const HostTable, level: u32, line: &str) {
+    // SAFETY: the caller's contract; a table says its size in its first field.
+    let host = unsafe { read_sized(host, (&raw const (*host).size).read()) };
+    if let Some(log) = host.log {
+        // SAFETY: the host's, called while its table stands.
+        unsafe { log(host.ctx, level, Text::lend(line)) };
     }
-    STARTS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// What `document` states as the text of `key`: enough of a reader for the one key this plugin has,
+/// in a document its host writes with no space between them.
+fn stated<'a>(document: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rest) = document.split_once(&format!("\"{key}\":\""))?;
+    rest.split_once('"').map(|(value, _)| value)
+}
+
+/// Starts a plugin with the document `config`.
+unsafe extern "C" fn start(
+    host: *const HostTable,
+    config: Text,
+    why: Sink<Line>,
+    out: *mut Instance,
+) -> c_int {
+    // SAFETY: the host's text, of this call.
+    let document = unsafe { config.as_str() }.unwrap_or_default();
+    if document.contains("\"refuse\":true") {
+        let reason = Line {
+            size: size_of::<Line>() as u32,
+            key: Text::NONE,
+            value: Text::from_static("its document asks it to refuse"),
+        };
+        // SAFETY: this call's table and sink; the line outlives the call.
+        unsafe {
+            tell(host, LOG_WARN, "refused to start");
+            (why.say)(why.ctx, &reason);
+        }
+        return ERR;
+    }
+    let greeting = stated(document, "greeting").unwrap_or("hello").to_owned();
+    // SAFETY: the table of the plugin being started.
+    unsafe { tell(host, LOG_INFO, &format!("started: {greeting}")) };
+    let plugin = Box::new(Plugin { host, greeting });
+    // SAFETY: `out` is the host's place for the instance.
+    unsafe { out.write(Box::into_raw(plugin).cast()) };
     OK
 }
 
-unsafe extern "C" fn stop() -> c_int {
-    STOPS.fetch_add(1, Ordering::SeqCst);
-    OK
+/// Stops a plugin.
+unsafe extern "C" fn stop(plugin: Instance) {
+    // SAFETY: `start` made it of a `Box`, and the host stops it once.
+    let plugin = unsafe { Box::from_raw(plugin.cast::<Plugin>()) };
+    // SAFETY: the host's table stands until this call returns.
+    unsafe {
+        tell(
+            plugin.host,
+            LOG_INFO,
+            &format!("stopped: {}", plugin.greeting),
+        )
+    };
 }
 
-static VTABLE: PluginVTable = PluginVTable {
-    id,
-    name,
-    version,
-    start,
-    stop,
+static TABLE: PluginTable = PluginTable {
+    name: Text::from_static("wz_example"),
+    version: Text::from_static(env!("CARGO_PKG_VERSION")),
+    long_version: Text::from_static(env!("WZ_PLUGIN_LONG_VERSION")),
+    start: Some(start),
+    stop: Some(stop),
 };
 
-static ENTRY: PluginEntry = PluginEntry::new(&VTABLE as *const PluginVTable);
+static ENTRY: Entry<PluginTable> = Entry::new(&TABLE);
 
-/// The one symbol the host resolves. See `wz_plugin_abi::ENTRY_SYMBOL`.
-///
-/// # Safety
-/// Returns a pointer to a `static`, so it is valid for as long as this library
-/// stays loaded — the lifetime the ABI contract requires.
+/// The one symbol the host resolves ([`wz_plugin_abi::ENTRY_SYMBOL`]).
 #[no_mangle]
-pub unsafe extern "C" fn wz_plugin_entry() -> *const PluginEntry {
-    &ENTRY as *const PluginEntry
-}
-
-/// The plugin's long version, the optional symbol
-/// `wz_plugin_abi::LONG_VERSION_SYMBOL` names.
-///
-/// # Safety
-/// Returns a pointer to a NUL-terminated `static` string, valid for as long as
-/// this library stays loaded.
-#[no_mangle]
-pub unsafe extern "C" fn wz_plugin_long_version() -> *const c_char {
-    LONG_VERSION.as_ptr().cast()
-}
-
-// The exported getter has the signature the ABI names for its symbol.
-const _: wz_plugin_abi::LongVersionFn = wz_plugin_long_version;
-
-/// Out-of-band witness: how many times `start` returned OK.
-///
-/// Deliberately NOT part of the vtable. A test that read this through the vtable
-/// would be asking the mechanism under test to vouch for itself; resolving a
-/// separate symbol means the count is evidence about the vtable rather than
-/// evidence from it.
-///
-/// # Safety
-/// Reads a `static` atomic; safe to call from any thread at any time.
-#[no_mangle]
-pub unsafe extern "C" fn wz_plugin_example_starts() -> u32 {
-    STARTS.load(Ordering::SeqCst)
-}
-
-/// Out-of-band witness: how many times `stop` was called.
-///
-/// # Safety
-/// As [`wz_plugin_example_starts`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_plugin_example_stops() -> u32 {
-    STOPS.load(Ordering::SeqCst)
+pub extern "C" fn wz_plugin_entry() -> *const Entry<PluginTable> {
+    &ENTRY
 }

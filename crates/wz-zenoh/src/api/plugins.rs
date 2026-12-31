@@ -173,9 +173,7 @@ impl StartedPlugins {
     /// a library's among them.
     pub(crate) fn start(&self, name: &str, plugin: RunningPlugin) {
         #[cfg(feature = "plugin-dynamic-loading")]
-        if let Err(e) = self.0.libraries().stop(name) {
-            tracing::error!("{e}");
-        }
+        self.0.libraries().stop(name);
         let replaced = self.0.lock().insert(name.to_owned(), Arc::from(plugin));
         // Dropped once the table is let go of: a plugin's drop undeclares what it declared on the
         // node, and may wait for a callback of its own that writes a plugin's configuration, which

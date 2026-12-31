@@ -5566,6 +5566,7 @@ dependencies = [
 name = "wz-plugin-abi"
 version = "0.1.0"
 dependencies = [
+ "wz-library-abi",
  "wz-test-panics",
 ]
 
@@ -5575,6 +5576,7 @@ version = "0.1.0"
 dependencies = [
  "wz-cdylib-build",
  "wz-codegen-build",
+ "wz-library-abi",
  "wz-plugin-abi",
  "wz-test-panics",
 ]
@@ -6201,7 +6203,6 @@ dependencies = [
  "futures",
  "json5",
  "libc",
- "libloading",
  "phf",
  "rcgen",
  "serde",
@@ -6219,6 +6220,8 @@ dependencies = [
  "wz-driver-tokio",
  "wz-host-sync",
  "wz-host-test-support",
+ "wz-library-abi",
+ "wz-library-host",
  "wz-node-time",
  "wz-open-plan",
  "wz-platform",
