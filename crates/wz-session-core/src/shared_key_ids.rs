@@ -2679,7 +2679,11 @@ impl LinkKeys {
 
     /// Whether the deployment said, by the link's form or by the peer's zid, that the peer holds the
     /// dictionary: the log is told of a peer that shows otherwise.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     pub(crate) fn is_vouched_for(&self) -> bool {
         self.stated_shared() || self.is_stated_holder()
     }
