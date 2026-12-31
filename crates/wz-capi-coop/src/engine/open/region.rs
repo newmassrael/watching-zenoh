@@ -637,7 +637,8 @@ pub(in crate::engine) unsafe fn lend_session<
     #[cfg(all(feature = "queryable", wz_rows_apart))]
     let tables = table_rows::EngineTableRows::held_finals(
         &laid,
-        plan.places().held_rows_at(),
+        plan.places()
+            .held_rows_at(table_rows::EngineTableRows::BYTES),
         counts.held_queries,
     );
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the

@@ -2837,9 +2837,6 @@ pub struct PlaceRows {
     /// Where it laid the rows of the engine's own tables out.
     #[cfg(wz_rows_apart)]
     engine_rows_at: At,
-    /// Where it laid the rows of the queries held out.
-    #[cfg(all(feature = "queryable", wz_rows_apart))]
-    held_rows_at: At,
     /// Where it laid the entropy source's cell out.
     entropy_at: At,
     /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
@@ -2969,8 +2966,6 @@ impl PlaceRows {
         claims_at: At::START,
         #[cfg(wz_rows_apart)]
         engine_rows_at: At::BODY,
-        #[cfg(all(feature = "queryable", wz_rows_apart))]
-        held_rows_at: At::BODY,
         entropy_at: At::START,
         #[cfg(feature = "app-transport")]
         links_wake: (At::START, Count::NONE),
@@ -3031,10 +3026,22 @@ impl PlaceRows {
         self.engine_rows_at
     }
 
-    /// Where the plan laid the rows of the queries held out.
+    /// Where the plan laid the rows of the queries held out (`ArenaPlan::lay_held_rows`): past the
+    /// first program link's queue, or, where it laid none, past the `engine` bytes of the engine's rows.
+    /// Read of those, so a region keeps no word for it.
     #[cfg(all(feature = "queryable", wz_rows_apart))]
-    pub(crate) const fn held_rows_at(&self) -> At {
-        self.held_rows_at
+    pub(crate) const fn held_rows_at(&self, engine: usize) -> At {
+        #[cfg(wz_queues_parted)]
+        if let Some(QueueRows {
+            rows: 1.., queue, ..
+        }) = self.program_links.links()
+        {
+            return self
+                .program_links
+                .first_at
+                .past(LentQueues::row_bytes(queue));
+        }
+        self.engine_rows_at.past(engine)
     }
 
     /// Where the plan laid the cell of the session's entropy source out, of the bytes the engine
@@ -4567,10 +4574,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let end = body_at.saturating_add(at.offset()).saturating_add(engine);
         let back = back_to(end, engine_end);
         places.engine_rows_at = at.ahead(back);
-        #[cfg(feature = "queryable")]
-        {
-            places.held_rows_at = places.held_rows_at.ahead(back);
-        }
         #[cfg(wz_queues_parted)]
         {
             let queues = &mut places.program_links;
@@ -4625,7 +4628,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// not settled: a refusal is kept for `Self::settled`.
     #[cfg(all(feature = "queryable", wz_rows_apart))]
     pub(crate) const fn lay_held_rows(&mut self, bytes: usize) {
-        self.laid.places.held_rows_at = self.put(ArenaPart::HeldQueries, 1, bytes);
+        self.put(ArenaPart::HeldQueries, 1, bytes);
     }
 
     /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
@@ -7985,13 +7988,27 @@ mod tests {
                 plan.places.engine_rows_at,
                 links.first_at,
                 #[cfg(feature = "queryable")]
-                plan.places.held_rows_at,
+                plan.places.held_rows_at(ENGINE),
                 links.further_at,
             ]
             .map(At::offset)
         };
         let before = places(&laid);
         assert_eq!(before[0] + ENGINE, before[1], "right past the rows");
+        #[cfg(feature = "queryable")]
+        {
+            let held = |plan: &ArenaPlan| {
+                let at = plan.places().held_rows_at(ENGINE);
+                (offset_of(plan, ArenaPart::HeldQueries), Some(at))
+            };
+            let (laid_at, said) = held(&laid);
+            assert_eq!(laid_at, said, "where the plan laid them");
+            let mut none = empty_plan();
+            none.lay_engine_rows(ENGINE);
+            none.lay_held_rows(BLOCK_PAGE);
+            let (laid_at, said) = held(&none);
+            assert_eq!(laid_at, said, "past the rows of a session with no queue");
+        }
         for arena_at in (0..BLOCK_PAGE).step_by(ARENA_ALIGN) {
             let mut plan = laid.clone();
             plan.place_on_pages(
