@@ -5,4 +5,13 @@ mainmenu "wz Zephyr acceptor-session e2e"
 
 rsource "../zephyr-common/Kconfig.wz"
 
+config WZ_APP_SEND_WAIT
+	bool "Play the send of a stack with no packet left, in place of the session"
+	help
+	  The image takes every TX packet of the stack, offers it one datagram through the
+	  profile's datagram socket and reads how long the call held its thread, with the
+	  verdict `ZEPHYR-WZ-SEND` in place of `ZEPHYR-WZ`. It holds on the pinned Zephyr
+	  with the patch queue alone (deploy/zephyr-patches, 0004):
+	  scripts/zephyr-send-wait-witness.sh builds it there and boots it.
+
 source "Kconfig.zephyr"

@@ -47,7 +47,7 @@ use wz::runtime_coop::stream_link::StreamFlow;
 use wz::runtime_coop::udp_link::DatagramSocket;
 use wz::runtime_coop::ClockSource;
 use wz::runtime_zephyr::glue::{log, log_line};
-use wz::runtime_zephyr::net::ZephyrUdpSocket;
+use wz::runtime_zephyr::net::{ZephyrNetError, ZephyrUdpSocket};
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy, ZephyrEpoch};
 use wz_mcu_session_acceptor::{
     run_acceptor_e2e_on_with_progress, AcceptorE2eOutcome, AcceptorTopology, DataMode, PEER_PORT,
@@ -139,6 +139,23 @@ impl AcceptorTopology for &mut ZephyrTopology {
                 None
             }
         }
+    }
+}
+
+/// One datagram offered to the stack through the profile's datagram socket, for the image that
+/// times a send with no packet left (`CONFIG_WZ_APP_SEND_WAIT`, src/main.c). The socket sends to
+/// itself, so the stack has no unreachable port to answer. `0` is a datagram taken, an errno one
+/// refused with it, `-1` a socket that did not bind or sent short.
+#[no_mangle]
+pub extern "C" fn wz_app_offer_datagram() -> i32 {
+    let at = core::net::SocketAddr::new(LOOPBACK, SESSION_PORT);
+    let Ok(socket) = ZephyrUdpSocket::bind(at) else {
+        return -1;
+    };
+    match socket.send_to(at, b"wz") {
+        Ok(()) => 0,
+        Err(ZephyrNetError::SendRefused(errno)) => errno,
+        Err(_) => -1,
     }
 }
 
