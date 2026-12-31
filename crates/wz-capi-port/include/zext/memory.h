@@ -1009,15 +1009,24 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher(
  * ZEXT_ERR_TIMESTAMP_GENERATION_FAILED and nothing is sent. The clock is the
  * program's choice, so a trusted-only policy (zext_clock_report) does not
  * hold it back. read is called from whichever thread puts, with context
- * last; context stays valid while it is set. After a later call
- * returns, the library starts no call of the old clock; one already running
- * may still be inside it.
+ * last.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL session.
+ * The library takes read, drop and context as one closure on every path. drop,
+ * which may be NULL, runs once with context, after the last read has returned:
+ * when another clock takes its place, when it is cleared, when the session
+ * closes, and before this returns when it sets no clock. It runs with no lock
+ * of the library held, on the thread that let go of the clock or that returned
+ * from its last read; read, drop and context stay valid until it has run. This
+ * waits for no read, so a clock may be replaced or cleared from inside its
+ * own.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL session. drop since revision
+ * @abi-revision(history-clock-closure).
  * Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_set_history_clock(const z_loaned_session_t *session,
-                               zext_clock_read_fn *read, void *context);
+                               zext_clock_read_fn *read,
+                               z_closure_drop_callback_t drop, void *context);
 #endif
 
 #if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
@@ -1435,7 +1444,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_get_losses_t)(
     const ze_loaned_advanced_subscriber_t *sub,
     zext_advanced_subscriber_losses_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_set_history_clock_t)(
-    const z_loaned_session_t *session, zext_clock_read_fn *read, void *context);
+    const z_loaned_session_t *session, zext_clock_read_fn *read,
+    z_closure_drop_callback_t drop, void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_session_region_t)(
     z_loaned_config_t *config, void *base, size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_get_state_t)(

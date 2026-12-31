@@ -18,12 +18,12 @@
 //!   the session gave, the stamp goes on from that one rather than back to the system clock.
 //! * ARM 5, the registry full: it holds the build's `CLOCK_SOURCES` clocks and refuses one more,
 //!   writing no handle; an unregister frees a place, and a register need not ask for a handle.
-//! Each clock is handed over with a drop, which runs once: as the clock is refused, unregistered,
-//! or let go of with its registry.
-//!
 //! * ARM 6 (`object-pool`): giving the process's block back lets the registry go with it, its
 //!   clocks too: every door is refused as released. ARM 7: the next first object opens a new
 //!   registry, empty, which a handle of the earlier one names nothing in.
+//!
+//! Each clock is handed over with a drop, which runs once: as the clock is refused, unregistered,
+//! or let go of with its registry.
 //!
 //! The session listens in the simulated world (`world`) over streams of the program's transport
 //! (`streams`), made after ARM 0 and let go of before ARM 6, since its time base and transport are

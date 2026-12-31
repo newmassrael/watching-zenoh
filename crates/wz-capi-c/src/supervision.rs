@@ -25,7 +25,7 @@
 
 use std::ffi::c_void;
 
-use wz_node_time::observation::supervision as supervisor;
+use wz_node_time::observation::supervision::{self as supervisor, ExpiryCall};
 use wz_node_time::observation::Refusal;
 
 use crate::ffi::guarded;
@@ -75,7 +75,9 @@ pub unsafe extern "C" fn wz_capi_c_supervision_set_hook(
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract.
-        unsafe { supervisor::set_hook(hook, context) };
+        unsafe {
+            supervisor::set_callback(hook.map(ExpiryCall::ContextFirst), None, context);
+        }
         Z_OK
     })
 }
@@ -117,7 +119,7 @@ pub extern "C" fn wz_capi_c_supervision_stop(checkpoint: u8) -> ZResult {
 #[no_mangle]
 pub extern "C" fn wz_capi_c_supervision_check() -> ZResult {
     guarded(|| {
-        supervisor::check();
+        supervisor::check(|call| call());
         Z_OK
     })
 }

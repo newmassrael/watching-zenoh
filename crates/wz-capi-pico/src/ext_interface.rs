@@ -1760,33 +1760,28 @@ mod tests {
         }
     }
 
-    /// Whether the thread is marked for each that asks: the supervisor's hook, and the waits of the
-    /// engine; none for one this build does not have.
-    fn marked() -> [Option<bool>; 2] {
+    /// Whether the engine's waits find the thread inside a callback; `None` in a build with none of
+    /// them.
+    fn marked() -> Option<bool> {
         #[cfg(wz_bodies_noted)]
-        use {crate::callbacks::PicoCallbacks, wz_capi_port::EngineCallbacks};
-        [
-            #[cfg(feature = "supervision")]
-            Some(InCallback::here()),
-            #[cfg(not(feature = "supervision"))]
-            None,
-            #[cfg(wz_bodies_noted)]
-            Some(PicoCallbacks::runs_callback_here()),
-            #[cfg(not(wz_bodies_noted))]
-            None,
-        ]
+        {
+            use wz_capi_port::EngineCallbacks;
+            Some(crate::callbacks::PicoCallbacks::runs_callback_here())
+        }
+        #[cfg(not(wz_bodies_noted))]
+        None
     }
 
-    /// The body runs once, inside the mark of its thread for the supervisor's hook and for the
-    /// engine's waits, where each is built, and both end with it. Turned red by a door that does
-    /// not run the body, or one that marks nothing for either.
+    /// The body runs once, inside the mark of its thread for the engine's waits where they are
+    /// built, which ends with it. Turned red by a door that does not run the body, or one that marks
+    /// nothing.
     #[test]
     fn the_body_runs_as_a_callback_and_the_mark_is_gone_after() {
         unsafe extern "C" fn probe(context: *mut c_void) {
-            *context.cast::<bool>() = marked().into_iter().flatten().all(|marked| marked);
+            *context.cast::<bool>() = marked().is_none_or(|marked| marked);
         }
         let mut inside = false;
-        let unmarked = || marked().into_iter().flatten().all(|marked| !marked);
+        let unmarked = || marked().is_none_or(|marked| !marked);
         assert!(unmarked(), "CONTROL: no mark before");
         // SAFETY: the probe writes the local it is handed, for the call.
         let code = unsafe {
@@ -1796,8 +1791,8 @@ mod tests {
             )
         };
         assert_eq!(code, Z_OK);
-        assert!(inside, "the body ran, inside each mark");
-        assert!(unmarked(), "each mark ends with the body");
+        assert!(inside, "the body ran, inside the mark");
+        assert!(unmarked(), "the mark ends with the body");
         // SAFETY: no body is named.
         assert_eq!(
             unsafe { zext_interface_run_in_callback(None, core::ptr::null_mut()) },

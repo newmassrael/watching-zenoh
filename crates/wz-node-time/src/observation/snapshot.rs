@@ -25,7 +25,7 @@ use wz_session_core::resource_snapshot::{
 
 use super::Refusal;
 pub use crate::program_closure::DropFn;
-use crate::program_closure::{self, Calls, Closure, Holds, Place};
+use crate::program_closure::{self, Closure, Holds, Place};
 
 /// The snapshot this build takes: `SNAPSHOT_HISTOGRAM_BUCKETS` buckets.
 type BuildSnapshot = Snapshot<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>;
@@ -135,15 +135,13 @@ struct Doors {
     origin: Instant,
 }
 
-impl Holds for Doors {
+// SAFETY: the source's is the one place there is.
+unsafe impl Holds for Doors {
     type Call = SourceFn;
+    type Name = ();
 
-    fn calls(&mut self) -> &mut Calls {
-        self.source.calls()
-    }
-
-    fn holds(&self, registration: u32) -> bool {
-        self.source.holds(registration)
+    fn place(&mut self, (): ()) -> Option<&mut Place<SourceCall>> {
+        Some(&mut self.source)
     }
 }
 
@@ -211,14 +209,9 @@ fn locked() -> MutexGuard<'static, Doors> {
 /// until `drop` has run; without one, until no read runs after the source was let go of.
 pub unsafe fn set_source(read: Option<SourceFn>, drop: Option<DropFn>, context: *mut c_void) {
     // SAFETY: the contract of this function is the closure's.
-    let source = read.map(|read| unsafe { Closure::new(read, drop, context) });
-    let nothing_to_read = source.is_none();
+    let source = unsafe { Closure::new(read, drop, context) }.with_its_call();
     let let_go = locked().source.put(source);
     core::mem::drop(let_go);
-    if nothing_to_read {
-        // SAFETY: as above.
-        core::mem::drop(unsafe { Closure::new((), drop, context) });
-    }
 }
 
 /// Take a snapshot if the build's period has passed since the last, of the messages `messages`
@@ -236,7 +229,7 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
                 return None;
             }
             due = Some(now);
-            doors.source.held()
+            Some(())
         },
         read_source,
     );

@@ -2198,7 +2198,7 @@ impl DoorNode {
     feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
-pub type zext_link_rule_t = u8;
+pub type zext_link_rule_t = u16;
 
 /// What a publisher's declaration states beside its upstream options (`zext_declare_publisher`),
 /// read from a struct the program sized (`crate::sized_in`), each member's zero its absent value:
@@ -2236,7 +2236,7 @@ pub struct zext_publisher_options_t {
     /// no rule, which a struct of a program built before the member reads.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 7],
+    pub reserved_rule: [u8; 6],
 }
 
 #[cfg(any(
@@ -2258,7 +2258,7 @@ impl Default for zext_publisher_options_t {
             matching_listeners: 0,
             reserved_end: 0,
             link_rule: 0,
-            reserved_rule: [0; 7],
+            reserved_rule: [0; 6],
         }
     }
 }
@@ -2498,7 +2498,7 @@ impl PublisherRoom {
 unsafe fn stated_links(
     zs: *const crate::session::z_loaned_session_t,
     links: zext_link_set_t,
-    rule: u8,
+    rule: zext_link_rule_t,
 ) -> crate::door_links::DoorLinks {
     #[cfg(feature = "switch-doors")]
     {
@@ -2769,7 +2769,7 @@ mod publisher_options {
         );
         assert_eq!(node.admitted(), Ok(None));
         let reserved = zext_publisher_options_t {
-            reserved_rule: [0, 0, 0, 0, 0, 0, 1],
+            reserved_rule: [0, 0, 0, 0, 0, 1],
             ..zext_publisher_options_t::default()
         };
         assert_eq!(declared(&reserved), crate::result::ZEXT_ERR_UNSUPPORTED);
@@ -2803,7 +2803,7 @@ mod publisher_options {
         );
         assert_eq!(offset_of!(zext_publisher_options_t, matching_listeners), 32);
         assert_eq!(offset_of!(zext_publisher_options_t, link_rule), 40);
-        assert_eq!(offset_of!(zext_publisher_options_t, reserved_rule), 41);
+        assert_eq!(offset_of!(zext_publisher_options_t, reserved_rule), 42);
         assert_eq!(size_of::<zext_publisher_options_t>(), 48);
         assert_eq!(crate::struct_bases::zext_publisher_options_t, 24);
     }

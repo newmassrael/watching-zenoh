@@ -4771,8 +4771,9 @@ mod tests {
             &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
         );
         // SAFETY: the session is live; the read touches no context.
-        let code =
-            unsafe { zext_session_set_history_clock(loaned, Some(at_ten), core::ptr::null_mut()) };
+        let code = unsafe {
+            zext_session_set_history_clock(loaned, Some(at_ten), None, core::ptr::null_mut())
+        };
         assert_eq!(code, Z_OK);
         let put = || put_through_door(&publisher);
         assert_eq!(put(), Z_OK);
@@ -4782,7 +4783,8 @@ mod tests {
             "the sample took the clock's time"
         );
         // SAFETY: as above.
-        let code = unsafe { zext_session_set_history_clock(loaned, None, core::ptr::null_mut()) };
+        let code =
+            unsafe { zext_session_set_history_clock(loaned, None, None, core::ptr::null_mut()) };
         assert_eq!(code, Z_OK);
         assert_eq!(put(), Z_OK);
         assert!(
@@ -6807,6 +6809,7 @@ mod last_holder_tests {
             zext_session_set_history_clock(
                 loaned,
                 Some(held_put_clock),
+                None,
                 core::ptr::from_ref(&gate).cast_mut().cast(),
             )
         };

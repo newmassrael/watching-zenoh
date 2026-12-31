@@ -1493,7 +1493,7 @@ pub(crate) unsafe fn marshal_samples<'s>(
             // cell of the one before.
             let mut cell = marshal.cell();
             // SAFETY: the caller's; the marshal outlives the call.
-            unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
+            unsafe { crate::ffi::InCallback::call_in_run(call, lent_cell(&mut cell), ctx) };
             marshal.forget_views();
             if !next.more() {
                 break;
@@ -1874,7 +1874,9 @@ mod one_session_time_tests {
     use wz_session_core::WhatAmI;
 
     use super::{session_timestamp, z_timestamp_t};
-    use crate::last_timestamp::{HistoryClock, Reading, SessionTime};
+    use wz_node_time::program_closure::Closure;
+
+    use crate::last_timestamp::{HistoryReadFn, Reading, SessionTime};
 
     const ZID: [u8; crate::zid::Z_ID_SIZE] = [0x4b; crate::zid::Z_ID_SIZE];
 
@@ -1952,7 +1954,7 @@ mod one_session_time_tests {
     }
 
     /// A history clock that reads the seconds its context is.
-    fn history_at(secs: usize) -> Option<HistoryClock> {
+    fn history_at(secs: usize) -> Option<Closure<HistoryReadFn>> {
         unsafe extern "C" fn read(secs: *mut u64, nanos: *mut u32, at: *mut c_void) -> i8 {
             // SAFETY: the library hands writable places.
             unsafe {
@@ -1962,7 +1964,14 @@ mod one_session_time_tests {
             0
         }
         // SAFETY: the read takes its context as a number and may be called from any thread.
-        Some(unsafe { HistoryClock::new(read, core::ptr::without_provenance_mut(secs)) })
+        let clock = unsafe {
+            Closure::new(
+                read as HistoryReadFn,
+                None,
+                core::ptr::without_provenance_mut(secs),
+            )
+        };
+        Some(clock)
     }
 
     /// The word of the instant a history clock at `secs` reads.
@@ -7533,9 +7542,9 @@ mod tests {
     }
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
-    /// callback through one marshal, its payload read anew for each, the thread marked inside a
-    /// callback once for the stretch; a stretch whose step writes no sample hands none.
-    /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
+    /// callback through one marshal, its payload read anew for each, in one run of the
+    /// program's callbacks for the stretch; a stretch whose step writes no sample hands none.
+    /// Turned red by a stretch handed one sample at a time (a run a sample), or by a marshal
     /// whose payload view is not written again.
     #[test]
     fn a_stretch_is_handed_through_one_marshal_marked_once() {
@@ -7551,7 +7560,7 @@ mod tests {
             Reliability::Reliable,
         );
         let mut at = 0;
-        let marks = crate::ffi::InCallback::marks();
+        let runs = crate::ffi::InCallback::runs();
         let rest = By::step(|sample| {
             let Some(payload) = payloads.get(at) else {
                 return false;
@@ -7562,9 +7571,9 @@ mod tests {
         });
         sink.hand_each(&mut sample, true, rest);
         assert_eq!(
-            crate::ffi::InCallback::marks(),
-            marks + 1,
-            "one mark for the stretch"
+            crate::ffi::InCallback::runs(),
+            runs + 1,
+            "one run for the stretch"
         );
         let heard: Vec<&[u8]> = read.iter().map(|(payload, _)| payload.as_slice()).collect();
         assert_eq!(heard, payloads, "each sample's payload, in order");

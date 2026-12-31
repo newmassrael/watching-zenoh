@@ -1819,7 +1819,7 @@ mod world {
 
     /// The rule of `bits`, for a subscriber.
     #[cfg(feature = "entity-link-rules")]
-    fn rule(bits: u8) -> wz_session_core::link_restriction::LinkRule {
+    fn rule(bits: u16) -> wz_session_core::link_restriction::LinkRule {
         wz_session_core::link_restriction::LinkRule::of_bits(bits, true).expect("a rule")
     }
 

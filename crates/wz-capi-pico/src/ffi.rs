@@ -395,70 +395,48 @@ impl OpenClosures {
 
 #[cfg(test)]
 std::thread_local! {
-    /// The marks [`InCallback::run`] made on this thread.
-    static MARKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// The runs [`InCallback::run`] and [`InCallback::call`] made on this thread.
+    static RUNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The program's callbacks, run with the calling thread marked as inside one for as long as each
-/// runs where a question that names no session asks it of the thread: the supervision hook's
-/// replacement from inside a hook, the one asker, so a build without the supervisor marks none. A
-/// wait on a session's own calls asks that session instead (`wz_capi_port::EngineDeliveries`).
-/// Every thread is marked, however many run callbacks at once, so no callback is refused for want
-/// of room.
+/// The program's callbacks, run on the calling thread. A wait on a session's own calls asks the
+/// session which threads are inside them (`wz_capi_port::EngineDeliveries`), so nothing is kept of
+/// the thread here.
 pub(crate) struct InCallback;
 
 impl InCallback {
-    /// Run `call` as one of the program's callbacks on the calling thread, marked until it
-    /// returns or unwinds; nested calls keep the mark of the outermost.
-    // Each site's closure is handed on as a thin callback: one body in the image, with no second
-    // copy behind a vtable's `call_once`.
+    /// Run `call` as one of the program's callbacks on the calling thread.
     #[inline(always)]
     pub(crate) fn run(#[allow(unused_mut)] mut call: impl FnMut()) {
         #[cfg(feature = "call-cause")]
-        let call = || wz_session_core::write_failure::in_callback(&mut call);
-        Self::mark(call);
+        let mut call = || wz_session_core::write_failure::in_callback(&mut call);
+        Self::told();
+        call();
     }
 
-    /// Run `call` inside the mark.
+    /// Count a run of the thread, for the test of a stretch run once.
     #[inline(always)]
-    fn mark(mut call: impl FnMut()) {
-        #[cfg(feature = "supervision")]
-        Self::run_thin(wz_session_core::thin_call::Step::new(&mut call));
-        #[cfg(not(feature = "supervision"))]
-        {
-            #[cfg(test)]
-            MARKS.with(|marks| marks.set(marks.get().wrapping_add(1)));
-            call();
-        }
-    }
-
-    // Out of line: every site that calls the program would otherwise hold its own copy of the mark.
-    #[cfg(feature = "supervision")]
-    #[inline(never)]
-    fn run_thin(call: wz_session_core::thin_call::Step<'_>) {
+    fn told() {
         #[cfg(test)]
-        MARKS.with(|marks| marks.set(marks.get().wrapping_add(1)));
-        callback_depth::within(call);
+        RUNS.with(|runs| runs.set(runs.get().wrapping_add(1)));
     }
 
-    /// How often the calling thread was marked inside one of the program's callbacks: what a test
-    /// of a stretch marked once counts.
+    /// How often the calling thread ran one of the program's callbacks, or a stretch of them: what a
+    /// test of a stretch run once counts.
     #[cfg(test)]
-    pub(crate) fn marks() -> usize {
-        MARKS.with(core::cell::Cell::get)
+    pub(crate) fn runs() -> usize {
+        RUNS.with(core::cell::Cell::get)
     }
 
     /// Call the program's C function `call` with `argument`, the plane's lent value, and
     /// `context`, as one of the program's callbacks: every plane whose port erased its callback
-    /// hands its value through this one body, so no plane holds a closure and a mark of its own.
+    /// hands its value through this one body, so no plane holds a closure of its own.
     ///
     /// # Safety
     /// `call` was erased from a function whose first argument `argument` points at, `context`
     /// is its closure's, the call may be made from here, now, and `argument` outlives the call.
-    // A mark is a call of its own, which every site would hold a copy of. With none the site's own
-    // frame, which lies under the callback, holds all there is.
-    #[cfg_attr(feature = "supervision", inline(never))]
-    #[cfg_attr(not(feature = "supervision"), inline(always))]
+    // The site's own frame, which lies under the callback, holds all there is.
+    #[inline(always)]
     pub(crate) unsafe fn call(
         call: wz_capi_port::CCall,
         argument: *const core::ffi::c_void,
@@ -471,8 +449,9 @@ impl InCallback {
             // SAFETY: the caller's.
             return unsafe { Self::call_beside_failure(call, argument, context) };
         }
-        // SAFETY: the caller's, inside the mark.
-        Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
+        Self::told();
+        // SAFETY: the caller's.
+        unsafe { Self::call_in_run(call, argument, context) };
         #[cfg(feature = "call-cause")]
         crate::call_cause::callback_left();
     }
@@ -514,8 +493,9 @@ impl InCallback {
         context: *mut core::ffi::c_void,
         before: [usize; wz_session_core::write_failure::RECORD_WORDS],
     ) {
-        // SAFETY: the caller's, inside the mark.
-        Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
+        Self::told();
+        // SAFETY: the caller's.
+        unsafe { Self::call_in_run(call, argument, context) };
         wz_session_core::write_failure::record_back(before);
     }
 
@@ -538,13 +518,13 @@ impl InCallback {
         wz_session_core::write_failure::put_back(noted);
     }
 
-    /// [`Self::call`] inside a mark the calling thread holds already ([`Self::run`]): what a
-    /// stretch of calls marked once makes each of its calls by.
+    /// [`Self::call`] inside a [`Self::run`] of the calling thread: what a stretch of calls run once
+    /// makes each of its calls by.
     ///
     /// # Safety
     /// [`Self::call`]'s, made inside [`Self::run`].
     #[inline(always)]
-    pub(crate) unsafe fn call_marked(
+    pub(crate) unsafe fn call_in_run(
         call: wz_capi_port::CCall,
         argument: *const core::ffi::c_void,
         context: *mut core::ffi::c_void,
@@ -552,155 +532,15 @@ impl InCallback {
         // SAFETY: the caller's.
         let _ = catch(|| unsafe { call(argument, context) });
     }
-
-    /// Whether the calling thread is inside one of the program's callbacks.
-    #[cfg(feature = "supervision")]
-    pub(crate) fn here() -> bool {
-        callback_depth::here()
-    }
 }
 
-/// How many of the program's callbacks the library did not run: none in every build, as every
-/// form of the mark of the threads inside callbacks holds any number of them (a thread-local, a
-/// link in the thread's own frame, or one count where one thread calls the library), so a refusal
-/// is structurally absent. The door stays for the programs that read it.
+/// How many of the program's callbacks the library did not run: none in every build, as nothing is
+/// kept of a thread that runs one, however many do at once. The door stays for the programs that
+/// read it.
 #[cfg(feature = "callbacks-refused")]
 #[no_mangle]
 pub extern "C" fn zext_callbacks_get_refused() -> usize {
     0
-}
-
-// The form of the mark this build links, under one name for `InCallback`. The three forms' modules
-// are named apart, so no two module declarations of the file share a name in any build.
-#[cfg(all(feature = "supervision", not(feature = "multi-thread")))]
-use one_thread_depth as callback_depth;
-#[cfg(all(feature = "supervision", feature = "multi-thread"))]
-use thread_set_depth as callback_depth;
-
-/// The threads inside the program's callbacks in a library without `std` and with threads: a set
-/// each thread is in for as long as its outermost callback runs, by its word while it is the only
-/// one and by a link in its own frame beside it, since an MCU kernel gives a Rust image no
-/// thread-local storage and a session takes no heap after it opens.
-#[cfg(all(feature = "supervision", feature = "multi-thread"))]
-mod thread_set_depth {
-    use wz_platform::os::ThreadSet;
-
-    static IN_CALLBACK: ThreadSet = ThreadSet::new();
-
-    pub(super) fn within(mut call: wz_session_core::thin_call::Step<'_>) {
-        IN_CALLBACK.within(|| call.call());
-    }
-
-    pub(super) fn here() -> bool {
-        IN_CALLBACK.holds_current()
-    }
-}
-
-/// How deep the one thread that calls the library is inside the program's callbacks, in the
-/// single-threaded arm: the program calls from one thread at a time, as zenoh-pico's arm without
-/// threads asks, and no task of the library's runs a callback, so one count is every thread's.
-/// Read and written in two steps, with no read-modify-write a target without one would lack.
-#[cfg(all(feature = "supervision", not(feature = "multi-thread")))]
-mod one_thread_depth {
-    use core::sync::atomic::{AtomicUsize, Ordering};
-
-    static DEPTH: AtomicUsize = AtomicUsize::new(0);
-
-    pub(super) fn within(mut call: wz_session_core::thin_call::Step<'_>) {
-        DEPTH.store(
-            DEPTH.load(Ordering::Relaxed).saturating_add(1),
-            Ordering::Relaxed,
-        );
-        let _entered = Entered;
-        call.call();
-    }
-
-    pub(super) fn here() -> bool {
-        DEPTH.load(Ordering::Relaxed) > 0
-    }
-
-    /// One callback of the thread, counted out as it drops, so one that unwinds is too.
-    struct Entered;
-
-    impl Drop for Entered {
-        fn drop(&mut self) {
-            DEPTH.store(
-                DEPTH.load(Ordering::Relaxed).saturating_sub(1),
-                Ordering::Relaxed,
-            );
-        }
-    }
-}
-
-// The mark is made where its one asker is built (`InCallback`).
-#[cfg(all(test, feature = "supervision"))]
-mod tests {
-    use super::InCallback;
-
-    /// A callback marks its own thread, nested callbacks keep the mark of the outermost, and the
-    /// mark ends with it; another thread is in no callback. Turned red by a mark ended by a nested
-    /// callback, or a mark another thread reads.
-    #[test]
-    fn a_callback_marks_its_thread_until_the_outermost_returns() {
-        assert!(!InCallback::here());
-        InCallback::run(&mut || {
-            assert!(InCallback::here(), "the callback is marked");
-            InCallback::run(&mut || assert!(InCallback::here(), "and a nested one"));
-            assert!(InCallback::here(), "the outer callback still runs");
-            #[cfg(feature = "multi-thread")]
-            {
-                let elsewhere = std::thread::spawn(InCallback::here)
-                    .join()
-                    .expect("the probe thread ends");
-                assert!(!elsewhere, "another thread is in no callback");
-            }
-        });
-        assert!(!InCallback::here(), "the mark ends with the callback");
-    }
-
-    /// A callback that unwinds ends its mark all the same. Turned red by a mark counted out only
-    /// on a normal return.
-    #[test]
-    fn a_callback_that_unwinds_ends_its_mark() {
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            InCallback::run(&mut || panic!("a callback that unwinds"));
-        }));
-        assert!(unwound.is_err(), "CONTROL: the callback unwound");
-        assert!(!InCallback::here());
-    }
-
-    /// Ten threads inside callbacks at once are each marked on their own, and the door that counts
-    /// refused callbacks answers none. Turned red by a mark that threads share, or by one of room
-    /// for fewer, which refuses or misses the thread past it.
-    #[cfg(feature = "multi-thread")]
-    #[test]
-    fn threads_inside_callbacks_at_once_are_each_marked_and_none_refused() {
-        const THREADS: usize = 10;
-        let inside = std::sync::Barrier::new(THREADS);
-        let marked = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..THREADS {
-                let (inside, marked) = (&inside, &marked);
-                scope.spawn(move || {
-                    InCallback::run(&mut || {
-                        inside.wait();
-                        if InCallback::here() {
-                            marked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        inside.wait();
-                    });
-                    assert!(!InCallback::here(), "each mark ends with its callback");
-                });
-            }
-        });
-        assert_eq!(
-            marked.load(std::sync::atomic::Ordering::Relaxed),
-            THREADS,
-            "every thread ran its callback marked"
-        );
-        #[cfg(feature = "callbacks-refused")]
-        assert_eq!(super::zext_callbacks_get_refused(), 0);
-    }
 }
 
 #[cfg(test)]

@@ -231,9 +231,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * rule are Z_EINVAL; both before the session is read. A rule is then admitted
  * as a set is (ZEXT_ERR_NULL, ZEXT_ERR_POLICY_OFF), whatever set it reads. A
  * reserved_rule byte that is not zero is ZEXT_ERR_UNSUPPORTED. The bits have a
- * type of their own since revision @abi-revision(constant-types).
+ * type of their own since revision @abi-revision(constant-types), of 16 bits
+ * since revision @abi-revision(link-rules-of-sixteen).
  * Requires: entity-link-rules. Stable. */
-typedef uint8_t zext_link_rule_t;
+typedef uint16_t zext_link_rule_t;
 #define ZEXT_LINK_RULE_PATH_AND_PEERS ((zext_link_rule_t)1u)
 #define ZEXT_LINK_RULE_REGISTERED_ONLY ((zext_link_rule_t)2u)
 #define ZEXT_LINK_RULE_HEAR_ALL ((zext_link_rule_t)4u)

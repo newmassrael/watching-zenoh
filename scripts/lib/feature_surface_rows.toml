@@ -924,7 +924,7 @@
 "off_axis wz-capi-pico shared-key-ids" = ""
 
 # `supervision` gates `pub mod supervision`, whose public items are wz's own doors
-# `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
+# `zext_supervision_set_callback`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
 # `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
 # `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
 # `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod

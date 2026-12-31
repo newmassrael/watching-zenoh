@@ -1849,6 +1849,7 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
                 zext_session_set_history_clock(
                     far.session(),
                     read,
+                    None,
                     clock as *const Clock as *mut c_void,
                 )
             };
@@ -1931,7 +1932,7 @@ fuzz_target!(|data: &[u8]| {
             "session_history_clock taken back",
             None,
             at(&far, false),
-            zext_session_set_history_clock(far.session(), None, core::ptr::null_mut()),
+            zext_session_set_history_clock(far.session(), None, None, core::ptr::null_mut()),
         );
         far.close(&mut []);
     }

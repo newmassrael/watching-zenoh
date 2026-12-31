@@ -1,0 +1,11 @@
+summary = '''
+The bits of a declaration's `link_rule` (`zext_link_rule_t`) are `uint16_t` in place of `uint8_t`; the
+owner approved this change on 2026-12-31. The options that hold one (`zext_publisher_options_t`,
+`zext_subscriber_options_t`, `zext_queryable_options_t`, `zext_querier_options_t` and
+`zext_liveliness_token_options_t`) keep their size and the places of their members: the second byte
+comes from `reserved_rule`, which starts a byte later and holds six. The bits keep their numbers, and
+one no rule names is `ZEXT_ERR_UNSUPPORTED` as before. A program is built again.
+'''
+change = "break"
+reason = '''a rule past the eighth has a place, which a byte that four rules half fill would not leave it for long.'''
+approved_by = "the owner, 2026-12-31"
