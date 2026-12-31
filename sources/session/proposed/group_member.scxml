@@ -48,7 +48,9 @@
     final.whole  - the end of an answer to the ask that is out, of a node whose answers are known whole
     final.unsure - the same of a node whose answers are not
     window.over  - the time to answer is over, and the beat has another ask
-    window.last  - the same, and the ask was the last of the beat
+    window.last  - the same, and the ask was the last of the beat, of a node never known to answer
+                   whole. One that is known to will answer again, so its last window is a
+                   window.over, and it is asked in the beat after
     former.over  - the lease of a life that may be over ran out
     former.back  - a word that goes on in that life was heard: at another address the node stands at,
                    or by the numbers held before the JOIN that arrived late
