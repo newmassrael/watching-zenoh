@@ -5976,6 +5976,33 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// End what stood at `src`, which a session that begins there says is over: its departure is the one a
+    /// Close announces, and its row remembers its node all the same, as the word may have come behind what
+    /// the new life said, which ends with it here. The node met next is one that returned, so what it
+    /// declares is asked for and is news, however soon after this session joined. It goes on in no life
+    /// before: the row keeps none of its numbers.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn ends_former(
+        &mut self,
+        src: SocketAddr,
+        on_evict: impl FnOnce(usize, &mut W::Chains),
+    ) -> Option<MulticastPeerLost> {
+        let idx = self.find_by_src(src)?;
+        let lost = self.let_go_row(idx, MulticastPeerLostReason::Replaced, on_evict);
+        if let Some(peer) = self.peers.get(idx) {
+            peer.rx.gates().clear();
+        }
+        lost.map(|lost| MulticastPeerLost {
+            reason: MulticastPeerLostReason::Closed,
+            ..lost
+        })
+    }
+
     /// Let the member in row `idx` go for `reason`: its address leaves the index, its machine is
     /// left Free and it is counted out. One body for
     /// a Close, a JOIN whose terms changed and a lease that ran out, out of line as a departure
