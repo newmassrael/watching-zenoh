@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+What `wz_capi_c.h` says of an all-or-none publish that loses a link on its way, the others having it
+whole, names the session's policy: the code is `Z_OK` where the session states nothing, as zenoh-c's put is
+told of no link that failed, and `Z_EGENERIC` in a session that states `refuse` at
+`zext/policies/send-without-link`. It is what a put its only link was lost under is answered. The library
+answered so already; the header said `Z_EGENERIC` of every session. A client that stands and had no room
+within the wait of a message that may not be dropped is told of by `Z_EGENERIC` under both, as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that one policy says what a lost link is told as, whether a write lost one link of several or its only one, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"
