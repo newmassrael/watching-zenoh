@@ -1148,14 +1148,6 @@ impl NodeDebt {
             && !self.has_word(Self::KNOWS | Self::IN_VAIN)
     }
 
-    /// Whether its loss told gone tokens that only a word of it gives back, and nothing it did says that
-    /// it is to give one: it goes on in the life it was let go of in, having sent what this node did not
-    /// hear, and showed not that it says them as it is asked.
-    fn is_held_back(&self) -> bool {
-        const BACK: u8 = NodeDebt::WHY_RETURNED | NodeDebt::WHY_LOST;
-        self.why() & BACK == BACK && self.owed() && !self.says_tokens()
-    }
-
     /// Whether that ask or its answer was lost: it ended none, and reads such an ask.
     fn lost_tokens(&self) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
@@ -4934,15 +4926,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.iter().any(|peer| peer.debt.owes_tokens())
     }
 
-    /// The first row from `from` on of a member whose loss told gone tokens that only a word of it
-    /// gives back, which it is not known to give: it goes on in that life past what this node did not
-    /// hear, and said none in answer to an ask.
-    pub fn next_held_back(&self, from: usize) -> Option<usize> {
-        let mut rows = self.peers.iter().enumerate().skip(from);
-        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_held_back())
-            .map(|(row, _)| row)
-    }
-
     /// Whether the member at row `row` may have taken back what it is held to declare where this node
     /// did not hear, and is owed the answer that says so.
     pub fn may_have_said_at(&self, row: usize) -> bool {
@@ -5544,7 +5527,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// A free row for a new member at `now_ms`: the first free one that remembers no other, else the
     /// first that keeps the one it remembers no more (`PeerCommon::is_kept`), else a row added past the
     /// last, else the first free one: what the member it remembers let go of is told alive again by its
-    /// row alone, where it says none as it is asked (`Self::next_held_back`).
+    /// row alone, with the JOIN it is back by.
     fn free_row(&mut self, now_ms: u64, room: impl FnOnce() -> bool) -> Option<usize> {
         let keeps = |row: &PeerSlot<W>| match row.rx.zid() {
             None => 0,
@@ -10495,56 +10478,6 @@ mod tests {
             let row = d.row_of(src).expect("it stands");
             let told = d.told_tokens(row) == TokensTold::Asked;
             assert_eq!(told, says, "{case}");
-        }
-    }
-
-    /// A member met again in the life it was let go of in is held back from what its loss told gone where
-    /// it sent what was not heard, till it answers an ask to say its tokens again, which it is known to
-    /// give once it gave one or said one in answer to any ask. The CONTROLs are one that sent nothing, and
-    /// one of another life. Turned red
-    /// by a member held back whatever its JOIN states, or by one that answers (`NodeDebt::is_held_back`).
-    #[cfg(feature = "liveliness-subscriber")]
-    #[test]
-    fn a_member_met_again_is_held_back_by_what_was_not_heard_of_it() {
-        let at = |next| JoinBaseline {
-            next_sn_reliable: next,
-            ..sn0()
-        };
-        // Whether it answered the ask to say its tokens again, or said one in answer to any.
-        for (states, (knows, says), held) in [
-            (3, (false, false), false),
-            (5, (false, false), true),
-            (5, (true, false), false),
-            (5, (false, true), false),
-            (0, (false, false), false),
-        ] {
-            let case = alloc::format!("at {states}, knows {knows}, says {says}");
-            let mut d = running_dispatcher::<2>(5_000);
-            let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
-            let _ = d.ingest_join(ZID_A, SRC_A, at(3), 1_000);
-            assert_eq!(d.next_held_back(0), None, "CONTROL: it stands, {case}");
-            assert!(d.may_have_said_at(0), "CONTROL: a loss, {case}");
-            if says {
-                d.note_said_in_answer(0);
-            }
-            if knows {
-                d.note_asked(false);
-                d.note_tokens_asked();
-                d.note_tokens_told(0);
-                assert!(d.note_answered(0), "CONTROL: {case}");
-                assert!(!d.may_have_said_at(0), "answered, {case}");
-            }
-            assert_eq!(d.sweep(100_000), 1, "CONTROL: its lease ran out, {case}");
-            assert_eq!(d.next_held_back(0), None, "none stands, {case}");
-            let _ = d.ingest_join(ZID_A, SRC_A, at(states), 100_000);
-            assert_eq!(d.next_held_back(0), held.then_some(0), "{case}");
-            assert_eq!(d.next_held_back(1), None, "past it, {case}");
-            if held {
-                d.note_asked(false);
-                d.note_tokens_asked();
-                d.note_tokens_told(0);
-                assert_eq!(d.next_held_back(0), None, "it answers, {case}");
-            }
         }
     }
 
