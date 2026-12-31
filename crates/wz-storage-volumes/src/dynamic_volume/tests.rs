@@ -76,7 +76,7 @@ fn logged() -> Vec<String> {
 )]
 fn a_missing_library_names_the_path_it_could_not_open() {
     let refused = load("/nonexistent/wz-not-a-volume.so").unwrap_err();
-    assert!(matches!(refused, OpenError::Load { .. }));
+    assert!(matches!(refused, LibraryOpenError::Load { .. }));
     let told = refused.to_string();
     assert!(told.contains("/nonexistent/wz-not-a-volume.so"), "{told}");
 }
@@ -90,7 +90,7 @@ fn a_missing_library_names_the_path_it_could_not_open() {
 fn a_library_without_the_entry_symbol_is_refused_by_name() {
     // The C library is there to load on every machine and is no volume.
     let refused = load("libc.so.6").unwrap_err();
-    assert!(matches!(refused, OpenError::NoEntry { .. }));
+    assert!(matches!(refused, LibraryOpenError::NoEntry { .. }));
     let told = refused.to_string();
     assert!(
         told.starts_with("libc.so.6 exports no `wz_volume_entry`"),
@@ -107,7 +107,10 @@ fn a_library_without_the_entry_symbol_is_refused_by_name() {
 )]
 fn a_wz_plugin_so_is_not_accepted_as_a_volume() {
     let refused = load(example_plugin()).unwrap_err();
-    assert!(matches!(refused, OpenError::NoEntry { .. }), "{refused}");
+    assert!(
+        matches!(refused, LibraryOpenError::NoEntry { .. }),
+        "{refused}"
+    );
 }
 
 #[test]

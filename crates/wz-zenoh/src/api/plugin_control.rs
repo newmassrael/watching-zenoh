@@ -30,19 +30,8 @@ use std::{borrow::Cow, ops::BitOrAssign};
 use serde::{Deserialize, Serialize};
 use zenoh_keyexpr::keyexpr;
 
-/// The plugin can be in one of these states:
-/// - Declared: the plugin is declared in the configuration file, but not loaded yet or failed to load
-/// - Loaded: the plugin is loaded, but not started yet or failed to start
-/// - Started: the plugin is started and running
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
-pub enum PluginState {
-    /// Declared in the configuration, and not loaded.
-    Declared,
-    /// Loaded, and not started.
-    Loaded,
-    /// Started and running.
-    Started,
-}
+// The admin space writes a plugin's record by its state, so the state is the admin space's own type.
+pub use wz_admin::adminspace::PluginState;
 
 /// The severity level of the messages of a plugin's report.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize, PartialOrd, Ord)]

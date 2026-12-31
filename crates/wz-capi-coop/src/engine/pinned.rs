@@ -336,8 +336,9 @@ pub(super) fn said_by_node<
     }
     let said = news.sample();
     let taken_back = said.kind == LivelinessSampleKind::Delete;
+    let token = core.faces.said_token((at, said.token_id));
     for other in 0..core.faces.places() {
-        let Some(id) = core.faces.token_beside((at, said.token_id), other) else {
+        let Some(id) = core.faces.token_beside(&token, other) else {
             continue;
         };
         let Some(place) = core.faces.get_mut(other) else {
@@ -884,12 +885,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
             |held, walk, calls| self.pin_walk(held, walk, calls),
+            |walk| self.met_none(walk),
         );
         #[cfg(test)]
         self.takes
             .pinned_calls
             .fetch_add(reached, Ordering::Relaxed);
         reached
+    }
+
+    /// The walk `walk` met no row. A peer's message on a text that is no key expression was heard by
+    /// nobody for that, whatever the session's subscribers ask for, so it is counted among those the
+    /// session received and let go of; one on a key nobody asks for is no loss.
+    #[cold]
+    #[inline(never)]
+    fn met_none(&self, walk: &Walk) {
+        #[cfg(wz_hands_samples)]
+        if let Walk::Sample(sample, fan) = walk {
+            if super::dropped::COUNTED
+                && fan.is_a_peers_first_copy()
+                && !wz_session_core::keyexpr_canon::spells_a_key(sample.keyexpr)
+            {
+                if let Some(mut live) = self.live() {
+                    super::dropped::count(&mut live.0);
+                }
+            }
+        }
+        #[cfg(not(wz_hands_samples))]
+        let _ = walk;
     }
 
     /// Make the calls begun in `calls`, in the table's order and with no lock held: each is `tell`
@@ -904,8 +927,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `tell` is told whether its call is the walk's last (`LastOfWalk`): the pin reached the table's
     /// end and no other call it began is left. A row owed another call (`Ended::Again`) has the walk
     /// pinned again after it, which no walk of a sample is: only a matching listener's row is owed one.
+    ///
+    /// `none` is told of a walk that met no row at all.
     // Written into each of its callers, whose frame is then the one frame under every callback.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn make_calls<W>(
         &self,
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
@@ -922,6 +948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut W,
             &mut PinnedSubscribers<CoopRows<Abi>>,
         ) -> bool,
+        none: impl Fn(&W),
     ) {
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
@@ -931,9 +958,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 session: self,
                 calls,
             };
+            let mut again = false;
             loop {
+                // Known at each end of the loop below, so a walk that met a row is asked nothing for it.
+                let mut met = false;
                 // Pinned in the table's order, and made in it.
                 while let Some(call) = left.calls.first() {
+                    met = true;
                     #[cfg(feature = "transport-shm")]
                     let last: LastOfWalk = whole && left.calls.len() == 1;
                     #[cfg(not(feature = "transport-shm"))]
@@ -947,9 +978,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         whole = false;
                     }
                 }
+                if !met && !again {
+                    none(walk);
+                }
                 if whole {
                     break;
                 }
+                again = true;
                 // The room holds a chunk of rows: the walk is pinned again from where it stopped,
                 // fenced at its first stop, so it reaches the rows that pin saw.
                 let Some(mut held) = self.pin_hold(past_close) else {

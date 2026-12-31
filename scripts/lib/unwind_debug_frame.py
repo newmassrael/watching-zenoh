@@ -287,9 +287,9 @@ def debug_frame_of(eh_frame: bytes, debug_frame: bytes = b"") -> tuple[bytes, li
 
 
 def section_of(data: bytes, name: str) -> bytes | None:
-    """The bytes of the section `name` of an ELF, None when it has none."""
+    """What the section `name` of an ELF holds, None when it has none."""
     found = next((s for s in elf_facts.sections(data) if s.name == name), None)
-    return None if found is None else elf_facts.section_bytes(data, found)
+    return None if found is None else elf_facts.section_data(data, found)
 
 
 def debug_frame_for(built: bytes) -> bytes | None:
@@ -700,6 +700,13 @@ def selftest() -> int:
            uncovered([("a", 0x1000), ("b", 0x103F), ("c", 0x1110)], probe) == []
            and uncovered([("d", 0x1040), ("e", 0x0FFF), ("f", 0x1120)], probe) == ["d", "e", "f"]
            and uncovered([("g", 0x10)], []) == ["g"])
+    # A linker told to compress its debug sections writes the link's own descriptions so, and leaves
+    # the routed ones, whose name is no debug section's.
+    parts = [(ROUTED_SECTION, 1, eh, None), (DEBUG_FRAME, 1, linked, None)]
+    packed = [parts[0], (DEBUG_FRAME, 1, elf_facts.compressed_blob(linked), None)]
+    expect("a library whose link compressed its debug sections gives the frames of one whose did not",
+           debug_frame_for(elf_facts.build_elf(packed, compressed=frozenset({DEBUG_FRAME})))
+           == debug_frame_for(elf_facts.build_elf(parts)) == merged)
     plain = elf_facts.build_elf([(".text", 1, b"\x90" * 16, None)])
     loaded = elf_facts.build_elf([(".eh_frame", 1, eh, None)])
     routed = elf_facts.build_elf([(ROUTED_SECTION, 1, eh, None)])

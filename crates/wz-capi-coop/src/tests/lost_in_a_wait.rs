@@ -23,9 +23,11 @@ use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes, wz_place_waits))]
+use super::sim::room_again;
 use super::sim::{
-    beside_the_next_withheld_room, each_seed, leave_stream_beside, room_again, turn_beside,
-    IpEngine, Leaves, Sim, StandIn, STAND_IN_AT,
+    beside_the_next_withheld_room, each_seed, leave_stream_beside, turn_beside, IpEngine, Leaves,
+    Sim, StandIn, STAND_IN_AT,
 };
 #[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
 use super::sim::{session_streams, SetClock};
@@ -886,22 +888,30 @@ const fn numbered<const N: usize>() -> [[u8; N]; SAMPLES] {
 }
 
 /// Inside a wait of a call for room, the peer sends the first `each` of `left`, and the rest so
-/// inside the next waits of the same call; the room is given back in the wait after the last.
-fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]], each: usize) {
+/// inside the next waits of the same call, as many as it makes: `said` counts what was sent.
+fn send_beside(
+    router: Rc<StandIn>,
+    left: &'static [&'static [u8]],
+    each: usize,
+    said: Rc<Cell<usize>>,
+) {
     if left.is_empty() {
-        return room_again(STAND_IN_AT);
+        return;
     }
     let (now, rest) = left.split_at(each.min(left.len()));
     for one in now {
         router.send(Command::Push(IN, one));
+        said.set(said.get() + 1);
     }
     turn_beside();
-    beside_the_next_withheld_room(move || send_beside(router, rest, each));
+    beside_the_next_withheld_room(move || send_beside(router, rest, each, said));
 }
 
 /// What the peer sends while a call waits for its link's room is the program's after the call:
 /// each sample whole, once and in its order, at steps that wait for nothing, however much of it the
-/// wait read and whether or not it outgrows what the link holds. Turned red by a wait that reads
+/// wait read and whether or not it outgrows what the link holds. The room comes back on the clock,
+/// halfway through the wait: how many waits a call makes of its one deadline is the build's to say,
+/// and one that makes a single wait hears what the peer sent in it. Turned red by a wait that reads
 /// its link and tells its session of nothing held, and by one that reads past what it was handed.
 #[test]
 fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order() {
@@ -934,20 +944,18 @@ fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order(
                     .expect("the session declares the subscriber");
                 sim.rest(&engine);
                 sim.withhold_room(STAND_IN_AT);
-                let begun = Rc::new(Cell::new(false));
-                let (mark, beside) = (Rc::clone(&begun), Rc::clone(&router));
-                sim.beside_withheld_room(move || {
-                    mark.set(true);
-                    send_beside(beside, sent, each);
-                });
+                sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + WAIT_US / 2);
+                let said = Rc::new(Cell::new(0));
+                let (count, beside) = (Rc::clone(&said), Rc::clone(&router));
+                sim.beside_withheld_room(move || send_beside(beside, sent, each, count));
                 let (told, _) = (0..FILL)
                     .map(|_| call.make(&engine))
-                    .find(|_| begun.get())
+                    .find(|_| said.get() > 0)
                     .expect("CONTROL: a call waits for room");
                 assert_eq!(
                     told,
                     Told::Sent,
-                    "the room came back in the wait (seed {seed:#x})"
+                    "{call:?}: the room came back in the wait (seed {seed:#x})"
                 );
                 assert!(
                     received.lock().unwrap().is_empty(),
@@ -955,9 +963,10 @@ fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order(
                 );
                 sim.rest(&engine);
                 let received = received.lock().unwrap();
+                let said = said.get();
                 assert!(
-                    received.iter().map(Vec::as_slice).eq(sent.iter().copied()),
-                    "{call:?} handed {:?} of {SAMPLES} (seed {seed:#x})",
+                    (received.iter().map(Vec::as_slice)).eq(sent[..said].iter().copied()),
+                    "{call:?} handed {:?} of {said} (seed {seed:#x})",
                     received.iter().map(|one| one.first()).collect::<Vec<_>>()
                 );
             });

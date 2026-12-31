@@ -42,7 +42,6 @@ use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
 use crate::engine::EngineHold;
 
-/// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
     feature = "declare",
     feature = "interest-answer",
@@ -225,18 +224,23 @@ fn a_close_beside_one_that_panicked_ends() {
 
 /// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside a
 /// put of another thread: the read that hears the answer reads nothing a send moves, so the close ends
-/// with its Close read. Of the drawn schedules alone: the close waits an answer out, past more points
-/// than a search of every one ends in minutes over. Turned red, in a build that checks what each value is taken under
-/// (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes the question whole
-/// (`SessionLinkActions::end_question`), whose number is read of the send half with no place held.
+/// at the answer, with its Close read. The peer keeps its socket past its session, as zenoh-pico's
+/// does, so no end of its stream ends the close in the answer's place. Turned red, in a build that
+/// checks what each value is taken under (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes
+/// the question whole (`SessionLinkActions::end_question`), whose number is read of the send half with
+/// no place held.
 #[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
+    use std::cell::Cell;
     use std::net::SocketAddr;
+    use std::rc::Rc;
     use wz_session_core::WhatAmI;
+    /// Far below the linger a close that hears no answer waits.
+    const HEARD_WITHIN_MS: u64 = 100;
     let listens_at = SocketAddr::new(super::sim::SESSION_HOST, 7447);
     let peer_host = std::net::IpAddr::from([10, 0, 0, 3]);
-    super::sim::drawn_schedules(move |sim| {
+    every_schedule(move |sim| {
         sim.reset_takes_unread();
         let config = super::client_config()
             .with(|config| crate::CoopConfig {
@@ -266,6 +270,15 @@ fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
         sim.rest(&engine);
         assert_eq!(engine.faces_up(), 1, "CONTROL: the peer's link");
         assert!(!peer.read_a_close(), "CONTROL: no Close was read");
+        let at = sim.dialled_from(peer_host, listens_at);
+        sim.keeps_its_socket(at.expect("the peer's stream"));
+        let (clock, waited_ms) = (sim.clock(), Rc::new(Cell::new(0)));
+        let waited = Rc::clone(&waited_ms);
+        sim.beside_stream_waits(move || {
+            clock.advance_ms(1);
+            waited.set(waited.get() + 1);
+            super::sim::turn_beside();
+        });
         scope(|threads| {
             let other = threads.spawn(|| put(&engine));
             SessionDrive::close(&*engine);
@@ -273,6 +286,8 @@ fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
         });
         sim.turns_to_rest();
         assert!(peer.read_a_close(), "the peer read the session's Close");
+        let waited_ms = waited_ms.get();
+        assert!(waited_ms < HEARD_WITHIN_MS, "heard after {waited_ms} ms");
     });
 }
 

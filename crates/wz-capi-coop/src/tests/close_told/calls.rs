@@ -41,10 +41,8 @@ use super::super::{put_by_door, CatchAll, Command, Seen, Stated, ROUTER_ZID};
 use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, Session};
 
-/// The orders of a call and a close that are named one by one, over each form a session is run in.
 #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 mod orders;
-/// The same calls over the links of the program's own transport.
 #[cfg(feature = "app-transport")]
 mod program;
 

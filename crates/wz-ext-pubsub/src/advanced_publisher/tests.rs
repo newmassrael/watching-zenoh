@@ -904,16 +904,17 @@ fn a_sample_past_a_caches_bytes_is_refused_or_sent_unkept_as_its_policy_says() {
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[derive(Default)]
-struct Beacons(Mutex<Vec<(String, Vec<u8>, bool)>>);
+struct Beacons(Mutex<Vec<(String, Vec<u8>, bool)>>, AtomicBool);
 
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 impl Beacons {
-    fn record(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
+    fn record(&self, keyexpr: &str, payload: &[u8], sporadic: bool) -> bool {
         self.0
             .lock()
             .unwrap()
             .push((keyexpr.to_owned(), payload.to_vec(), sporadic));
+        !self.1.load(Ordering::Relaxed)
     }
 
     #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
@@ -993,6 +994,37 @@ fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
     assert!(tick());
     assert_eq!(beacons.all().len(), 2, "a moved one is announced");
     assert!(beacons.all()[1].2, "on the sporadic arm");
+    // A link had no room for the next: it is said again until it had, and then no more.
+    beacons.1.store(true, Ordering::Relaxed);
+    put(&block);
+    assert!(tick());
+    assert!(tick());
+    assert_eq!(beacons.all().len(), 4, "one no link took is said again");
+    beacons.1.store(false, Ordering::Relaxed);
+    assert!(tick());
+    assert!(tick());
+    let said = beacons.all();
+    assert_eq!(said.len(), 5, "and once it was taken, no more");
+    assert!(said[2..].iter().all(|b| b.1 == 2u32.to_le_bytes()));
+}
+
+/// A sporadic beacon a link did not take is due until every link took one of the same number: a number
+/// that moved meanwhile was told to the links it was owed alone, so it is due to the others. Turned red
+/// by a beacon counted as sent as it is made, or by one that paid what was owed counted as told to all.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn a_beacon_counts_as_sent_once_every_link_took_one_of_its_number() {
+    let told = BeaconTold::new(true);
+    assert!(told.is_due(3));
+    told.told(3, false);
+    assert!(told.is_due(3), "a link had no room for it");
+    told.told(3, true);
+    assert!(!told.is_due(3), "it was paid");
+    told.told(4, false);
+    told.told(5, true);
+    assert!(told.is_due(5), "those that took the fourth had no fifth");
+    told.told(5, true);
+    assert!(!told.is_due(5));
 }
 
 /// A publisher asked for no heartbeat has no job; one asked for a period under a millisecond gets
@@ -1030,7 +1062,9 @@ fn an_on_demand_beacon_says_the_last_number() {
     let sent = Sent::default();
     let block = block_on("demo/once", plain(), None);
     let beacons = Beacons::default();
-    assert!(!block.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
+    assert!(!block.emit_heartbeat_once(|k, p, s| {
+        beacons.record(k, p, s);
+    }));
     block
         .put_with(
             hlc.view(),
@@ -1039,7 +1073,9 @@ fn an_on_demand_beacon_says_the_last_number() {
             |payload, options| sent.send(payload, options),
         )
         .expect("a put is accepted");
-    assert!(block.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
+    assert!(block.emit_heartbeat_once(|k, p, s| {
+        beacons.record(k, p, s);
+    }));
     let said = beacons.all();
     assert_eq!(said.len(), 1);
     let plan = PublisherPlan::check("demo/once", plain(), SessionZid::from([0x01]), true)
@@ -1055,7 +1091,9 @@ fn an_on_demand_beacon_says_the_last_number() {
         },
         None,
     );
-    assert!(!unnumbered.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
+    assert!(!unnumbered.emit_heartbeat_once(|k, p, s| {
+        beacons.record(k, p, s);
+    }));
 }
 
 /// R311y93 (review V1) — the sporadic-heartbeat emit gate. Non-sporadic emits
@@ -1142,6 +1180,19 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
     }
 }
 
+/// [`heartbeat_due`] of a publisher whose links all took the beacon made for `last`, 0 for none.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+fn due(
+    contract: crate::advanced_contract::AdvancedContract,
+    sporadic: bool,
+    next: u32,
+    last: u32,
+) -> Option<[u8; 4]> {
+    let told = BeaconTold::new(sporadic);
+    told.told(last, true);
+    heartbeat_due(contract, &told, next)
+}
+
 /// One run's beacon under zenoh's rule: periodic every run once a sample was published, sporadic
 /// only when the counter moved past the last beacon. Turned red by the sporadic test read the
 /// other way, or a beacon before the first sample.
@@ -1150,15 +1201,11 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
 #[test]
 fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
     use crate::advanced_contract::AdvancedContract::Zenoh;
-    assert_eq!(heartbeat_due(Zenoh, false, 0, 0), None, "nothing published");
-    assert_eq!(heartbeat_due(Zenoh, true, 0, 0), None, "nothing published");
-    assert_eq!(heartbeat_due(Zenoh, false, 3, 3), Some(2u32.to_le_bytes()));
-    assert_eq!(heartbeat_due(Zenoh, true, 3, 0), Some(2u32.to_le_bytes()));
-    assert_eq!(
-        heartbeat_due(Zenoh, true, 3, 3),
-        None,
-        "the counter did not move"
-    );
+    assert_eq!(due(Zenoh, false, 0, 0), None, "nothing published");
+    assert_eq!(due(Zenoh, true, 0, 0), None, "nothing published");
+    assert_eq!(due(Zenoh, false, 3, 3), Some(2u32.to_le_bytes()));
+    assert_eq!(due(Zenoh, true, 3, 0), Some(2u32.to_le_bytes()));
+    assert_eq!(due(Zenoh, true, 3, 3), None, "the counter did not move");
 }
 
 /// One run's beacon under zenoh-pico's rule: a periodic beacon every run, before the first sample
@@ -1170,24 +1217,14 @@ fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
 fn a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number() {
     use crate::advanced_contract::AdvancedContract::ZenohPico;
     assert_eq!(
-        heartbeat_due(ZenohPico, false, 0, 0),
+        due(ZenohPico, false, 0, 0),
         Some(u32::MAX.to_le_bytes()),
         "nothing published: the number before 0"
     );
-    assert_eq!(
-        heartbeat_due(ZenohPico, false, 3, 3),
-        Some(2u32.to_le_bytes())
-    );
-    assert_eq!(
-        heartbeat_due(ZenohPico, true, 0, 0),
-        None,
-        "nothing published"
-    );
-    assert_eq!(
-        heartbeat_due(ZenohPico, true, 3, 0),
-        Some(2u32.to_le_bytes())
-    );
-    assert_eq!(heartbeat_due(ZenohPico, true, 3, 3), None);
+    assert_eq!(due(ZenohPico, false, 3, 3), Some(2u32.to_le_bytes()));
+    assert_eq!(due(ZenohPico, true, 0, 0), None, "nothing published");
+    assert_eq!(due(ZenohPico, true, 3, 0), Some(2u32.to_le_bytes()));
+    assert_eq!(due(ZenohPico, true, 3, 3), None);
 }
 
 /// A node with no clock proposes the wall clock's time for a sample. Turned red by a proposal

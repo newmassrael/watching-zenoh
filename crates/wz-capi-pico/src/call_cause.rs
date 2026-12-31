@@ -422,20 +422,22 @@ pub(crate) unsafe fn let_go_at_unload() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ffi::{guarded, InCallback};
     use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use crate::sized::a_short_struct_is_refused_untouched;
     use wz_session_core::write_failure::in_callback;
 
-    /// An export called for another call is no failure of the thread's: refused as a step, its reason
-    /// is told of the call that answers its code, once and of no other code, and refused aside it is
-    /// told of none. One that is answered well leaves the record. Turned red by a step counted as a
-    /// call, by its reason lost, or by the reason of one whose refusal nobody answers kept.
-    #[test]
-    fn an_export_called_for_another_is_counted_with_it() {
-        use crate::ffi::{aside, step};
+    /// How a library of the ABI runs a call: the body of an export, or an export it calls.
+    pub(crate) type Runs = fn(&mut dyn FnMut() -> ZResult) -> ZResult;
+
+    /// Holds `answers`, `step` and `aside` of a library, by which the body of its export runs and
+    /// calls another export, to the record: an export called for another call is no failure of the
+    /// thread's. Refused as a step, its reason is told of the call that answers its code, once and of
+    /// no other code, and refused aside it is told of none. One that is answered well leaves the
+    /// record.
+    pub(crate) fn an_export_is_counted_with_its_call(answers: Runs, step: Runs, aside: Runs) {
         in_callback(|| {
             let why = Why {
                 kind: LinkCauseKind::SendRoom,
@@ -443,28 +445,43 @@ mod tests {
                 links_failed: 1,
                 slot: Some(2),
             };
-            let refused = || guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
+            let mut refused = || guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
             let serial = |result| {
                 let last = last();
                 assert_eq!(last.result, result);
                 last.serial
             };
-            assert_eq!(guarded(|| step(refused)), Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(
+                answers(&mut || step(&mut refused)),
+                Z_ERR_TRANSPORT_TX_FAILED
+            );
             assert_eq!((serial(Z_ERR_TRANSPORT_TX_FAILED), last().why), (1, why));
-            assert_eq!(guarded(|| step(|| guarded(|| Z_OK))), Z_OK);
+            assert_eq!(answers(&mut || step(&mut || guarded(|| Z_OK))), Z_OK);
             assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 1);
-            guarded(|| {
-                step(refused);
+            answers(&mut || {
+                step(&mut refused);
                 Z_EINVAL
             });
             assert_eq!(serial(Z_EINVAL), 2);
             assert_eq!(last().why, Why::of(LinkCauseKind::Unstated));
-            assert_eq!(aside(refused), Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(aside(&mut refused), Z_ERR_TRANSPORT_TX_FAILED);
             assert_eq!(serial(Z_EINVAL), 2);
-            guarded(|| Z_ERR_TRANSPORT_TX_FAILED);
+            answers(&mut || Z_ERR_TRANSPORT_TX_FAILED);
             assert_eq!(serial(Z_ERR_TRANSPORT_TX_FAILED), 3);
             assert_eq!(last().why, Why::of(LinkCauseKind::Other));
         });
+    }
+
+    /// The core's own calls count an export with the call it is called for. Turned red by a step
+    /// counted as a call, by its reason lost, or by the reason of one whose refusal nobody answers
+    /// kept.
+    #[test]
+    fn an_export_called_for_another_is_counted_with_it() {
+        an_export_is_counted_with_its_call(
+            |body| guarded(body),
+            |call| crate::ffi::step(call),
+            |call| crate::ffi::aside(call),
+        );
     }
 
     /// The reason of a refusal no export answers, a drop's, is told of no later call. The CONTROL is

@@ -7,7 +7,7 @@
 //! room counted in datagrams, and the clock the simulated world's: a wait is read to the
 //! microsecond.
 
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{FanoutError, SessionDrive, WireKey};
@@ -39,7 +39,7 @@ use super::{CLOSE_WAIT, DROP_WAIT};
 mod held;
 
 use crate::tests::group_stack::{member_config, GROUP};
-use crate::tests::sim::{each_seed, SeededEntropy, SetClock, Sim};
+use crate::tests::sim::{beside_the_next_withheld_room, each_seed, SeededEntropy, SetClock, Sim};
 use crate::tests::{app_links, client_config, AppLinks, Stated};
 use crate::EngineHold;
 
@@ -58,6 +58,8 @@ struct Stack {
     room: Mutex<usize>,
     link: Mutex<Option<LinkHandle>>,
     took: Mutex<Vec<Vec<u8>>>,
+    /// How many datagrams it was offered and had no room for.
+    refused: AtomicUsize,
 }
 
 struct Port(Arc<Stack>);
@@ -75,6 +77,7 @@ impl AppPort for Port {
         {
             let mut room = self.0.room.lock().unwrap();
             let Some(left) = room.checked_sub(1) else {
+                self.0.refused.fetch_add(1, SeqCst);
                 return ProgramSend::WouldBlock;
             };
             *room = left;
@@ -155,6 +158,7 @@ impl Member {
             room: Mutex::new(usize::MAX),
             link: Mutex::default(),
             took: Mutex::default(),
+            refused: AtomicUsize::new(0),
         });
         let transport =
             AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&stack)), thread);
@@ -421,6 +425,77 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
     }
 }
 
+/// A put that waits for its group's stack bounds no wait at a look, however long it waits, and is
+/// offered to the program no more often for a longer one: the program says when it takes datagrams
+/// again, so nothing is looked for meanwhile. The CONTROL is that it waits. Turned red by a sleep
+/// that names no room of a program's link (`Session::names_group`), or by a bound of a look on one
+/// that does (`LinkRooms::sleep` with no bell).
+#[test]
+fn a_put_never_looks_at_the_programs_full_stack_by_the_clock() {
+    let waits_of = |congestion, wait_us: u64| {
+        let member = Member::stating(
+            3,
+            None,
+            |config| {
+                config.tx_queue.wait_before_drop_us = wait_us;
+                config.tx_queue.wait_before_close_us = wait_us;
+            },
+            |_, _| {},
+        );
+        *member.stack.room.lock().unwrap() = 0;
+        let offers = || member.stack.refused.load(SeqCst);
+        let before = offers();
+        let _ = member.sim.take_waits();
+        let (sent, took_us) = member.put(b"full", congestion);
+        assert!(sent.is_err(), "CONTROL: {congestion:?}, {wait_us} us");
+        assert!(took_us >= wait_us, "CONTROL: waited {took_us} us");
+        let waits = member.sim.take_waits();
+        assert!(
+            waits.iter().sum::<u64>() >= wait_us && !waits.contains(&LOOK_US),
+            "{congestion:?}, {wait_us} us: {waits:?}"
+        );
+        let offered = offers() - before;
+        SessionDrive::close(&*member.engine);
+        offered
+    };
+    for (congestion, _, _) in CLASSES {
+        let short = waits_of(congestion, 10 * LOOK_US);
+        assert_eq!(waits_of(congestion, 100 * LOOK_US), short, "{congestion:?}");
+    }
+}
+
+/// A put that waits for its group's stack leaves as the program says it takes datagrams again, at that
+/// moment of the wait and with the rest of it unspent. CONTROL: what the program says is said inside
+/// the wait. Turned red by a wait the program's word does not end.
+#[test]
+fn a_put_leaves_as_the_program_says_its_stack_has_room() {
+    /// When in the wait the program says so: less than either wait, and at no whole look of it.
+    const SAID_US: u64 = 2 * LOOK_US + LOOK_US / 2;
+    for (congestion, _, _) in CLASSES {
+        each_seed(|seed| {
+            let member = Member::of(seed);
+            *member.stack.room.lock().unwrap() = 0;
+            let took = || member.stack.took.lock().unwrap().len();
+            let before = took();
+            let said = Arc::new(AtomicBool::new(false));
+            beside_the_next_withheld_room({
+                let (stack, transport) = (Arc::clone(&member.stack), member.transport.clone());
+                let (clock, said) = (member.sim.clock(), Arc::clone(&said));
+                move || {
+                    clock.advance_us(SAID_US);
+                    opens(&stack, &transport);
+                    said.store(true, SeqCst);
+                }
+            });
+            let sent = member.put(b"full", congestion);
+            assert!(said.load(SeqCst), "CONTROL: {congestion:?}");
+            assert_eq!(sent, (Ok(0), SAID_US), "{congestion:?}");
+            assert_eq!(took(), before + 1, "{congestion:?}: once");
+            SessionDrive::close(&*member.engine);
+        });
+    }
+}
+
 /// A session its program steps waits for nothing on its group: a put the full stack does not take
 /// is told at once, whichever its class, and counted where it may be dropped: one that may not is its
 /// program's to make again, and no link took it. The CONTROL is the same put on a stack with room.
@@ -611,6 +686,108 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
             SessionDrive::close(&*member.engine);
         });
     }
+}
+
+/// A put its group's full stack refused is its caller's and never leaves after, and one answered as
+/// sent leaves whole at most once, and is counted lost where it does not: single puts and those of a
+/// batch window, of one datagram and of several, whichever the class, whether the library drives the
+/// session or its program steps it, at every room the stack may have left as the puts begin. The
+/// stack takes datagrams again after the last put it refuses, and the session is stepped on past its
+/// group's next JOIN. The CONTROLs are that the puts before and after the full stretch leave, and
+/// that some put is refused at no room. Turned red by a send place that keeps what it answered as
+/// refused, or that offers again what the stack took.
+#[test]
+fn what_a_full_group_refused_never_leaves_and_what_left_left_once() {
+    use super::refused::{left_whole, marks, value, Ledger};
+    use crate::tests::app_step::this_thread;
+    use wz_capi_port::BatchStep;
+
+    /// The puts made on the stack with as much room as the case leaves it.
+    const FULL: usize = 6;
+    let mut wrong = Vec::new();
+    for steps in [false, true] {
+        for window in [false, true] {
+            for (congestion, _, _) in CLASSES {
+                for bytes in [64, 700, 12_000] {
+                    for room in 0..=8 {
+                        let case = format!(
+                            "steps {steps}, window {window}, {congestion:?}, {bytes} bytes, room {room}"
+                        );
+                        let member =
+                            Member::over(0xd6, steps.then_some(this_thread as fn() -> usize));
+                        let turn = |ms: u64| {
+                            if steps {
+                                let _ = SessionDrive::step_once(&*member.engine, 0);
+                            } else {
+                                let _ = SessionDrive::read(&*member.engine, false);
+                            }
+                            member.sim.advance_ms(ms);
+                        };
+                        let batch = |step| {
+                            if window {
+                                let _ = member.engine.batch_all(step);
+                            }
+                        };
+                        turn(1);
+                        let from = member.stack.took.lock().unwrap().len();
+                        let marks = marks(FULL + 2);
+                        let value = |nth: usize| value(&marks[nth], bytes);
+                        #[cfg(feature = "link-facts")]
+                        let lost = member.lost();
+                        batch(BatchStep::Start);
+                        let mut answers = vec![member.put(&value(0), congestion).0];
+                        batch(BatchStep::Flush);
+                        *member.stack.room.lock().unwrap() = room;
+                        for nth in 1..=FULL {
+                            answers.push(member.put(&value(nth), congestion).0);
+                        }
+                        opens(&member.stack, &member.transport);
+                        turn(5);
+                        answers.push(member.put(&value(FULL + 1), congestion).0);
+                        batch(BatchStep::Stop);
+                        for _ in 0..4 {
+                            turn(5);
+                        }
+                        // Past the group's next JOIN.
+                        turn(61_000);
+                        turn(5);
+                        turn(5);
+                        let left = {
+                            let took = member.stack.took.lock().unwrap();
+                            left_whole(&took[from..], &marks)
+                        };
+                        let ledger = Ledger {
+                            answers: &answers,
+                            left: &left,
+                            droppable: matches!(congestion, CongestionControl::Drop),
+                            #[cfg(feature = "link-facts")]
+                            lost: Some(member.lost() - lost),
+                            #[cfg(not(feature = "link-facts"))]
+                            lost: None,
+                        };
+                        if let Some(fault) = ledger.fault() {
+                            wrong.push(format!("{case}: {fault}"));
+                        }
+                        if (left[0], left[FULL + 1]) != (1, 1)
+                            || (room == 0 && !window && answers.iter().all(Result::is_ok))
+                        {
+                            wrong.push(format!("{case}: CONTROL: {answers:?}, left {left:?}"));
+                        }
+                        SessionDrive::close(&*member.engine);
+                        if steps {
+                            member.transport.end_drive(this_thread());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cases:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// Puts another thread makes on the group of a session its program steps leave in the next step, one

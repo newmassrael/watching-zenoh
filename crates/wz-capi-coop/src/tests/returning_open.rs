@@ -1848,17 +1848,17 @@ fn a_get_between_the_first_dials_refusal_and_the_openings_end_is_told_so() {
         let config = unanswered(&sim, 60_000).dial(vec![format!("{over}/{STAND_IN_AT}")]);
         let engine = ports_standing(&sim, config, true, false);
         assert_eq!(asked(&engine, tokens), told, "{case}: not begun");
-        let between = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let between = std::sync::Arc::new(wz_host_sync::Mutex::new(None));
         let (into, session) = (between.clone(), EngineHold::downgrade(&engine));
         engine.takes.opening_settles.set(Box::new(move || {
             let engine = session.upgrade().expect("the session is stepped");
             let opens = engine.opens_by_steps();
-            *into.lock().unwrap() = Some((opens, asked(&engine, tokens)));
+            *into.lock() = Some((opens, asked(&engine, tokens)));
         }));
         sim.steps_with_time(&engine, 10, "the first dial to be over", || {
             !engine.opens_by_steps()
         });
-        let between = between.lock().unwrap().take();
+        let between = between.lock().take();
         let between = between.expect("CONTROL: the look noted the opening over");
         assert_eq!(between, (true, told.clone()), "{case}: between the two");
         assert_eq!(asked(&engine, tokens), told, "{case}: tried again");

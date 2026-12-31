@@ -3366,7 +3366,8 @@ impl<
             return Self::ask_shm((push, room), parts, self.query_form(), buffer);
         }
         let writer = RequestWriter::new(parts, self.query_form());
-        let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message, room));
+        let sent =
+            multicast_tx_request(&writer, query.qos, |message| push.push_here(message, room));
         GroupAsked::of(sent)
     }
 
@@ -3401,7 +3402,7 @@ impl<
             parts.query.qos.priority(),
         );
         let sent = with_send(&send, push.declare_form(), |message| {
-            push.push(&message, room)
+            push.push_here(&message, room)
         });
         match sent {
             Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
@@ -4426,11 +4427,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// The ends the group owes go first (`Self::send_finals`), whichever thread's send this is: where
     /// they find no room a message that asks once finds none either, so its sender, which offers it
     /// again, does not take the room they wait for.
+    // Out of line: what the session tells and asks the group, and each reply, leave by this one body.
+    #[inline(never)]
     fn send(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         self.send_here(message, ask)
     }
 
-    /// [`Self::send`] in its caller's frame, for a put, the deepest of the group's sends.
+    /// [`Self::send`] in its caller's frame, for a put, the deepest of the group's sends, and for a
+    /// query and what the router relays, which are sent as often.
     #[inline(always)]
     fn send_here(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(wz_owes_answers)]
@@ -4445,9 +4449,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn ends_first(&self) -> bool {
-        self.row.finals.is_empty()
-            || self.send_finals()
-            || self.actions.keeps_chain_of(&|sender| sender != 0)
+        self.row.finals.is_empty() || self.send_finals() || self.keeps_a_chain()
+    }
+
+    /// Whether the group's link keeps a chain its sender goes on with, which nothing the group owes its
+    /// members goes before: it was begun first.
+    fn keeps_a_chain(&self) -> bool {
+        self.actions.keeps_chain_of(&|sender| sender != 0)
     }
 
     /// [`Self::send`] of a message nothing the group owes goes before.
@@ -4599,10 +4607,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Answer `message`, whose members wait for a JOIN the group's link had no room for: with nothing
     /// offered, as a message that found none (`SessionLinkActions::refuse_message`), but for one that
     /// waits in place (`RoomAsk::Waits`), which waits for the JOIN's room first, for as long as it
-    /// would for its own. One that may be dropped has spent its wait then.
+    /// would for its own. One that may be dropped has spent its wait then. Where the link keeps a chain
+    /// its sender goes on with, the message is offered as if no JOIN waited: the chain was begun before
+    /// it, so its own message goes on or is cut there, and any other finds no room behind it.
     #[cold]
     #[inline(never)]
     fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        if self.keeps_a_chain() {
+            return self.actions.send_message(message, ask);
+        }
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
         if ask == RoomAsk::Waits {
             use wz_session_core::link::{LinkRoom, RoomWait};
@@ -5076,7 +5089,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let mut droppable = false;
         match with_send(&send, self.actions.declare_form(), |message| {
             droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-            self.leaving_open(|| self.send(&message, ask))
+            self.leaving_open(|| self.send_here(&message, ask))
         }) {
             // The frame the link lost may be one the message was not in: the reference stays the
             // members', as of one sent.
@@ -5181,9 +5194,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// The get that asked under the name `sender` asks this group no more, its own time over: a chain
-    /// the group's link keeps for it is no one's.
-    #[cfg(wz_request_waits)]
+    /// What was sent under the name `sender` is not come back with, a get's own time over or a put's
+    /// last pass made: a chain the group's link keeps for it is no one's, and gives way to the next
+    /// message.
+    #[cfg(any(wz_request_waits, all(wz_face_places, wz_send_waits)))]
     #[cold]
     pub(super) fn asks_no_more(&self, sender: u64) {
         self.actions.give_chain(&|kept| kept == sender, 0);
@@ -5325,6 +5339,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.actions.kept_chain_sent(sender)
     }
 
+    /// Whether the group's link keeps a chain under the name of a send whose call waits itself.
+    #[cfg(all(test, wz_face_places, wz_send_waits))]
+    pub(super) fn keeps_a_calls_chain(&self) -> bool {
+        self.actions.keeps_chain_of(&super::room_wait::waits_itself)
+    }
+
     /// Whether the group's link keeps a chain of the send `sender` names, which it goes on with.
     #[cfg(any(wz_atomic_tx, all(wz_face_places, wz_send_waits)))]
     pub(super) fn keeps_chain_for(&self, sender: u64) -> bool {
@@ -5366,7 +5386,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.is_live()
             && matches!(
                 with_send(send, self.actions.declare_form(), |message| self
-                    .push(&message, RoomAsk::Spent)),
+                    .push_here(&message, RoomAsk::Spent)),
                 Some(PushOutcome::Pushed)
             )
     }
@@ -5814,7 +5834,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// All of that holds where `ask` waits. A session whose sends wait with nothing held has each ask
     /// once: one that tries is its sender's to offer again, and counted by none.
     pub(super) fn push(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        let sent = self.leaving_open(|| self.send(message, ask));
+        self.told(ask, || self.send(message, ask))
+    }
+
+    /// [`Self::push`] in its caller's frame ([`Self::send_here`]).
+    #[cfg(any(feature = "query", feature = "router"))]
+    #[inline(always)]
+    fn push_here(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        self.told(ask, || self.send_here(message, ask))
+    }
+
+    /// What `send`, asking for room as `ask` says, made of a message: its frame left open where the
+    /// group coalesces, and one that waited and found no room counted.
+    #[inline(always)]
+    fn told(&self, ask: RoomAsk, send: impl FnOnce() -> PushOutcome) -> PushOutcome {
+        let sent = self.leaving_open(send);
         if ask != RoomAsk::Tries
             && matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired)
         {

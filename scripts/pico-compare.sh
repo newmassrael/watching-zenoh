@@ -409,11 +409,11 @@ elif [ "${1:-}" = opcount-pair ]; then
         echo "pico-compare: NOT-MEASURED, opcount-pair pairs this tree with a commit, and '${2:-}' names none"
         exit 2
     fi
-    # Arm B is built as its commit's default build, so a setting that makes arm W another library pairs two things;
-    # PICO_CMP_WZ_TURN_ON is arm B's too (opcount_base_build).
-    for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
+    # A setting that makes arm W alone another library pairs two things; PICO_CMP_WZ_TURN_ON and the package's profile
+    # are arm B's too (opcount_base_build).
+    for pair_setting in PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
         if [ -n "${!pair_setting:-}" ] && [ "${!pair_setting}" != 0 ]; then
-            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are default builds made now"
+            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are built alike and now"
             exit 2
         fi
     done
@@ -956,7 +956,9 @@ build_programs() {
 # toolchain; its programs are this tree's, so the library alone differs between the two. They are compiled over the
 # zenoh-pico headers arm W's are, unless the commit pins another zenoh-pico: then over its own, the ones of its
 # reference build, since a program over another tree's headers allocates the structs of another library.
-# PICO_CMP_WZ_TURN_ON turns its capabilities on in this arm as in W. It is kept
+# PICO_CMP_WZ_TURN_ON turns its capabilities on in this arm as in W. With a package's profile (THE PACKAGE ARM) it is
+# the first link of that profile's package instead, made by the commit's own wz_package.py over its own headers, so a
+# registered profile is read as each tree registers it. It is kept
 # under opcount-base/<commit>/ by what it is made of (opcount_base_key), so the runs of one job build it once.
 opcount_base_dir=""
 if [ -n "$OPPROF_BASE" ]; then
@@ -967,7 +969,7 @@ fi
 
 # opcount_base_key <standard library>: what arm B is made of besides its commit.
 opcount_base_key() {
-    echo "stdlib $1; turned on ${PICO_CMP_WZ_TURN_ON:-nothing}; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
+    echo "stdlib $1; turned on ${PICO_CMP_WZ_TURN_ON:-nothing}; package ${package_said:-none}${package_said:+ for ${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}}; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
 }
 
 # build_base_arm: arm B in $opcount_base_dir, and the pair's programs against it.
@@ -991,7 +993,7 @@ build_base_arm() {
 # <dir>/build.txt, the checkout it was built in gone when this ends. The body is a subshell in braces, so that the trap is its own.
 opcount_base_build() {
     (
-        dir="$1"
+        dir="$1" headers=""
         work="$(mktemp -d "${TMPDIR:-/tmp}/opcount-base.XXXXXX")" \
             || { echo "pico-compare: NOT-MEASURED, no directory for the checkout of $OPPROF_BASE"; exit 2; }
         trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
@@ -1000,18 +1002,34 @@ opcount_base_build() {
         cd "$work/tree" || exit 2
         # Its products stay in it, not in this tree's mirror under an artifact root.
         unset WZ_ARTIFACT_ROOT
-        python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
-            ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$dir/build.txt" \
-            || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
-                 echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
-        mv "$dir/lib-W" "$dir/lib-B" || exit 2
         if ! diff -rq vendor/zenoh-pico/include "$root/vendor/zenoh-pico/include" >/dev/null; then
             mkdir -p "$work/reference"
             resolve_wz_engine
             python3 -I scripts/host-bench/perf_matrix.py reference --out "$work/reference" --engine "$wz_engine" \
                 --stdlib "$2" >"$dir/build-reference.log" 2>&1 \
                 || { echo "pico-compare: NOT-MEASURED, the zenoh-pico headers of $OPPROF_BASE were not had (see $dir/build-reference.log)"; exit 2; }
-            mv "$work/reference/include-P" "$dir/include-B" || exit 2
+            headers="$work/reference/include-P"
+        fi
+        if [ -n "$package_dir" ]; then
+            cp -R "${headers:-$package_dir/include-P}" "$dir/include-P" || exit 2
+            python3 -I scripts/host-bench/perf_matrix.py package-include --out "$dir" "${package_named[@]}" \
+                >"$dir/package-include.log" 2>&1 \
+                || { cat "$dir/package-include.log"
+                     echo "pico-compare: NOT-MEASURED, the headers of the profile $package_profile at $OPPROF_BASE were not had"; exit 2; }
+            python3 scripts/lib/wz_package.py --platform "${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" \
+                --artifact capi-pico "${package_named[@]}" --first-link "$dir/lib-B" --out "$work/package" \
+                >"$dir/build-package.log" 2>&1 \
+                || { bench_log_errors "$dir/build-package.log"
+                     echo "pico-compare: NOT-MEASURED, the profile $package_profile's package at $OPPROF_BASE did not build (see $dir/build-package.log)"; exit 2; }
+            mv "$dir/include-X" "$dir/include-B" || exit 2
+            package_arm_said >"$dir/build.txt"
+        else
+            python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
+                ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$dir/build.txt" \
+                || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
+                     echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
+            mv "$dir/lib-W" "$dir/lib-B" || exit 2
+            [ -z "$headers" ] || mv "$headers" "$dir/include-B" || exit 2
         fi
     )
 }

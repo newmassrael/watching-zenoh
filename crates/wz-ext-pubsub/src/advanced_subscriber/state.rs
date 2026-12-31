@@ -5978,11 +5978,7 @@ impl State {
     /// source may be that one's ([`Self::count_owed`]).
     #[cfg(feature = "engine-host")]
     pub(super) fn count_unheard(&mut self) {
-        let (mut came, mut slot) = (CameOf::Nothing, 0);
-        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-            came = came.max(state.owes(source));
-        }
-        self.count_owed(came);
+        self.count_unheard_where(None);
     }
 
     /// The history of the source `tag` names alone came short, whatever came of another.
@@ -5996,12 +5992,22 @@ impl State {
     /// its sources: what tells of one of them tells nothing of another that does not.
     #[cfg(feature = "engine-host")]
     fn count_unheard_by(&mut self, tag: SourceTag) {
-        let Some(of) = (self.sources.tagged_mut(tag)).map(|(source, _)| source.clone()) else {
-            return;
-        };
+        if let Some(of) = (self.sources.tagged_mut(tag)).map(|(source, _)| source.clone()) {
+            self.count_unheard_where(Some(&of));
+        }
+    }
+
+    /// The history came short: what came of every source, or of those of the node of `of` alone, is what
+    /// it is counted by ([`Self::count_owed`]).
+    #[cfg(feature = "engine-host")]
+    #[cold]
+    #[inline(never)]
+    fn count_unheard_where(&mut self, of: Option<&SourceKey>) {
         let (mut came, mut slot) = (CameOf::Nothing, 0);
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-            if wz_session_core::peer_target::names_node(source.node(), of.node()) {
+            if of
+                .is_none_or(|of| wz_session_core::peer_target::names_node(source.node(), of.node()))
+            {
                 came = came.max(state.owes(source));
             }
         }
@@ -6027,6 +6033,8 @@ impl State {
     /// The history asked for came short of nodes that `came` says all of that came of: counted as
     /// [`Counted::owed`] says.
     #[cfg(feature = "engine-host")]
+    #[cold]
+    #[inline(never)]
     pub(super) fn count_owed(&mut self, came: CameOf) {
         self.unheard.set(Self::CUT, false);
         let counted = match self.unheard {

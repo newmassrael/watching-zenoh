@@ -52,6 +52,7 @@ use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 #[cfg(feature = "alloc")]
 use crate::row_pool::RowList;
 use crate::session_tables::{Presence, Present};
+use crate::thin_call::Accept;
 use core::fmt;
 use core::ops::RangeInclusive;
 
@@ -103,7 +104,7 @@ pub trait IdMap<V> {
     fn unbind(&mut self, id: u64) -> Option<V>;
 
     /// Hand every value bound to `change` with its id, in no order a caller may rely on.
-    fn change_each(&mut self, change: &mut dyn FnMut(u64, &mut V));
+    fn change_each(&mut self, change: impl FnMut(u64, &mut V));
 
     /// Drop every binding. The refusal count is kept: it counts what the table
     /// was asked and could not take over its life, not what it holds.
@@ -122,11 +123,7 @@ pub trait IdMap<V> {
     /// step, with the last id it was answered to start past: a backing whose room is not its type's
     /// reads the rows it asks `which` of and no other past those a lookup reads, so the whole walk
     /// costs a lookup for each binding it takes.
-    fn least(
-        &self,
-        ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
-    ) -> Option<(u64, &V)>;
+    fn least(&self, ids: RangeInclusive<u64>, which: impl FnMut(&V) -> bool) -> Option<(u64, &V)>;
 
     /// How many NEW ids were refused since the table was made, for want of room
     /// or past the bound [`Self::bind_within`] asked, or as [`Self::count_refused`]
@@ -170,7 +167,7 @@ pub trait IdRead<'a, V: 'a>: Copy {
     fn least(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)>;
 
     /// How many NEW ids were refused since the table was made ([`IdMap::refusals`]).
@@ -198,7 +195,7 @@ impl<'a, V: 'a, T: IdMap<V> + ?Sized> IdRead<'a, V> for &'a T {
     fn least(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)> {
         T::least(*self, ids, which)
     }
@@ -244,7 +241,7 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
         T::unbind(self, id)
     }
 
-    fn change_each(&mut self, change: &mut dyn FnMut(u64, &mut V)) {
+    fn change_each(&mut self, change: impl FnMut(u64, &mut V)) {
         T::change_each(self, change);
     }
 
@@ -263,11 +260,7 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
         T::entries(self)
     }
 
-    fn least(
-        &self,
-        ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
-    ) -> Option<(u64, &V)> {
+    fn least(&self, ids: RangeInclusive<u64>, which: impl FnMut(&V) -> bool) -> Option<(u64, &V)> {
         T::least(self, ids, which)
     }
 
@@ -291,6 +284,18 @@ pub struct FixedIdMap<V, const N: usize> {
 }
 
 impl<V, const N: usize> FixedIdMap<V, N> {
+    /// [`IdMap::least`], one body for every walk of the table.
+    fn least_of(&self, ids: RangeInclusive<u64>, mut which: Accept<'_, V>) -> Option<(u64, &V)> {
+        let mut least: Option<(u64, &V)> = None;
+        for (id, value) in &self.rows {
+            let lower = least.is_none_or(|(least, _)| *id < least);
+            if lower && ids.contains(id) && which.call(value) {
+                least = Some((*id, value));
+            }
+        }
+        least
+    }
+
     /// An empty table. `const`, so a session slot that holds one can be a
     /// `static`.
     pub const fn new() -> Self {
@@ -372,7 +377,7 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
         Some(self.rows.remove(at).1)
     }
 
-    fn change_each(&mut self, change: &mut dyn FnMut(u64, &mut V)) {
+    fn change_each(&mut self, mut change: impl FnMut(u64, &mut V)) {
         self.rows
             .iter_mut()
             .for_each(|(id, value)| change(*id, value));
@@ -396,16 +401,9 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
     fn least(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        mut which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &V)> {
-        let mut least: Option<(u64, &V)> = None;
-        for (id, value) in &self.rows {
-            let lower = least.is_none_or(|(least, _)| *id < least);
-            if lower && ids.contains(id) && which(value) {
-                least = Some((*id, value));
-            }
-        }
-        least
+        self.least_of(ids, Accept::new(&mut which))
     }
 
     fn refusals(&self) -> u32 {
@@ -634,7 +632,7 @@ pub trait PeerIds<V, H>: Default {
         keys: &'a H,
         slot: crate::row_pool::PeerSlot,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)>
     where
         V: 'a,
@@ -877,7 +875,7 @@ impl<V, const N: usize> PeerIds<V, crate::key_arena::LentKeys> for PooledIdMap<V
         keys: &'a crate::key_arena::LentKeys,
         slot: crate::row_pool::PeerSlot,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)>
     where
         V: 'a,
@@ -1056,7 +1054,7 @@ impl<'a, V: 'a, T: PeerIds<V, H> + 'a, H: 'a> IdRead<'a, V> for PairedIds<'a, T,
     fn least(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)> {
         // SAFETY: as `find`'s.
         unsafe { <T as PeerIds<V, H>>::least_lent(self.table, self.keys, self.slot, ids, which) }
@@ -1174,7 +1172,7 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         self.rows.remove_id(id)
     }
 
-    fn change_each(&mut self, change: &mut dyn FnMut(u64, &mut V)) {
+    fn change_each(&mut self, mut change: impl FnMut(u64, &mut V)) {
         self.rows
             .iter_mut()
             .for_each(|(id, value)| change(id, value));
@@ -1195,11 +1193,7 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         self.rows.iter()
     }
 
-    fn least(
-        &self,
-        ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
-    ) -> Option<(u64, &V)> {
+    fn least(&self, ids: RangeInclusive<u64>, which: impl FnMut(&V) -> bool) -> Option<(u64, &V)> {
         self.rows.least_id(ids, which)
     }
 
@@ -1242,7 +1236,7 @@ impl<'a, V: 'a, const N: usize> IdRead<'a, V> for LentIdsRef<'a, V, N> {
     fn least(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)> {
         self.rows.least_id(ids, which)
     }
@@ -1263,6 +1257,20 @@ pub struct GrowableIdMap<V> {
 
 #[cfg(feature = "alloc")]
 impl<V> GrowableIdMap<V> {
+    /// [`IdMap::least`], one body for every walk of the table.
+    fn least_of(&self, ids: RangeInclusive<u64>, mut which: Accept<'_, V>) -> Option<(u64, &V)> {
+        // A walk that asks past the last of its ids asks for none, which `range` panics at.
+        if ids.is_empty() {
+            return None;
+        }
+        let found = self.map.range(ids).find(|&(_, value)| {
+            #[cfg(test)]
+            crate::slot_map::finds::one();
+            which.call(value)
+        });
+        found.map(|(id, value)| (*id, value))
+    }
+
     /// An empty table.
     pub fn new() -> Self {
         Self {
@@ -1314,7 +1322,7 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
         self.map.remove(&id)
     }
 
-    fn change_each(&mut self, change: &mut dyn FnMut(u64, &mut V)) {
+    fn change_each(&mut self, mut change: impl FnMut(u64, &mut V)) {
         (self.map.iter_mut()).for_each(|(id, value)| change(*id, value));
     }
 
@@ -1336,18 +1344,9 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
     fn least(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        mut which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &V)> {
-        // A walk that asks past the last of its ids asks for none, which `range` panics at.
-        if ids.is_empty() {
-            return None;
-        }
-        let found = self.map.range(ids).find(|&(_, value)| {
-            #[cfg(test)]
-            crate::slot_map::finds::one();
-            which(value)
-        });
-        found.map(|(id, value)| (*id, value))
+        self.least_of(ids, Accept::new(&mut which))
     }
 
     fn refusals(&self) -> u32 {
@@ -2246,7 +2245,7 @@ mod tests {
                 assert!(table.bind(id, value).is_ok());
             }
             let least = |ids: RangeInclusive<u64>, takes: u32| {
-                let found = table.least(ids, &mut |value| *value >= takes);
+                let found = table.least(ids, |value| *value >= takes);
                 found.map(|(id, value)| (id, *value))
             };
             assert_eq!(least(0..=u64::MAX, 0), Some((3, 0)));
