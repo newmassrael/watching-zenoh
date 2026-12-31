@@ -224,7 +224,8 @@ typedef struct zext_supervision_expiry_t {
  * struct_size: a field is only ever added at the end, so a source compiled
  * before it leaves it unanswered. A reserved byte the source left other than
  * zero, or a bit of available this library does not know, makes the whole
- * answer no answer: what it means, this library cannot tell. 32 bytes on
+ * answer no answer: what it means, this library cannot tell, which its log is
+ * told once for each source. 32 bytes on
  * every target: struct_size takes 8 on each. Since revision
  * @abi-revision(sources-are-closures). */
 typedef struct zext_resource_reading_t {
@@ -275,8 +276,11 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * zext_clock_source_register returns when it refuses the clock; where a read
  * of the clock is running then, it runs as the last of them returns, on that
  * thread. It runs with no lock of the library held. context must stay valid
- * until then, and with no drop until the program knows that no read runs.
- * Since revision @abi-revision(sources-are-closures).
+ * until then, and with no drop until the program knows that no read runs. So
+ * a program lets go of what context points to in drop, and not because
+ * zext_clock_source_unregister or zext_object_pool_release returned: a read
+ * may still run then. Since revision @abi-revision(sources-are-closures);
+ * before it, both waited for the reads.
  *
  * The registry is the process's instruments', its places laid in the block
  * the process's first object reserves (z_config_default, or any other first
@@ -547,8 +551,9 @@ zext_supervision_get_state(uint8_t checkpoint);
  * running then, as the last of them returns, on that thread; for a NULL read,
  * before this returns. It runs with no lock of the library held. context must
  * stay valid until then, and with no drop until the program knows that no
- * read runs. A source may set another or clear itself from inside its read.
- * Z_OK. Since revision @abi-revision(sources-are-closures). */
+ * read runs: a program lets go of what context points to in drop, and not
+ * because this returned. A source may set another or clear itself from inside
+ * its read. Z_OK. Since revision @abi-revision(sources-are-closures). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_set_source(zext_snapshot_source_fn *read,
                          z_closure_drop_callback_t drop, void *context);

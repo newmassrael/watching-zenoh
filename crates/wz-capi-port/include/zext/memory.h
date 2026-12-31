@@ -261,7 +261,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
  * sink's write or drop runs, which keeps them. A thread writing a record into
  * the log is waited for, and the block goes back once it is done. The clocks
  * the program registered go with the registry, and their drops run before this
- * returns, or as the last read of each does (zext_clock_source_register).
+ * returns, or as the last read of each does (zext_clock_source_register): this
+ * waits for no read, so what a clock's context points to is let go of in its
+ * drop and not because this returned.
  * Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* ZEXT_FEATURE_OBJECT_POOL */
