@@ -2192,7 +2192,10 @@ choice WZ_POLICY_WRITE_FILTER_SCOPE
 	  under `session`. It is a value here and not a policy of its own, because one
 	  rule says where a write goes: what a publisher's filter read of its peers and
 	  what a link's peer told are the same declarations. The tokio engine routes a
-	  put so under every value, and reads `peer-told` as `session`.
+	  put so under every value, and reads `peer-told` as `session`. To replace a
+	  subscriber and miss no value, declare the new one first and undeclare the old
+	  one after it: a put made while a peer has no subscriber of the key declared
+	  may not be sent to it.
 	  Upstream: zenoh-pico decides a publisher's or a querier's write filter once
 	  for the whole session, open when a peer behind any of its transports declared
 	  a match, and then sends the put or the query to every peer the session holds
