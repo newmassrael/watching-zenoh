@@ -1148,9 +1148,10 @@
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
 # The arena's tests where a session's block is the system's pages (`host-pages`) and its links are
-# a program's: the plan lays out every row a build has, the engine's own tables' and the links'
-# queues apart among them, which no whole-crate leg of `host-pages` does (its chains grow).
+# a program's: the plan lays out every row a build has, the engine's own tables', the links' queues
+# apart and the room of the publishers' places that meet the caches' memory among them, which no whole-crate leg of `host-pages` does (its chains grow).
 "wz-capi-coop:arena:::94ad4ae9" = "wz-capi-coop|hook|arena::|"
+"wz-capi-coop:arena:::94ad4ae9 advanced" = ""
 "wz-capi-coop:arena:::94ad4ae9 app-transport" = ""
 "wz-capi-coop:arena:::94ad4ae9 commit-rows" = ""
 "wz-capi-coop:arena:::94ad4ae9 group" = ""
@@ -2741,6 +2742,13 @@
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 local-subscriber" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 model" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 read-team" = ""
+
+# The machine of a column (`advanced`) told of the last call that reads a sample's payload, which a
+# build with shared memory says (`transport-shm`), of the session's own put (`local-subscriber`).
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f" = "wz-capi-coop|hook|tests::column::a_columns_machine_is_told_the_last_call_of_a_sample|"
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f advanced" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f local-subscriber" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f transport-shm" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.

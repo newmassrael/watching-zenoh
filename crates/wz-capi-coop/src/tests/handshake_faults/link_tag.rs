@@ -181,16 +181,19 @@ fn a_dialled_session_ends_by_the_close_of_its_own_tag_alone() {
     });
 }
 
+/// Each datagram of a world, and who sent it.
+type Sent = Vec<(SocketAddr, Vec<u8>)>;
+
 /// A session [`dialled`] opened to [`PORT`], and every datagram of the world since.
 struct DialledSession {
     engine: EngineHold<IpEngine>,
-    sent: Arc<Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
+    sent: Arc<Mutex<Sent>>,
     _steps: super::super::sim::Beside,
 }
 
 /// Open a session to the listener of `sim` under `policy`, and step it beside the world.
 fn dialled(sim: &Sim, policy: SessionPolicy) -> Result<DialledSession, String> {
-    let sent: Arc<Mutex<Vec<(SocketAddr, Vec<u8>)>>> = Arc::default();
+    let sent: Arc<Mutex<Sent>> = Arc::default();
     let into = Arc::clone(&sent);
     sim.carry_by(move |from, bytes| {
         into.lock().unwrap().push((from, bytes.to_vec()));
@@ -210,7 +213,7 @@ fn dialled(sim: &Sim, policy: SessionPolicy) -> Result<DialledSession, String> {
 
 impl DialledSession {
     /// What was sent so far, the session's InitSyn first.
-    fn sent(&self) -> Vec<(SocketAddr, Vec<u8>)> {
+    fn sent(&self) -> Sent {
         self.sent.lock().unwrap().clone()
     }
 
