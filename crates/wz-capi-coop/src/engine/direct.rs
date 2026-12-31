@@ -3194,6 +3194,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             place.row.peer.remote_mut().mark_member_unheard(member);
             group.notes.wants_ask();
+            // What the program says from a callback of this step goes behind the JOIN it is owed.
+            let _ = group.notes.awaits_join();
             #[cfg(feature = "interest-answer")]
             group.notes.owe_newcomer(addr);
         }
