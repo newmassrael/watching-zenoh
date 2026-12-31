@@ -2295,7 +2295,7 @@ impl<W: MemberRow> PeerSlot<W> {
         let near = (ring >> 1).min(Self::FRAMES_UNHEARD);
         let heard = sn::to_wire(self.rx.gates().last_reliable()?) as u32;
         let ahead = (sn::to_wire(sent) as u32).wrapping_sub(heard) & ring;
-        (self.rx.remembered_at() == u64::from(source_hash(src)) && (1..=near).contains(&ahead))
+        (self.rx.remembered_at() == source_hash(src) && (1..=near).contains(&ahead))
             .then(|| self.rx.gates().lost_before(sent))
     }
 
@@ -3532,9 +3532,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         }
         let let_go = self.peers.iter().find(|row| {
-            !row.stands()
-                && row.rx.zid().is_some()
-                && row.rx.remembered_at() == u64::from(source_hash(src))
+            !row.stands() && row.rx.zid().is_some() && row.rx.remembered_at() == source_hash(src)
         });
         if let Some(row) = let_go {
             row.rx.turn_away(head, numbers);
@@ -4444,7 +4442,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // One whose life goes on is met in its own row, which what it declared is held under.
                 let row = match own {
                     Some(own) => Some(own),
-                    None if has_room => self.free_row(room),
+                    None if has_room => self.free_row(now_ms, room),
                     None => None,
                 };
                 // A free row is one of the table's, so its slot is there.
@@ -5380,17 +5378,31 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.get(row).filter(|peer| peer.stands())
     }
 
-    /// A free row for a new member: the first free one that remembers no other, else the first
-    /// free one, else, when there is none and the table grows, a row added past the last, once
-    /// `room` answers that the host has room for what it keeps beside a row past the most this
-    /// table grew to. `None` when every row of a table that does not grow is live, or the host has
-    /// no room.
-    fn free_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
-        let empty = |row: &PeerSlot<W>| row.is_free() && row.rx.zid().is_none();
-        let free = self.peers.iter().position(empty);
-        if let Some(idx) = free.or_else(|| self.peers.iter().position(PeerSlot::is_free)) {
-            return Some(idx);
+    /// A free row for a new member at `now_ms`: the first free one that remembers no other, else the
+    /// first that keeps the one it remembers no more (`PeerCommon::is_kept`), else a row added past the
+    /// last, else the first free one: what the member it remembers let go of is told alive again by its
+    /// row alone, where nothing may ask it (`Self::next_shy`).
+    fn free_row(&mut self, now_ms: u64, room: impl FnOnce() -> bool) -> Option<usize> {
+        let keeps = |row: &PeerSlot<W>| match row.rx.zid() {
+            None => 0,
+            Some(_) => 1 + u8::from(row.rx.is_kept(now_ms)),
+        };
+        let rows = self.peers.iter().enumerate();
+        let free = rows
+            .filter(|(_, row)| row.is_free())
+            .map(|(idx, row)| (keeps(row), idx))
+            .min();
+        match free {
+            Some((0 | 1, idx)) => Some(idx),
+            Some((_, idx)) if self.peers.len() >= self.member_cap() => Some(idx),
+            _ => self.added_row(room).or(free.map(|(_, idx)| idx)),
         }
+    }
+
+    /// A row added past the last of a table that grows, once `room` answers that the host has room for
+    /// what it keeps beside a row past the most this table grew to. `None` in a table that does not
+    /// grow, or where the host has no room.
+    fn added_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
         if Grow::GROWS {
             let grown = self.peers.len().saturating_sub(MAX_PEERS);
             if grown >= self.seated as usize {
@@ -10584,6 +10596,41 @@ mod tests {
             !admitted(&mut d, ZID_C, SRC_C, false),
             "and each loss is spent once"
         );
+    }
+
+    /// The row that remembers a member let go of is not taken for another node while the member may be
+    /// back and the table may add a row: it goes on in the life it was let go of in. Past six of its
+    /// leases, or in a table that holds as many rows as it may, the row is taken, and the member
+    /// comes back to none. Turned red by a row that remembers one taken ahead of one added
+    /// (`MulticastDispatcher::free_row`), by one kept for ever, or by rows added past the cap.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_row_is_kept_for_the_member_it_remembers_while_the_table_may_add_one() {
+        for (cap, met_ms, kept) in [(2, 7_000, true), (2, 30_000, false), (1, 7_000, false)] {
+            let case = alloc::format!("{cap} rows, another met at {met_ms} ms");
+            let config = MulticastConfig::new(5_000).with_max_sessions(Some(cap));
+            let mut d = running_growing::<1>(config);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let heard = d.admit_member_head(SRC_A, frame_head(true, 0), 0);
+            assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            assert_eq!(d.sweep(6_000), 1, "its lease ran out");
+            assert_eq!(
+                d.ingest_join(ZID_B, SRC_B, sn0(), met_ms),
+                JoinOutcome::Admitted
+            );
+            assert_eq!(d.took_over(), !kept, "{case}");
+            assert_eq!(d.peers.len(), 1 + usize::from(kept), "{case}");
+            assert!(d.close_by_src_with(SRC_B, |_| {}));
+            let states = JoinBaseline {
+                next_sn_reliable: 1,
+                ..sn0()
+            };
+            assert_eq!(
+                d.ingest_join(ZID_A, SRC_A, states, met_ms),
+                JoinOutcome::Admitted
+            );
+            assert_eq!(d.goes_on(), kept, "{case}");
+        }
     }
 
     // ── A1a — per-peer Frame SN admission (§3.1 Frame -> per-peer
