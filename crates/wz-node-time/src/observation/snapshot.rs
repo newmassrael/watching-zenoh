@@ -400,12 +400,12 @@ mod tests {
         use core::mem::{offset_of, size_of};
         assert_eq!(offset_of!(SourceReading, struct_size), 0);
         assert_eq!(offset_of!(SourceReading, reserved_size), size_of::<usize>());
-        assert_eq!(offset_of!(SourceReading, available), 8);
-        assert_eq!(offset_of!(SourceReading, cpu_permille), 10);
-        assert_eq!(offset_of!(SourceReading, tasks), 12);
-        assert_eq!(offset_of!(SourceReading, reserved), 14);
-        assert_eq!(offset_of!(SourceReading, heap_in_use), 16);
-        assert_eq!(offset_of!(SourceReading, heap_high_water), 24);
+        assert_eq!(offset_of!(SourceReading, heap_in_use), 8);
+        assert_eq!(offset_of!(SourceReading, heap_high_water), 16);
+        assert_eq!(offset_of!(SourceReading, available), 24);
+        assert_eq!(offset_of!(SourceReading, cpu_permille), 26);
+        assert_eq!(offset_of!(SourceReading, tasks), 28);
+        assert_eq!(offset_of!(SourceReading, reserved), 30);
         assert_eq!(size_of::<SourceReading>(), 32);
     }
 

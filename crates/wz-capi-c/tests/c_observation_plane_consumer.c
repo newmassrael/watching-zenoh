@@ -59,12 +59,12 @@ static void check_layout(void) {
     CHECK(sizeof(wz_capi_c_resource_reading_t) == 32, "reading is %zu bytes",
           sizeof(wz_capi_c_resource_reading_t));
     CHECK(offsetof(wz_capi_c_resource_reading_t, struct_size) == 0, "struct_size");
-    CHECK(offsetof(wz_capi_c_resource_reading_t, available) == 8, "available");
-    CHECK(offsetof(wz_capi_c_resource_reading_t, cpu_permille) == 10, "cpu_permille");
-    CHECK(offsetof(wz_capi_c_resource_reading_t, tasks) == 12, "tasks");
-    CHECK(offsetof(wz_capi_c_resource_reading_t, reserved) == 14, "reserved");
-    CHECK(offsetof(wz_capi_c_resource_reading_t, heap_in_use) == 16, "heap_in_use");
-    CHECK(offsetof(wz_capi_c_resource_reading_t, heap_high_water) == 24, "heap_high_water");
+    CHECK(offsetof(wz_capi_c_resource_reading_t, available) == 24, "available");
+    CHECK(offsetof(wz_capi_c_resource_reading_t, cpu_permille) == 26, "cpu_permille");
+    CHECK(offsetof(wz_capi_c_resource_reading_t, tasks) == 28, "tasks");
+    CHECK(offsetof(wz_capi_c_resource_reading_t, reserved) == 30, "reserved");
+    CHECK(offsetof(wz_capi_c_resource_reading_t, heap_in_use) == 8, "heap_in_use");
+    CHECK(offsetof(wz_capi_c_resource_reading_t, heap_high_water) == 16, "heap_high_water");
 
     CHECK(WZ_CAPI_C_E_FULL == -101, "the code for a full thing is %d", WZ_CAPI_C_E_FULL);
     CHECK(wz_capi_c_abi_version() == WZ_CAPI_C_ABI_REVISION,

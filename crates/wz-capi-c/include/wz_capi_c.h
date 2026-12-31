@@ -1497,12 +1497,12 @@ typedef struct wz_capi_c_resource_reading_t {
 #if SIZE_MAX == 0xFFFFFFFFu
     uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+    uint64_t heap_in_use;
+    uint64_t heap_high_water;
     wz_capi_c_snapshot_parts_t available; /* the WZ_CAPI_C_SNAPSHOT_HAS_* bits */
     uint16_t cpu_permille; /* busy share of the CPU since the last reading, in thousandths */
     uint16_t tasks;
     uint16_t reserved; /* zero */
-    uint64_t heap_in_use;
-    uint64_t heap_high_water;
 } wz_capi_c_resource_reading_t;
 
 /* Fill `out` and return Z_OK, or return any other code when the source
