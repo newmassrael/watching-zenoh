@@ -50,7 +50,7 @@ use crate::result::{
     WZ_CAPI_C_E_LINK_KIND, WZ_CAPI_C_E_LINK_NOT_OPEN, WZ_CAPI_C_E_LINK_UNKNOWN,
     WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
 };
-use crate::sized_in::read_in;
+use crate::sized_in::{none_set, read_in};
 
 /// A link of a transport the program supplies. 0 never names one.
 pub type wz_capi_c_link_t = u64;
@@ -113,12 +113,11 @@ pub const WZ_CAPI_C_DATAGRAM_FACT_INTERFACE: wz_capi_c_datagram_facts_t =
     DatagramFacts::INTERFACE.bits();
 
 /// The calls the program supplies. `open`, `send` and `close` are required; `drained` and `drop`
-/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized_in`): a call
-/// added later lies past the base, and a program's table that ends before it has it as NULL.
-/// `datagram_facts`, past the base, is what the program hands with every group datagram
-/// (`WZ_CAPI_C_DATAGRAM_FACT_*`), 0 in a table that ends before it. `reserved` holds the bytes a
-/// 64-bit target would leave as padding after it, so every byte of the table is a member: zero, and
-/// a table that sets it is refused.
+/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized_in`).
+/// `datagram_facts` is what the program hands with every group datagram
+/// (`WZ_CAPI_C_DATAGRAM_FACT_*`), 0 for nothing beside its source. `reserved` holds the bytes a
+/// 64-bit target would leave as padding after it, none on a 32-bit one, so every byte of the table is
+/// a member: zero, and a table that sets it is refused.
 #[repr(C)]
 pub struct wz_capi_c_transport_t {
     pub struct_size: usize,
@@ -129,7 +128,7 @@ pub struct wz_capi_c_transport_t {
     pub drained: Option<wz_capi_c_transport_drained_fn>,
     pub drop: Option<wz_capi_c_transport_drop_fn>,
     pub datagram_facts: wz_capi_c_datagram_facts_t,
-    pub reserved: u32,
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
@@ -138,8 +137,7 @@ crate::sized_in::sized_in!(unsafe wz_capi_c_transport_t, reserved: [reserved]);
 
 /// What the program hands with one datagram (`wz_capi_c_transport_received_meta`): the locator it
 /// came from, the address it was sent to and the interface it arrived on, each NUL-terminated or
-/// NULL. `struct_size` is the program's `sizeof` of the struct: `destination` and `iface` lie past
-/// the base and read as NULL in a struct that ends before them.
+/// NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized_in`).
 #[repr(C)]
 pub struct wz_capi_c_datagram_meta_t {
     pub struct_size: usize,
@@ -303,7 +301,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_storage_size(out: *mut usize) -> ZR
 ///
 /// `Z_OK`; `Z_ENULL` for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
 /// `close`;
-/// `Z_EINVAL` for a `struct_size` short of `close`, a `datagram_facts` bit no
+/// `Z_EINVAL` for a `struct_size` short of the base, a `datagram_facts` bit no
 /// `WZ_CAPI_C_DATAGRAM_FACT_*` names, or a `len` short of what `wz_capi_c_transport_storage_size`
 /// says; `WZ_CAPI_C_E_UNSUPPORTED` for a `reserved` that is not 0, or
 /// for a table past this build's with a call set this build does not have.
@@ -336,9 +334,9 @@ pub unsafe extern "C" fn wz_capi_c_transport_new_in(
         let (Some(open), Some(send), Some(close)) = (calls.open, calls.send, calls.close) else {
             return Z_ENULL;
         };
-        // A later library may give the member a meaning; this one has none to give it.
-        if calls.reserved != 0 {
-            return WZ_CAPI_C_E_UNSUPPORTED;
+        // A later library may give the bytes a meaning; this one has none to give them.
+        if let Err(code) = none_set(&calls.reserved) {
+            return code;
         }
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
             return Z_EINVAL;
@@ -789,7 +787,7 @@ mod tests {
             drained: None,
             drop: Some(count_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: Default::default(),
         }
     }
 
@@ -1108,8 +1106,8 @@ mod tests {
         }
     }
 
-    /// The table has no byte a C compiler pads on either pointer width, and its base ends after
-    /// `close`. Turned red by a member moved before `close` or a tail left to padding.
+    /// The table has no byte a C compiler pads on either pointer width, and its base is the whole of
+    /// it. Turned red by a member moved, a tail left to padding, or a base short of the struct.
     #[test]
     fn the_transport_table_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
@@ -1117,10 +1115,14 @@ mod tests {
         assert_eq!(offset_of!(wz_capi_c_transport_t, close), 4 * word);
         assert_eq!(
             crate::struct_bases::wz_capi_c_transport_t,
-            offset_of!(wz_capi_c_transport_t, drained)
+            size_of::<wz_capi_c_transport_t>()
         );
         assert_eq!(offset_of!(wz_capi_c_transport_t, datagram_facts), 7 * word);
-        assert_eq!(size_of::<wz_capi_c_transport_t>(), 7 * word + 8);
+        assert_eq!(size_of::<wz_capi_c_transport_t>(), 8 * word);
+        assert_eq!(
+            crate::struct_bases::wz_capi_c_datagram_meta_t,
+            size_of::<wz_capi_c_datagram_meta_t>()
+        );
         assert_eq!(offset_of!(wz_capi_c_link_cause_t, native), word);
         assert_eq!(size_of::<wz_capi_c_link_cause_t>(), word + 8);
     }

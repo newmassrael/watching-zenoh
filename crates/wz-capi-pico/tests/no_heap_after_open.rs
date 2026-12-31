@@ -1549,10 +1549,10 @@ impl Keyed {
 
     /// A keyer of `INSTANCE_DESCRIPTION` over `INSTANCE_SET`, keeping no last values.
     unsafe fn keyer() -> wz_capi_pico::instance_key::zext_owned_instance_keyer_t {
-        use wz_capi_pico::instance_key::zext_instance_keyer_from_descriptor_set;
+        use wz_capi_pico::instance_key::zext_instance_keyer_from_descriptor_set_in;
         let mut keyer: wz_capi_pico::instance_key::zext_owned_instance_keyer_t = std::mem::zeroed();
         assert_eq!(
-            zext_instance_keyer_from_descriptor_set(
+            zext_instance_keyer_from_descriptor_set_in(
                 &mut keyer,
                 std::ptr::null_mut(),
                 0,
@@ -4978,8 +4978,9 @@ impl Endpoints {
                 ENDPOINT_TARGET,
                 to.as_ptr(),
                 to.len(),
+                core::ptr::null(),
                 &mut number,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a message is sent"

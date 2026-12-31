@@ -30,7 +30,7 @@ pub use crate::program_closure::DropFn;
 use crate::program_closure::{self, Closure, Holds, Place};
 
 /// A checkpoint that missed its deadline, lent to the callback for the call only: 16 bytes on a
-/// 64-bit target, 12 on a 32-bit one. `struct_size` is the bytes the library filled; a later
+/// 64-bit target, 8 on a 32-bit one. `struct_size` is the bytes the library filled; a later
 /// build appends its fields at the end, so a callback reads a field only when it ends at or under
 /// `struct_size`.
 #[repr(C)]
@@ -41,7 +41,7 @@ pub struct Expiry {
     /// The checkpoint's number.
     pub checkpoint: u8,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 impl Expiry {
@@ -50,7 +50,7 @@ impl Expiry {
         Self {
             struct_size: core::mem::size_of::<Self>(),
             checkpoint,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 }

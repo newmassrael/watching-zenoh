@@ -138,7 +138,7 @@ unsafe fn keyer(
     let mut refusal: z_owned_string_t = std::mem::zeroed();
     let options = last.map(|(_, room)| keeping(room));
     let (at, len) = last.map_or((std::ptr::null_mut(), 0), |(lent, _)| lent);
-    let rc = zext_instance_keyer_from_descriptor_set(
+    let rc = zext_instance_keyer_from_descriptor_set_in(
         &mut this,
         at,
         len,
@@ -404,7 +404,7 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
         let mut this: zext_owned_instance_keyer_t = std::mem::zeroed();
         let description = CString::new(DESCRIPTION).unwrap();
         assert_eq!(
-            zext_instance_keyer_from_descriptor_set(
+            zext_instance_keyer_from_descriptor_set_in(
                 &mut this,
                 std::ptr::null_mut(),
                 0,
@@ -418,7 +418,7 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
             "null bytes with a length"
         );
         assert_eq!(
-            zext_instance_keyer_from_descriptor_set(
+            zext_instance_keyer_from_descriptor_set_in(
                 &mut this,
                 std::ptr::null_mut(),
                 0,
@@ -433,7 +433,7 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
         );
         let bad = [0xFFu8, 0];
         assert_eq!(
-            zext_instance_keyer_from_descriptor_set(
+            zext_instance_keyer_from_descriptor_set_in(
                 &mut this,
                 std::ptr::null_mut(),
                 0,

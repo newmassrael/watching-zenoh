@@ -52,14 +52,12 @@ pub struct wz_capi_c_time_base_t {
 
 crate::sized_in::sized_in!(unsafe wz_capi_c_time_base_t);
 
-// The base ends with `now_ns`, and no byte of the struct is padding.
+// The base is the whole of the struct, and no byte of it is padding.
 const _: () = {
-    use core::mem::{offset_of, size_of};
-    assert!(
-        offset_of!(wz_capi_c_time_base_t, now_ns) + size_of::<usize>()
-            == crate::struct_bases::wz_capi_c_time_base_t
-    );
-    assert!(size_of::<wz_capi_c_time_base_t>() == 4 * size_of::<usize>());
+    use core::mem::size_of;
+    let whole = size_of::<wz_capi_c_time_base_t>();
+    assert!(whole == 4 * size_of::<usize>());
+    assert!(whole == crate::struct_bases::wz_capi_c_time_base_t);
 };
 
 /// An owned time base. One handle; wz-own, so there is no upstream size to pad to.
@@ -396,9 +394,9 @@ mod tests {
         assert_eq!(program.drops.load(Ordering::SeqCst), 0);
     }
 
-    /// The program's table is read no further than its `struct_size`: a table that ends after
-    /// `now_ns` makes a time base with no drop to run, and one refused leaves the gravestone. Turned
-    /// red by a door that reads this build's table whatever the program's size.
+    /// The program's table is read by its `struct_size`: a longer table of zeros past this build's
+    /// makes a time base as a whole one does, and one refused, a table short of its `drop` among
+    /// them, leaves the gravestone. Turned red by a door that takes a table short of the struct.
     #[test]
     fn the_table_is_read_no_further_than_its_size() {
         let program = Program::default();
@@ -423,8 +421,8 @@ mod tests {
         assert_eq!(made, 3, "the whole, the base and the zero-tailed tables");
         assert_eq!(
             program.drops.load(Ordering::SeqCst),
-            2,
-            "a table of the base has no drop to run"
+            3,
+            "each runs its drop"
         );
     }
 

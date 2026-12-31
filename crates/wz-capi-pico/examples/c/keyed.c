@@ -212,16 +212,16 @@ int main(void) {
     /* Refused by name: a description that names a field the message does not have. */
     zext_owned_instance_keyer_t wrong;
     z_owned_string_t refusal;
-    z_result_t rc = zext_instance_keyer_from_descriptor_set(&wrong, last_values, sizeof last_values, SCHEMA,
-                                                            sizeof SCHEMA, WRONG_DESCRIPTION, &options, &refusal);
-    show_refusal("zext_instance_keyer_from_descriptor_set", &refusal);
+    z_result_t rc = zext_instance_keyer_from_descriptor_set_in(&wrong, last_values, sizeof last_values, SCHEMA,
+                                                               sizeof SCHEMA, WRONG_DESCRIPTION, &options, &refusal);
+    show_refusal("zext_instance_keyer_from_descriptor_set_in", &refusal);
     CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE, "a description of a field the schema lacks was not refused (rc %d)",
           (int)rc);
     CHECK(!zext_internal_instance_keyer_check(&wrong), "a refused keyer is not the null state");
 
-    rc = zext_instance_keyer_from_descriptor_set(&keyer, last_values, sizeof last_values, SCHEMA, sizeof SCHEMA,
-                                                 DESCRIPTION, &options, &refusal);
-    show_refusal("zext_instance_keyer_from_descriptor_set", &refusal);
+    rc = zext_instance_keyer_from_descriptor_set_in(&keyer, last_values, sizeof last_values, SCHEMA, sizeof SCHEMA,
+                                                    DESCRIPTION, &options, &refusal);
+    show_refusal("zext_instance_keyer_from_descriptor_set_in", &refusal);
     CHECK(rc == Z_OK, "the keyer was refused (rc %d)", (int)rc);
     if (!zext_internal_instance_keyer_check(&keyer)) return ex_finish();
     const zext_loaned_instance_keyer_t *k = zext_instance_keyer_loan(&keyer);

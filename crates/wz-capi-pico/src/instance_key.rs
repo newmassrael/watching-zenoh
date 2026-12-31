@@ -435,7 +435,7 @@ unsafe fn adopt_keyer(
 /// or writable.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
+pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set_in(
     this_: *mut zext_owned_instance_keyer_t,
     storage: *mut c_void,
     storage_len: usize,
@@ -473,7 +473,7 @@ pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
 /// one is read, with what it imports), made in the `len` bytes at `storage`, where it keeps the last
 /// values `options` asks for (null: none, and no storage is read). In a build with `proto-text`, which links the text reader.
 ///
-/// `description`, `this_` and `refusal` are as for [`zext_instance_keyer_from_descriptor_set`],
+/// `description`, `this_` and `refusal` are as for [`zext_instance_keyer_from_descriptor_set_in`],
 /// a schema refusal being the text reader's diagnostic: the file, the line and why.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `description`, a null `files` with a count, a file

@@ -240,6 +240,7 @@ impl End {
                 TARGET,
                 recipients.as_ptr(),
                 recipients.len(),
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             )

@@ -2768,8 +2768,9 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
                     1,
                     recipients.as_ptr(),
                     recipients.len(),
+                    core::ptr::null(),
                     std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
                 ),
                 Z_OK
             );

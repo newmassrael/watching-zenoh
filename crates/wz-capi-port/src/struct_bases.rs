@@ -30,27 +30,24 @@ macro_rules! struct_bases {
 }
 
 struct_bases! {
-    wz_capi_c_advanced_publisher_ext_t: 16, 12;
-    // Up to `source`, which a group's datagram requires.
-    wz_capi_c_datagram_meta_t: 16, 8;
+    wz_capi_c_advanced_publisher_ext_t: 16, 8;
+    wz_capi_c_datagram_meta_t: 32, 16;
     wz_capi_c_entity_ext_t: 16, 16;
     wz_capi_c_event_t: 32, 32;
-    wz_capi_c_identity_t: 64, 52;
+    wz_capi_c_identity_t: 64, 48;
     wz_capi_c_lifecycle_read_t: 96, 80;
     wz_capi_c_lifecycle_words_t: 64, 40;
     wz_capi_c_link_cause_t: 16, 12;
     wz_capi_c_member_options_t: 40, 32;
-    wz_capi_c_offload_options_t: 16, 12;
+    wz_capi_c_offload_options_t: 16, 8;
     wz_capi_c_offload_stats_t: 96, 96;
     wz_capi_c_publish_ext_t: 32, 32;
     wz_capi_c_query_ext_t: 40, 40;
     wz_capi_c_segment_put_options_t: 16, 8;
     wz_capi_c_segment_result_t: 32, 24;
     wz_capi_c_session_step_report_t: 24, 20;
-    // Up to its required call, `now_ns`: `drop` may be absent.
-    wz_capi_c_time_base_t: 24, 12;
-    // Up to its last required call, `close`: `drained` and `drop` may be absent.
-    wz_capi_c_transport_t: 40, 20;
+    wz_capi_c_time_base_t: 32, 16;
+    wz_capi_c_transport_t: 64, 32;
     zext_advanced_publisher_options_t: 56, 36;
     zext_advanced_subscriber_losses_t: 16, 16;
     zext_advanced_subscriber_options_t: 56, 36;
@@ -140,12 +137,13 @@ struct_bases! {
     zext_transfer_counts_t: 88, 88;
     zext_transfer_endpoint_counts_t: 16, 16;
     zext_transfer_endpoint_event_t: 112, 104;
-    zext_transfer_endpoint_options_t: 72, 72;
+    zext_transfer_endpoint_options_t: 96, 96;
     zext_transfer_endpoint_shape_t: 40, 20;
     zext_transfer_put_t: 56, 40;
     zext_transfer_receipt_t: 72, 56;
     zext_transfer_receiver_options_t: 16, 12;
     zext_transfer_result_t: 32, 24;
+    zext_transfer_send_options_t: 24, 24;
     zext_transfer_sender_options_t: 32, 24;
     zext_transfer_shape_t: 32, 16;
     // Up to its last required call, `close`: `drained` and `drop` may be absent.

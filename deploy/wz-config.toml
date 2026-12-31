@@ -9065,7 +9065,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The keyer is no entity of a session: the doors that make one
-# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new_in`) and the catalog read a
+# (`zext_instance_keyer_from_descriptor_set_in`, `zext_instance_keyer_new_in`) and the catalog read a
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
@@ -9105,7 +9105,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The keyer is no entity of a session: the doors that make one
-# (`zext_instance_keyer_from_descriptor_set`, `zext_instance_keyer_new_in`) and the catalog read a
+# (`zext_instance_keyer_from_descriptor_set_in`, `zext_instance_keyer_new_in`) and the catalog read a
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"

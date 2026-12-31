@@ -441,7 +441,7 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
         zext_instance_keyer_options_default(&mut options);
         options.value_capacity = ROOM;
         let mut keyer: zext_owned_instance_keyer_t = std::mem::zeroed();
-        let rc = zext_instance_keyer_from_descriptor_set(
+        let rc = zext_instance_keyer_from_descriptor_set_in(
             &mut keyer,
             storage.as_mut_ptr().cast(),
             storage.len(),

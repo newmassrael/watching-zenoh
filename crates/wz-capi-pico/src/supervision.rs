@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(offset_of!(zext_supervision_expiry_t, struct_size), 0);
         assert_eq!(offset_of!(zext_supervision_expiry_t, checkpoint), word);
         assert_eq!(offset_of!(zext_supervision_expiry_t, reserved), word + 1);
-        assert_eq!(size_of::<zext_supervision_expiry_t>(), word + 8);
+        assert_eq!(size_of::<zext_supervision_expiry_t>(), 2 * word);
     }
 
     /// The callback set is called with the checkpoint and the bytes filled; the closure is taken, and
@@ -281,7 +281,7 @@ mod tests {
             Some(zext_supervision_expiry_t {
                 struct_size: size_of::<zext_supervision_expiry_t>(),
                 checkpoint: 1,
-                reserved: [0; 7],
+                reserved: Default::default(),
             })
         );
         assert_eq!(set(&mut closure(&second)), Z_OK);

@@ -119,7 +119,7 @@ pub const ZEXT_TRANSFER_FAILURE_LEASE: zext_transfer_failure_t = 3;
 pub const ZEXT_TRANSFER_FAILURE_CANCELLED: zext_transfer_failure_t = 4;
 pub const ZEXT_TRANSFER_FAILURE_VERSION: zext_transfer_failure_t = 5;
 pub const ZEXT_TRANSFER_FAILURE_GONE: zext_transfer_failure_t = 6;
-/// The program rejected it whole (`zext_transfer_endpoint_judge`, `zext_transfer_endpoint_reject`).
+/// The program rejected it whole (`zext_transfer_endpoint_judge`).
 pub const ZEXT_TRANSFER_FAILURE_REJECTED: zext_transfer_failure_t = 7;
 
 /// Why an endpoint gives a transfer up, as the abort it sends says, by the protocol's word for it.
@@ -132,6 +132,9 @@ pub const ZEXT_TRANSFER_ABORT_REASON_BROKEN: zext_transfer_abort_reason_t = 1;
 pub const ZEXT_TRANSFER_ABORT_REASON_LEASE: zext_transfer_abort_reason_t = 2;
 /// "gone": no link reaches the other side any more.
 pub const ZEXT_TRANSFER_ABORT_REASON_GONE: zext_transfer_abort_reason_t = 3;
+/// A value of the protocol's own, which the program states beside the reason, whether the
+/// protocol's description names it or not.
+pub const ZEXT_TRANSFER_ABORT_REASON_STATED: zext_transfer_abort_reason_t = 4;
 
 /// Which numbers of an event a message said (`zext_transfer_endpoint_event_t`'s has).
 pub type zext_transfer_has_t = u16;
@@ -185,7 +188,7 @@ impl Default for zext_transfer_endpoint_shape_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
 crate::sized_in::sized_in!(unsafe zext_transfer_endpoint_shape_t);
 
-/// How an endpoint conducts its transfers, sized by the program (`read_in`): 104
+/// How an endpoint conducts its transfers, sized by the program (`read_in`): 96
 /// bytes on every target, with no padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,26 +229,26 @@ pub struct zext_transfer_endpoint_options_t {
     /// How long a receiver may go with none of its puts taken before it is given up; 0 the
     /// default, 500.
     pub stall_ms: u32,
-    /// Nonzero: the program judges each transfer offered that there is room for, told
-    /// `ZEXT_TRANSFER_EVENT_OFFERED` and answering with `zext_transfer_endpoint_admit`. 0: every
-    /// one is taken.
-    pub decides: u32,
     /// How long the program has to judge a transfer offered before its sender is told the
     /// receiver is busy; 0 the default, 500.
     pub decide_ms: u32,
-    /// Nonzero: the program judges each message received whole, told
-    /// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks and answering with `zext_transfer_endpoint_judge`.
-    /// 0: every one is kept.
-    pub judges: u32,
     /// How long the program has to judge a message before it is given up and its sender told the
     /// reason `lease`; 0 the default, 500.
     pub judge_ms: u32,
-    /// Nonzero: `first` goes on from the ids an endpoint this node had before sent under, and it
-    /// sends at once. 0: it puts nothing of what it sends, and takes nothing it hears for an answer
-    /// to it, for three times `lease_ms` since it is first told the time.
-    pub continues: u32,
+    /// A C `bool`, read as the byte the program wrote, any value but 0 true: the program judges
+    /// each transfer offered that there is room for, told `ZEXT_TRANSFER_EVENT_OFFERED` and
+    /// answering with `zext_transfer_endpoint_admit`. False: every one is taken.
+    pub decides: u8,
+    /// As [`Self::decides`]: the program judges each message received whole, told
+    /// `ZEXT_TRANSFER_EVENT_RECEIVED` that asks and answering with `zext_transfer_endpoint_judge`.
+    /// False: every one is kept.
+    pub judges: u8,
+    /// As [`Self::decides`]: `first` goes on from the ids an endpoint this node had before sent
+    /// under, and it sends at once. False: it puts nothing of what it sends, and takes nothing it hears
+    /// for an answer to it, for three times `lease_ms` since it is first told the time.
+    pub continues: u8,
     /// Zero.
-    pub reserved: u32,
+    pub reserved: [u8; 5],
 }
 
 // The C header's layout, with no padding, on every target.
@@ -256,10 +259,11 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_options_t, piece_bytes) == 32);
     assert!(offset_of!(zext_transfer_endpoint_options_t, linger_ms) == 68);
     assert!(offset_of!(zext_transfer_endpoint_options_t, put_bytes) == 72);
-    assert!(offset_of!(zext_transfer_endpoint_options_t, decides) == 80);
-    assert!(offset_of!(zext_transfer_endpoint_options_t, judges) == 88);
-    assert!(offset_of!(zext_transfer_endpoint_options_t, continues) == 96);
-    assert!(size_of::<zext_transfer_endpoint_options_t>() == 104);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, decide_ms) == 80);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, judge_ms) == 84);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, decides) == 88);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, continues) == 90);
+    assert!(size_of::<zext_transfer_endpoint_options_t>() == 96);
 };
 
 impl Default for zext_transfer_endpoint_options_t {
@@ -282,12 +286,12 @@ impl Default for zext_transfer_endpoint_options_t {
             linger_ms: 5000,
             put_bytes: PUT_BYTES,
             stall_ms: STALL_MS,
-            decides: 0,
             decide_ms: DECIDE_MS,
-            judges: 0,
             judge_ms: JUDGE_MS,
+            decides: 0,
+            judges: 0,
             continues: 0,
-            reserved: 0,
+            reserved: [0; 5],
         }
     }
 }
@@ -309,6 +313,52 @@ crate::sized_in::sized_in!(unsafe zext_transfer_endpoint_options_t, reserved: [
     reserved_size,
     reserved,
 ]);
+
+/// What a message is sent with beside its receivers, sized by the program (`read_in`): 24 bytes on
+/// every target, with no padding.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_transfer_send_options_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The instance of the message sent, for a protocol whose messages state a key.
+    pub key: u64,
+    /// A C `bool`, read as the byte the program wrote, any value but 0 true: `key` is read. False:
+    /// no key is named.
+    pub has_key: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
+}
+
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_transfer_send_options_t, key) == 8);
+    assert!(offset_of!(zext_transfer_send_options_t, has_key) == 16);
+    assert!(size_of::<zext_transfer_send_options_t>() == 24);
+};
+
+impl Default for zext_transfer_send_options_t {
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            key: 0,
+            has_key: 0,
+            reserved: [0; 7],
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
+crate::sized_in::sized_in!(unsafe zext_transfer_send_options_t, reserved: [
+    reserved_size,
+    reserved,
+]);
+
+/// The defaults the send options' default door of each ABI writes: no key.
+pub(super) const SEND_DEFAULTS: Defaults = defaults!(sized zext_transfer_send_options_t);
 
 /// One receiver of a message sent: 24 bytes on every target. An element of an array, so it has no
 /// `struct_size` and never grows.
@@ -903,7 +953,8 @@ pub(super) unsafe fn endpoint_options(
     } else {
         read_in(options)?
     };
-    if options.reserved_size.iter().any(|byte| *byte != 0) || options.reserved != 0 {
+    let reserved = options.reserved_size.iter().chain(&options.reserved);
+    if reserved.copied().any(|byte| byte != 0) {
         return Err(UNSUPPORTED);
     }
     let or = |value: u32, default: u32| match value {
@@ -1107,18 +1158,33 @@ pub(super) unsafe fn receive(
     })
 }
 
-/// The body of the two doors that send a message, with a key and without: `message` and `to`
-/// are a pointer and a count.
+/// The key `options` names (null: none); `UNSUPPORTED` for a reserved byte set.
 ///
 /// # Safety
-/// As the doors': `this_` is null or an endpoint's handle word, and each pointer is as the door
+/// `options` is null or a struct of its `struct_size`.
+unsafe fn key_of(options: *const zext_transfer_send_options_t) -> Result<Option<u64>, ZResult> {
+    if options.is_null() {
+        return Ok(None);
+    }
+    let options = read_in(options)?;
+    let reserved = options.reserved_size.iter().chain(&options.reserved);
+    if reserved.copied().any(|byte| byte != 0) {
+        return Err(UNSUPPORTED);
+    }
+    Ok((options.has_key != 0).then_some(options.key))
+}
+
+/// The body of the door that sends a message: `message` and `to` are a pointer and a count.
+///
+/// # Safety
+/// As the door's: `this_` is null or an endpoint's handle word, and each pointer is as the door
 /// states it.
 pub(super) unsafe fn send_message(
     this_: *const *mut c_void,
     (message, len): (*const u8, usize),
     target: u64,
-    key: Option<u64>,
     (recipients, count): (*const zext_transfer_recipient_t, usize),
+    options: *const zext_transfer_send_options_t,
     out_message: *mut u32,
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
@@ -1130,6 +1196,10 @@ pub(super) unsafe fn send_message(
         if (message.is_null() && len != 0) || (recipients.is_null() && count != 0) {
             return NULL;
         }
+        let key = match key_of(options) {
+            Ok(key) => key,
+            Err(code) => return code,
+        };
         let State {
             endpoint,
             to,
@@ -1469,49 +1539,27 @@ pub(super) unsafe fn judge(
     this_: *const *mut c_void,
     place: u32,
     reason: zext_transfer_abort_reason_t,
+    stated: u64,
     now_ms: u64,
 ) -> ZResult {
     guarded(|| {
         let Some(mut state) = state_of(this_) else {
             return NULL;
         };
-        let Some(verdict) = verdict_of(reason, |reason| state.endpoint.reason(reason)) else {
+        let named = |reason| state.endpoint.reason(reason);
+        let Some(verdict) = verdict_of(reason, stated, named) else {
             return INVALID;
         };
-        judged(&mut state, place, verdict, now_ms)
-    })
-}
-
-/// The body of the door that rejects a message received whole for a reason of the protocol's own.
-///
-/// # Safety
-/// As the door's: `this_` is null or an endpoint's handle word, and each pointer is as the door
-/// states it.
-pub(super) unsafe fn reject(
-    this_: *const *mut c_void,
-    place: u32,
-    reason: u64,
-    now_ms: u64,
-) -> ZResult {
-    guarded(|| {
-        let Some(mut state) = state_of(this_) else {
-            return NULL;
+        let Ok(place) = usize::try_from(place) else {
+            return NOT_FOUND;
         };
-        judged(&mut state, place, Verdict::Reject(reason), now_ms)
+        let now_ms = now_of(&state, now_ms);
+        match state.endpoint.judge(place, verdict, now_ms) {
+            Ok(()) => OK,
+            Err(Unjudged::NotJudging) => NOT_FOUND,
+            Err(Unjudged::Unwritable) => INVALID,
+        }
     })
-}
-
-/// The program's `verdict`, at `now_ms`, on the message received whole in `place` of `state`.
-fn judged(state: &mut State, place: u32, verdict: Verdict, now_ms: u64) -> ZResult {
-    let Ok(place) = usize::try_from(place) else {
-        return NOT_FOUND;
-    };
-    let now_ms = now_of(state, now_ms);
-    match state.endpoint.judge(place, verdict, now_ms) {
-        Ok(()) => OK,
-        Err(Unjudged::NotJudging) => NOT_FOUND,
-        Err(Unjudged::Unwritable) => INVALID,
-    }
 }
 
 /// The body of the door that gives back a message received whole.
@@ -1549,9 +1597,11 @@ fn admission_of(answer: zext_transfer_answer_t, room: u64) -> Option<Admission> 
 }
 
 /// What the program says of a message it judges, by its C reason, whose value in the protocol is
-/// `value`'s; `None` for no reason there is, or one the protocol names no value for.
+/// `value`'s, or `stated` where the program states one; `None` for no reason there is, or one the
+/// protocol names no value for.
 fn verdict_of(
     reason: zext_transfer_abort_reason_t,
+    stated: u64,
     value: impl FnOnce(AbortReason) -> Option<u64>,
 ) -> Option<Verdict> {
     let reason = match reason {
@@ -1559,6 +1609,7 @@ fn verdict_of(
         ZEXT_TRANSFER_ABORT_REASON_BROKEN => AbortReason::Broken,
         ZEXT_TRANSFER_ABORT_REASON_LEASE => AbortReason::Lease,
         ZEXT_TRANSFER_ABORT_REASON_GONE => AbortReason::Gone,
+        ZEXT_TRANSFER_ABORT_REASON_STATED => return Some(Verdict::Reject(stated)),
         _ => return None,
     };
     value(reason).map(Verdict::Reject)
@@ -1633,8 +1684,8 @@ mod tests {
                 &word,
                 (message.as_ptr(), message.len()),
                 5,
-                None,
                 (&to, 1),
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             );

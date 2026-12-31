@@ -1340,14 +1340,14 @@ uint32_t wz_capi_c_event_dropped(void);
  */
 
 /* A supervised checkpoint that missed its deadline, lent to the callback
- * for the call only. 16 bytes on a 64-bit target, 12 on a 32-bit one.
+ * for the call only. 16 bytes on a 64-bit target, 8 on a 32-bit one.
  * struct_size is the bytes the library filled: a later revision appends
  * members at the end, so a callback reads a member only when it ends at or
  * under struct_size. @abi-revision(supervision-expiry-lent-c). */
 typedef struct wz_capi_c_supervision_expiry_t {
     size_t struct_size;  /* the bytes the library filled */
     uint8_t checkpoint;  /* the checkpoint's number */
-    uint8_t reserved[7]; /* zero */
+    uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } wz_capi_c_supervision_expiry_t;
 
 /* A checkpoint missed its deadline. */
@@ -1618,7 +1618,7 @@ typedef struct wz_capi_c_identity_t {
   const char *reason;
   bool made;
   char zid[WZ_CAPI_C_IDENTITY_ZID_MAX];
-  uint8_t reserved[6];
+  uint8_t reserved[sizeof(size_t) - 2];
 } wz_capi_c_identity_t;
 
 /* Make the identity whose certificate is the file `certificate` and whose
@@ -1811,7 +1811,9 @@ z_result_t wz_capi_c_liveliness_declare_subscriber_ext(
 typedef struct wz_capi_c_advanced_publisher_ext_t {
   size_t struct_size;
   uint32_t link_history_ms;
-  uint8_t reserved[4];
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } wz_capi_c_advanced_publisher_ext_t;
 
 /* ze_declare_advanced_publisher with a statement (`ext`, NULL for none).
@@ -1872,11 +1874,11 @@ typedef uint8_t wz_capi_c_overload_t;
 #define WZ_CAPI_C_OVERLOAD_REJECT ((wz_capi_c_overload_t)2)
 #define WZ_CAPI_C_OVERLOAD_KEEP_LATEST ((wz_capi_c_overload_t)3)
 
-/* 16 bytes on a 64-bit target, 12 on a 32-bit one. */
+/* 16 bytes on a 64-bit target, 8 on a 32-bit one. */
 typedef struct wz_capi_c_offload_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   wz_capi_c_overload_t overload; /* WZ_CAPI_C_OVERLOAD_* */
-  uint8_t reserved[7];           /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } wz_capi_c_offload_options_t;
 
 /* A snapshot of an offloaded subscriber's lane. The dropped counts are
@@ -1975,7 +1977,7 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
  * ------------------------------------------------------------------ */
 
 /* The calls the program supplies. now_ns is required; drop may be NULL. 32
- * bytes on a 64-bit target, 16 on a 32-bit one; the base ends with now_ns. */
+ * bytes on a 64-bit target, 16 on a 32-bit one. */
 typedef struct wz_capi_c_time_base_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -1995,7 +1997,7 @@ z_result_t wz_capi_c_time_base_storage_size(size_t *out);
  * len bytes at storage (WHO OWNS WHAT). this_ holds a gravestone on every
  * error, and storage is then untouched. Z_OK; Z_ENULL for a NULL this_,
  * storage or time_base, or a NULL now_ns; Z_EINVAL for a struct_size short
- * of now_ns, or a len short of what wz_capi_c_time_base_storage_size says;
+ * of the base, or a len short of what wz_capi_c_time_base_storage_size says;
  * WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does not have. */
 z_result_t wz_capi_c_time_base_new_in(wz_capi_c_owned_time_base_t *this_,
                                       void *storage, size_t len,
@@ -2151,7 +2153,8 @@ typedef void (*wz_capi_c_transport_drop_fn)(void *context);
 
 /* The calls the program supplies. open, send and close are required;
  * drained and drop may be NULL. datagram_facts states what the program
- * hands with every group datagram; reserved is 0. */
+ * hands with every group datagram. 64 bytes on a 64-bit target, 32 on a
+ * 32-bit one. */
 typedef struct wz_capi_c_transport_t {
   size_t struct_size;
   void *context;
@@ -2161,7 +2164,9 @@ typedef struct wz_capi_c_transport_t {
   wz_capi_c_transport_drained_fn drained;
   wz_capi_c_transport_drop_fn drop;
   wz_capi_c_datagram_facts_t datagram_facts;
-  uint32_t reserved;
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } wz_capi_c_transport_t;
 
 /* What the program hands with one datagram: the locator it came from,
@@ -2210,9 +2215,9 @@ z_result_t wz_capi_c_transport_storage_size(size_t *out);
  * struct_size, lying in the len bytes at storage (WHO OWNS WHAT). this_
  * holds the gravestone on every error, and storage is then untouched. Z_OK;
  * Z_ENULL for a NULL this_, storage, transport, open, send or close;
- * Z_EINVAL for a size short of close, an unnamed fact, or a len short of
+ * Z_EINVAL for a struct_size short of the base, an unnamed fact, or a len short of
  * what wz_capi_c_transport_storage_size says; WZ_CAPI_C_E_UNSUPPORTED for a
- * reserved that is not 0. */
+ * reserved byte set. */
 z_result_t wz_capi_c_transport_new_in(wz_capi_c_owned_transport_t *this_,
                                       void *storage, size_t len,
                                       const wz_capi_c_transport_t *transport);
@@ -2484,8 +2489,7 @@ typedef uint8_t wz_capi_c_transfer_failure_t;
 #define WZ_CAPI_C_TRANSFER_FAILURE_VERSION ((wz_capi_c_transfer_failure_t)5)
 /* no link reaches its sender any more */
 #define WZ_CAPI_C_TRANSFER_FAILURE_GONE ((wz_capi_c_transfer_failure_t)6)
-/* the program rejected it whole (wz_capi_c_transfer_endpoint_judge,
- * wz_capi_c_transfer_endpoint_reject) */
+/* the program rejected it whole (wz_capi_c_transfer_endpoint_judge) */
 #define WZ_CAPI_C_TRANSFER_FAILURE_REJECTED ((wz_capi_c_transfer_failure_t)7)
 
 /* Why an endpoint gives a transfer up, as the abort it sends says, by the
@@ -2499,6 +2503,9 @@ typedef uint8_t wz_capi_c_transfer_abort_reason_t;
 #define WZ_CAPI_C_TRANSFER_ABORT_REASON_LEASE ((wz_capi_c_transfer_abort_reason_t)2)
 /* "gone": no link reaches the other side any more */
 #define WZ_CAPI_C_TRANSFER_ABORT_REASON_GONE ((wz_capi_c_transfer_abort_reason_t)3)
+/* a value of the protocol's own, stated beside the reason, whether the
+ * protocol's description names it or not */
+#define WZ_CAPI_C_TRANSFER_ABORT_REASON_STATED ((wz_capi_c_transfer_abort_reason_t)4)
 
 /* Which numbers of an event a message said (wz_capi_c_transfer_endpoint_event_t's
  * has, bits). */
@@ -2529,7 +2536,7 @@ typedef struct wz_capi_c_transfer_endpoint_shape_t {
   size_t place_bytes; /* the longest message received, in bytes */
 } wz_capi_c_transfer_endpoint_shape_t;
 
-/* How an endpoint conducts its transfers: 104 bytes on every target, with
+/* How an endpoint conducts its transfers: 96 bytes on every target, with
  * no padding. A time is in milliseconds. */
 typedef struct wz_capi_c_transfer_endpoint_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -2571,25 +2578,26 @@ typedef struct wz_capi_c_transfer_endpoint_options_t {
   uint32_t stall_ms;     /* how long a receiver may go with none of its puts
                             taken before it is given up; 0 the default,
                             500. */
-  uint32_t decides;      /* nonzero: the program judges each transfer offered
-                            that there is room for, told
+  uint32_t decide_ms;    /* how long the program has to judge a transfer
+                            offered before its sender is told the receiver
+                            is busy; 0 the default, 500. */
+  uint32_t judge_ms;     /* how long the program has to judge a message
+                            received whole before it is given up and its
+                            sender told the reason lease; 0 the default,
+                            500. */
+  bool decides;          /* the program judges each transfer offered that
+                            there is room for, told
                             WZ_CAPI_C_TRANSFER_EVENT_OFFERED and answering with
-                            wz_capi_c_transfer_endpoint_admit; 0 every one is
-                            taken. */
-  uint32_t decide_ms;    /* how long the program has to judge one before its
-                            sender is told the receiver is busy; 0 the
-                            default, 500. */
-  uint32_t judges;       /* nonzero: the program judges each message received
-                            whole, told WZ_CAPI_C_TRANSFER_EVENT_RECEIVED that
-                            asks and answering with
-                            wz_capi_c_transfer_endpoint_judge; 0 every one is
-                            kept. */
-  uint32_t judge_ms;     /* how long the program has to judge one before it
-                            is given up and its sender told the reason
-                            lease; 0 the default, 500. */
-  uint32_t continues;    /* nonzero: first goes on from the ids an endpoint
-                            this node had before sent under, and it sends
-                            at once; 0 it puts nothing of what it sends,
+                            wz_capi_c_transfer_endpoint_admit; false: every one
+                            is taken. */
+  bool judges;           /* the program judges each message received whole,
+                            told WZ_CAPI_C_TRANSFER_EVENT_RECEIVED that asks
+                            and answering with
+                            wz_capi_c_transfer_endpoint_judge; false: every one
+                            is kept. */
+  bool continues;        /* first goes on from the ids an endpoint this
+                            node had before sent under, and it sends at
+                            once; false: it puts nothing of what it sends,
                             and takes nothing it hears for an answer to
                             it, for three times lease_ms since it is
                             first told the time (by
@@ -2597,7 +2605,7 @@ typedef struct wz_capi_c_transfer_endpoint_options_t {
                             that says it), by when every word on the
                             former endpoint's transfers has come or
                             never will. */
-  uint32_t reserved;     /* zero. */
+  uint8_t reserved[5];   /* zero */
 } wz_capi_c_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
@@ -2615,6 +2623,21 @@ typedef struct wz_capi_c_transfer_recipient_t {
   z_id_t node;     /* the node its samples are put to, on a channel whose
                       samples are put to one; all zero, not known */
 } wz_capi_c_transfer_recipient_t;
+
+/* What a message is sent with beside its receivers: 24 bytes on every
+ * target, with no padding. */
+typedef struct wz_capi_c_transfer_send_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t key;        /* the instance of the message sent, for a protocol
+                          whose messages state a key: transfers of one
+                          target under two keys are two transfers, under
+                          way at once */
+  bool has_key;        /* key is read; false: no key is named */
+  uint8_t reserved[7]; /* zero */
+} wz_capi_c_transfer_send_options_t;
 
 /* A sample to put: 56 bytes on a 64-bit target, 40 on a 32-bit one, with no
  * padding. */
@@ -2702,6 +2725,10 @@ z_result_t wz_capi_c_transfer_endpoint_storage_size(
 void wz_capi_c_transfer_endpoint_options_default(
     wz_capi_c_transfer_endpoint_options_t *this_);
 
+/* No key. */
+void wz_capi_c_transfer_send_options_default(
+    wz_capi_c_transfer_send_options_t *this_);
+
 /* An endpoint of the transfer protocol protocol_json describes, holding as
  * much at once as shape says, the messages it receives in the len bytes at
  * storage (NULL where the shape takes none), made as options says (NULL: the
@@ -2753,32 +2780,24 @@ z_result_t wz_capi_c_transfer_endpoint_receive(
  * the number its events name it by. refusal may be NULL. The bytes are not
  * copied: once Z_OK is answered the caller keeps them where they are,
  * unchanged, until the message's WZ_CAPI_C_TRANSFER_EVENT_OVER, or the drop.
- * A protocol whose messages state a key sends with
- * wz_capi_c_transfer_endpoint_send_keyed.
+ * options says what it is sent with (NULL: the defaults, no key).
  *
  * Z_OK; Z_ENULL for a NULL or dropped endpoint, or a NULL message or
  * recipients with a length; Z_EINVAL for a message with no bytes or more than
  * the protocol moves, no receiver, one receiver named twice, a number that
  * does not fit its place in the protocol, a receiver whose node is all zero
  * where the protocol puts to a node before an answer to an offer on a key
- * could say which, or a protocol whose messages state a key;
+ * could say which, a key for a protocol whose messages state none, or none for
+ * one whose messages do, or a struct_size short of the options' first;
+ * WZ_CAPI_C_E_UNSUPPORTED for a reserved byte set;
  * WZ_CAPI_C_E_FULL while the endpoint holds as many messages or
  * receivers as its shape does, or a protocol with no id moves the same
- * message already. Nothing is sent on a refusal, and refusal says why. */
+ * message already. Nothing is sent on a refusal, and refusal says why, NULL
+ * where it is the options that are refused. */
 z_result_t wz_capi_c_transfer_endpoint_send(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, const uint8_t *message,
     size_t len, uint64_t target, const wz_capi_c_transfer_recipient_t *recipients,
-    size_t count, uint32_t *out_message, z_owned_string_t *refusal);
-
-/* wz_capi_c_transfer_endpoint_send of the instance of the message key names, for
- * a protocol whose messages state a key: transfers of one target under two
- * keys are two transfers, under way at once. Returns as
- * wz_capi_c_transfer_endpoint_send does, and Z_EINVAL for a protocol whose
- * messages state no key. */
-z_result_t wz_capi_c_transfer_endpoint_send_keyed(
-    const wz_capi_c_loaned_transfer_endpoint_t *this_, const uint8_t *message,
-    size_t len, uint64_t target, uint64_t key,
-    const wz_capi_c_transfer_recipient_t *recipients, size_t count,
+    size_t count, const wz_capi_c_transfer_send_options_t *options,
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
@@ -2874,27 +2893,19 @@ z_result_t wz_capi_c_transfer_endpoint_admit(
  * which a WZ_CAPI_C_TRANSFER_EVENT_RECEIVED that asks told:
  * WZ_CAPI_C_TRANSFER_ABORT_REASON_NONE keeps it, and its sender is told it is
  * there; any other reason rejects it, it fails
- * (WZ_CAPI_C_TRANSFER_FAILURE_REJECTED) and its sender is told that reason.
+ * (WZ_CAPI_C_TRANSFER_FAILURE_REJECTED) and its sender is told that reason, or
+ * the value stated for WZ_CAPI_C_TRANSFER_ABORT_REASON_STATED: one of the
+ * protocol's own, whether its description names it or not. stated is unread
+ * with any other reason.
  * Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for a value no
- * WZ_CAPI_C_TRANSFER_ABORT_REASON_* is, or a reason the protocol names no value
- * for; WZ_CAPI_C_E_NOT_FOUND for a place no message awaits the program's word in
- * (none is received there, it is not judged, the program has said, or its
- * time is over). */
+ * WZ_CAPI_C_TRANSFER_ABORT_REASON_* is, a reason the protocol names no value for,
+ * or a value stated that its place in the protocol's abort does not hold, the
+ * message still to be judged; WZ_CAPI_C_E_NOT_FOUND for a place no message
+ * awaits the program's word in (none is received there, it is not judged, the
+ * program has said, or its time is over). */
 z_result_t wz_capi_c_transfer_endpoint_judge(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, uint32_t place,
-    wz_capi_c_transfer_abort_reason_t reason, uint64_t now_ms);
-
-/* Reject, at now_ms, the message received whole in place, which a
- * WZ_CAPI_C_TRANSFER_EVENT_RECEIVED that asks told, for a reason of the
- * protocol's own: it fails (WZ_CAPI_C_TRANSFER_FAILURE_REJECTED) and its
- * sender is told reason, the value the abort says, whether the description
- * names it or not. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for
- * a reason its place in the protocol's abort does not hold, the message still
- * to be judged; WZ_CAPI_C_E_NOT_FOUND for a place no message awaits the
- * program's word in. */
-z_result_t wz_capi_c_transfer_endpoint_reject(
-    const wz_capi_c_loaned_transfer_endpoint_t *this_, uint32_t place,
-    uint64_t reason, uint64_t now_ms);
+    wz_capi_c_transfer_abort_reason_t reason, uint64_t stated, uint64_t now_ms);
 
 /* Give back, at now_ms, the message received whole in place: its bytes are
  * the endpoint's again. Z_OK; Z_ENULL for a NULL or dropped endpoint;

@@ -86,7 +86,7 @@ pub struct wz_capi_c_offload_options_t {
     /// One of the `WZ_CAPI_C_OVERLOAD_*` values.
     pub overload: wz_capi_c_overload_t,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 impl Default for wz_capi_c_offload_options_t {
@@ -97,7 +97,7 @@ impl Default for wz_capi_c_offload_options_t {
         Self {
             struct_size: core::mem::size_of::<Self>(),
             overload: WZ_CAPI_C_OVERLOAD_REJECT,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 }
@@ -166,9 +166,9 @@ crate::sized::sized_out!(unsafe wz_capi_c_offload_stats_t);
 // The members lie where `wz_capi_c.h` lays them, no byte of either struct is padding, and each base
 // ends with a member.
 const _: () = {
-    use core::mem::offset_of;
+    use core::mem::{offset_of, size_of};
     assert!(
-        offset_of!(wz_capi_c_offload_options_t, reserved) + 7
+        offset_of!(wz_capi_c_offload_options_t, reserved) + size_of::<usize>() - 1
             == crate::struct_bases::wz_capi_c_offload_options_t
     );
     assert!(offset_of!(wz_capi_c_offload_stats_t, queued_events) == 8);

@@ -227,7 +227,7 @@ fn new_keyer(
     let options = options.map_or(core::ptr::null(), |o| o as *const _);
     // SAFETY: every argument is valid for the call; the storage outlives the keyer.
     let rc = unsafe {
-        zext_instance_keyer_from_descriptor_set(
+        zext_instance_keyer_from_descriptor_set_in(
             &mut this,
             storage.at(),
             storage.bytes(),

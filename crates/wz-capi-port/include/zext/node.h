@@ -202,14 +202,14 @@ typedef struct zext_log_sink_t {
 
 /* A supervised checkpoint that missed its deadline, lent to the callback
  * (zext_owned_closure_supervision_t) for the call only. 16 bytes on a 64-bit
- * target, 12 on a 32-bit one. struct_size is the bytes the library filled:
+ * target, 8 on a 32-bit one. struct_size is the bytes the library filled:
  * a later revision appends members at the end, so a callback reads a member
  * only when it ends at or under struct_size. Since revision
  * @abi-revision(zext-final-form). */
 typedef struct zext_supervision_expiry_t {
   size_t struct_size;  /* the bytes the library filled */
   uint8_t checkpoint;  /* the checkpoint's number */
-  uint8_t reserved[7]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_supervision_expiry_t;
 
 /* What a resource source writes: the readings it has, and which of them it
