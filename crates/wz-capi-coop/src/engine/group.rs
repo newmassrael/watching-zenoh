@@ -1168,8 +1168,8 @@ const NO_ROOM: u8 = 1;
 const IFACE_ASKED: u8 = 2;
 /// The session began in the group: its first JOIN left.
 const BEGUN: u8 = 4;
-/// One of the beacons yet to come ahead of the group's interval ([`JOINS_BEGUN`]), counted by the bits
-/// [`BEACONS_NEAR`].
+/// One of the beacons due sooner than the group's interval that are yet to leave ([`JOINS_BEGUN`]), the
+/// first JOIN among them, counted by the bits [`BEACONS_NEAR`].
 const BEACON_NEAR: u8 = 8;
 const BEACONS_NEAR: u8 = 7 * BEACON_NEAR;
 /// The join sends from a port the host chose at it (`JoinedGroup::is_sent_from_new_port`).
@@ -5373,7 +5373,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.actions.enter_established();
         }
         let near = if ends_former {
-            JOINS_BEGUN * BEACON_NEAR
+            (JOINS_BEGUN + 1) * BEACON_NEAR
         } else {
             0
         };
@@ -5405,8 +5405,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return;
         }
         (self.cells().for_room).fetch_sub(BEACON_NEAR, Ordering::Relaxed);
+        // The last of them: the next is an interval on.
+        if near == 1 {
+            return;
+        }
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        let after_ms = JOIN_BEGUN_MS << (JOINS_BEGUN - near);
+        let after_ms = JOIN_BEGUN_MS << (JOINS_BEGUN + 1 - near);
         *due_ms = (*due_ms).min(now_ms.saturating_add(after_ms));
     }
 
@@ -7349,7 +7353,7 @@ impl<
         match ((owed & TOKENS_BEHIND) >> TOKENS_BEHIND_AT).checked_sub(1) {
             Some(0) if walks || tx.told_lately() => self.await_join(AWAITS_TELLING),
             // Behind the beacon that is due, and not a JOIN that answers a member met ahead of it.
-            Some(_) if self.cells().beacons_near() == JOINS_BEGUN => {
+            Some(_) if self.cells().beacons_near() >= JOINS_BEGUN => {
                 self.await_join(AWAITS_TELLING)
             }
             Some(left) => self.cells().say_tokens(left),
