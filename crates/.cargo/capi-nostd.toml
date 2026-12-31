@@ -42,8 +42,19 @@ rustflags = ["-C", "panic=abort"]
 # all-doors DLL of 2026-11-27 held 18,867 bytes of no-ops of two bytes or more
 # (docs/c-abi-migration/arch-win-ext.md, step W1). Innermost loops alone, as the x86 back end takes
 # that alignment as an option of its own; the table names the architectures whose back end reads it.
+#
+# Nor does it align its functions past 2 bytes: LLVM puts each at a 16-byte boundary, and the bytes it
+# fills the gaps with are carried and never run (step W2 there). The exponent is of two: 1 is 2 bytes,
+# which leaves a function's address the low bit it has on the architectures of 2-byte instructions, and
+# 0 is the back end's own choice. The linker aligns the functions Control Flow Guard's table names as
+# that table needs.
 [target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))']
-rustflags = ["-C", "llvm-args=-x86-experimental-pref-innermost-loop-alignment=0"]
+rustflags = [
+    "-C",
+    "llvm-args=-x86-experimental-pref-innermost-loop-alignment=0",
+    "-C",
+    "llvm-args=-align-all-functions=1",
+]
 
 # A Windows build is linked by the toolchain's own linker (`rust-lld` as `lld-link`, which the
 # compiler finds in its own sysroot), with no library of Visual Studio or the Windows SDK: the

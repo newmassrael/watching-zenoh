@@ -5095,6 +5095,73 @@ mod asked {
         });
     }
 
+    /// A get of a group of many members is owed one Final by each: a member that says its Final twice
+    /// takes no other's, and the get ends once the last that owes leaves, unanswered, from whichever row
+    /// of the members' it stood at. The CONTROL is the get before: owed still. Turned red by a Final read
+    /// off the group's count alone (`ControlParts::member_said`), which ends the get at the one said
+    /// twice, or by a member of a later row taken as one that may owe (`LegColumn::member_owes`), which
+    /// leaves it to its deadline. Run under each seed of `SEEDS`.
+    #[cfg(any(
+        feature = "threads",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    ))]
+    #[test]
+    fn a_get_of_many_members_is_owed_one_final_by_each() {
+        use crate::tests::group_wire::{beacon, hand_in, walk_datagram};
+        use wz_session_core::frame_encode::encode_frame_with_response_final;
+        use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+        use wz_session_core::network_message::NetworkMessage;
+        /// The members beside the asker, by their numbers: the last stands at the 30th row.
+        const MEMBERS: core::ops::RangeInclusive<u8> = 2..=31;
+        const LEAVES: u8 = 31;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let asker = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            for member in MEMBERS {
+                hand_in(&network, 1, member, &beacon(member));
+                turns.for_ms(1);
+            }
+            let stand = || wz_capi_port::PeerLists::group_member_zids(&*asker).len();
+            assert_eq!(stand(), MEMBERS.count(), "CONTROL: each is met");
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 60_000;
+            let (issued, seen) = ask_with(&asker, "demo/group/ask", &opts, None);
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            turns.for_ms(5);
+            let mut asked = None;
+            for (_, datagram) in network.datagrams.lock().unwrap().iter() {
+                walk_datagram(datagram, |message| {
+                    if let Some(NetworkMessage::Request(request)) = message {
+                        asked = Some(request.rid);
+                    }
+                });
+            }
+            let asked = asked.expect("the query left");
+            let says = |member: u8, sn: u64| {
+                let end = wz_session_core::query::response_final_for(asked);
+                let frame = encode_frame_with_response_final(sn, end, true);
+                hand_in(&network, 1, member, &frame);
+                turns.for_ms(1);
+                seen.lock().unwrap().ended
+            };
+            for member in MEMBERS.filter(|member| *member != LEAVES) {
+                assert!(!says(member, 0), "{member}: the last owes yet");
+            }
+            assert!(!says(*MEMBERS.start(), 1), "a Final said twice is one");
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            hand_in(&network, 1, LEAVES, &close[..len]);
+            turns.for_ms(5);
+            assert_eq!(stand(), MEMBERS.count() - 1, "it left");
+            assert!(seen.lock().unwrap().ended, "none that stands owes");
+            SessionDrive::close(&*asker);
+        });
+    }
+
     /// A get of the group is owed nothing by the life of a member that ended with the get unanswered,
     /// where its node begins again at its address: the get ends with the others' Finals, and one asked
     /// of the new life is owed by it. The CONTROL is each get before: owed still. Turned red by a get
