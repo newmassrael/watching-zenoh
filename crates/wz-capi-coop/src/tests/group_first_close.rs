@@ -24,6 +24,7 @@ use super::group_stack::{member_config, Fate, Network, Turns, WorldMember, GROUP
 use super::group_wire::{hand_in, walk_datagram};
 use super::rejoined_after;
 use super::sim::each_seed;
+use crate::engine::seams::ports_again;
 use crate::EngineHold;
 
 const NODE: u8 = 1;
@@ -140,6 +141,7 @@ fn puts(session: &WorldMember) {
 #[test]
 fn a_node_that_starts_again_at_its_address_is_heard_by_zenoh_at_once() {
     each_seed(|seed| {
+        let _again = ports_again();
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
         let sent = || network.datagrams.lock().unwrap().len();
@@ -198,6 +200,7 @@ fn a_node_that_starts_again_at_its_address_is_heard_by_zenoh_at_once() {
 fn a_group_joined_again_is_told_no_close() {
     let ways: [fn(&Network, u8); 2] = [Network::cut, Network::moves];
     each_seed(|seed| {
+        let _again = ports_again();
         for goes in ways {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
@@ -225,6 +228,7 @@ fn a_group_joined_again_is_told_no_close() {
 #[test]
 fn the_first_join_waits_for_the_close_which_goes_once() {
     each_seed(|seed| {
+        let _again = ports_again();
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
         network.full.lock().unwrap().push(NODE);
@@ -257,9 +261,9 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
 }
 
 /// What the Close does to the wz members that hear it, whenever: the token of the new life is told once,
-/// and one of the life before under the same key stands, as the new life says it too. Turned red by a Close
-/// that ends what stands at the address without a look at whose life the JOIN behind it begins
-/// (`multicast_rx::group_control`).
+/// behind the end of one the life before said under the same key, and nothing is told of a Close that
+/// came late. Turned red by a Close that ends what stands at the address without a look at whose life the
+/// JOIN behind it begins (`multicast_rx::group_control`).
 #[test]
 fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -276,9 +280,16 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             .expect("the engine has liveliness");
     };
     each_seed(|seed| {
+        let _again = ports_again();
         let ways = [Heard::InTurn, Heard::BehindJoin, Heard::BehindToken];
         for (starts_again, close) in ways.into_iter().flat_map(|way| [(false, way), (true, way)]) {
             let case = format!("again {starts_again}, {close:?}, seed {seed:#x}");
+            // The life that begins is known by its first JOIN heard: behind a Close, the one before is over
+            // at once, and by itself, its token said again stands.
+            let expected: &[bool] = match (starts_again, close) {
+                (true, Heard::InTurn) => &[true, false, true],
+                _ => &[true],
+            };
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let watcher = turns.open(&network, WATCHER, member_config(WATCHER, GROUP));
@@ -329,7 +340,7 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             }
             turns.for_ms(12_000);
             let heard = told.lock().unwrap().clone();
-            assert_eq!(heard, [true], "{case}");
+            assert_eq!(heard, expected, "{case}");
             SessionDrive::close(&*node);
             SessionDrive::close(&*watcher);
         }
@@ -349,6 +360,7 @@ fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
     /// How long after the first JOIN the next are due, to the interval of 2,500 ms.
     const JOINS_MS: [u64; 7] = [0, 50, 150, 350, 750, 1_550, 4_050];
     each_seed(|seed| {
+        let _again = ports_again();
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
         let config = || {

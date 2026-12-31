@@ -2404,10 +2404,25 @@ fn a_put_of_another_thread_reaches_the_group_while_a_run_of_its_reads_waits() {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_close_leaves_the_group_through_its_rows_send_place() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     let engine: &Engine = &member;
-    let closes = || closes_of(&network, 1);
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
     std::thread::scope(|scope| {
         let closer = engine
             .holding_the_group_place(|| {
@@ -2429,16 +2444,14 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
     assert_eq!(closes(), 1, "the Close left once the place was let go of");
 }
 
-/// How many Closes `member` sent on the group behind its first JOIN, ahead of which goes the one its
-/// session begins with (`tests/group_first_close.rs`).
+/// How many Closes `member` sent on the group.
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 fn closes_of(network: &Network, member: u8) -> usize {
-    use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
-    let sent = network.datagrams.lock().unwrap();
-    let kinds = (sent.iter().filter(|sent| sent.0 == member))
-        .filter_map(|(_, datagram)| Some(datagram.first()? & 0x1f));
-    kinds
-        .skip_while(|kind| *kind != T_MID_JOIN)
-        .filter(|kind| *kind == T_MID_CLOSE)
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    (network.datagrams.lock().unwrap().iter())
+        .filter(|(from, datagram)| {
+            *from == member && (datagram.first()).is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+        })
         .count()
 }
 
@@ -2556,13 +2569,26 @@ fn a_close_beside_a_reader_that_steps_no_group_after_it_is_said_on_it() {
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
     for tells in [true, false] {
         let network = Arc::new(Network::default());
         let config = member_config(1, GROUP).telling(tells);
         let member = open_member(&network, 1, config).expect("the member joins");
         SessionDrive::close(&*member);
+        let closes = network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count();
         assert_eq!(
-            closes_of(&network, 1),
+            closes,
             usize::from(tells),
             "a session that tells its peers: {tells}"
         );
@@ -2576,9 +2602,24 @@ fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
 /// sends nothing.
 #[test]
 fn a_member_dropped_with_no_close_leaves_its_group_with_a_close() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-    let closes = || closes_of(&network, 1);
+    let closes = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            })
+            .count()
+    };
     assert_eq!(closes(), 0, "CONTROL: no Close before the drop");
     drop(member);
     assert_eq!(closes(), 1, "the drop left the group with its Close");
@@ -3128,10 +3169,10 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
 }
 
 /// The open builds each group's join in the group's row: once the open returns, before any read
-/// task, the row's read slot holds the group's session, and what the member sent on the group first is
-/// its JOIN, behind the Close its session begins with. Turned red by an open whose join leaves the
-/// row's column empty (`DirectIo::join` joining apart from `LinkRx::group_column`), or by a frame on
-/// the group before the JOIN.
+/// task, the row's read slot holds the group's session, and the first datagram the member sent on
+/// the group is its JOIN. Turned red by an open whose join leaves the row's column empty
+/// (`DirectIo::join` joining apart from `LinkRx::group_column`), or by a frame on the
+/// group before the JOIN.
 #[test]
 fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
     use wz_session_core::join_decode::decode_join;
@@ -3152,9 +3193,9 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
         .map(|(_, datagram)| datagram.clone())
         .collect();
     assert!(
-        sent.get(1)
-            .is_some_and(|second| decode_join(second).is_some()),
-        "the datagram behind the member's first Close on the group is its JOIN"
+        sent.first()
+            .is_some_and(|first| decode_join(first).is_some()),
+        "the first datagram the member sent on the group is its JOIN"
     );
     SessionDrive::close(&*member);
 }
@@ -10808,8 +10849,8 @@ mod cut {
         };
         assert_eq!(
             at(0, &of_kind(T_MID_JOIN)),
-            Some(1),
-            "the open's JOIN follows the Close the session begins with"
+            Some(0),
+            "the open's JOIN is the first datagram of the session"
         );
 
         first.full.store(true, Ordering::SeqCst);
@@ -10842,7 +10883,7 @@ mod cut {
         );
         SessionDrive::close(engine);
         let window = at(0, &holding(b"in-the-window")).expect("the window was flushed");
-        let close = at(1, &of_kind(T_MID_CLOSE)).expect("the Close left");
+        let close = at(0, &of_kind(T_MID_CLOSE)).expect("the Close left");
         assert!(window < close, "what the window held left before the Close");
         assert_eq!(
             close + 1,

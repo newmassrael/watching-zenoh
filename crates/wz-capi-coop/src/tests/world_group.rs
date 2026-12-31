@@ -279,9 +279,6 @@ pub(super) struct WorldGroups {
     /// Whether a read whose one input is the group's waits in the group's receive, as it does on a
     /// host, and not beside the session's links.
     waits: bool,
-    /// Whether the session's port may have been another's before it, as one its endpoint names: the world
-    /// gives each socket a port of its own otherwise.
-    pub(super) port_again: bool,
 }
 
 impl WorldGroups {
@@ -293,7 +290,6 @@ impl WorldGroups {
             host,
             lan: None,
             waits: false,
-            port_again: false,
         };
         tune(&mut groups);
         groups
@@ -334,9 +330,6 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
             .is_none()
         {
             joined.keep(group.port());
-        }
-        if !self.port_again {
-            joined.sends_from_new_port();
         }
         let bound = |port| {
             SimUdpSocket::bind(SocketAddr::new(self.host, port))
@@ -615,8 +608,8 @@ fn a_session_from_a_port_of_its_own_tells_its_group_no_close() {
             let mut ear = SimUdpSocket::bind(SocketAddr::new(at, GROUP_AT.port()))
                 .expect("a host of its own");
             ear.receive_group(GROUP_AT);
-            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.port_again = port_again);
-            let member = open_member_on(&sim, groups, 0xb2, |_| {}, |_| {});
+            let _again = port_again.then(crate::engine::seams::ports_again);
+            let member = open_member_under(&sim, SESSION_HOST, 0xb2, |_| {}, |_| {});
             member
                 .declare_entity_on_wire(
                     "demo/alive/own",
