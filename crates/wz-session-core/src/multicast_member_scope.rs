@@ -113,6 +113,16 @@ impl DeclKind {
     }
 }
 
+/// Which of a member's rows a walk takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Every,
+    /// Those the member did not say again ([`MemberRows::unheard_of`]).
+    Unheard,
+    /// The tokens it took back by a word that may be late ([`MemberRows::in_doubt_of`]).
+    InDoubt,
+}
+
 /// The walk of what a group's member that left still has declared in the tables of the group's
 /// session, kind by kind (its subscribers, its queryables, its tokens, its keyexprs), each kind's
 /// ids in ascending order. It holds nothing of the tables: each is asked for the next, so the
@@ -125,9 +135,7 @@ pub struct MemberRows {
     /// The ids of the walk: from this one to [`Self::end`].
     start: u64,
     end: u64,
-    /// Whether the walk takes the rows the member did not say again alone
-    /// ([`Self::unheard_of`]).
-    unheard: bool,
+    takes: Takes,
     /// The kind the walk ends with.
     last: DeclKind,
 }
@@ -140,7 +148,7 @@ impl MemberRows {
     #[cold]
     pub const fn unheard_of(sender: u64, tokens: bool) -> Self {
         Self {
-            unheard: true,
+            takes: Takes::Unheard,
             last: if tokens {
                 DeclKind::Token
             } else {
@@ -161,8 +169,21 @@ impl MemberRows {
             from: start,
             start,
             end: start | u32::MAX as u64,
-            unheard: true,
+            takes: Takes::Unheard,
             last: DeclKind::Token,
+        }
+    }
+
+    /// The tokens the member tagged `sender` took back by a word that might have been late
+    /// ([`crate::declare::remote::RowSaid::in_doubt`]).
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub const fn in_doubt_of(sender: u64) -> Self {
+        Self {
+            kind: Some(DeclKind::Token),
+            takes: Takes::InDoubt,
+            last: DeclKind::Token,
+            ..Self::of(sender)
         }
     }
 
@@ -179,7 +200,7 @@ impl MemberRows {
             from: start,
             start,
             end: start | u32::MAX as u64,
-            unheard: false,
+            takes: Takes::Every,
             last: DeclKind::Keyexpr,
         }
     }
@@ -192,7 +213,7 @@ impl MemberRows {
             from: start,
             start,
             end: MEMBER_IDS_END - 1,
-            unheard: false,
+            takes: Takes::Every,
             last: DeclKind::Keyexpr,
         }
     }
@@ -213,8 +234,11 @@ impl MemberRows {
             };
             let ids = self.from..=self.end;
             let next = match table {
-                Some(table) if self.unheard => tables.least_unheard(table, ids),
-                Some(table) => tables.least_declared(table, ids),
+                Some(table) => match self.takes {
+                    Takes::Every => tables.least_declared(table, ids),
+                    Takes::Unheard => tables.least_unheard(table, ids),
+                    Takes::InDoubt => tables.least_in_doubt(ids),
+                },
                 None => tables.least_alias(ids),
             };
             if let Some(id) = next {
