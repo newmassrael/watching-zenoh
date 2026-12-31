@@ -1363,7 +1363,9 @@ typedef struct wz_capi_c_event_t {
 z_result_t wz_capi_c_event_emit(uint8_t level, uint16_t source, const uint64_t *args,
                                 size_t arg_count);
 /* Read the event at `*cursor` into `out`, its integers into `args` (up
- * to `args_capacity`; `args` may be NULL when that is 0). `*cursor`
+ * to `args_capacity`; `args` may be NULL when that is 0): `out`'s arg_count is
+ * how many the event has, so one past `args_capacity` says how many were left
+ * out. `*cursor`
  * moves past the event read or past the events lost. Z_ENULL for a
  * NULL `cursor` or `out`, or a NULL `args` with a capacity; Z_EINVAL
  * for a struct_size short of the base, `*cursor` then where it was. Set
@@ -1508,7 +1510,7 @@ const char *wz_capi_c_conformance_digest(void);
  *     if (r.kind == WZ_CAPI_C_LIFECYCLE_VERDICT) ... r.verdict, r.reason */
 
 /* The bytes a key buffer needs: the longest key (a reset of u64's largest
- * generation between two 32-digit zids) and its NUL. */
+ * generation between two 32-digit zids) and its NUL. The same in this major. */
 #define WZ_CAPI_C_LIFECYCLE_KEY_MAX 110
 
 /* The words a verb's key is made from; every pointer a NUL-terminated C
@@ -1621,7 +1623,8 @@ z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
  * certificate writer it links is large for a function called once): a program
  * that makes its identity builds the library with it on. */
 
-/* The bytes the zid's text takes: at most 32 hex digits and its NUL. */
+/* The bytes the zid's text takes: at most 32 hex digits and its NUL. The same in
+ * this major. */
 #define WZ_CAPI_C_IDENTITY_ZID_MAX 33
 
 /* An identity made or found, or why there is none. `made`: this call made both

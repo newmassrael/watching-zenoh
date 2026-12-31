@@ -505,7 +505,7 @@ typedef uint8_t zext_task_policy_t;
 #define ZEXT_TASK_POLICY_SYSTEM ((zext_task_policy_t)0)
 #define ZEXT_TASK_POLICY_FIFO ((zext_task_policy_t)1)
 #define ZEXT_TASK_POLICY_ROUND_ROBIN ((zext_task_policy_t)2)
-#define ZEXT_TASK_NAME_BYTES ((size_t)16)
+#define ZEXT_TASK_NAME_BYTES ((size_t)16) /* the same in this major */
 
 /* Since revision @abi-revision(task-attributes): what a thread the library
  * starts for a task of a session is started with, keyed by the task's index.
@@ -618,7 +618,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_set_history_queryables(
  * the kind's defaults) and owned handle as its declare function takes them. A
  * publisher and a token take no closure. Sized by the program as the structs
  * above are: every element of an array states sizeof the struct it was
- * compiled with, the same in every element. */
+ * compiled with, the same in every element, which is the step from one element
+ * to the next. The struct of each kind and the union of them keep their size
+ * in this major: what a kind comes to state besides, and what a later kind
+ * states past the union, takes a member at the end of zext_declaration_t. */
 typedef struct zext_declaration_subscriber_t {
   z_moved_closure_sample_t *callback;
   const z_subscriber_options_t *options;
@@ -761,7 +764,8 @@ zext_close_options_default(zext_close_options_t *options);
  * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
  * element's struct_size short of the base or not the same in every element,
  * or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED for a reserved byte
- * set, for a kind this build does not declare, and from a library that takes no
+ * set, for an element longer than this library's with a byte set past it, for a
+ * kind this build does not declare, and from a library that takes no
  * declarations at the open. An array refused for its sizes is left as it
  * was. Z_EINVAL, the config consumed and every callback dropped, for a start
  * no ZEXT_OPEN_START_* names. With ZEXT_OPEN_START_LATER the session is
@@ -1113,7 +1117,7 @@ typedef struct zext_session_state_t {
  * returned. ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
  * short of the base. out is written only with Z_OK.
  * Since revision @abi-revision(session-state).
- * Requires: session-state. Experimental. */
+ * Requires: session-state. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_state(const z_loaned_session_t *session,
                        zext_session_state_t *out);

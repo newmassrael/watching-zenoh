@@ -244,7 +244,8 @@ zext_object_pool_place(void *base, size_t len,
  * differ), and while pools are reserved their slots, the bytes those take
  * (bytes), those in use, the most in use at once and the objects they
  * refused. Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a class past the
- * last. Requires: the object-pool capability. */
+ * library's last, which ends a walk of them: ZEXT_OBJECT_POOL_CLASSES is how
+ * many this header knows, and may grow. Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
     size_t class_index, zext_object_pool_class_t *out);
 
@@ -522,7 +523,9 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
  * object the program holds keeps its number in every build (a number between
  * them is a kind whose objects take no slot), and the payload arena keeps 24
  * in every version. A kind a later version adds takes a number from 25 on:
- * ZEXT_OBJECT_POOL_KINDS is how many numbers this header knows, and may grow.
+ * ZEXT_OBJECT_POOL_KINDS is how many numbers this header knows, and may grow: a
+ * program that walks the kinds of the library it runs on goes on until
+ * zext_object_pool_get_kind answers Z_EINVAL.
  * Typed as the function's kind parameter, size_t. */
 #define ZEXT_OBJECT_POOL_KIND_SESSION ((size_t)0)
 #define ZEXT_OBJECT_POOL_KIND_SAMPLE ((size_t)6)
@@ -1178,7 +1181,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * name a region of the program's memory that the session opened from it
  * reserves its arena in, in place of the build's memory. The library keeps
  * its record of the region in the region's first
- * ZEXT_SESSION_REGION_HEAD_BYTES (zero when the program first hands it) and
+ * ZEXT_SESSION_REGION_HEAD_BYTES, the same number in this major (zero when the
+ * program first hands it), and
  * lays the arena after them. The region is the session's from the open until
  * the session and every entity of it are dropped, and that drop waits for the
  * peers of its links as one of a provided block does (ZEXT_MEMORY_SESSION
@@ -1273,7 +1277,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
  *
  * Since revision @abi-revision(config-plan). */
 
-/* The violations a plan holds the words of, and the bytes of a limit's id. */
+/* The violations a plan holds the words of, and the bytes of a limit's id: both
+ * the same in this major. */
 #define ZEXT_CONFIG_PLAN_VIOLATIONS ((size_t)10)
 #define ZEXT_LIMIT_ID_BYTES ((size_t)48)
 

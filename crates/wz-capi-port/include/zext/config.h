@@ -63,7 +63,7 @@ extern "C" {
 #define ZEXT_CONFIG_LIMITS_KEY ((uint8_t)0xC0)
 
 /* The most bytes a file zext_config_apply_file reads holds, 1 MiB; zenoh's own
- * reference document is about 51 KB. Since revision
+ * reference document is about 51 KB. The same in this major. Since revision
  * @abi-revision(cfgfile-1207-apply-file). */
 #define ZEXT_CONFIG_FILE_MOST_BYTES 1048576
 
