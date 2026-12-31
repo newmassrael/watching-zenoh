@@ -18,7 +18,6 @@ use wz_capi_port::{
 };
 use wz_host_sync::model::scope;
 use wz_host_sync::Mutex;
-#[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
 use wz_host_sync::Parker;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::link_restriction::EntityLinks;
@@ -476,6 +475,52 @@ fn a_keys_declaration_beside_a_close() {
 #[test]
 fn a_retraction_beside_a_close() {
     told_what_became_of_it(Call::Retraction);
+}
+
+/// The call made once the close marked the session, which goes no further until the call returned.
+#[derive(Clone, Copy)]
+struct PastTheMark(Call);
+
+impl Act for PastTheMark {
+    type Out = ();
+
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) {
+        let Scene {
+            router,
+            engine,
+            names,
+        } = scene;
+        let Self(call) = self;
+        let before = router.seen(|seen| call.heard(seen));
+        let (marked, made) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+        let (at_mark, at_made) = (Arc::clone(&marked), Arc::clone(&made));
+        engine.takes.close_marked.set(Box::new(move |_| {
+            at_mark.unpark();
+            at_made.park();
+        }));
+        let told = scope(|threads| {
+            let closing = threads.spawn(|| SessionDrive::close(&*engine));
+            marked.park();
+            let told = call.make(&engine, names);
+            made.unpark();
+            closing.join();
+            told
+        });
+        sim.turns_to_rest();
+        assert_eq!(told, Told::Closed, "{call:?} over {over:?}");
+        let heard = router.seen(|seen| call.heard(seen)) - before;
+        assert_eq!(heard, 0, "CONTROL: {call:?} over {over:?}");
+    }
+}
+
+/// A declaration, a key's, or a retraction made of a session its close marked, and did not let go of
+/// yet, is told the close. Turned red by a retraction whose row leaves the tables there, told no one,
+/// and is answered retracted (`Session::undeclare_row_as`).
+#[test]
+fn a_declaration_past_the_closes_mark_is_told_the_close() {
+    for call in [Call::Subscriber, Call::Token, Call::Key, Call::Retraction] {
+        every_schedule(move |sim| on_scene(sim, Over::Tcp, PastTheMark(call)));
+    }
 }
 
 /// The call made while another thread holds its link's send place for longer than the close's last

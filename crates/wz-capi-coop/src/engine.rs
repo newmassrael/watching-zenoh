@@ -25795,6 +25795,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // On a session a step ended the row goes all the same, through the same body, through
                 // legs that tell no one.
                 None => self.unreleased().map(|mut core| {
+                    // Past the program's close, which had not let go of the row yet, it is answered
+                    // as one that close ended.
+                    closed |= self.is_closing();
                     let mut untold = Legs::untold(self.unheld_tx());
                     let removed =
                         core.0
