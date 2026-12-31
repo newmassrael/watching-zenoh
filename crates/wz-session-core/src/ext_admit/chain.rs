@@ -16,8 +16,8 @@
 use super::{ChainRules, ExtAdmission, ExtCarrier, ScoutingExtRule};
 use crate::parse_error::InboundParseError;
 use sce_forge_runtime::codec::{
-    AdmissionSet, ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry, SceCursor,
-    SceReader,
+    AdmissionSet, ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry,
+    ReservedRule, SceCursor, SceReader,
 };
 use wz_codecs::ext_entry::ExtEntryView;
 
@@ -475,7 +475,7 @@ impl ExtAdmission {
 #[inline(always)]
 const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static AdmissionSet {
     const PICO: AdmissionSet = AdmissionSet {
-        refuse_reserved: true,
+        reserved: ReservedRule::Refuse,
         ..AdmissionSet::DOCUMENT
     };
     const STRICT: AdmissionSet = AdmissionSet {
