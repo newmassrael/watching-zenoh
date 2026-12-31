@@ -6453,7 +6453,15 @@ impl State {
     /// The end `end` of a get as the machine takes it: an answer whole by itself has a hole where it began
     /// past what came before it, though nothing was lost of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn reads_end(&mut self, end: GetOutcome) -> GetOutcome {
+    pub(super) fn reads_end(
+        &mut self,
+        of: Option<SourceTag>,
+        end: GetOutcome,
+        now_ms: u64,
+    ) -> GetOutcome {
+        if self.another_speaks(of, end, now_ms) {
+            return end;
+        }
         if self.losses.take(Self::LET_GO) && end == GetOutcome::Answered {
             return GetOutcome::HOLED_EARLIER;
         }
@@ -6466,7 +6474,13 @@ impl State {
     /// answers fall silent a source whose own get was answered waits for no other's: the history of
     /// every publisher is out for as long as one node of them all is not heard to the end.
     #[cfg(feature = "engine-host")]
-    pub(super) fn takes_end(&mut self, of: Option<SourceTag>, need: u8, end: GetOutcome) -> bool {
+    pub(super) fn takes_end(
+        &mut self,
+        of: Option<SourceTag>,
+        need: u8,
+        end: GetOutcome,
+        now_ms: u64,
+    ) -> bool {
         // What one out of its time left is its second's, a hole of it among that.
         let short = end.short();
         let holed = short.has(ShortOf::HOLED) && !short.has(ShortOf::TIMED_OUT);
@@ -6475,7 +6489,7 @@ impl State {
                 return false;
             }
             #[cfg(feature = "advanced-history")]
-            self.note_ends(None, end);
+            self.note_ends(None, end, now_ms);
             let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
             let out = self.global_pending_queries.saturating_sub(debt);
             let left = holed && self.every_attempt.step() != 0;
@@ -6495,7 +6509,7 @@ impl State {
         let watched = self.silence_ms != 0;
         #[cfg(feature = "advanced-history")]
         if (self.sources.tagged_mut(tag)).is_some_and(|(_, state)| state.attempt.need() == need) {
-            self.note_ends(of, end);
+            self.note_ends(of, end, now_ms);
         }
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return true;
@@ -6710,11 +6724,27 @@ impl State {
         }
     }
 
+    /// Whether the get that ended as `end` says at `now_ms`, of the source `of` names or of every publisher's
+    /// history, leaves another of its kind amid its answer: a get is out of its time a get's time after its
+    /// last answer, so a new sample that came within that is another's, which its end says nothing of.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn another_speaks(&mut self, of: Option<SourceTag>, end: GetOutcome, now_ms: u64) -> bool {
+        let out = match of {
+            Some(tag) => (self.sources.tagged_mut(tag))
+                .map_or(0, |(_, state)| usize::from(state.pending_queries)),
+            None => self.every_out(),
+        };
+        end == GetOutcome::TIMED_OUT && out > 1 && self.heard_by > now_ms
+    }
+
     /// The get that is over, of the source `of` names or of every publisher's history, ended as `end` says:
     /// each source it brought a sample of has none after its last one, where nothing was lost past that
     /// and no other get may have brought it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn note_ends(&mut self, of: Option<SourceTag>, end: GetOutcome) {
+    fn note_ends(&mut self, of: Option<SourceTag>, end: GetOutcome, now_ms: u64) {
+        if self.another_speaks(of, end, now_ms) {
+            return;
+        }
         let every = of.is_none();
         let (loss, speaks) = if every {
             (Self::LOSS, SourceState::SPEAKS)

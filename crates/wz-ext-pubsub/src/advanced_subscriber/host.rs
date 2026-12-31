@@ -3567,9 +3567,10 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             let (finish, need) = (Finish::of_tag(tag), Finish::need_of_tag(tag));
             // SAFETY: as above.
             #[cfg(feature = "advanced-history")]
-            let end = unsafe { decide(shared, |state| state.reads_end(end)) };
+            let end = unsafe { decide(shared, |state| state.reads_end(finish.of(), end, now)) };
             // SAFETY: as above.
-            let takes = unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end)) };
+            let takes =
+                unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end, now)) };
             // SAFETY: as above.
             if takes && unsafe { get_ended(shared, finish, end, left, now) } {
                 room = RoomWord::Came;
