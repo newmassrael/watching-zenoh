@@ -6312,9 +6312,10 @@ mod lent_frame_refusal {
                 let put = KeptPut::of(kept_key, &put, &None, send, ());
                 let by_head = one_frame(&|actions| {
                     let mut room = [0u8; 300];
-                    let write_kept_put = super::super::write_kept_put;
-                    let written = write_kept_put(text, &put, |len| room.get_mut(..len))?;
-                    assert_eq!(write_kept_put(text, &put, |_| None), None, "no room for it");
+                    let written =
+                        super::super::write_kept_put(text, &put, |len| room.get_mut(..len))?;
+                    let none = super::super::write_kept_put(text, &put, |_| None);
+                    assert_eq!(none, None, "no room for it");
                     let ask = EgressAsk::Admission;
                     Some(actions.send_written_put(&written, room.get(..written.len)?, ask))
                 });
