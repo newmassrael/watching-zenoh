@@ -3542,6 +3542,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         error == FanoutError::LinkLost && self.closed_meanwhile()
     }
 
+    /// What a put that goes to its groups alone is answered: what its legs on their rows came to, but
+    /// that one no group took, on a session closed as it waited for a row's send place, is one on a closed
+    /// session, as one on links the close ended is (`Self::lost_first`).
+    #[cfg(all(feature = "group", any(wz_face_places, wz_send_lock)))]
+    #[inline(always)]
+    fn answer_of_groups(
+        &self,
+        sent: crate::engine::room_wait::GroupsSent,
+    ) -> Result<usize, FanoutError> {
+        let (took, sent) = (sent.took, sent.answer());
+        if took || !matches!(sent, Ok(_) | Err(FanoutError::LinkLost)) || !self.closed_meanwhile() {
+            return sent;
+        }
+        self.closed_put()
+    }
+
     /// Whether nothing of a put became a peer's since every face of `reached`, those the take that
     /// decided it found up, lost the link it found before any took the put: `sent`, what the put
     /// came to, names no failure, or that loss on a session closed since (`Self::closed_under`), and
@@ -3760,18 +3776,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let sent = {
             let droppable = self.kept_drops(&kept, way);
-            self.put_on_group_rows(
+            self.answer_of_groups(self.put_on_group_rows(
                 &group_put,
                 droppable,
                 None,
                 &mut DroppedOn::none(0),
                 #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
                 None,
-            )
-            .answer()
+            ))
         };
         #[cfg(wz_send_lock)]
-        let sent = self.put_on_group_rows_after_take(group_put, None).answer();
+        let sent = self.answer_of_groups(self.put_on_group_rows_after_take(group_put, None));
         Some(sent)
     }
 
@@ -3930,7 +3945,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             LeftToSend::ToGroups(record, groups_to) => (
                 Some(Answer::Through(record.keyexpr)),
-                self.put_on_group_rows(
+                self.answer_of_groups(self.put_on_group_rows(
                     &Self::group_put(
                         record,
                         record.body.send,
@@ -3942,8 +3957,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut DroppedOn::none(0),
                     #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
                     None,
-                )
-                .answer(),
+                )),
             ),
             LeftToSend::ToFaces(record, faces) => self.put_to_faces(
                 put,
@@ -4616,17 +4630,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(core);
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if to_group {
-            let sent = self
-                .put_on_group_rows_after_take(
-                    Self::group_put(
-                        publication,
-                        leg.put.send,
-                        #[cfg(wz_write_reports)]
-                        leg.report,
-                    ),
-                    groups,
-                )
-                .answer();
+            let sent = self.answer_of_groups(self.put_on_group_rows_after_take(
+                Self::group_put(
+                    publication,
+                    leg.put.send,
+                    #[cfg(wz_write_reports)]
+                    leg.report,
+                ),
+                groups,
+            ));
             drop(send);
             return told(Answer::Through(keyexpr), sent);
         }
@@ -6516,17 +6528,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let send = core.send.take();
                     debug_assert!(send.is_some(), "a put's take holds the session's send lock");
                     drop(core);
-                    let sent = self
-                        .put_on_group_rows_after_take(
-                            Self::group_put(
-                                put,
-                                leg.put.send,
-                                #[cfg(wz_write_reports)]
-                                leg.report,
-                            ),
-                            groups,
-                        )
-                        .answer();
+                    let sent = self.answer_of_groups(self.put_on_group_rows_after_take(
+                        Self::group_put(
+                            put,
+                            leg.put.send,
+                            #[cfg(wz_write_reports)]
+                            leg.report,
+                        ),
+                        groups,
+                    ));
                     drop(send);
                     return sent;
                 }

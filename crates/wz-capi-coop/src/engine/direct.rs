@@ -31199,8 +31199,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// group's link, told by every put until the group is joined again, its first JOIN left, where the
     /// session tells of a write its link failed (`Self::answers_unsent`), as zenoh-pico's put
     /// answers a send its multicast link failed. `None` where it does not, for a group no join of
-    /// which had a link before, which lost nothing, and for a closed session: the caller, told
-    /// nothing, is answered as one whose put went, and the put counted lost (`GroupsSent::MISSED`).
+    /// which had a link before, which lost nothing: the caller, told nothing, is answered as one
+    /// whose put went, and the put counted lost (`GroupsSent::MISSED`); and for a closed session, whose
+    /// caller is told the close (`Self::answer_of_groups`).
     // Out of line: no put on a joined group enters it.
     #[cfg(feature = "group")]
     #[cold]
@@ -32297,7 +32298,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
-        any(feature = "model", not(any(feature = "listen", feature = "group")))
+        any(
+            all(feature = "listen", feature = "model"),
+            not(any(feature = "listen", feature = "group"))
+        )
     ))]
     pub(crate) fn opened_its_dial_role(&self) -> bool {
         self.dial_opened.load(Ordering::Acquire)

@@ -22042,7 +22042,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the program's close marked the session closed: a link its call found gone was ended
     /// by that close, which marks the session before it ends one. A session that ended with its last
     /// link was closed by nobody, and a call in it is one its link lost.
-    #[cfg(any(wz_puts_let_go, all(wz_dial_alone, not(wz_one_link))))]
+    #[cfg(any(
+        wz_puts_let_go,
+        all(wz_dial_alone, not(wz_one_link)),
+        all(feature = "push", feature = "group", any(wz_face_places, wz_send_lock))
+    ))]
     pub(crate) fn closed_meanwhile(&self) -> bool {
         self.is_closing() && self.shut() == Some(Shut::Closed)
     }
