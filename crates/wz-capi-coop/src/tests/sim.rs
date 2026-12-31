@@ -5618,7 +5618,7 @@ impl Sim {
 
     /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
     /// message once, over which a peer that declared nothing and said so holds writes back.
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", wz_initial_final))]
     pub(super) fn stream_config(&self) -> crate::tests::Stated {
         client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
     }
