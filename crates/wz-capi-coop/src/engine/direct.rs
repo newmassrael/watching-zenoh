@@ -31344,7 +31344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let refused = tries && actions.take_room_refused();
         // The refused put has no later pass to count it on its link.
         #[cfg(all(feature = "link-facts", not(wz_in_place)))]
-        if refused && !self.keeps_refused(true, droppable) {
+        if refused && !self.keeps_refused(droppable) {
             actions.count_refused_lost(1);
         }
         #[cfg(not(all(feature = "link-facts", not(wz_in_place))))]
