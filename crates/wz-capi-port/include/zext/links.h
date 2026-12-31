@@ -828,10 +828,14 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * member of it has shown that it holds the same list, and in full otherwise, so a
  * node without the list hears each key. A key outside the list always goes in
  * full. A member shows the list in its JOIN, or by naming a key by a number of the
- * list it did not declare; a group just joined is named keys in full for two JOIN
- * intervals and 5.5 seconds at the least. A node whose JOIN says no list is held
- * to have the same one from the first such number on: that its list is another, or
- * a shorter one, cannot be told. A node that only listens is stated by its zid
+ * list it did not declare, where the session heard all it said reliably before
+ * that: from its first message on, or since it ended an answer to the session's
+ * ask for the keys it numbers. A member met later, or one something of was lost, is
+ * named keys in full until then, as it may have declared the number unheard: no
+ * value is lost by that, and each takes the bytes of its key. A group just joined
+ * is named keys in full for two JOIN intervals and 5.5 seconds at the least. A
+ * node whose JOIN says no list is held to have the same one from such a number on:
+ * that its list is another, or a shorter one, cannot be told. A node that only listens is stated by its zid
  * in the config's document (zext/key-ids/holders, zext_config_set_key_ids).
  *
  * What a row states of its group. The struct is sized by the program,

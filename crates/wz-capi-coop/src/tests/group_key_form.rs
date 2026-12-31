@@ -713,8 +713,9 @@ fn a_listening_member_stated_to_hold_the_list_leaves_the_group_by_number() {
 }
 
 /// A session that names its group whole reads the numbers of a member that says no list and whose first
-/// message was lost where the deployment states that it holds this one, until it declares an entity on a
-/// listed key in full, which shows nothing where no message was lost. The CONTROL is the member with nothing stated of it. Turned red by a statement no reader asks for (`PeerList::is_read`),
+/// message was lost where the deployment states that it holds this one, past an entity it declares on a
+/// listed key in full too. The CONTROL is the member with nothing stated of it, read so where no message
+/// was lost. Turned red by a statement no reader asks for (`PeerList::is_read`),
 /// or by a member not listened to in a group named whole (`MulticastDispatcher::awaits_shown`).
 #[test]
 fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
@@ -748,7 +749,7 @@ fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
             };
             assert_eq!(says(1), expected, "past a loss");
             hand_in(&world.network, 1, 9, &own(2));
-            assert_eq!(says(3), [], "it declared a listed key in full");
+            assert_eq!(says(3), expected, "it declared a listed key in full");
             close(&[&session]);
 
             let session = world
@@ -1107,8 +1108,8 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
 /// A session that was handed the list and states no form of its keys hears a member that says no list by
 /// the numbers of it, a put, a token and a query, from its first message on, and whether or not it
 /// declared an entity, by a number or in full: how a node names what it sends says nothing of how it
-/// reads. A number the member may have declared as a key of its own names nothing: of one that declared
-/// the number, of one that stood before the session joined, and of one whose message was lost before it
+/// reads. One that declared the number itself is heard on the key it declared, and a number the member may
+/// have declared so names nothing: of one that stood before the session joined, and of one whose message was lost before it
 /// named any, while a loss after that takes nothing back. The latter two are asked for their keys with
 /// the rest, and read once they ended their answer, by the keys they said in it; until then what they say
 /// is counted. Turned red by a reading that asks for the form (`MulticastDispatcher::member_sender`), by
@@ -1119,24 +1120,27 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
 fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
     each_seed(|seed| {
         for (before, reads) in [
-            (Before::Nothing, true),
-            (Before::Stood, false),
-            (Before::StoodThenLost, false),
-            (Before::NumberedThenLost, true),
-            (Before::DeclaredByNumber, true),
-            (Before::DeclaredInFull, true),
-            (Before::DeclaredInFullThenLost, false),
-            (Before::Lost, false),
-            (Before::LostThenAnswered(None), true),
-            (Before::LostThenAnswered(Some((NUMBER + 1, OUTSIDE))), true),
-            (Before::LostThenAnswered(Some((NUMBER, ELSE))), false),
-            (Before::Declared, false),
+            (Before::Nothing, Some(KEY)),
+            (Before::Stood, None),
+            (Before::StoodThenLost, None),
+            (Before::NumberedThenLost, Some(KEY)),
+            (Before::DeclaredByNumber, Some(KEY)),
+            (Before::DeclaredInFull, Some(KEY)),
+            (Before::DeclaredInFullThenLost, None),
+            (Before::Lost, None),
+            (Before::LostThenAnswered(None), Some(KEY)),
+            (
+                Before::LostThenAnswered(Some((NUMBER + 1, OUTSIDE))),
+                Some(KEY),
+            ),
+            (Before::LostThenAnswered(Some((NUMBER, ELSE))), Some(ELSE)),
+            (Before::Declared, Some(ELSE)),
         ] {
             let expected = match reads {
-                true => ["put", "token", "query"]
-                    .map(|kind| (kind, KEY.to_owned()))
+                Some(key) => ["put", "token", "query"]
+                    .map(|kind| (kind, key.to_owned()))
                     .to_vec(),
-                false => Vec::new(),
+                None => Vec::new(),
             };
             let heard = heard_unstated(seed, before);
             assert_eq!(heard, expected, "{before:?} (seed {seed:#x})");

@@ -14,7 +14,7 @@ use wz_session_core_test_support as fx;
 const NODE: u8 = 9;
 
 /// The list, and the keys a member that holds none gives the same numbers.
-const LISTED: [&str; 3] = ["lab/listed/one", "lab/listed/two", "lab/listed/three"];
+const LISTED: [&str; 3] = [KEY, "lab/listed/two", "lab/listed/three"];
 const OWN: [&str; 3] = ["lab/own/one", "lab/own/two", "lab/own/three"];
 
 /// The number of the `nth` key of either.
@@ -58,9 +58,11 @@ struct Silent<'w> {
     holds: [bool; 3],
     /// Whether the session heard its JOIN.
     met: bool,
-    /// How many values of it arrived, and how many frames did before its JOIN.
+    /// How many values of it arrived, how many frames did before its JOIN, and how many declarations that
+    /// name a key by its number.
     values: usize,
     early: usize,
+    named: usize,
 }
 
 impl<'w> Silent<'w> {
@@ -89,6 +91,7 @@ impl<'w> Silent<'w> {
             met: false,
             values: 0,
             early: 0,
+            named: 0,
         }
     }
 
@@ -171,7 +174,9 @@ impl<'w> Silent<'w> {
             answered += 1;
             if self.kind == Kind::ListedDeclares {
                 let subscriber = fx::declare(fx::decl_subscriber(1, number(1), None));
-                self.declares(arrives(), fx::answering(subscriber, ask.id));
+                let arrives = arrives();
+                self.named += usize::from(arrives);
+                self.declares(arrives, fx::answering(subscriber, ask.id));
             }
             for (nth, key) in OWN.iter().enumerate() {
                 if ask.keys && self.holds[nth] {
@@ -209,7 +214,7 @@ impl<'w> Silent<'w> {
     }
 
     /// Each value handed on is under the key it was put on, and each that arrived was handed on or
-    /// counted.
+    /// counted, beside such of its declarations as went unread.
     fn accounts(&self, case: &str) {
         for (key, put_on) in self.heard.lock().unwrap().iter() {
             assert_eq!(key.as_bytes(), put_on, "{case}: read under another key");
@@ -219,11 +224,9 @@ impl<'w> Silent<'w> {
         let unread = usize::try_from(counts.unread_key_dropped).expect("a count");
         assert_eq!(early, self.early, "{case}: the frames ahead of its JOIN");
         assert_eq!(counts.messages_dropped, 0, "{case}");
-        assert_eq!(
-            self.heard() + unread,
-            self.values,
-            "{case}: each is counted"
-        );
+        let lost = self.values - self.heard();
+        let counted = lost..=lost + self.named;
+        assert!(counted.contains(&unread), "{case}: {unread} of {counted:?}");
     }
 }
 
@@ -443,6 +446,35 @@ fn no_loss_has_a_member_read_under_another_key() {
                 }
                 member.accounts(&case);
             }
+            close(&[&member.session]);
+        }
+    });
+}
+
+/// A session whose keys go by the list names them to its group in full past a number of a member it met
+/// late, which may be one the member declared before, until a number of it comes behind its whole answer.
+/// The CONTROL is the member heard from its first message on, whose number shows the list at once. Turned
+/// red by a number that shows the list of any other member (`PeerList::hears`), or by an answer that
+/// leaves it unknown.
+#[test]
+fn a_member_met_late_is_named_in_full_past_a_number_of_its_own() {
+    each_seed(|seed| {
+        for (sent, answers, by_number) in [(0, false, true), (40, false, false), (40, true, true)] {
+            let world = World::new(seed);
+            let shared = GroupKeyForm::Shared;
+            let mut member = Silent::beside(&world, shared, true, Kind::Listed, sent);
+            member.joins();
+            member.puts(0, Channel::Reliable, true);
+            if answers {
+                member.answers_next(true);
+                while member.answers(|| true) != 0 {}
+            }
+            member.puts(0, Channel::Reliable, true);
+            world.opened();
+            member.joins();
+            let case = format!("{sent} before, answers: {answers} (seed {seed:#x})");
+            assert_eq!(world.by_number(&member.session, 1), by_number, "{case}");
+            member.accounts(&case);
             close(&[&member.session]);
         }
     });
