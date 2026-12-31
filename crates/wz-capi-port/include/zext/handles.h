@@ -491,8 +491,8 @@ typedef struct zext_time_base_t {
 } zext_time_base_t;
 
 /* The handle of a time base the library holds, made by
- * zext_time_base_new_in (zext/node.h) from a zext_time_base_t: owned by the program until its
- * drop, lent to the functions that read its time. */
+ * zext_time_base_new_in (zext/node.h) from a zext_time_base_t: owned by the
+ * program until its drop, lent to the functions that read its time. */
 typedef struct zext_owned_time_base_t {
   void *_handle;
 } zext_owned_time_base_t;
