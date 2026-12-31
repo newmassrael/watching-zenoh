@@ -960,6 +960,8 @@ enum Shown {
     Tokens,
     /// With the end alone, whatever it holds.
     EndAlone,
+    /// So, where another member's ask in another form was answered with each it holds.
+    EndAloneInThisForm,
     Nothing,
 }
 
@@ -968,9 +970,10 @@ enum Shown {
 /// lets go of nothing. A number of the node is lost, beside another let go of at its lease and met
 /// again, and the group is asked for its tokens. The CONTROLs are a node that was heard to answer with
 /// its token, whose next answer without it, the retraction lost, tells it gone, the ask made in the
-/// hearing of each, and the node's own word, which ends its token whatever it answers. Turned red by
-/// an answer's end that lets go of the tokens of a node that said none in one
-/// (`MulticastDispatcher::told_tokens`).
+/// hearing of each, and the node's own word, which ends its token whatever it answers. What it answers
+/// another member's ask is of that ask's form, and shows nothing of this one. Turned red by an answer's
+/// end that lets go of the tokens of a node that said none in one (`MulticastDispatcher::told_tokens`),
+/// or by a token of any answer read as one of the group's last ask (`GroupNotes::note_said_in_answer`).
 #[test]
 fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
     const OTHER_AT: &str = "udp/198.51.100.9:40009";
@@ -1012,7 +1015,12 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
     }
     let mut wrong = Vec::new();
     for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
-        for shown in [Shown::Tokens, Shown::EndAlone, Shown::Nothing] {
+        for shown in [
+            Shown::Tokens,
+            Shown::EndAlone,
+            Shown::EndAloneInThisForm,
+            Shown::Nothing,
+        ] {
             let case = format!("{lease_ms} {shown:?}");
             let mut world = Hears::opens(lease_ms);
             world.passes(1_500);
@@ -1026,6 +1034,16 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
                 world.hears(node, &join_of(id, lease_ms, 0));
                 world.hears(node, &token(0, node.holds.expect("one"), None));
                 node.next = 1;
+            }
+            if shown == Shown::EndAloneInThisForm {
+                let asked =
+                    wz_session_core::multicast_dispatch::group_ask_id(&params(OTHER).zid, 7);
+                world.hears(
+                    &node,
+                    &token(1, node.holds.expect("one"), Some(asked.into())),
+                );
+                world.hears(&node, &ends(2, asked.into()));
+                node.next = 3;
             }
             let goes = |world: &mut Hears, node: &mut Node, other: Option<&mut Node>, ms| {
                 let mut stand = vec![(NODE, shown, node)];
