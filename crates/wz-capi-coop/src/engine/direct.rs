@@ -29659,7 +29659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A look for the room of a link, for an answer kept past the table, that is under way until what this
     /// gives goes.
-    #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
+    #[cfg(all(test, feature = "replay-cache", feature = "listen", wz_owes_answers))]
     pub(crate) fn looks_for_room<'a>(&'a self, went_on: &'a dyn Fn()) -> impl Drop + 'a {
         self.answered.takes_room(went_on)
     }
