@@ -1159,10 +1159,11 @@ impl SourceState {
     /// ([`Self::asks_hole`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const HISTORY: Marks = Marks(1 << 6);
-    /// The numbers of this sequenced source tell all it put since the history last asked for: it goes on
-    /// from before that, begins with the number a publisher's first sample has, or with one an answer
-    /// brought with nothing lost before it. Where a live one is its first, nothing tells of what was
-    /// before.
+    /// Nothing is before this sequenced source's first sample but what is counted, so its numbers tell all
+    /// that comes short: it begins with the number a publisher's first sample has, or with one an answer
+    /// brought with nothing lost before it, its cache gave all of its answer to a get of its own, or a
+    /// history of it was counted. Where a live one is its first, nothing tells of what was before, however
+    /// often that is asked for.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const TELLS: Marks = Marks(1 << 7);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
@@ -1660,8 +1661,6 @@ impl SourceState {
         #[cfg(feature = "engine-host")]
         self.links.set(Self::HISTORY, true);
         if self.delivers() {
-            #[cfg(feature = "engine-host")]
-            self.links.set(Self::TELLS, true);
             self.marks.set(Self::RENEWED, true);
             #[cfg(feature = "engine-host")]
             self.went.set(Self::SILENT, false);
@@ -5819,9 +5818,6 @@ impl State {
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
             match source {
-                SourceKey::Sequenced(_) if came && !state.links.has(SourceState::TELLS) => {
-                    timed = true;
-                }
                 SourceKey::Sequenced(_) if came => {
                     state.went.set(SourceState::UNHEARD, true);
                     numbered = true;
@@ -5844,15 +5840,28 @@ impl State {
     }
 
     /// The numbers of `source` told what the history that came short left out of it, or that it left
-    /// out nothing.
+    /// out nothing: of what was before its first sample once an answer reached that alone
+    /// ([`SourceState::TELLS`]), the one counted for it staying once no get is out that may bring one.
     #[cfg(feature = "engine-host")]
     pub(super) fn numbers_tell(&mut self, source: &SourceKey) {
-        let marked = (self.sources.get_mut(source))
-            .is_some_and(|(_, state)| state.went.take(SourceState::UNHEARD));
-        let mut slot = 0;
-        if !marked || !self.unheard.has(Self::NUMBERED) {
+        if !self.unheard.has(Self::NUMBERED) {
             return;
         }
+        let out = self.global_pending_queries;
+        let Some((_, state)) = self.sources.get_mut(source) else {
+            return;
+        };
+        if !state.links.has(SourceState::TELLS) {
+            // No answer is to come that tells what was before its first.
+            if state.went.has(SourceState::UNHEARD) && out == 0 && state.pending_queries == 0 {
+                self.unheard.set(Self::NUMBERED, false);
+            }
+            return;
+        }
+        if !state.went.take(SourceState::UNHEARD) {
+            return;
+        }
+        let mut slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             if state.went.has(SourceState::UNHEARD) {
                 return;
@@ -5904,8 +5913,8 @@ impl State {
         }
         slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
-            state.went.set(SourceState::UNHEARD, false);
-            if state.delivers() {
+            // What was before its first is counted by the one that stands.
+            if state.went.take(SourceState::UNHEARD) {
                 state.links.set(SourceState::TELLS, true);
             }
         }
@@ -6286,9 +6295,13 @@ impl State {
             && matches!(end, GetOutcome::Answered | GetOutcome::HOLED_EARLIER)
             && (!every || self.every_out() <= 1);
         let mut slot = 0;
-        while let Some((tag, _, state)) = self.sources.next_held(&mut slot) {
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             if of.is_some_and(|of| of != tag) {
                 continue;
+            }
+            // Its cache gave all it has, so nothing is before its first.
+            if heard && !every && !state.asks_hole(source) {
+                state.links.set(SourceState::TELLS, true);
             }
             let ends =
                 state.links.take(speaks) && heard && !(every && state.links.has(SourceState::LOST));

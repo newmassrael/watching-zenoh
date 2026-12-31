@@ -60,16 +60,16 @@ where
     };
     let full = unasked_faces(core);
     let mut from = 0;
-    while let Some(at) = left.next_owed(from) {
+    while let Some(at) = left.next_from(from) {
         from = at.saturating_add(1);
         let place = core.faces.face_mut(at);
-        if !(owed.owes(at) || routed.owes(at))
+        if !(owed.owes(at) || routed.contains(at))
             || !place.is_some_and(|place| place.facts.leave_unasked())
         {
             continue;
         }
         if owed.owes(at) || tables_mut(&mut core.app).owe_leg(get, at, LegOwes::Final) {
-            let _ = waits.owe(at, LegOwes::Final);
+            let _ = waits.insert(at);
         }
     }
     if !waits.is_empty() {
@@ -114,7 +114,7 @@ where
     let mut faces = registry::LinkLegs::NONE;
     for (at, place) in core.faces.placed() {
         if place.facts.is_unasked() {
-            let _ = faces.owe(at, LegOwes::Final);
+            let _ = faces.insert(at);
         }
     }
     faces
@@ -129,7 +129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn wait_for_unasked(&self, faces: &registry::LinkLegs) {
         let mut from = 0;
-        while let Some(at) = faces.next_owed(from) {
+        while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
             if let Some(face) = self.direct.get(at) {
                 self.look_again(face, false);
@@ -162,7 +162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut from = 0;
         let mut some = false;
-        while let Some(at) = faces.next_owed(from).filter(|_| !some) {
+        while let Some(at) = faces.next_from(from).filter(|_| !some) {
             from = at.saturating_add(1);
             some = self.has_room(at);
         }

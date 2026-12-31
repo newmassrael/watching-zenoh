@@ -578,12 +578,13 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * this link while its peer declared no match. SESSION: as the session's
  * write-filter-scope says. ON: held back from this link by what this link's
  * peer declared, once that peer said it told all it holds. OFF: never held back
- * from this link, whatever its peer declared. The entity's matching status is
- * the same under each. A node's statement may state it, over its endpoint's,
- * and a group's; a group is sent every write under each, as no member of it
- * speaks for the others. z_open refuses one stated in a session that routes for
- * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
- * where its writes go.
+ * from this link, whatever its peer declared. To replace a subscriber and miss
+ * no value, declare the new one first and undeclare the old one after it. The
+ * entity's matching status is the same under each. A node's statement may state
+ * it, over its endpoint's, and a group's; a group is sent every write under
+ * each, as no member of it speaks for the others. z_open refuses one stated in
+ * a session that routes for other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose
+ * routing tables decide where its writes go.
  *
  * Since the same revision, max_links says how many links taken on this endpoint
  * the session holds at once, 1 to 65535; a peer past them is refused in place
