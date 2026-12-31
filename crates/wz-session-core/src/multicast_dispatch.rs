@@ -9934,8 +9934,10 @@ mod tests {
             let case = alloc::format!("met at {first}, again at {states} from {src}");
             let mut d = running_dispatcher::<2>(5_000);
             let _ = d.ingest_join(ZID_A, SRC_A, at(first), 0);
-            let heard = d.admit_member_head(SRC_A, frame_head(true, 3), 1);
-            assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            for sn in first..=3 {
+                let heard = d.admit_member_head(SRC_A, frame_head(true, sn), 1);
+                assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            }
             assert_eq!(d.next_shy(0).is_some(), first != 0, "CONTROL: {case}");
             assert_eq!(d.sweep(100_000), 1, "its lease ran out");
             let _ = d.ingest_join(ZID_A, src, at(states), 100_000);
