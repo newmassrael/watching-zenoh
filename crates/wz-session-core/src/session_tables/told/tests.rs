@@ -1311,7 +1311,7 @@ fn a_rows_going_and_its_faces_are_kept_apart() {
 /// past the set's bytes is. The CONTROL is that the build holds a group. Turned red by a count that
 /// leaves the groups, or the dial's place, out.
 #[test]
-#[cfg(all(feature = "peer-row-pools", feature = "told-group-faces"))]
+#[cfg(all(wz_many_faces, feature = "told-group-faces"))]
 fn a_told_set_has_a_place_for_every_face_and_group() {
     const { assert!(caps::MAX_TASKS > 0, "CONTROL") };
     let places = 1 + caps::MAX_FACES + caps::MAX_TASKS;
@@ -1319,6 +1319,15 @@ fn a_told_set_has_a_place_for_every_face_and_group() {
     let row = RowTold::default();
     row.mark(places - 1, true);
     assert!(row.has(places - 1) && !row.has(places - 2));
+}
+
+/// A session of its dial alone keeps the places one word names in every row's told set, whether or not
+/// what its peer writes lies in pools: a row of it grows by no place of a face it never holds. Turned
+/// red by a count read off the pools.
+#[test]
+#[cfg(not(wz_many_faces))]
+fn a_told_set_of_one_face_keeps_no_place_of_another() {
+    assert_eq!(ROW_FACES, 16);
 }
 
 /// What a write of a row's faces leaves says whether a face is still told it, and, where none is,

@@ -497,9 +497,14 @@ unsafe fn wrong_beside(
             } else if loses {
                 lost_on_the_way = Some(nth);
             }
-            // The sessions' own threads run while a call waits for room.
-            if world.now_ms() - from_ms >= WAITED_MS {
-                world.turn();
+            // The sessions' own threads run while a call waits for room, and this one turns none of
+            // them in it: they are given the time it took behind it.
+            let waited_ms = world.now_ms() - from_ms;
+            if waited_ms >= WAITED_MS {
+                let until_ms = world.now_ms() + waited_ms;
+                while world.now_ms() < until_ms {
+                    world.turn();
+                }
             }
         }
         goes_on(from_ms, by_ms);
