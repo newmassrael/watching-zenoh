@@ -2456,6 +2456,11 @@ pub mod reply_pass;
 #[cfg(feature = "storage-profile")]
 pub mod reply_hold;
 
+// The line the links wait in whose reads stopped for want of room in a session: who has what comes
+// free, and who is told.
+#[cfg(feature = "storage-profile")]
+pub mod answer_line;
+
 // Fixed-memory step S9a — every table a PEER writes, or that is owed to one
 // peer, for ONE session: its keyexpr aliases, the declarations it made to us, its
 // interests and what is staged back, the replies and `Final`s its queries owe.

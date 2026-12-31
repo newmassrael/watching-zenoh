@@ -5,24 +5,26 @@
 //! what a second link brings while one runs waits for its end in the session's hold of replies. Where
 //! that has no room for one more, the read of the link that brought it stops before it, and its thread
 //! goes on to the other links: a callback slower than the links holds back the peers that answer it,
-//! by their own streams, and nothing of theirs is lost. The end of the call, or of the get, has the
-//! links left read on (docs/design/reader-stops-for-room.md).
+//! by their own streams, and nothing of theirs is lost. The links left stand in one line
+//! (`wz_session_core::answer_line`): what comes free, a place or the call of a get, is the link's that
+//! waited longest for it, which is told and read on from the answer it left
+//! (`Session::tell_line`; docs/design/reader-stops-for-room.md).
 //!
 //! What an answer is handed or kept by is taken in the hold that asks for it, before the answer is
 //! read, counted or admitted, and held till it is handed (`FaceRecords::taken`): the call of its get,
 //! or a place to wait in. So no answer of another link comes between.
 //!
 //! A Declare is left the same way where the declaration watches' room has no place for what it tells
-//! them, a call of one of them running on another thread, and read on once that call ended
-//! (`DirectSink::leaves_declare`).
+//! them, a call of one of them running on another thread, and read on once that call ended, in its
+//! link's turn of the same line (`DirectSink::leaves_declare`).
 //!
-//! What waited is handed one reply at a time, its room given to one of the links left after each, by a
-//! thread that holds the read of no link: the one whose step found that something waits, once the
+//! What waited is handed one reply at a time, its room given to the line after each, by a thread that holds the read of no link: the one whose step found that something waits, once the
 //! step let go of its link (`Session::hand_waited`), whose links another thread reads meanwhile.
 
 use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
+use wz_session_core::answer_line::{self, Has, LinePlace, Turn, Waited};
 #[cfg(wz_leaves_declares)]
 use wz_session_core::network_message::declares;
 use wz_session_core::network_message::{answered_by, Answered};
@@ -70,10 +72,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.take_for_answer(head, wire)
     }
 
-    /// Take, under the session's lock, what the answer that begins with `head` is handed or kept by
-    /// (`SessionTables::place_answer`): held with the read's records till the answer is handed, or none,
-    /// and the link marked. One is left as well where what waited is about to be handed: its link is
-    /// let go of at once, and read on once that is made.
+    /// Take, under the session's lock, what the answer that begins with `head` is handed or kept by in
+    /// its link's turn (`SessionTables::place_answer`): held with the read's records till the answer is
+    /// handed, or none, and the link marked and in line. The turn is spent here, by the take: the next
+    /// answer of the link asks behind every link that waits by then.
     #[inline(never)]
     fn take_for_answer(&mut self, head: &[u8], wire: usize) -> bool {
         // One taken for an answer that was dropped before it was read is not written over: a call no one
@@ -121,26 +123,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(get) = get else {
             return false;
         };
-        let full = engine.waits_owed.load(Ordering::Acquire)
-            || match tables.place_answer(get, answers, at, wire.saturating_add(key)) {
-                AnswerPlace::Unneeded => false,
-                AnswerPlace::Taken(taken) => {
-                    let answers = &mut *self.records.answers;
-                    answers.calls = matches!(taken, Reserved::Call(_));
-                    answers.taken = Some(taken);
-                    false
+        let place = &row.words.line;
+        let lined = engine.links_left.load(Ordering::Relaxed);
+        let asked = if lined {
+            tables.get_of_answer(get)
+        } else {
+            None
+        };
+        let turn = asked.map_or(Turn::ALONE, |get| {
+            answer_line::turn(engine.line(), place, Waited::answer_of(get))
+        });
+        match tables.place_answer(get, answers, at, wire.saturating_add(key), turn) {
+            AnswerPlace::Unneeded => {}
+            AnswerPlace::Taken(taken) => {
+                let answers = &mut *self.records.answers;
+                answers.calls = matches!(taken, Reserved::Call(_));
+                answers.taken = Some(taken);
+            }
+            AnswerPlace::Full => {
+                cold_path();
+                if let Some(get) = tables.get_of_answer(get) {
+                    engine.stand_in_line(row, Waited::answer_of(get));
                 }
-                AnswerPlace::Full => true,
-            };
-        if full {
-            cold_path();
-            self.records.answers.left = true;
-            row.words.owes.leave_answer();
-            engine.links_left.store(true, Ordering::Release);
-            #[cfg(test)]
-            engine.takes.answers_left.fetch_add(1, Ordering::Relaxed);
+                self.records.answers.left = true;
+                #[cfg(test)]
+                engine.takes.answers_left.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
         }
-        full
+        if lined {
+            engine.leave_line(state, row);
+        }
+        false
     }
 
     /// Whether the message that begins with `head` is a Declare left where the link holds it: a watch
@@ -171,14 +185,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.held = Some(held.into_guard());
             self.quiet = true;
         }
-        let engine = self.engine;
-        if engine.decl_watches.has_place() {
+        let (engine, row) = (self.engine, self.turned_row());
+        let Some(held) = self.held.as_mut() else {
+            return false;
+        };
+        let lined = engine.links_left.load(Ordering::Relaxed);
+        let first = !lined
+            || answer_line::turn(engine.line(), &row.words.line, Waited::WATCHES).first_of_its;
+        if first && engine.decl_watches.has_place() {
+            if lined {
+                engine.leave_line(&mut held.0, row);
+            }
             return false;
         }
-        let owes = &self.turned_row().words.owes;
-        owes.leave_answer();
-        if !engine.decl_watches.leave_link() {
-            owes.take_behind();
+        engine.stand_in_line(row, Waited::WATCHES);
+        if !engine.decl_watches.leave_link() && first {
+            row.words.owes.take_behind();
+            engine.leave_line(&mut held.0, row);
             return false;
         }
         self.records.answers.left = true;
@@ -242,66 +265,110 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Have each link whose read left an answer read on from it: a get is over, or nothing waits any
-    /// more. Made with nothing of the session held, after the hold that made the answer's wait over.
-    #[inline(always)]
-    pub(in crate::engine) fn read_left_links(&self) {
-        if self.links_left.load(Ordering::Acquire) {
-            cold_path();
-            self.read_each_left();
+    /// The places the session's links have in its line, read and written under its lock.
+    fn line(&self) -> impl Iterator<Item = &LinePlace> {
+        self.link_faces().map(|face| &face.words.line)
+    }
+
+    /// Have the link of `face` wait for `waited` in the session's line, by its read and under the
+    /// session's lock: marked, so it is read no further until it is told (`Self::tell_line`).
+    fn stand_in_line(&self, face: &DirectFace<L, C, Abi>, waited: Waited) {
+        answer_line::join(self.line(), &face.words.line, waited);
+        face.words.owes.leave_answer();
+        self.links_left.store(true, Ordering::Release);
+    }
+
+    /// Have the link of `face` wait in the line no more, under the session's lock `core` holds: it took
+    /// what it waited for, needs it no more, or is over. Those behind it are told.
+    pub(in crate::engine) fn leave_line(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: &DirectFace<L, C, Abi>,
+    ) {
+        // A session released has no room left to tell of.
+        if answer_line::leave(self.line(), &face.words.line) && !core.engine.released {
+            self.tell_line(core);
         }
     }
 
-    #[inline(never)]
-    fn read_each_left(&self) {
-        // Cleared before the marks are read: a link left past this sets it again.
-        self.links_left.swap(false, Ordering::AcqRel);
-        for face in self.link_faces() {
-            if face.words.owes.take_behind() {
-                self.wake_face(face);
+    /// The step that read `face`'s link found it over, nothing of the session held: it asks for nothing
+    /// more, and those behind it wait for no look at its end.
+    #[cold]
+    pub(super) fn leave_line_over(&self, face: &DirectFace<L, C, Abi>) {
+        if face.words.line.waited().is_some() {
+            if let Some(mut core) = self.unreleased() {
+                self.leave_line(&mut core.0, face);
             }
         }
     }
 
-    /// Have each link whose read left a Declare read on from it: a call of a declaration watch ended,
-    /// which frees a place of their room. The links left behind a get are asked again too, and left
-    /// again where their answer still has no place.
+    /// Have each link in line whose turn may have come read on from what it left, under the session's
+    /// lock `core` holds (`answer_line::told`). Run by whoever frees what the line waits for, a place, the
+    /// call of a get or the watches' room, by each end of a get, and by each link that leaves the line.
+    /// One that was told already is not told again: it stands where it stood, and asks under this lock.
+    #[inline(always)]
+    pub(in crate::engine) fn tell_line(&self, core: &mut EngineState<L, C, Abi>) {
+        if self.links_left.load(Ordering::Relaxed) {
+            cold_path();
+            self.tell_those_in_line(core);
+        }
+    }
+
+    #[inline(never)]
+    fn tell_those_in_line(&self, core: &mut EngineState<L, C, Abi>) {
+        let mut lined = false;
+        for face in self.link_faces() {
+            let place = &face.words.line;
+            let Some(waited) = place.waited() else {
+                continue;
+            };
+            lined = true;
+            if !face.words.owes.word().behind() {
+                continue;
+            }
+            let has = match waited.row() {
+                Some(get) => tables_mut(&mut core.app).left_answer_has(get, face.at()),
+                // One that finds the room full again is noted anew, as the caller of the call that frees a
+                // place took the note this telling came by (`Self::read_left_declares`).
+                #[cfg(wz_leaves_declares)]
+                None if self.decl_watches.has_place() || !self.decl_watches.leave_link() => {
+                    Has::Free
+                }
+                None => Has::Busy,
+            };
+            if answer_line::told(self.line(), place, has) && face.words.owes.take_behind() {
+                self.wake_face(face);
+            }
+        }
+        self.links_left.store(lined, Ordering::Release);
+    }
+
+    /// [`Self::tell_line`] with nothing of the session held: after room was given back with no lock, or
+    /// a get ended whose row a call of it still holds.
+    #[inline(always)]
+    pub(in crate::engine) fn tell_left(&self) {
+        if self.links_left.load(Ordering::Acquire) {
+            cold_path();
+            self.tell_left_held();
+        }
+    }
+
+    #[inline(never)]
+    fn tell_left_held(&self) {
+        if let Some(mut core) = self.unreleased() {
+            self.tell_line(&mut core.0);
+        }
+    }
+
+    /// Tell the line that a call of a declaration watch ended, which frees a place of their room, where
+    /// a link's read left a Declare.
     #[cfg(wz_leaves_declares)]
     #[inline(always)]
     pub(in crate::engine) fn read_left_declares(&self) {
         if self.decl_watches.take_links_left() {
             cold_path();
-            self.read_each_left();
+            self.tell_left();
         }
-    }
-
-    /// Have one link whose read left an answer read on from it, the next after the one the last room
-    /// went to: a reply that waited was handed and left its room. So peers that answer faster than the
-    /// callback takes are read in turn, and none waits for another's last answer. One whose link is
-    /// over reads none, and the room goes to the one after it.
-    #[inline(always)]
-    pub(in crate::engine) fn read_next_left(&self) {
-        if self.links_left.load(Ordering::Acquire) {
-            cold_path();
-            self.read_one_left();
-        }
-    }
-
-    #[inline(never)]
-    fn read_one_left(&self) {
-        let last = self.left_last.load(Ordering::Relaxed);
-        let after = self.link_faces().filter(|face| face.at() > last);
-        let from_first = self.link_faces().filter(|face| face.at() <= last);
-        for face in after.chain(from_first) {
-            if face.words.owes.take_behind() {
-                self.left_last.store(face.at(), Ordering::Relaxed);
-                self.wake_face(face);
-                if !face.words.owes.word().link_over() {
-                    return;
-                }
-            }
-        }
-        self.read_each_left();
     }
 
     /// The rows whose links' reads may leave an answer.
@@ -345,11 +412,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn let_go_taken(&self, taken: registry::Reserved<Abi>) {
         match taken {
             Reserved::Call(call) => self.link_call_ended(GetCall::<Abi>::new(call).end()),
-            Reserved::Place(place) => {
+            Reserved::Place(_) => {
                 // A session released has no hold left to give it back to.
                 if let Some(mut core) = self.unreleased() {
-                    tables_mut(&mut core.0.app).let_go_place(place);
+                    self.let_go_unplaced(&mut core.0, &mut Some(taken));
                 }
+            }
+        }
+    }
+
+    /// Let go of the place `taken` holds, whose answer waits in none, under the session's lock `core`
+    /// holds, and tell the line. A call is left: it is ended with nothing held.
+    #[inline(always)]
+    pub(in crate::engine) fn let_go_unplaced(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        taken: &mut Option<registry::Reserved<Abi>>,
+    ) {
+        if matches!(taken, Some(Reserved::Place(_))) {
+            cold_path();
+            if let Some(Reserved::Place(place)) = taken.take() {
+                tables_mut(&mut core.app).let_go_place(place);
+                self.tell_line(core);
             }
         }
     }
@@ -390,8 +474,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Leave what waits still for the calls of the gets owed to the pool (`OwnerPool::owe`), from an
     /// owner in a turn of the session whose calls took long since `began_us` (`CALLS_US`): whether it
-    /// was left. The answers read meanwhile are left behind
-    /// it, as those read while a step's call is owed what waited.
+    /// was left. The answers read meanwhile wait behind it, as far as there is room.
     #[cfg(wz_owners)]
     pub(in crate::engine) fn owe_waiting(&self, began_us: u64) -> bool {
         let long = self.owners_now_us().saturating_sub(began_us) >= CALLS_US;

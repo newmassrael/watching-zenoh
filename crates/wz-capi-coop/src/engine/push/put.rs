@@ -279,12 +279,21 @@ pub(in crate::engine) struct PutOn<'a> {
     /// The buffer the payload lies in, which each link whose peer reads it is sent the descriptor
     /// of.
     pub(in crate::engine) shm: InShm<'a>,
-    /// Whether the leg to the session's own subscribers is left to the put's caller, which hands
-    /// them its buffer of shared memory once the links are done with it
-    /// (`Session::publish_shm_on_wire_all`): `Some` of what `Session::put_on_links` sets when the
-    /// leg is owed, `None` for a put whose own leg is its sender's.
+    /// Where the put's caller hands the session's own subscribers its buffer of shared memory, which
+    /// it can once nothing borrows it for the links any more (`Session::publish_shm_on_wire_all`):
+    /// what `Session::put_once` leaves there when that leg is owed. `None` for a put that hands its
+    /// bytes to them itself.
     #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
-    pub(in crate::engine) own: Option<&'a core::cell::Cell<bool>>,
+    pub(in crate::engine) own: Option<&'a core::cell::Cell<Option<AtLinks>>>,
+}
+
+/// What a put whose own leg is owed came to at the links.
+#[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct AtLinks {
+    sent: usize,
+    /// What the put is told where no subscriber of the session took it either.
+    unsent: Option<FanoutError>,
 }
 
 impl<'a> PutOn<'a> {
@@ -1923,29 +1932,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// subscriber of the session that wants it), for the caller to send it the general way.
     #[inline(always)]
     pub(in crate::engine) fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
+        self.put_in_its_run(
+            #[cfg(feature = "replay-cache")]
+            || put.link_runs_filter(),
+            || self.put_once(put),
+        )
+    }
+
+    /// `make` one put, its leg to the session's own subscribers with it, as the run the calling
+    /// thread is in has it made, if it is in one: `filter` is the put's (`PutOn::link_runs_filter`).
+    #[inline(always)]
+    fn put_in_its_run(
+        &self,
+        #[cfg(feature = "replay-cache")] filter: impl FnOnce() -> Option<FilterId>,
+        make: impl FnOnce() -> FilteredPut,
+    ) -> FilteredPut {
         #[cfg(feature = "replay-cache")]
         match self.answered.begin_put(
-            || put.link_runs_filter(),
+            filter,
             #[cfg(wz_owes_answers)]
             &|| self.a_link_up(),
         ) {
             PutBegins::Ordinary => {}
-            PutBegins::OfRun => return self.put_to_come_again(put),
+            PutBegins::OfRun => return self.put_to_come_again(make),
             #[cfg(wz_owes_answers)]
-            PutBegins::ToLink => return self.put_to_link(put),
+            PutBegins::ToLink => return self.put_to_link(make),
             #[cfg(wz_owes_answers)]
             PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::ComesBack)),
         }
-        self.put_once(put)
+        make()
     }
 
-    /// `put`, one of a run that puts what its program held back for an answer
+    /// The put `make` makes, one of a run that puts what its program held back for an answer
     /// (`answered::Answered::run`).
     #[cfg(feature = "replay-cache")]
     #[cold]
     #[inline(never)]
-    fn put_to_come_again(&self, put: &PutOn<'_>) -> FilteredPut {
-        match self.put_once(put) {
+    fn put_to_come_again(&self, make: impl FnOnce() -> FilteredPut) -> FilteredPut {
+        match make() {
             FilteredPut::Sent(sent) => {
                 #[cfg(wz_owes_answers)]
                 let sent = if sent == Ok(0) && self.answered.went_nowhere(self.told_link_up()) {
@@ -1978,15 +2002,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// `put`, one of a run that stands for the link its query came by, sent there alone
+    /// The put `make` makes, one of a run that stands for the link its query came by, sent there alone
     /// (`answered::Answered::narrow`).
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
     #[cold]
     #[inline(never)]
-    fn put_to_link(&self, put: &PutOn<'_>) -> FilteredPut {
+    fn put_to_link(&self, make: impl FnOnce() -> FilteredPut) -> FilteredPut {
         let stands = |place, generation| self.stands_for(place, generation);
         let put = if self.answered.link_stands(stands) {
-            self.put_once(put)
+            make()
         } else {
             FilteredPut::Sent(Err(FanoutError::LinkLost))
         };
@@ -2353,29 +2377,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
             PutBy::Options(opts) if opts.target().takes_own(self.zid.as_slice()) => {
-                // A caller that hands its buffer over once the links are done with it is told the
-                // leg is owed: the buffer is lent to this call alone.
                 #[cfg(feature = "transport-shm")]
-                #[cfg(all(feature = "transport-shm", feature = "replay-cache", wz_owes_answers))]
-                let own = put
-                    .own
-                    .filter(|_| !(self.comes_back() && self.answered.goes_to_link()));
-                #[cfg(all(
-                    feature = "transport-shm",
-                    not(all(feature = "replay-cache", wz_owes_answers))
-                ))]
-                let own = put.own;
-                #[cfg(feature = "transport-shm")]
-                if let Some(owed) = own {
-                    owed.set(true);
-                    return FilteredPut::Sent(unsent.map_or(Ok(sent), Err));
+                if let Some(owed) = put.own {
+                    owed.set(Some(AtLinks { sent, unsent }));
+                    return FilteredPut::Sent(Ok(sent));
                 }
-                let hand = || self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm);
-                #[cfg(feature = "replay-cache")]
-                let handed = self.answered.outside_put(hand).unwrap_or(Ok(0));
-                #[cfg(not(feature = "replay-cache"))]
-                let handed = hand();
-                match handed {
+                match self.own_leg(|| self.publish_to_subscribers(keyexpr, put.payload, opts)) {
                     Ok(more) => sent.saturating_add(more),
                     Err(error) => return FilteredPut::Sent(Err(error)),
                 }
@@ -2383,12 +2390,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(_) | PutBy::Plain(_) | PutBy::Bare(..) => sent,
         };
         #[cfg(feature = "local-subscriber")]
+        {
+            Self::told_past_own(sent, unsent)
+        }
+        #[cfg(not(feature = "local-subscriber"))]
+        {
+            FilteredPut::Sent(Ok(sent))
+        }
+    }
+
+    /// `hand` the session's own subscribers a put: how many it reached, none of them for a put made
+    /// for one link, and no put they make of the run the put is one of.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
+    fn own_leg(
+        &self,
+        hand: impl FnOnce() -> Result<usize, FanoutError>,
+    ) -> Result<usize, FanoutError> {
+        #[cfg(feature = "replay-cache")]
+        {
+            self.answered.outside_put(hand).unwrap_or(Ok(0))
+        }
+        #[cfg(not(feature = "replay-cache"))]
+        {
+            hand()
+        }
+    }
+
+    /// What a put that reached `sent` in all is told, `unsent` being what its links came to where none
+    /// of them took it, or some did not.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
+    fn told_past_own(sent: usize, unsent: Option<FanoutError>) -> FilteredPut {
         if let Some(unsent) =
             unsent.filter(|unsent| sent == 0 || *unsent == FanoutError::TookInPart)
         {
             return FilteredPut::Sent(Err(unsent));
         }
-        #[cfg(all(feature = "local-subscriber", feature = "call-cause"))]
+        #[cfg(feature = "call-cause")]
         if unsent.is_some() {
             wz_session_core::write_failure::forget();
         }
@@ -7837,37 +7876,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: wz_session_core::extshm::ShmSendHandle,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        // The leg to the session's own subscribers is this caller's: they are handed the buffer
-        // once the links are done with the put's handle of it, which is then given up first.
-        #[cfg(feature = "local-subscriber")]
-        let owed = core::cell::Cell::new(false);
-        let sent = match self.put_on_links(&PutOn {
-            named: PutNamed::Given { keyexpr, wire },
-            payload: payload.bytes(),
-            by: PutBy::Options(opts),
-            shm: Some(&payload),
+        // The links borrow the put's one handle of the buffer, and the session's own subscribers
+        // are given it once they are done.
+        let make = || {
             #[cfg(feature = "local-subscriber")]
-            own: Some(&owed),
-        }) {
-            FilteredPut::Sent(sent) => sent,
-            FilteredPut::Suppressed | FilteredPut::NotPlain => return Ok(0),
+            let owed = core::cell::Cell::new(None);
+            let made = self.put_once(&PutOn {
+                named: PutNamed::Given { keyexpr, wire },
+                payload: payload.bytes(),
+                by: PutBy::Options(opts),
+                shm: Some(&payload),
+                #[cfg(feature = "local-subscriber")]
+                own: Some(&owed),
+            });
+            #[cfg(feature = "local-subscriber")]
+            if let Some(AtLinks { sent, unsent }) = owed.get() {
+                let given = || self.publish_handed_to_subscribers(keyexpr, payload, opts);
+                return match self.own_leg(given) {
+                    Ok(more) => Self::told_past_own(sent.saturating_add(more), unsent),
+                    Err(error) => FilteredPut::Sent(Err(error)),
+                };
+            }
+            made
         };
-        #[cfg(feature = "local-subscriber")]
-        if owed.get() {
-            let more = self.publish_handed_to_subscribers(keyexpr, payload, opts)?;
-            return match sent {
-                // Taken by one of them, where no link took it: the leg is owed past no other
-                // failure (`Self::hands_on`) but that of a link beside one that took it, which is
-                // told whatever they took.
-                Err(error) if more > 0 && error != FanoutError::TookInPart => {
-                    #[cfg(feature = "call-cause")]
-                    wz_session_core::write_failure::forget();
-                    Ok(more)
-                }
-                sent => sent.map(|sent| sent.saturating_add(more)),
-            };
+        match self.put_in_its_run(
+            // No publisher made it (`PutOn::link_runs_filter`).
+            #[cfg(feature = "replay-cache")]
+            || None,
+            make,
+        ) {
+            FilteredPut::Sent(sent) => sent,
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
         }
-        sent
     }
 }
 

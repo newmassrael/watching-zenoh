@@ -88,12 +88,15 @@ impl Abandoned {
         let mut from = 0;
         while let Some(at) = owed.next_link(from).filter(|at| *at < links) {
             from = at.saturating_add(1);
-            if let Some(count) = self
-                .begun(links, at, true)
-                .and_then(|c| c.get_mut(count_of(id.into())))
-            {
-                *count = count.saturating_add(1);
-            }
+            self.owes(links, id, at);
+        }
+    }
+
+    /// The link at place `at` may answer under `id` once the query asked under it is over.
+    pub(super) fn owes(&mut self, links: usize, id: u16, at: usize) {
+        let counts = self.begun(links, at, true);
+        if let Some(count) = counts.and_then(|c| c.get_mut(count_of(id.into()))) {
+            *count = count.saturating_add(1);
         }
     }
 

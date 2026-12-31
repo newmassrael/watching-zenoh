@@ -171,7 +171,7 @@ impl World {
                     wait_before_drop_us: WAIT_US,
                     no_progress_us: None,
                     expiry_keeps_session: true,
-                    ..config.tx_queue
+                    ..super::one_batch_a_lane(config.tx_queue)
                 }),
                 ..config
             })
@@ -660,10 +660,11 @@ fn a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full() {
 }
 
 /// A droppable put is one loss of each full link, of the transport's drops and of the link's lost
-/// messages, whether it waited for room or, made in a callback, waited for none. The CONTROL is the
-/// put of a session its program drives, which drops nothing for room: refused, its caller's still,
-/// it is lost on no link. Turned red by a send that waits for no room and counts its drop once for
-/// the put, on no link, or both ways.
+/// messages, whether it waited for room or, made in a callback, waited for none. One of a session its
+/// program drives is a loss of each full link too, and one drop of the session's, as no link was sent
+/// it: answered as sent where the other link took it, and refused where none did. Turned red by a
+/// send that waits for no room and counts its drop once for the put, on no link, or both ways, or by
+/// a refused put its session counts as no drop (`Session::count_unsent_drop`).
 #[cfg(all(
     feature = "app-transport",
     feature = "link-facts",
@@ -710,9 +711,16 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
 
             world.engine.driven_by_program();
             let before = counts(&world.engine);
-            let refused = put(&world.engine);
-            assert!(refused.is_err(), "CONTROL: {case}: refused to its caller");
-            assert_eq!(counts(&world.engine).0, before.0, "CONTROL: {case}: driven");
+            let driven = put(&world.engine);
+            let after = counts(&world.engine);
+            let by_program = (after.0 - before.0, after.1 - before.1);
+            let answer = if stalled.len() < world.peers.len() {
+                Ok(0)
+            } else {
+                Err(FanoutError::HeldConduit)
+            };
+            assert_eq!(driven, answer, "{case}: driven");
+            assert_eq!(by_program, (full.0, 1), "{case}: driven");
         }
     });
 }
@@ -1205,7 +1213,7 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 world
                     .sim
                     .steps_with_time(&world.engine, 1, "the get to end", || ended(1).is_some());
-                assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
+                assert_eq!(ended(1), Some(GetOutcome::UNASKED), "{case}");
                 let mut after = since;
                 let mut came = Vec::new();
                 while let NextNode::Came { count, node } =
@@ -1261,14 +1269,15 @@ fn a_columns_get_is_asked_of_clients_that_told_of_no_queryable() {
     });
 }
 
-/// A column's get whose peer's full link is lost ends so as well, that peer none the session reaches
-/// any more; and one whose link has no room to the end of its time ends out of time. Turned red by a
-/// loss that leaves the leg the get stands on (`EngineState::lose_face_link`), which ends it by its
-/// time alone, or by a leg with no deadline.
+/// A column's get whose peer's full link is lost ends as one that link was lost to, that peer none the
+/// session reaches any more; and one whose link has no room to the end of its time ends out of time, that
+/// peer one that was not asked. Turned red by a loss that leaves the leg the get stands on
+/// (`SessionTables::lose_face_legs`), which ends it by its time alone, by a leg with no deadline, or by a
+/// peer never asked that nothing says of (`GetRow::short`).
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
-    use wz_capi_port::{Comers, GetOutcome, NextNode};
+    use wz_capi_port::{Comers, GetOutcome, NextNode, ShortOf};
 
     each_seed(|seed| {
         for lost in [true, false] {
@@ -1296,16 +1305,65 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
                 world
                     .sim
                     .steps_until(&world.engine, 0, "the get to end", || ended(1).is_some());
-                assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
+                assert_eq!(ended(1), Some(GetOutcome::CUT), "{case}");
                 let next = world.engine.node_after(since, Comers::Roomed);
                 assert_eq!(next, NextNode::Awaited, "{case}");
             } else {
                 world
                     .sim
                     .steps_with_time(&world.engine, 10, "the get to end", || ended(1).is_some());
-                assert_eq!(ended(1), Some(GetOutcome::TimedOut), "{case}");
+                let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
+                assert_eq!(ended(1), Some(GetOutcome::Short(short)), "{case}");
             }
         }
+    });
+}
+
+/// A column's get left out of two full links stands on for the one that is left as the other is lost, and
+/// one left out of that one alone hears of no loss: each ends once the link has room, the first told of
+/// both. Turned red by a loss that ends every get that waits for a link's room
+/// (`EngineState::lose_face_link`), or by a get that keeps the first thing it was cut for alone
+/// (`GetRow::cut`).
+#[cfg(wz_asks_again)]
+#[test]
+fn a_columns_get_hears_of_the_loss_of_a_link_it_was_left_out_of() {
+    use wz_capi_port::{GetOutcome, ShortOf};
+
+    each_seed(|seed| {
+        let case = format!("seed {seed:#x}");
+        ENDED.with(|ended| ended.borrow_mut().clear());
+        let world = World::new(seed, true);
+        let column = a_column(&world.engine);
+        world.stall(&[1]);
+        assert_eq!(
+            of_a_column(&world.engine, &column, 2, 600_000),
+            Ok(2),
+            "{case}"
+        );
+        world.stall(&[0, 1]);
+        assert_eq!(
+            of_a_column(&world.engine, &column, 1, 600_000),
+            Ok(1),
+            "{case}"
+        );
+        world.stands_for(100);
+        leave_stream_beside(world.peers[0].1, Leaves::Reset);
+        world
+            .sim
+            .steps_with_time(&world.engine, 10, "the link to go", || {
+                world.engine.faces_up() == 1
+            });
+        world.stands_for(100);
+        assert_eq!((ended(1), ended(2)), (None, None), "{case}: they stand");
+        world.sim.give_room(world.peers[1].1);
+        world
+            .sim
+            .steps_with_time(&world.engine, 1, "the gets to end", || {
+                ended(1).is_some() && ended(2).is_some()
+            });
+        let both = ShortOf::UNASKED.with(ShortOf::CUT);
+        let ends = (GetOutcome::Short(both), GetOutcome::UNASKED);
+        assert_eq!((ended(1), ended(2)), (Some(ends.0), Some(ends.1)), "{case}");
     });
 }
 

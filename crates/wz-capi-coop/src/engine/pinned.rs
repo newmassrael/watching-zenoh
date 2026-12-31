@@ -31,6 +31,11 @@ use wz_session_core::bounded::PinRoom;
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
 #[cfg(feature = "liveliness")]
 use wz_session_core::link_restriction::KeyHolders;
+#[cfg(all(
+    feature = "liveliness",
+    any(wz_counts_others, feature = "liveliness-by-key")
+))]
+use wz_session_core::peer_tables::TokenRow;
 #[cfg(feature = "queryable")]
 use wz_session_core::query::pinned::PinnedQuery;
 #[cfg(feature = "liveliness")]
@@ -104,8 +109,8 @@ pub(super) trait HeldKeys {
 
     /// What holds a token on `key` beside `but`: none in a session told of each token, and on a key
     /// no liveliness subscriber hears, which nothing asks. The tokens a lost link still owes the
-    /// retraction of are held until each is told. `alone` says that no row of a face's peer beside
-    /// `but` keeps the key (`TokenNews::said_alone`), and none is read for it.
+    /// retraction of are held until each is told. `alone` says that no row beside `but` says the key
+    /// (`TokenNews::said_alone`), and none is read for it.
     fn key_holders(&self, key: &str, but: Option<TokenAt>, alone: bool) -> KeyHolders;
 
     /// The keys alive now that the liveliness subscriber `id` hears, in the order its history reads
@@ -133,31 +138,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_session_core::keyexpr_match::keyexpr_intersects(row.key().as_str(), key)
             })
         };
-        if self.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachKey) || !heard() {
+        if self.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachKey)
+            || alone
+            || !heard()
+        {
             return holders;
         }
-        for (at, place) in self.faces.held_places() {
-            if alone {
-                break;
+        // SAFETY: the session's state is borrowed for the whole of this, and no row is written meanwhile.
+        for token in unsafe { registry::tokens_on(&LentKeys::from(self.keys), key) } {
+            match token {
+                TokenRow::Peer { gone: true, .. } => {}
+                TokenRow::Peer { face, id, .. } => {
+                    if but == Some(TokenAt::Face(face, id)) {
+                        continue;
+                    }
+                    // Those of a face that went and owes no retraction say nothing.
+                    let place = self.faces.get(face);
+                    if let Some(place) =
+                        place.filter(|place| !place.told.departed() || place.row.retracting)
+                    {
+                        holders.hold(link_sets::face_link(&place.row));
+                    }
+                }
+                TokenRow::Own(mut place) => {
+                    let own = tables.tokens().next_from(&mut place);
+                    if own.is_some_and(|own| but != Some(TokenAt::Own(u64::from(own.id())))) {
+                        holders.hold_own();
+                    }
+                }
             }
-            if place.told.departed() && !place.row.retracting {
-                continue;
-            }
-            let tokens = place.row.peer.tokens();
-            let held = tokens.iter().any(|(id, held)| {
-                held == key
-                    && but != Some(TokenAt::Face(at, id))
-                    && tokens.holds(id, key, EntityId::MAX)
-            });
-            if held {
-                holders.hold(link_sets::face_link(&place.row));
-            }
-        }
-        let own = tables.tokens().iter().any(|(_, row)| {
-            row.key().as_str() == key && but != Some(TokenAt::Own(u64::from(row.id())))
-        });
-        if own {
-            holders.hold_own();
         }
         holders
     }
@@ -187,13 +196,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(all(test, feature = "std", feature = "liveliness", wz_counts_others))]
-std::thread_local! {
-    /// How many rows of tokens this thread read for the tokens let go of (`still_said`).
-    pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
-        const { core::cell::Cell::new(0) };
-}
-
 /// The links a token on `key` is still said over once one was taken out of a face's rows because
 /// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
 /// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
@@ -208,10 +210,9 @@ std::thread_local! {
 /// so which of the links it hears is asked for each subscriber (`KeyHolders::reach`). Read under
 /// the hold that took the token: a row of another member of the group counts, and one whose own
 /// retraction is owed, so of nodes that all went, on whichever threads, the hold that takes the
-/// last row finds none and tells the key gone. A key no other token is on is said over none, which
-/// the count of its tokens tells with no row read (`TokenNews::others`), and one the same id says
-/// over another link, as a node held twice or started again does, is found there by that id. So the
-/// loss of a peer of many tokens reads the rows of a face for those alone that another id says.
+/// last row finds none and tells the key gone. The rows on the key alone are read
+/// ([`registry::tokens_on`]), and none where the news says that no other is on it
+/// (`TokenNews::said_alone`).
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
@@ -226,28 +227,23 @@ pub(super) fn still_said<
     at: usize,
     mut holders: KeyHolders,
 ) -> KeyHolders {
-    let (own, said) = (at, news.sample());
-    let mut unfound = news.others();
-    for by_id in [true, false] {
-        for (at, place) in core.faces.held_places() {
-            if unfound == 0 {
-                return holders;
-            }
-            let tokens = place.row.peer.tokens();
-            let says = if by_id {
-                at != own && tokens.holds(said.token_id, said.keyexpr, EntityId::MAX)
-            } else {
-                tokens.iter().any(|(id, held)| {
-                    #[cfg(all(test, feature = "std"))]
-                    TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1);
-                    held == said.keyexpr
-                        && (at, id) != (own, said.token_id)
-                        && tokens.holds(id, held, EntityId::MAX)
-                })
-            };
-            if says {
+    if news.said_alone() {
+        return holders;
+    }
+    let said = news.sample();
+    // SAFETY: the session's state is borrowed for the whole of this, and no row is written meanwhile.
+    for token in unsafe { registry::tokens_on(&LentKeys::from(core.keys), said.keyexpr) } {
+        let TokenRow::Peer {
+            face,
+            id,
+            gone: false,
+        } = token
+        else {
+            continue;
+        };
+        if (face, id) != (at, said.token_id) {
+            if let Some(place) = core.faces.get(face) {
                 holders.hold(link_sets::face_link(&place.row));
-                unfound = unfound.saturating_sub(usize::from(by_id));
             }
         }
     }
@@ -986,6 +982,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut blocked, began_us) = (None, self.owners_now_us());
         while let Some(waited) = self.unreleased().and_then(|mut core| {
             let waited = tables_mut(&mut core.0.app).take_waiting();
+            // Nothing waits: the call or the room is the line's.
+            #[cfg(wz_leaves_answers)]
+            if waited.is_none() {
+                self.tell_line(&mut core.0);
+            }
             #[cfg(all(feature = "advanced", wz_leaves_answers))]
             if waited.is_none() {
                 core.0.engine.calls_over();
@@ -1012,7 +1013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: as above, and no row of the chain is read after.
             unsafe { waited.held.give_back() };
             #[cfg(wz_leaves_answers)]
-            self.read_next_left();
+            self.tell_left();
             // What came meanwhile is this walk's next.
             if let Some(end) = left.made().map(GetCall::end) {
                 if !matches!(end, CallEnd::Again) {
@@ -1024,9 +1025,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
-        // Nothing waits: whatever a link left behind has the call or the room now.
-        #[cfg(wz_leaves_answers)]
-        self.read_left_links();
         self.end_left_gets();
     }
 

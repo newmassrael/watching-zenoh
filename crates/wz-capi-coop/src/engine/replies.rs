@@ -118,6 +118,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             taken,
         );
         let call = admitted_call(&mut held, admitted);
+        #[cfg(wz_leaves_answers)]
+        self.let_go_unplaced(&mut held.0, taken);
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
@@ -255,6 +257,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             taken,
         );
         let call = admitted_call(&mut held, admitted);
+        #[cfg(wz_leaves_answers)]
+        self.let_go_unplaced(&mut held.0, taken);
         drop(held);
         if let Some(call) = call {
             self.call_from_link(&reply, call);
@@ -307,6 +311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     GetKind::Snapshot,
                     registry::LOCAL_PLACE,
                     bytes,
+                    wz_session_core::answer_line::Turn::ALONE,
                 ) {
                     AnswerPlace::Taken(place) => Some(place),
                     AnswerPlace::Unneeded => None,
@@ -328,6 +333,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut place,
                 )
                 .call();
+            #[cfg(wz_leaves_answers)]
+            self.let_go_unplaced(core, &mut place);
             drop(held);
             #[cfg(not(wz_leaves_answers))]
             if let Some(call) = call {
