@@ -211,6 +211,10 @@
     {
       "name": "LentSet",
       "at": "crates/wz-capi-coop/src/engine/leader_seat.rs"
+    },
+    {
+      "name": "RowStorage",
+      "at": "crates/wz-capi-pico/src/config_e2e.rs"
     }
   ],
   "facts": [
@@ -691,7 +695,7 @@
       "sites": [
         "SessionE2e.receives",
         "SessionE2e.sends",
-        "Supervision._slots"
+        "Supervision.storage"
       ]
     },
     {

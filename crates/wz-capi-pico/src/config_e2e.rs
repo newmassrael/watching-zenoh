@@ -538,15 +538,49 @@ impl SampleJudge for SessionE2e {
     }
 }
 
-/// The session's reception supervisor and the storage it was lent, which it owns until it is
-/// dropped, before them.
+/// The storage an object of this library was lent and lays its rows in: a type of its own, so that
+/// whoever keeps it is read as keeping those rows (`deploy/fact_owners.json`, `primitives`), which its
+/// bytes alone do not say.
+///
+/// Kept as the pointer its box was leaked to, given back by `Drop`: a `Box` moved with its holder
+/// would claim its bytes as its own alone at each move, which leaves the object's pointer into them no
+/// longer valid.
+#[cfg(feature = "e2e-supervision")]
+struct RowStorage(core::ptr::NonNull<[u8]>);
+
+#[cfg(feature = "e2e-supervision")]
+impl RowStorage {
+    /// `len` bytes of the heap; `None` where it has no room for them.
+    fn of(len: usize) -> Option<Self> {
+        let bytes = zeroed_bytes(len)?.into_boxed_slice();
+        Some(Self(core::ptr::NonNull::from(Box::leak(bytes))))
+    }
+
+    /// Where it lies.
+    fn at(&self) -> *mut core::ffi::c_void {
+        self.0.as_ptr().cast()
+    }
+
+    /// Its bytes.
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+#[cfg(feature = "e2e-supervision")]
+impl Drop for RowStorage {
+    fn drop(&mut self) {
+        // SAFETY: the box `of` leaked, given back once; the object laid in it was dropped before it, as
+        // its holder answers for.
+        unsafe { drop(Box::from_raw(self.0.as_ptr())) };
+    }
+}
+
+/// The session's reception supervisor and the storage it was lent, given back once it is dropped.
 #[cfg(feature = "e2e-supervision")]
 struct Supervision {
     supervisor: crate::stream_supervision::zext_owned_stream_supervisor_t,
-    // Kept as the pointer its box was leaked to, given back by `Drop` after the supervisor: a `Box`
-    // moved with this value would claim its bytes as its own alone at each move, which leaves the
-    // supervisor's pointer into them no longer valid.
-    storage: core::ptr::NonNull<[u8]>,
+    storage: RowStorage,
 }
 
 // SAFETY: the supervisor is reached through its doors alone, each of which runs under its lock,
@@ -587,16 +621,14 @@ impl Supervision {
         if sized != Z_OK {
             return Err(sized);
         }
-        let storage = zeroed_bytes(len)
-            .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?
-            .into_boxed_slice();
+        let storage = RowStorage::of(len).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         // Held before the supervisor is made, so a refusal of its door gives the storage back with
         // the gravestone, whose drop does nothing.
         let mut held = Self {
             supervisor: zext_owned_stream_supervisor_t {
                 handle: core::ptr::null_mut(),
             },
-            storage: core::ptr::NonNull::from(Box::leak(storage)),
+            storage,
         };
         // SAFETY: `len` bytes lent to the supervisor, which the returned value drops before them;
         // `time_base` is null or a loan that stands for the call.
@@ -604,8 +636,8 @@ impl Supervision {
             crate::ffi::step(|| {
                 zext_stream_supervisor_new_in(
                     &mut held.supervisor,
-                    held.storage.as_ptr().cast::<core::ffi::c_void>(),
-                    len,
+                    held.storage.at(),
+                    held.storage.len(),
                     count,
                     value_cell,
                     start_delay_ms,
@@ -659,10 +691,9 @@ impl Supervision {
 impl Drop for Supervision {
     fn drop(&mut self) {
         use crate::stream_supervision::{zext_stream_supervisor_drop, zext_stream_supervisor_move};
-        // SAFETY: the supervisor this value made, dropped once, before the storage it was lent.
+        // SAFETY: the supervisor this value made, dropped once, before the storage it was lent, which
+        // the fields' own drops give back after this.
         unsafe { zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut self.supervisor)) };
-        // SAFETY: the box `over` leaked, which no supervisor reaches any longer, given back once.
-        unsafe { drop(Box::from_raw(self.storage.as_ptr())) };
     }
 }
 
