@@ -104,7 +104,8 @@ pub trait FaceRx {
     /// in ([`TakeEnd::Record`]). The unit the last take walked stays the receive's until here or
     /// [`Self::over`], so letting go of it and finding the next are one ask of the link. `on` where
     /// the walk took one before: a unit found behind it is taken only where `sink` reads on to it
-    /// ([`EventSink::reads_on`]).
+    /// ([`EventSink::reads_on`]), or for the ends at its front where `sink` takes those alone
+    /// ([`EventSink::takes_ends`]), the last unit of the walk.
     fn take<F: EventSink>(&mut self, now_ms: u64, on: bool, sink: &mut F) -> TakeEnd;
 
     /// Takes with no wait between them begin (`begun`) or ended, on a link whose session stands: what
@@ -546,6 +547,14 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.reads_on()
     }
 
+    fn takes_ends(&mut self) -> bool {
+        self.0.takes_ends()
+    }
+
+    fn ends_alone(&self) -> bool {
+        self.0.ends_alone()
+    }
+
     fn takes_units(&mut self, begun: bool) {
         self.0.takes_units(begun);
     }
@@ -701,7 +710,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
         }
         let goes_on = run < R::RUN && !ended;
         let undue = run != 0 && stands && !due;
-        if undue && past_record && goes_on && hand.reads_on() {
+        // A hand that reads no further may take the ends the link holds next all the same, up to the
+        // first record that calls the program for more.
+        if undue && past_record && goes_on && (hand.reads_on() || hand.takes_ends()) {
             continue;
         }
         let more = rx.over();
@@ -731,7 +742,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
         if !more || (run == 0 && !serves) {
             break Walked::Done;
         }
-        if serves || !settled || turned || !goes_on || !hand.reads_on() {
+        if serves || !settled || turned || !goes_on || !(hand.reads_on() || hand.takes_ends()) {
             break Walked::Held;
         }
         due = false;
@@ -987,8 +998,9 @@ mod tests {
     /// it lies in the receive's until then: the walk lets go of it past the hand alone, and where the
     /// hand reads no further. A caller that steps the walk itself has the record handed past the step.
     /// Turned red by a walk that serves, takes or lets go of the unit with a record left
-    /// (`TakeEnd::Record`), that hands one where none was left, by a step that hands its own, by one
-    /// that goes on as a walk begun anew (`StoppedAt`), and by one that counts the unit it reads on in
+    /// (`TakeEnd::Record`), that leaves the ends a hand takes past its read
+    /// (`EventSink::takes_ends`), that hands one where none was left, by a step that hands its own, by
+    /// one that goes on as a walk begun anew (`StoppedAt`), and by one that counts the unit it reads on in
     /// again (`StoppedAt::within_its_unit`).
     #[test]
     fn a_record_a_take_leaves_is_handed_before_anything_else() {
@@ -1025,7 +1037,8 @@ mod tests {
                 self.told.borrow_mut().push("end");
             }
         }
-        struct Handing<'t>(&'t Told, bool);
+        /// A hand that reads on, or takes the ends behind what it was handed where it does not.
+        struct Handing<'t>(&'t Told, bool, bool);
         impl EventSink for Handing<'_> {
             fn record(&mut self, _record: InPlaceRecord<'_, '_>) {}
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
@@ -1035,33 +1048,41 @@ mod tests {
             fn reads_on(&self) -> bool {
                 self.1
             }
+            fn takes_ends(&mut self) -> bool {
+                self.2
+            }
             fn takes_units(&mut self, _begun: bool) {}
         }
 
-        let walked = |records, input, reads_on| {
+        let walked = |records, input, (reads_on, takes_ends)| {
             let told = Told::default();
             let rx = Leaving {
                 told: &told,
                 records,
                 left: false,
             };
-            let mut hand = Handing(&told, reads_on);
+            let mut hand = Handing(&told, reads_on, takes_ends);
             let walked = FaceRead::over(rx).walk(input, 0, &mut hand);
             (walked, told.take())
         };
         assert_eq!(
-            walked(2, ReadInput::Due, true),
+            walked(2, ReadInput::Due, (true, false)),
             (
                 Walked::Done,
                 vec!["take", "hand", "over", "serve", "take", "hand", "take", "over", "end"]
             )
         );
         assert_eq!(
-            walked(2, ReadInput::Resume, false),
+            walked(2, ReadInput::Resume, (false, false)),
             (Walked::Held, vec!["take", "hand", "over", "end"])
         );
         assert_eq!(
-            walked(0, ReadInput::Due, true),
+            walked(1, ReadInput::Resume, (false, true)),
+            (Walked::Done, vec!["take", "hand", "take", "over", "end"]),
+            "the receive is asked for the ends behind the record"
+        );
+        assert_eq!(
+            walked(0, ReadInput::Due, (true, false)),
             (Walked::Done, vec!["take", "over", "serve", "end"]),
             "CONTROL: a take that left none"
         );
@@ -1078,7 +1099,7 @@ mod tests {
             );
             let mut at: Option<StoppedAt> = None;
             let walked = loop {
-                let mut walk = read.walk_beside(|rx| rx, |()| Some(Handing(&told, true)));
+                let mut walk = read.walk_beside(|rx| rx, |()| Some(Handing(&told, true, false)));
                 if let Some(at) = at {
                     walk.go_on(if within { at.within_its_unit() } else { at }, |_| ());
                 }
@@ -1089,7 +1110,7 @@ mod tests {
                     break walked;
                 }
                 assert_eq!(walked, None, "a walk that ended at a record is not over");
-                Handing(&told, true).hand_asked();
+                Handing(&told, true, false).hand_asked();
             };
             assert_eq!(walked, Some(Walked::Done));
             assert_eq!(

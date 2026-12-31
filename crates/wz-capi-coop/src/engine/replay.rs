@@ -813,7 +813,7 @@ impl Replay {
     }
 
     /// What the link was not told is said again, to be counted ([`Replays::send_owed_nowhere`]).
-    #[cfg(feature = "link-facts")]
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
     fn counts_again(&self) {
         self.excluded.set(false);
     }

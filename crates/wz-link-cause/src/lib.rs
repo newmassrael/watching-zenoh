@@ -285,6 +285,14 @@ impl LinkCause {
     #[cfg(not(any(unix, windows)))]
     pub const ADDRESS_IN_USE: i32 = 0;
 
+    /// The host's number for a send on a stream that is over, which says nothing of why. None on a
+    /// host this crate reads no numbers of.
+    #[cfg(any(unix, windows))]
+    const BROKEN_PIPE: i32 = host_numbers::EPIPE;
+    /// None: the host's numbers are not read.
+    #[cfg(not(any(unix, windows)))]
+    const BROKEN_PIPE: i32 = 0;
+
     /// A cause of `kind` and the stack's number `native`.
     pub const fn new(kind: LinkCauseKind, native: i32) -> Self {
         Self { kind, native }
@@ -293,6 +301,25 @@ impl LinkCause {
     /// Whether a cause is told.
     pub const fn is_stated(self) -> bool {
         !matches!(self.kind, LinkCauseKind::Unstated)
+    }
+
+    /// Why a link that ended for this cause did not take a send whose stack said `said` of it: this
+    /// cause, but where it is the bare end of a stream and `said` is how its connection failed. A
+    /// host tells that failure once, to whichever call asks first, and a read behind the send that was
+    /// told finds an end in order.
+    #[must_use]
+    pub const fn met_by_a_send(self, said: Self) -> Self {
+        let bare_end = matches!(self.kind, LinkCauseKind::ClosedByPeer) && self.native == 0;
+        let failed = matches!(
+            said.kind,
+            LinkCauseKind::Reset | LinkCauseKind::Timeout | LinkCauseKind::Unreachable
+        ) && said.native != 0
+            && said.native != Self::BROKEN_PIPE;
+        if bare_end && failed {
+            said
+        } else {
+            self
+        }
     }
 
     /// The cause in one word, `0` being none: what a holder that keeps a cause in an atomic stores
@@ -469,6 +496,32 @@ mod tests {
                 !names[at + 1..].contains(name),
                 "{name} is two kinds' words"
             );
+        }
+    }
+
+    /// A send that was told how the connection failed says so over the bare end the read behind it
+    /// found, and no other end gives way: not one that names a cause, and not to a send that found the
+    /// pipe broken, which says nothing of why. Turned red by either cause told whatever the other is.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_send_told_of_the_failure_says_more_than_the_bare_end_behind_it() {
+        let end = LinkCause::new(LinkCauseKind::ClosedByPeer, 0);
+        let reset = LinkCause::of_os_error(host_numbers::ECONNRESET);
+        let late = LinkCause::of_os_error(host_numbers::ETIMEDOUT);
+        let broken = LinkCause::of_os_error(host_numbers::EPIPE);
+        let room = LinkCause::new(LinkCauseKind::SendRoom, 11);
+        let reason = LinkCause::new(LinkCauseKind::ClosedByPeer, 3);
+        for (ended, said, told) in [
+            (end, reset, reset),
+            (end, late, late),
+            (end, broken, end),
+            (end, room, end),
+            (end, LinkCause::UNSTATED, end),
+            (reason, reset, reason),
+            (reset, broken, reset),
+            (late, reset, late),
+        ] {
+            assert_eq!(ended.met_by_a_send(said), told, "{ended}, {said}");
         }
     }
 

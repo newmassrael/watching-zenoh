@@ -285,6 +285,13 @@ impl StepCalls {
         self.say(Self::ENDS);
     }
 
+    /// No call from here on is judged: the step is over, and what it is still handed calls the program
+    /// for its end alone (`EventSink::takes_ends`).
+    fn judges_none(&self) {
+        self.0
+            .set((self.0.get() & !Self::SAYS) | Self::ALONE | Self::GOES_ON);
+    }
+
     /// The records of a frame come next, or the calls behind the last judgement are over: they are judged
     /// behind the next record. A call no reading judged yet is judged before it.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -1452,6 +1459,8 @@ fn answer_awaited<
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
             notes.owe_newcomers();
+            #[cfg(feature = "liveliness")]
+            notes.say_tokens_owed(tx);
         }
     }
     // Such a build keeps no rest of an answer.
@@ -1625,6 +1634,8 @@ struct DirectSink<
     /// How the step goes on past the calls it made of the program.
     #[cfg(wz_step_ends)]
     calls: StepCalls,
+    /// Whether the read is over and the ends its link holds are handed alone (`EventSink::takes_ends`).
+    ends_alone: bool,
     /// Where a walk leaves the record it read last as what it asks (`EventSink::ask_place`): a
     /// link's Query, reply or Final for the program's callbacks to be called once the take of the
     /// link's input has returned, a group's or a kept Request for its walk to hand. None while one
@@ -1766,6 +1777,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             held,
             #[cfg(wz_push_runs)]
             keeps_next: true,
+            ends_alone: false,
             #[cfg(any(feature = "query", wz_step_ends))]
             read_us,
             #[cfg(wz_step_ends)]
@@ -1781,6 +1793,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(all(feature = "declare", feature = "threads"))]
             quiet: false,
         }
+    }
+
+    /// Whether anything of the link's input may be handed behind what the sink was handed last: not once
+    /// the session closed, nor where what the link owes or left goes first.
+    #[inline(always)]
+    fn reads_behind(&self) -> bool {
+        // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
+        // there could not be kept owed where the rows of the peer's side are full.
+        #[cfg(feature = "interest-answer")]
+        if self.records.owed_answer.stops() {
+            cold_path();
+            return false;
+        }
+        // An answer left stays the first of the link's input until it is told to be read on.
+        #[cfg(wz_leaves_answers)]
+        if self.turned_row().words.owes.word().behind() {
+            cold_path();
+            return false;
+        }
+        // Nor is a Request there asked whether the read stops for room: a link whose read stops
+        // takes no next unit (`Session::reads_stop_for_room`).
+        #[cfg(wz_owes_answers)]
+        if self.stops_for_room() || self.row.words.owes.word().reads_one() {
+            cold_path();
+            return false;
+        }
+        self.engine.shut().is_none() && !self.engine.keeps_transmit()
     }
 
     /// The row the step turns, whose records keep what its link's read owes its peer's Interests, and
@@ -1882,6 +1921,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             held,
             #[cfg(wz_push_runs)]
             keeps_next: false,
+            ends_alone: false,
             #[cfg(any(feature = "query", wz_step_ends))]
             read_us,
             #[cfg(wz_step_ends)]
@@ -5729,6 +5769,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
     /// Request was left in would be read again at once (`Self::leaves_request`).
     fn reads_on(&self) -> bool {
+        if self.ends_alone {
+            return false;
+        }
         // A read of one unit goes no further (`OneThreadDeliveries::reading_one`).
         #[cfg(not(feature = "threads"))]
         if self.engine.deliveries.reads_one() {
@@ -5743,27 +5786,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "listen", feature = "group"))]
             self.calls.say(StepCalls::BEGINS);
         }
-        // The next unit's first record is asked nothing (`Self::takes_another`), and an Interest
-        // there could not be kept owed where the rows of the peer's side are full.
-        #[cfg(feature = "interest-answer")]
-        if self.records.owed_answer.stops() {
-            cold_path();
-            return false;
+        self.reads_behind()
+    }
+
+    // The read's one unit, its time and how long its calls took are what a read past which the ends
+    // are taken went by; whatever else stops it stops them too, a reply that waits for the call its
+    // step ended among it, which goes to the program before anything read behind it.
+    fn takes_ends(&mut self) -> bool {
+        if self.ends_alone {
+            return true;
         }
-        // An answer left stays the first of the link's input until it is told to be read on.
         #[cfg(wz_leaves_answers)]
-        if self.turned_row().words.owes.word().behind() {
-            cold_path();
+        if self.engine.waits_owed.load(Ordering::Acquire) {
             return false;
         }
-        // Nor is a Request there asked whether the read stops for room: a link whose read stops
-        // takes no next unit (`Session::reads_stop_for_room`).
-        #[cfg(wz_owes_answers)]
-        if self.stops_for_room() || self.row.words.owes.word().reads_one() {
-            cold_path();
+        if !self.reads_behind() {
             return false;
         }
-        self.engine.shut().is_none() && !self.engine.keeps_transmit()
+        self.ends_alone = true;
+        #[cfg(wz_step_ends)]
+        self.calls.judges_none();
+        // The walk is over with them, so none waits for a take that is not made.
+        #[cfg(feature = "queryable")]
+        if let Some(asked) = self.asked.as_deref_mut() {
+            asked.hand_under_walk();
+        }
+        true
+    }
+
+    #[inline(always)]
+    fn ends_alone(&self) -> bool {
+        self.ends_alone
     }
 
     // The wait reaches the group's receive half alone, which no face shares: the session's lock
@@ -20472,7 +20525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us, most.is_none());
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        let laid_again = pump.look_at_interface(now_us);
+        let (met_again, laid_again) = pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -20524,6 +20577,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = laid_again;
+        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        if met_again {
+            pump.notes().owe_tokens();
+        }
+        #[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+        let _ = met_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
         // step lets go of the hold taken with this key before either: its own sends are made, and
@@ -25434,14 +25493,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.note_chain_ahead(face, &session.actions);
             return false;
         }
-        matches!(
-            session.actions.try_reserve_wire_frames(
-                true,
-                wz_session_core::qos::Priority::DEFAULT,
-                1
-            ),
-            Ok(Some(_))
-        )
+        let priority = wz_session_core::qos::Priority::DEFAULT;
+        session.actions.takes_message_now(true, priority)
     }
 
     /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its

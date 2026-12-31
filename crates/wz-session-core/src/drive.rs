@@ -1560,6 +1560,35 @@ impl DatagramReader {
         }
     }
 
+    /// Whether the next record of `datagram`, read on from where its dispatch stopped or from its
+    /// start, is the end of what the host asked and no more (`unit_walk::begins_with_end`): what a read
+    /// that is over takes of it ([`EventSink::takes_ends`](crate::driver_loop::EventSink::takes_ends)).
+    /// A batch of a session that compresses them (`compressed`) is looked into once one is inflated
+    /// here alone. With no allocator none is, for no dispatch stops behind an end.
+    #[cold]
+    pub fn ends_ahead(&self, datagram: &[u8], compressed: bool) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            #[cfg(feature = "transport-compression")]
+            let datagram = match &self.inflated {
+                Some(batch) => batch.as_slice(),
+                None if compressed => return false,
+                None => datagram,
+            };
+            #[cfg(not(feature = "transport-compression"))]
+            let _ = compressed;
+            let (at, record) = self.resume.at.unwrap_or((0, None));
+            datagram
+                .get(at..)
+                .is_some_and(|ahead| crate::unit_walk::begins_with_end(ahead, record))
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            let _ = (datagram, compressed);
+            false
+        }
+    }
+
     /// Whether the dispatch of the datagram last lent stopped at a reliable fragment that waits
     /// for a chain buffer (`DatagramPath::FragmentHeld`): its link keeps the datagram, and the
     /// input is for reading again once a chain gives its buffer back, not at once. Never, with no

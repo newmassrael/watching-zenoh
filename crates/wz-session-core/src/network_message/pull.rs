@@ -45,15 +45,14 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     let (mut behind, mut goes_past) = (each.stands_behind(), false);
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
+        let ahead = payload.get(at..).unwrap_or_default();
         let (follows, request) = (at != 0, is_request(mid));
-        // What is left of the frame is the most the Request's bytes can be.
-        if (follows || request) && !each.takes(follows, request.then_some(cursor.remaining())) {
+        if (follows || request) && !each.takes(ahead, follows, request) {
             core::hint::cold_path();
             return Ok((at, true));
         }
         // A record behind a Request the consumer keeps is read for its length alone, and kept whole.
         let keeps = behind && !request && !core::mem::take(&mut goes_past);
-        let ahead = payload.get(at..).unwrap_or_default();
         if !keeps
             && ahead
                 .first()
@@ -134,6 +133,33 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         }
     }
     Ok((read(&cursor), false))
+}
+
+/// Whether the record at the front of `ahead` ends what was asked for and says nothing else: a
+/// ResponseFinal, or a Declare whose body is the final of an Interest's answer. A look alone: one no
+/// read of a session would take, its chains refused, is none, and is refused by that read.
+#[cfg(any(feature = "session-unicast", wz_group_frames))]
+#[cold]
+pub(crate) fn ends_an_ask(ahead: &[u8]) -> bool {
+    match record_at(&SceCursor::new(ahead)) {
+        #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
+        Some(wire_const::N_MID_RESPONSE_FINAL) => true,
+        #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+        Some(wire_const::N_MID_DECLARE) => {
+            use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+            let mut last = false;
+            let read = <DeclareView<'_> as LentView<'_>>::lend(
+                crate::ext_admit::ChainRules::PICO,
+                &mut SceCursor::new(ahead),
+                |view| {
+                    last = matches!(view.body, DeclareViewVariant::CodecZenohDeclFinal(_));
+                    Ok(())
+                },
+            );
+            read.is_ok() && last
+        }
+        _ => false,
+    }
 }
 
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport
