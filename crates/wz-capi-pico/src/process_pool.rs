@@ -3409,7 +3409,7 @@ pub(crate) const KIND_NUMBERS: usize = PAYLOADS_END;
 #[cfg(any(test, feature = "object-pool"))]
 const _: () = assert!(
     PAYLOAD_POOL == 24 && KIND_NUMBERS == 25,
-    "the header numbers the payload arena 24, the last of the kinds"
+    "the header numbers the payload arena 24 for good, and a kind added later past it"
 );
 
 /// A pool as the index of the pools, where this build lays it out: `None` for [`POOLS`], the

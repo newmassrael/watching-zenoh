@@ -477,7 +477,9 @@ impl PlannedOpen {
             node_clock: None,
             // The open takes the process's snapshot, which the plan's statement of it was held to
             // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
-            process_rows: wz_session_core::process_limits::snapshot::take(),
+            interfaces: wz_session_core::link::InterfaceBounds::of(
+                &wz_session_core::process_limits::snapshot::take(),
+            ),
             namespace,
             // The compression the document's links offer (`transport/unicast/compression/enabled`,
             // off by default upstream).

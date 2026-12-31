@@ -2986,6 +2986,10 @@ impl RowSaid {
     }
 
     /// The same of `kind`, said again or held by another name: a token no more in doubt.
+    #[cfg(all(
+        feature = "codec-declare",
+        any(feature = "storage-profile", all(test, feature = "alloc"))
+    ))]
     fn sure(self, kind: DeclKind) -> Self {
         if kind != DeclKind::Token || !self.in_doubt() {
             return self;
