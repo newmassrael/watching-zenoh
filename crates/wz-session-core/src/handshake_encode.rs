@@ -867,11 +867,22 @@ const MULTICAST_CLOSE_REASON: u8 = crate::close_reason::CloseReason::Generic as 
 /// (`SessionLinkActions::send_close_before_join`): what stood at this address before is over. No node
 /// leaves a group by it, zenoh's going by GENERIC alone and zenoh-pico's by no Close, so a member that
 /// hears it behind that JOIN tells it from a departure (`crate::multicast_rx`).
-#[cfg(feature = "codec-close")]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-close",
+    feature = "codec-frame",
+    feature = "codec-join"
+))]
 pub(crate) const MULTICAST_FORMER_REASON: u8 = crate::close_reason::CloseReason::Expired as u8;
 
 /// That Close.
-#[cfg(feature = "codec-close")]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-close",
+    feature = "codec-frame",
+    feature = "codec-join",
+    any(test, all(feature = "transport-keepalive", wz_data_send))
+))]
 pub(crate) fn multicast_close_of_former() -> [u8; 2] {
     close_bytes(MULTICAST_FORMER_REASON, MULTICAST_CLOSE_SESSION)
 }

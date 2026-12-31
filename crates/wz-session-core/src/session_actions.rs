@@ -14250,6 +14250,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-close",
+        feature = "codec-frame",
         feature = "codec-join",
         feature = "storage-profile",
         feature = "transport-keepalive",

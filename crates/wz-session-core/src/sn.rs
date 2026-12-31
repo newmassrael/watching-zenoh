@@ -1090,7 +1090,8 @@ impl<W: WordCell> RxConduitWords<W> {
         feature = "storage-profile",
         feature = "codec-join",
         feature = "codec-frame",
-        feature = "codec-close"
+        feature = "codec-close",
+        feature = "session-multicast"
     ))]
     pub(crate) fn heard_none_since_start(&self) -> bool {
         let start = Some(decrement(self.ring(), 0));
