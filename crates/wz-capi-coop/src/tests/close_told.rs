@@ -42,7 +42,6 @@ use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
 use crate::engine::EngineHold;
 
-/// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
     feature = "declare",
     feature = "interest-answer",
