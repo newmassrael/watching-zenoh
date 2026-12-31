@@ -551,21 +551,19 @@ struct Node {
 
 impl Hears {
     fn opens(lease_ms: u64) -> Self {
-        Self::opens_as(lease_ms, true)
+        Self::opens_deaf(lease_ms).watches(true)
     }
 
-    /// Of a session whose subscriber asks for what stands as it is declared (`history`) or not.
-    fn opens_as(lease_ms: u64, history: bool) -> Self {
-        let world = Self::opens_deaf(lease_ms);
-        let (into, at) = (Arc::clone(&world.told), Arc::clone(&world.now));
+    /// With a subscriber that asks for what stands as it is declared (`history`) or not.
+    fn watches(self, history: bool) -> Self {
+        let (into, at) = (Arc::clone(&self.told), Arc::clone(&self.now));
         let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
             let at = *at.lock().unwrap();
             into.lock()
                 .unwrap()
                 .push((at, sample.kind, sample.keyexpr.to_owned()));
         });
-        world
-            .session
+        self.session
             .declare_entity_on_wire(
                 WATCHED,
                 WireKey::literal(),
@@ -573,14 +571,18 @@ impl Hears {
                 ListenerAsk::liveliness_subscriber(history, sink),
             )
             .expect("the engine has liveliness");
-        world
+        self
     }
 
     /// Of a session that hears no tokens.
     fn opens_deaf(lease_ms: u64) -> Self {
+        Self::joins(member_config(1, GROUP), lease_ms)
+    }
+
+    /// Of a session of `config`, whose lease is `lease_ms`.
+    fn joins(mut config: crate::tests::Stated, lease_ms: u64) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = lease_ms;
         config.groups[0].profile.join_interval_ms = JOIN_MS;
         let session = turns.open(&network, 1, config).expect("the member joins");
@@ -1098,7 +1100,8 @@ fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
     for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
         for (history, down) in [(false, false), (false, true), (true, false), (true, true)] {
             let case = format!("{lease_ms}, history {history}, down {down}");
-            let mut world = Hears::opens_as(lease_ms, history);
+            let joins = member_config(1, GROUP).under(crate::tests::rejoined_after(1_000));
+            let mut world = Hears::joins(joins, lease_ms).watches(history);
             world.passes(1_500);
             let opens = |at| Node {
                 at,
