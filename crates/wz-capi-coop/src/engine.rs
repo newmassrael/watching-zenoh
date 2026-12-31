@@ -9586,8 +9586,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(wz_reads_on)]
-    fn read_on(&self) {
-        self.read_owned_on();
+    fn read_on(&self, next: direct::NextReads<'_>) {
+        self.read_owned_on(next);
+    }
+
+    #[cfg(all(wz_reads_on, wz_behind_waiters))]
+    fn ring(&self) {
+        self.rooms.ring();
     }
 
     fn own_pass(
