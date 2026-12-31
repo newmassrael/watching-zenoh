@@ -49,6 +49,8 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
     sim.rest(&engine);
+    // A wait that finds nothing passes the time it was made for, as a host's does.
+    sim.spend_idle_waits();
     (router, engine)
 }
 
