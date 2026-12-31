@@ -5393,13 +5393,18 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
-/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session lays its links' receive buffers right past
-/// them, and in another right past its faces' rows. Turned red by a
+/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. A session
+/// of many faces whose pools lie beside one another lays its links' receive buffers right past them, and
+/// any other right past its faces' rows, the room it moves them within aside. Turned red by a
 /// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
 #[test]
 fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     use crate::arena::{ArenaPart, ArenaRun};
+    #[cfg(wz_links_lent)]
+    let of_room = |name: &ArenaPart| matches!(name, ArenaPart::LinkBufferRoom);
+    #[cfg(not(wz_links_lent))]
+    let of_room = |_: &ArenaPart| false;
     let faces = crate::arena::admitted_faces(&SessionLimits::defaults()).expect("the build's");
     for max_faces in [0, faces] {
         let config = client_config().with(|config| CoopConfig {
@@ -5410,7 +5415,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
         let body: Vec<ArenaPart> = plan
             .rows()
             .map(|row| row.name)
-            .filter(|name| name.in_body())
+            .filter(|name| name.in_body() && !of_room(name))
             .collect();
         let faces = body
             .iter()
@@ -5450,7 +5455,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             assert_eq!(
                 [past(of_pools), past(of_faces)]
                     .map(|next| next == Some(ArenaPart::LinkReceiveBuffers)),
-                if crate::arena::POOLS_MEET_LINKS {
+                if plan.pools_meet_links() {
                     [true, false]
                 } else {
                     [false, true]
