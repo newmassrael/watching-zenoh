@@ -1256,6 +1256,9 @@ typedef struct zext_session_counts_t {
                                   that comes after the get's timeout or its end,
                                   or one with no room to wait for the get's
                                   callback;
+                                - a reply on a key its get does not ask for, or
+                                  on a text that is no key expression, to a get
+                                  that takes the replies on its own key alone;
                                 - a kind the library does not read, with what
                                   followed it in its frame, one for all of it;
                                 - a put or a delete on a text that is no key
@@ -1265,9 +1268,9 @@ typedef struct zext_session_counts_t {
                                   one for all of it (in a link's frame it ends
                                   the link, and is not counted).
                                 NOT counted: what the program's own settings
-                                leave out (a reply a get's consolidation or keys
-                                leave out, what an access rule or a filter
-                                refuses); a value no subscriber is declared for;
+                                leave out (a reply a get's consolidation leaves
+                                out, what an access rule or a filter refuses); a
+                                value no subscriber is declared for;
                                 a message that came twice; an Interest past the
                                 rows, which is answered; the end of replies no
                                 get waits for; a message in fragments its link
