@@ -1498,15 +1498,19 @@ const ASK_APART_OF_MEMBER_MS: u64 = 10;
 /// When what a node declared is asked for again, each datagram of the ask and of the answer being one
 /// the group may lose: at beats of the group's lease ([`NodeDebt::PAUSE_OF_LEASE`] of them), none of
 /// which a JOIN of the node is waited for, for a lease, whichever node it is of, and from there on
-/// [`ASK_APART_MS`] apart. What a node that did not answer in the time it had said in a life or at an
-/// address that is over ends then, and what its loss told gone in a life that goes on is told there
-/// again ([`MulticastDispatcher::next_overdue`]).
+/// a lease or [`ASK_APART_MS`] apart, then twice that and four times it, with no last one: a node
+/// that ends no answer has each other member say what it declares again at every ask. What a node
+/// that did not answer in the time it had said in a life or at an address that is over ends then,
+/// and what its loss told gone in a life that goes on is told there again
+/// ([`MulticastDispatcher::next_overdue`]).
 struct AskAgain(AtomicU8);
 
 impl AskAgain {
     /// The bits of how many beats are left, 0 where nothing is asked for.
     const LEFT: u8 = 0xf;
-    /// In their stead where the last is over: the asks go on [`ASK_APART_MS`] apart.
+    /// In their stead where the last is over: the asks go on a lease apart, or [`ASK_APART_MS`], and
+    /// at each word more, up to [`Self::APART`], twice as far.
+    const APART_FIRST: u8 = Self::APART - 2;
     const APART: u8 = 0xf;
     /// Beside them: the JOIN ahead of the first ask has yet to leave.
     const FIRST: u8 = 1 << 4;
@@ -1531,7 +1535,7 @@ impl AskAgain {
 
     /// Whether a beat of the lease is under way.
     fn beats(&self) -> bool {
-        !matches!(self.left(), 0 | Self::APART)
+        !matches!(self.left(), 0 | Self::APART_FIRST..=Self::APART)
     }
 
     /// Ask for up to `beats` of them, or as many as are left of another node's; the first ask goes
@@ -1590,8 +1594,10 @@ impl AskAgain {
         let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
         match self.left() {
             0 => u64::MAX,
-            Self::APART => {
-                paused_ms.saturating_add(lease_ms.max(ASK_APART_MS).saturating_sub(beat_ms))
+            word @ Self::APART_FIRST..=Self::APART => {
+                let times = 1_u64.wrapping_shl(word.saturating_sub(Self::APART_FIRST).into());
+                let apart_ms = lease_ms.max(ASK_APART_MS).saturating_mul(times);
+                paused_ms.saturating_add(apart_ms.saturating_sub(beat_ms))
             }
             left => {
                 let past = u64::from(Self::apart(left).saturating_sub(1));
@@ -1611,14 +1617,16 @@ impl AskAgain {
         if now_ms < due_ms {
             return None;
         }
+        let beside = held & !Self::LEFT;
         if !self.beats() {
+            let further = self.left().saturating_add(1).min(Self::APART);
+            *self.0.get_mut() = beside | further;
             return Some((0, true));
         }
         let (left, over) = (held & Self::LEFT, Self::apart(held & Self::LEFT));
         let left = left.saturating_sub(over);
-        let beside = held & !Self::LEFT;
         *self.0.get_mut() = if left == 0 {
-            beside | Self::APART
+            beside | Self::APART_FIRST
         } else {
             beside | left
         };
@@ -5056,7 +5064,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.begins(debt, NodeDebt::BEATS.saturating_add(under_way), false);
             }
         }
-        if !beats && self.owes_join.again.beats() {
+        if !beats && self.waits() {
+            // Those that owed more already may be asked leases apart by now, too late for this.
+            self.owes_join.again.asks(NodeDebt::BEATS, false);
             self.asks_from_ms = self.asks_from_ms.max(paused);
         }
     }
@@ -5171,10 +5181,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .next
             .asked
             .store(step | beside, Ordering::Relaxed);
+        let mut holed = false;
         for peer in self.peers.iter().filter(|peer| !peer.debt.is_free()) {
+            holed |= peer.debt.at() == NodeDebt::HOLED;
             if peer.debt.asked(tokens) {
                 self.begins(&peer.debt, NodeDebt::BEATS, false);
             }
+        }
+        // What was lost since the last ask is asked for by this one alone, where the next may be
+        // leases away. The time each has to answer goes on as it was.
+        if holed && !self.owes_join.again.beats() {
+            self.owes_join.again.asks(NodeDebt::BEATS, false);
         }
     }
 
@@ -9130,10 +9147,10 @@ mod tests {
     }
 
     /// What a member that returned declared is asked for by the group's lease, and then
-    /// [`ASK_APART_MS`] or a lease apart for as long as it stands, until its answer was heard to its
-    /// end with nothing lost on its reliable channel since the ask; a hole in the other channel holds
-    /// no declaration. The CONTROL is the ask at the return. Turned red by an answer with a hole taken
-    /// as whole (`admit_head_of`), by a hole of before the ask held against it (`note_asked`), by an
+    /// [`ASK_APART_MS`] or a lease apart, twice that and four times it for as long as it stands, until
+    /// its answer was heard to its end with nothing lost on its reliable channel since the ask; a hole
+    /// in the other channel holds no declaration. The CONTROL is the ask at the return. Turned red by
+    /// an answer with a hole taken as whole (`admit_head_of`), by a hole of before the ask held against it (`note_asked`), by an
     /// ask at each JOIN, or by a last one (`AskAgain::APART`).
     #[test]
     fn a_returned_member_is_asked_by_the_lease_until_its_whole_answer_was_heard() {
@@ -9154,8 +9171,12 @@ mod tests {
             .iter()
             .map(|at| at / (5_000 / 8))
             .collect();
-        assert_eq!(asked[..7], [1, 3, 5, 7, 15, 23, 31], "a lease apart");
-        assert!(asked.len() > 50, "with no last one: {}", asked.len());
+        let four_leases_apart = (63..50 * 8).step_by(4 * 8);
+        let expected: alloc::vec::Vec<u64> = [1, 3, 5, 7, 15, 31]
+            .into_iter()
+            .chain(four_leases_apart)
+            .collect();
+        assert_eq!(asked, expected, "with no last one");
         assert!(!d.ends_ask(), "its answer is waited for on and on");
 
         assert!(!d.takes_ask(now_ms + 2_000, &ZID_B), "none is wanted");
@@ -9185,6 +9206,60 @@ mod tests {
         d.note_ask_ended();
         assert!(!d.ends_ask() && !d.asking(), "once");
         assert!(d.returned_at(0), "it stays the one that returned");
+    }
+
+    /// A member that ends no answer, asked four leases apart by now, is asked by the beats of a lease
+    /// again as another is met that had spoken before, as something of its own is lost, as it begins
+    /// again, and as a subscriber of this session asks for the tokens that stand. The CONTROL is the
+    /// member of whom nothing is new. Turned red by asks that stay as far apart as they were
+    /// (`AskAgain::asks`, `MulticastDispatcher::histories_asked`), or by ones that go no further
+    /// apart than a lease (`AskAgain::joined`).
+    #[test]
+    fn a_silent_member_is_asked_by_the_beats_again_where_something_is_new() {
+        const LEASE_MS: u64 = 8_000;
+        const BEAT_MS: u64 = LEASE_MS / 8;
+        const SAID: u64 = 5;
+        type Event = fn(&mut MulticastDispatcher<2>, u64);
+        fn said() -> JoinBaseline {
+            JoinBaseline {
+                next_sn_reliable: SAID,
+                ..sn0()
+            }
+        }
+        let nothing: Event = |_, _| {};
+        let another: Event = |d, now_ms| {
+            let met = d.ingest_join(ZID_C, SRC_C, said(), now_ms);
+            assert_eq!(met, JoinOutcome::Admitted);
+        };
+        #[cfg(feature = "liveliness-subscriber")]
+        let subscriber: Event = |d, now_ms| d.note_history_asked(now_ms, 1);
+        // What happens, and the number the member's JOINs state from there on.
+        for (case, event, states, again) in [
+            ("CONTROL: nothing", nothing, SAID, false),
+            ("another is met", another, SAID, true),
+            ("something is lost", nothing, SAID + 4, true),
+            ("it begins again", nothing, 1, true),
+            #[cfg(feature = "liveliness-subscriber")]
+            ("a subscriber asks", subscriber, SAID, true),
+        ] {
+            let mut d = running_dispatcher::<2>(LEASE_MS);
+            d.ingest_join(ZID_A, SRC_A, said(), 0);
+            assert_eq!(d.sweep(100_000), 1, "its lease ran out");
+            let mut now_ms = 100_000;
+            d.ingest_join(ZID_A, SRC_A, said(), now_ms);
+            assert!(d.asks_returned(), "asked at its return, {case}");
+            d.note_asked(false);
+            let asked: alloc::vec::Vec<u64> = asks_for(&mut d, &mut now_ms, 70 * BEAT_MS, SAID)
+                .iter()
+                .map(|at| at / BEAT_MS)
+                .collect();
+            assert_eq!(asked, [1, 3, 5, 7, 15, 31, 63], "{case}");
+            event(&mut d, now_ms);
+            let more = asks_for(&mut d, &mut now_ms, LEASE_MS, states);
+            // One that begins again has the beats its life before had left to answer in.
+            assert_eq!(more.len() >= 3, again, "{more:?}, {case}");
+            assert!(again || more.is_empty(), "{more:?}, {case}");
+        }
     }
 
     /// What was lost of a member since it was asked, which its answer to that ask brings none of, is

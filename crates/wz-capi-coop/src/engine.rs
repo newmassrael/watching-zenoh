@@ -11287,17 +11287,6 @@ impl<S: PortSample> RowRecord<S, SubscriberShown> {
         Self { sink, shown }
     }
 
-    /// Whether a sample handed to this row is handed to its callback alone, and not walked through a
-    /// column whose sides share it (`Session::hand_subscriber`).
-    #[cfg(all(wz_hands_samples, feature = "transport-shm"))]
-    pub(crate) fn is_handed_alone(&self) -> bool {
-        #[cfg(feature = "advanced")]
-        let walked = self.sink.column_route().is_some() || self.column().is_some();
-        #[cfg(not(feature = "advanced"))]
-        let walked = false;
-        !walked
-    }
-
     /// Whether the callback sees each sample's timestamp.
     #[cfg(wz_hands_samples)]
     fn exposes(&self) -> bool {
@@ -12850,16 +12839,34 @@ impl GetSend<'_> {
         self.legs.set(registry::LinkNotes::lost(faces));
     }
 
+    /// Whether the get stands on for the room its last refused link lacked (`unasked::leave_unasked`), as
+    /// a column's does, which asks that link again.
+    #[cfg(wz_asks_again)]
+    fn stands_for_room(&self) -> bool {
+        let of_a_column = match &self.order.of {
+            wz_capi_port::GetOf::Query(query) => {
+                (query.owner).is_some_and(wz_capi_port::GetsOwner::asks_again)
+            }
+            _ => false,
+        };
+        wz_session_core::session_tables::MAY_TELL_CUT
+            && of_a_column
+            && unasked::wanted_room(self.refused.get())
+    }
+
     /// Whether the link of the face at `at`, which refused the request, leaves the view for it
     /// (`Replays::exclude_refused_now`): any but a stream whose end its write found and a
     /// datagram link that lost the request alone, which a plan's write leaves as well
-    /// (`replay::leaves_link`).
+    /// (`replay::leaves_link`), and one whose room the get stands on for ([`Self::stands_for_room`]).
     fn excludes(&self, at: usize) -> bool {
         // A face whose link took it, its gate's answer among them, has nothing to leave.
         #[cfg(feature = "declaration-refusal-excludes")]
         {
             let legs = self.legs.get();
-            legs.has(LegNote::Lost, at) && !legs.has(LegNote::Left, at)
+            let refused = legs.has(LegNote::Lost, at) && !legs.has(LegNote::Left, at);
+            #[cfg(wz_asks_again)]
+            let refused = refused && !self.stands_for_room();
+            refused
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
         {
@@ -13894,7 +13901,13 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(feature = "host-pages")]
-    plan.place_on_pages(holds.arena_at, holds.engine_rows, table_rows::PAGE_END);
+    plan.place_on_pages(
+        holds.arena_at,
+        holds.engine_rows,
+        table_rows::FIRST_PREPARED,
+        #[cfg(feature = "advanced")]
+        crate::arena::PlacesMeet::of(holds.places, kinds),
+    );
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -15113,8 +15126,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// `push`, the group's send part as the read's hold of the group's row's send place reaches it,
     /// with the session taken after that place (`Session::look`): the members' keyexprs, where the
     /// group is told the session's, and the tokens of each of the session's liveliness
-    /// subscribers. Of what the session announced its tokens alone are told again
-    /// (`GroupTx::owe_tokens`): the members ask for the rest themselves. Asked once the join's first JOIN has
+    /// subscribers. Of what the session announced its tokens alone are said again
+    /// (`GroupTx::say_tokens`): the members ask for the rest themselves. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
@@ -15453,7 +15466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         {
             let mut held = tables(&self.app).tokens().iter();
             if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
-                push.owe_tokens();
+                push.say_tokens();
             }
         }
     }
@@ -18152,7 +18165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
-/// (`claim_room`), the stores of the unsent replies (`owed`), the rows of the engine's own tables (`waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
+/// (`claim_room`), the stores of the unsent replies (`owed`), the rows of the engine's own tables (`waited`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
 /// slots (`taken`) where they lie inline in the engine, the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
 /// of received samples (`sample_judge`), each where its build has it.
@@ -18163,8 +18176,6 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     owed: owed::LinkStores,
     #[cfg(feature = "replay-cache")]
     waited: answered::WaitedRows,
-    #[cfg(wz_pushes_apart)]
-    published: push::published::ListRows<CoopSubscriber<Abi>>,
     #[cfg(wz_plans)]
     plans: plan::PlanRows,
     #[cfg(wz_owners)]
@@ -18647,7 +18658,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaders)]
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(wz_rows_apart)]
-            engine_rows: table_rows::EngineTableRows::<Abi>::BYTES,
+            engine_rows: table_rows::EngineTableRows::BYTES,
             entropy: entropy_cell_bytes::<L>(),
             #[cfg(feature = "group")]
             group_row: Self::GROUP_ROW_BYTES,
@@ -20231,8 +20242,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 owed: reply_stores,
                 #[cfg(feature = "replay-cache")]
                 waited: engine_rows.waited,
-                #[cfg(wz_pushes_apart)]
-                published: engine_rows.published,
                 #[cfg(wz_plans)]
                 plans: engine_rows.plans,
                 #[cfg(wz_owners)]
@@ -20278,8 +20287,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owed,
             #[cfg(feature = "replay-cache")]
             waited,
-            #[cfg(wz_pushes_apart)]
-            published,
             #[cfg(wz_plans)]
             plans,
             #[cfg(wz_owners)]
@@ -20674,7 +20681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_pushes_apart)]
             push::published::PublishedRows::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).published)),
-                published,
+                tables(&core.app).entity_ground(),
             );
             #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
             addr_of_mut!((*at).rows_moved).write(push::rows_moved::RowsMoved::new());
@@ -27239,13 +27246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_asks_again)]
                 let mut waited = registry::LinkLegs::NONE;
                 #[cfg(wz_asks_again)]
-                if wz_session_core::session_tables::MAY_TELL_CUT
-                    && !back.is_empty()
-                    && query.is_some_and(|query| {
-                        query.owner.is_some_and(wz_capi_port::GetsOwner::asks_again)
-                    })
-                    && unasked::wanted_room(send.refused.get())
-                {
+                if !back.is_empty() && send.stands_for_room() {
                     let left = back.less(&notes.passed());
                     if unasked::leave_unasked(core, get, &left) {
                         self.unasked.store(true, Ordering::Release);

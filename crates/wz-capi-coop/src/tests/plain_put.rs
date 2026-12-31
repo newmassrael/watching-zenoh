@@ -807,73 +807,6 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
     });
 }
 
-/// A bare put judged by the levels its entity wrote with, which another thread changes before the
-/// put has taken the session, is not sent by the old judgement beside the new way: it is answered
-/// not plain, and its door makes it again. CONTROL: the same put whose levels stand is sent.
-/// Turned red by a decision that does not judge the put again (`Session::rides_anew`).
-#[cfg(feature = "threads")]
-#[test]
-fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
-    use wz_capi_port::FilteredWrite;
-    use wz_session_core::qos::CongestionControl;
-    use wz_session_core::session_tables::FilterFacts;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let session: &IpEngine = &engine;
-        for changed in [false, true] {
-            let facts = FilterFacts::zero();
-            let send_with = |congestion| {
-                facts
-                    .word()
-                    .store(levels_under(congestion).to_bits(), Ordering::SeqCst);
-            };
-            send_with(CongestionControl::Block);
-            // A put judges its levels before the first lock it waits for, and where its legs take
-            // the session themselves each judges them for itself.
-            let judgements = if cfg!(any(wz_face_places, wz_send_lock)) {
-                1
-            } else {
-                2
-            };
-            let put = std::thread::scope(|scope| {
-                let judged = session.takes.rides.load(Ordering::SeqCst) + judgements;
-                session
-                    .change_write_filter(filter, |_| {
-                        let putting = scope.spawn(|| {
-                            session.publish_filtered(
-                                filter,
-                                b"v",
-                                FilteredWrite::Bare(
-                                    &facts,
-                                    wz_session_core::publish_options::WriteOwn::NONE,
-                                ),
-                            )
-                        });
-                        while session.takes.rides.load(Ordering::SeqCst) < judged {
-                            std::thread::yield_now();
-                        }
-                        if changed {
-                            send_with(CongestionControl::Drop);
-                        }
-                        (putting, None)
-                    })
-                    .expect("the session holds the filter")
-                    .join()
-                    .expect("the putting thread ends")
-            });
-            let answer = if changed {
-                FilteredPut::NotPlain
-            } else {
-                FilteredPut::Sent(Ok(0))
-            };
-            assert_eq!(put, answer, "changed: {changed}");
-        }
-    });
-}
-
 /// Where every face shares the send lock a bare put is judged before it takes that lock, and the
 /// plan it finds may be kept by a put of other levels: it is not sent from that plan, and its door
 /// makes it by a take, which reads the levels as they stand. CONTROL: a put of the levels the plan
@@ -3112,7 +3045,7 @@ fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put()
 
 /// A session's calls on two threads, every schedule of them run by the model checker in the
 /// simulated world of its first seed.
-#[cfg(all(feature = "threads", feature = "model", wz_prepared_puts))]
+#[cfg(all(feature = "threads", feature = "model"))]
 mod searches {
     use super::super::sim::every_schedule;
     use super::*;
@@ -3127,6 +3060,7 @@ mod searches {
     /// (`Session::put_prepared`), or by a keep that leaves the slots as if one were being written
     /// (`HeldPuts::keep`); that a read is of one put whole is the slots' own search
     /// (`filter_verdicts::held`).
+    #[cfg(wz_prepared_puts)]
     #[test]
     fn a_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
         use std::sync::atomic::AtomicUsize;
@@ -3213,11 +3147,75 @@ mod searches {
         );
     }
 
+    /// A bare put judged by the levels its entity wrote with, which another thread changes before the
+    /// put has taken the session, is not sent by the old judgement beside the new way: it is answered
+    /// not plain, and its door makes it again. CONTROL: the same put whose levels stand is sent.
+    /// Turned red by a decision that does not judge the put again (`Session::rides_anew`).
+    #[test]
+    fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
+        use wz_capi_port::FilteredWrite;
+        use wz_session_core::session_tables::FilterFacts;
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let (_hold, filter) = way_on(sim, &engine, &router, "demo/x");
+            let session: &IpEngine = &engine;
+            for changed in [false, true] {
+                let facts = FilterFacts::zero();
+                let send_with = |congestion| {
+                    facts
+                        .word()
+                        .store(levels_under(congestion).to_bits(), Ordering::SeqCst);
+                };
+                send_with(CongestionControl::Block);
+                // A put judges its levels before the first lock it waits for, and where its legs take
+                // the session themselves each judges them for itself.
+                let judgements = if cfg!(any(wz_face_places, wz_send_lock)) {
+                    1
+                } else {
+                    2
+                };
+                let put = scope(|threads| {
+                    let judged = session.takes.rides.load(Ordering::SeqCst) + judgements;
+                    session
+                        .change_write_filter(filter, |_| {
+                            let putting = threads.spawn(|| {
+                                session.publish_filtered(
+                                    filter,
+                                    b"v",
+                                    FilteredWrite::Bare(
+                                        &facts,
+                                        wz_session_core::publish_options::WriteOwn::NONE,
+                                    ),
+                                )
+                            });
+                            while session.takes.rides.load(Ordering::SeqCst) < judged {
+                                wz_host_sync::yield_now();
+                            }
+                            if changed {
+                                send_with(CongestionControl::Drop);
+                            }
+                            (putting, None)
+                        })
+                        .expect("the session holds the filter")
+                        .join()
+                });
+                let answer = if changed {
+                    FilteredPut::NotPlain
+                } else {
+                    FilteredPut::Sent(Ok(0))
+                };
+                assert_eq!(put, answer, "changed: {changed}");
+            }
+        });
+    }
+
     /// A put after another thread's hold that wrote: that hold forgot the prepared put as it let
     /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes
     /// the session rather than send what was prepared before the write. Turned red by a prepared
     /// put forgotten after the lock is let go of, or not at all, by a hold of another thread
     /// (`Declarations::write_verdicts_at`).
+    #[cfg(wz_prepared_puts)]
     #[test]
     fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
         every_schedule(|sim| {

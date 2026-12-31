@@ -88,11 +88,19 @@ pub(crate) use core::sync::atomic::AtomicU8;
 pub(crate) use portable_atomic::AtomicU8;
 
 // The Close a stream link keeps until its ring has room for it. Behind its batch's header, on a link
-// that compresses, it is kept in a word of 32 bits.
+// that compresses, it is kept in a word of 32 bits. And the datagrams a session's links over the
+// program's transport lost, beside the marks of their wake (`crate::app_link`), which a host has.
 #[cfg(all(
     target_has_atomic = "16",
-    feature = "close-tells-peers",
-    not(feature = "transport-compression")
+    any(
+        all(feature = "close-tells-peers", not(feature = "transport-compression")),
+        all(
+            any(unix, windows),
+            feature = "app-link",
+            feature = "alloc",
+            not(feature = "session-slot")
+        )
+    )
 ))]
 pub(crate) use core::sync::atomic::AtomicU16;
 #[cfg(all(

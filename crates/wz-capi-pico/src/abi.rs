@@ -105,7 +105,7 @@ macro_rules! define_handle_type {
 
         impl $Owned {
             #[inline]
-            pub(crate) fn null_value() -> Self {
+            pub(crate) const fn null_value() -> Self {
                 Self {
                     handle: core::ptr::null_mut(),
                     _pad: [core::ptr::null_mut(); $pad],
@@ -159,7 +159,7 @@ impl z_owned_bytes_t {
     /// drop lets go of what `buf`'s holder lets go of. The shape `SampleMarshal` parks at pico's
     /// `offsetof(_z_sample_t, payload)`, so a C program reading that field gets something wz can
     /// recognise on the way back in, and every loaned payload view a marshal hands out.
-    pub(crate) fn borrowed(buf: &crate::bytes::ByteBuf) -> Self {
+    pub(crate) const fn borrowed(buf: &crate::bytes::ByteBuf) -> Self {
         let mut value = Self::null_value();
         // SAFETY: a payload is the first three words of the value (`crate::bytes` asserts the
         // layout), and the copy written there is never dropped: the tag below says it is a borrow.
@@ -170,6 +170,17 @@ impl z_owned_bytes_t {
         };
         value._pad[2] = core::ptr::without_provenance_mut(HANDLE_BORROWED_TAG);
         value
+    }
+
+    /// [`Self::borrowed`] over a payload lent over `bytes`, as a constant may be made too.
+    ///
+    /// # Safety
+    /// `bytes` stay valid and unchanged for as long as the value is read.
+    pub(crate) const unsafe fn lent(bytes: &[u8]) -> Self {
+        // SAFETY: the caller's.
+        let buf = core::mem::ManuallyDrop::new(unsafe { crate::bytes::ByteBuf::lent(bytes) });
+        // SAFETY: the wrapper is laid out as what it holds, which lies here for the borrow.
+        Self::borrowed(unsafe { &*(&raw const buf).cast::<crate::bytes::ByteBuf>() })
     }
 }
 
@@ -194,9 +205,13 @@ pub(crate) fn empty_bytes() -> *const z_loaned_bytes_t {
 }
 
 impl z_loaned_bytes_t {
-    /// A loaned view of `buf`, a borrow as [`z_owned_bytes_t::borrowed`] makes.
-    pub(crate) fn borrowed(buf: &crate::bytes::ByteBuf) -> Self {
-        let value = z_owned_bytes_t::borrowed(buf);
+    /// A loaned view of `bytes`, a borrow as [`z_owned_bytes_t::lent`] makes.
+    ///
+    /// # Safety
+    /// As [`z_owned_bytes_t::lent`]'s.
+    pub(crate) const unsafe fn lent(bytes: &[u8]) -> Self {
+        // SAFETY: the caller's.
+        let value = unsafe { z_owned_bytes_t::lent(bytes) };
         Self {
             handle: value.handle,
             _pad: value._pad,
@@ -313,7 +328,7 @@ impl z_loaned_keyexpr_t {
     /// sites, and a forgotten zero would be read as a live mapping id — the
     /// publish path would then alias an id the peer never received.
     #[inline]
-    pub(crate) fn borrowed(start: *const u8, len: usize) -> Self {
+    pub(crate) const fn borrowed(start: *const u8, len: usize) -> Self {
         Self {
             _start: start,
             _len: len,
@@ -520,7 +535,7 @@ impl<S> Cell<S> {
 #[cfg(any(feature = "query", feature = "queryable"))]
 impl Cell<()> {
     /// The cell a callback is lent over `object`, which the engine holds for the call.
-    pub(crate) fn lending<T>(object: *const T) -> Self {
+    pub(crate) const fn lending<T>(object: *const T) -> Self {
         Self {
             handle: object.cast_mut().cast::<c_void>(),
             shape: (),

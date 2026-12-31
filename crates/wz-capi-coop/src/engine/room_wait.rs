@@ -216,7 +216,7 @@ pub(super) struct SendWait {
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
     /// Whether it was dropped on every face as one, not each link asked ([`Self::dropped_as_one`]).
-    #[cfg(wz_drops_whole)]
+    #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
     as_one: core::cell::Cell<bool>,
     /// Whether every link is owed the message, as one that may not be dropped is
     /// ([`Self::owed`]).
@@ -507,7 +507,7 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
-            #[cfg(wz_drops_whole)]
+            #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
             as_one: core::cell::Cell::new(false),
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             owes: !droppable,
@@ -759,7 +759,7 @@ impl SendWait {
 
     /// The put is dropped on every face behind a send on one of them
     /// (`held-publish-drop = every-face`), the links not asked for room each.
-    #[cfg(wz_drops_whole)]
+    #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
     pub(super) fn drop_as_one(&self) {
         self.as_one.set(true);
     }
@@ -1984,7 +1984,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
     /// gone, or says that it takes no more, where others of them took the message or refused it; and
     /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
-    /// are counted already, whichever they were.
+    /// are counted already, whichever they were. What the stack said of the thread's own send is of
+    /// the one place, where it is one.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
@@ -2000,6 +2001,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
+        // Read whichever is told, so a later write does not meet this one's.
+        let said = wz_session_core::write_failure::refusal().filter(|_| alone);
         let mut unsaid = told == 0;
         let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
@@ -2010,7 +2013,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let lost = self.lost_at(at);
             if went || lost.is_some() {
                 if told == 0 {
-                    self.note_link_at(at, lost.unwrap_or(unknown));
+                    let ended = lost.unwrap_or(unknown);
+                    let met = said.map_or(ended, |said| ended.met_by_a_send(said));
+                    self.note_link_at(at, met);
                     unsaid = false;
                 } else {
                     told = told.saturating_sub(1);

@@ -328,6 +328,9 @@ pub struct TakeRest {
     unit: Option<HeldUnit>,
     record: bool,
     unread: bool,
+    /// The unit was walked for the ends at its front, past a read that goes no further
+    /// ([`EventSink::takes_ends`]): the walk takes none behind it.
+    last: bool,
     more: Option<bool>,
     /// Whose walk it is.
     by: WalkedBy,
@@ -340,6 +343,7 @@ impl TakeRest {
             unit: None,
             record: false,
             unread: false,
+            last: false,
             more: None,
             by,
         }
@@ -358,6 +362,7 @@ impl TakeRest {
             unit,
             record: unit.is_some() && !unread,
             unread,
+            last: false,
             more: None,
             by,
         }
@@ -6030,7 +6035,9 @@ impl<
     /// ([`SessionDatagramLink::unit_after`]); one found behind another is taken only where the sink
     /// reads on to it ([`EventSink::reads_on`]), and while the clock stands at `now_ms`: the walk's
     /// reader has the time of its other links and of its session to keep, and the callbacks of one unit
-    /// may run for long, so what is left is the next walk's, which begins with no wait. A record the
+    /// may run for long, so what is left is the next walk's, which begins with no wait. Of the unit
+    /// left so the ends at its front are handed all the same, where the sink takes them past its read
+    /// ([`EventSink::takes_ends`]), and the walk takes no other. A record the
     /// sink is left to hand
     /// ([`EventSink::ask_place`]) ends the take in its unit ([`TakeEnd::Record`]), and the next take reads
     /// on from there. `on` where the walk handed a unit before, whichever let go of it: what is read
@@ -6052,21 +6059,30 @@ impl<
     ) -> TakeEnd {
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
-        // The unit to read, and the clock where it lies behind something handed.
-        let (unit, behind) = match rest.unit.take() {
+        // The unit to read, the clock where it lies behind something handed, and whether the walk reads
+        // no further than the ends at its front.
+        let (unit, behind, over) = match rest.unit.take() {
             // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
             // sink asked whether it reads on, by the walk.
             Some(unit) if rest.unread && turn.ready() => {
                 rest.unread = false;
-                (unit, Some(actions.clock.now_monotonic_ms()))
+                (
+                    unit,
+                    Some(actions.clock.now_monotonic_ms()),
+                    on_event.ends_alone(),
+                )
             }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
                 if short && left && ready {
-                    (unit, Some(actions.clock.now_monotonic_ms()))
-                } else if short || !ready {
+                    (
+                        unit,
+                        Some(actions.clock.now_monotonic_ms()),
+                        on_event.ends_alone(),
+                    )
+                } else if short || !ready || rest.last {
                     // Let go of at the walk's end, as short as it is.
                     core::hint::cold_path();
                     rest.unit = Some(unit);
@@ -6077,12 +6093,12 @@ impl<
                         // find one unit, and those ask nothing.
                         Ok(next) => {
                             let read_ms = actions.clock.now_monotonic_ms();
-                            if read_ms > now_ms || !(left || on_event.reads_on()) {
-                                core::hint::cold_path();
-                                (rest.unit, rest.unread) = (Some(next), true);
-                                return TakeEnd::Nothing;
-                            }
-                            (next, Some(read_ms))
+                            let reads_on = if left {
+                                !on_event.ends_alone()
+                            } else {
+                                on_event.reads_on()
+                            };
+                            (next, Some(read_ms), read_ms > now_ms || !reads_on)
                         }
                         Err(more) => {
                             rest.more = Some(more);
@@ -6104,9 +6120,23 @@ impl<
                     return TakeEnd::Nothing;
                 };
                 // A walk that served the session's time let go of the unit it took before.
-                (unit, on.then(|| actions.clock.now_monotonic_ms()))
+                (
+                    unit,
+                    on.then(|| actions.clock.now_monotonic_ms()),
+                    on && on_event.ends_alone(),
+                )
             }
         };
+        if over {
+            core::hint::cold_path();
+            // SAFETY: as of the unit read below.
+            let bytes = unsafe { unit.bytes() };
+            if !(on_event.takes_ends() && turn.ends_ahead(bytes, actions)) {
+                (rest.unit, rest.unread) = (Some(unit), true);
+                return TakeEnd::Nothing;
+            }
+            rest.last = true;
+        }
         // What is read behind a record or a unit handed already is read at an instant of its own,
         // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
         // would be older than the peer's silence, and the next walk would end its link by it.
@@ -6158,7 +6188,7 @@ impl<
         let Some(unit) = rest.unit.take() else {
             return more.unwrap_or_else(|| self.link.holds_input());
         };
-        rest.record = false;
+        (rest.record, rest.last) = (false, false);
         // The turn's instant is a dispatch's alone, and none is made.
         let short =
             core::mem::take(&mut rest.unread) || Self::is_short(&mut transport.input_at(0), unit);
@@ -9693,6 +9723,62 @@ mod wake_budget_tests {
             assert_eq!(taken(3, true), (3, 0, 2), "every unit held");
             assert_eq!(taken(3, false), (1, 2, 1), "the refused one stays");
             assert_eq!(taken(33, true), (32, 1, 31), "the bound of a run");
+        }
+
+        /// A sink that reads no unit behind its first and takes the ends its link holds past it is
+        /// handed one unit more where that begins with an end, and none where it does not; what lies
+        /// behind stays in the link, whatever it is. The CONTROL is a sink that takes none. Turned red by
+        /// a take that leaves the unit unlooked at, that reads on past the ends' unit, or that reads one
+        /// that begins with anything else (`LinkSession::take_input_now`).
+        #[test]
+        fn a_walk_over_with_its_read_takes_one_unit_of_ends_behind_it() {
+            use wz_session_core::wire_const::{N_MID_RESPONSE_FINAL, T_MID_FRAME};
+
+            struct Ends {
+                takes: bool,
+                alone: bool,
+            }
+            impl EventSink for Ends {
+                fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+                fn reads_on(&self) -> bool {
+                    false
+                }
+
+                fn takes_ends(&mut self) -> bool {
+                    self.alone = self.takes;
+                    self.takes
+                }
+
+                fn ends_alone(&self) -> bool {
+                    self.alone
+                }
+
+                fn takes_units(&mut self, _begun: bool) {}
+            }
+
+            let end = alloc::vec![T_MID_FRAME, 1, N_MID_RESPONSE_FINAL, 5];
+            let keep_alive = encode_keep_alive().to_vec();
+            for (unit, takes, taken) in [(&end, true, 2), (&end, false, 1), (&keep_alive, true, 1)]
+            {
+                let link = Whole::of_unit(4, unit.clone());
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    let mut sink = Ends {
+                        takes,
+                        alone: false,
+                    };
+                    let walked = read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
+                    assert_eq!(walked, Walked::Held);
+                    assert_eq!(read.taken(), taken, "{unit:?}, takes {takes}");
+                    assert_eq!(link.left.get(), 4 - taken, "the rest stays");
+                });
+            }
         }
 
         /// Turned red by a step that hands the session's timers the time only when it found no
