@@ -1214,6 +1214,16 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether one queryable alone of the node `node` answers a get on `keyexpr`, as that node told this
+    /// session: a link reaches it, it ended its initial declarations and tells each queryable by a
+    /// declaration of its own, and one of those meets `keyexpr`. What it answers is then all its
+    /// answer to the get, in the order that queryable gives it. The provided answer is no, for an
+    /// engine that does not know it: its machine takes any node for one of several.
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        let _ = (node, keyexpr);
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
