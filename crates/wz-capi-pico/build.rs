@@ -26,7 +26,7 @@ const DTLS: &str = "DEP_WZ_SESSION_CORE_DTLS";
 /// The features with a door that reads a struct the program sized whole (`src/sized_in.rs`,
 /// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
 /// them in one body of their own, over the two halves of the same rule.
-const READS_SIZED: [&str; 21] = [
+const READS_SIZED: [&str; 22] = [
     "ADVANCED_LENT_STORAGE",
     "APP_TRANSPORT",
     "PUBLICATION_OPTIONS",
@@ -47,6 +47,7 @@ const READS_SIZED: [&str; 21] = [
     "DECLARATIONS_SYNCED_EVENT",
     "OPEN_DECLARED",
     "MEMORY_PROVIDER",
+    "OBJECT_POOL",
     "TASK_ATTRIBUTES",
 ];
 

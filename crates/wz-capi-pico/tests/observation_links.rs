@@ -138,7 +138,12 @@ fn links() {
         // LINK 1: an event written while a clock is registered carries that clock's seconds.
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(&mut handle, Some(registered_clock), std::ptr::null_mut()),
+            zext_clock_source_register(
+                &mut handle,
+                Some(registered_clock),
+                None,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(zext_event_emit(3, 0x4200, std::ptr::null(), 0), Z_OK);

@@ -26,9 +26,10 @@
 
 use core::ffi::c_void;
 
-use wz_node_time::observation::clock::{self, ClockRefusal};
+use wz_node_time::observation::clock::{self, ClockCall, ClockRefusal};
 use wz_session_core::epoch::{EpochSource, SinceEpoch};
 
+use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::{
     ZResult, ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED, Z_EINVAL, Z_ERR_NULL,
     Z_ERR_OVERFLOW, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_OK,
@@ -39,7 +40,8 @@ use crate::result::{
 ///
 /// Returns `Z_OK` with both outputs written, or any other code when the clock cannot say what
 /// time it is (not set, not yet synchronised, its bus silent). It is called from whichever thread
-/// stamps, possibly several at once, and must be safe to call that way.
+/// stamps, possibly several at once and with no lock of the library held, and must be safe to call
+/// that way.
 #[allow(non_camel_case_types)]
 pub type zext_clock_read_fn = clock::ReadContextLastFn;
 
@@ -68,24 +70,34 @@ fn code(refusal: ClockRefusal) -> ZResult {
 /// registered (the first that can say what time it is answers). `out_handle` receives the handle
 /// `zext_clock_source_unregister` takes; it may be null.
 ///
-/// `Z_ERR_OVERFLOW` when the places the runtime limits lend the registry (`CLOCK_SOURCES`) are
-/// all taken; `ZEXT_ERR_PROCESS_NOT_OPEN` before the first object, `ZEXT_ERR_PROCESS_RELEASED`
-/// after the release.
+/// `Z_ERR_NULL` for a null `read`; `Z_ERR_OVERFLOW` when the places the runtime limits lend the
+/// registry (`CLOCK_SOURCES`) are all taken; `ZEXT_ERR_PROCESS_NOT_OPEN` before the first object,
+/// `ZEXT_ERR_PROCESS_RELEASED` after the release.
+///
+/// The library takes `read`, `drop` and `context` as one closure, whatever it answers: `drop`,
+/// which may be null, runs once with `context`, after the last read has returned. It runs when the
+/// clock is unregistered, when `zext_object_pool_release` lets go of the registry, or before this
+/// returns when the clock is refused, with no lock of the library held.
 ///
 /// # Safety
-/// `read` must be a function that is safe to call from any thread for as long as the source is
-/// registered, and `context` must stay valid for as long. `out_handle` must be null or writable.
+/// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
+/// until `drop` has run. `out_handle` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_clock_source_register(
     out_handle: *mut u32,
     read: Option<zext_clock_read_fn>,
+    drop: z_closure_drop_callback_t,
     context: *mut c_void,
 ) -> ZResult {
     crate::ffi::guarded(|| {
         let Some(read) = read else {
+            if let Some(drop) = drop {
+                // SAFETY: the caller's: the closure is the library's, which lets go of it.
+                unsafe { drop(context) };
+            }
             return Z_ERR_NULL;
         };
-        match clock::register_context_last(read, context) {
+        match clock::register(ClockCall::ContextLast(read), drop, context) {
             Ok(handle) => {
                 if !out_handle.is_null() {
                     *out_handle = handle;
@@ -100,9 +112,9 @@ pub unsafe extern "C" fn zext_clock_source_register(
 /// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered;
 /// `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when there is no registry.
 ///
-/// After it returns the library no longer calls the callback, and the program may release the
-/// context. A call already running on another thread may still be inside the callback. With no
-/// clock left registered, `z_timestamp_new` reads the system clock again; a session's stamps still
+/// No read of it begins after this, and none is waited for: its drop runs before this returns, or,
+/// where a read of it runs still, as the last of them returns. A clock may unregister itself from
+/// inside its read. With no clock left registered, `z_timestamp_new` reads the system clock again; a session's stamps still
 /// never go back, so while the system clock is behind the last stamp a session gave (to a program
 /// or to a sample of its advanced publisher), its stamps go on from that one.
 #[no_mangle]
@@ -178,12 +190,24 @@ mod tests {
 
     #[test]
     fn a_null_callback_is_refused() {
+        unsafe extern "C" fn count_a_drop(context: *mut c_void) {
+            // SAFETY: the test's local.
+            unsafe { *context.cast::<u32>() += 1 };
+        }
+        let mut drops = 0u32;
+        // SAFETY: a refused registration, whose drop counts itself in the local.
         unsafe {
             assert_eq!(
-                zext_clock_source_register(core::ptr::null_mut(), None, core::ptr::null_mut()),
+                zext_clock_source_register(
+                    core::ptr::null_mut(),
+                    None,
+                    Some(count_a_drop),
+                    (&raw mut drops).cast()
+                ),
                 Z_ERR_NULL
             );
         }
+        assert_eq!(drops, 1, "the closure is taken, and let go of");
     }
 
     /// Each refusal of the registry has its code, the two states of no registry each its own
@@ -219,12 +243,12 @@ mod tests {
     /// A registry of the test's own, so the process's (which other tests register into) is left
     /// alone, with `read` registered in it.
     fn registry(read: zext_clock_read_fn) -> RegisteredOrSystem {
-        let slots: &'static mut [ClockSlot<ReadCallback>] =
+        let slots: &'static mut [ClockSlot] =
             Box::leak(Box::new([ClockSlot::new(), ClockSlot::new()]));
-        let held: &'static ClockRegistry<'static, ReadCallback> =
-            Box::leak(Box::new(ClockRegistry::over(slots)));
+        let held: &'static ClockRegistry<'static> = Box::leak(Box::new(ClockRegistry::over(slots)));
         // SAFETY: both callbacks are safe from any thread and take no context.
-        let source = unsafe { ReadCallback::context_last(read, core::ptr::null_mut()) };
+        let source =
+            unsafe { ReadCallback::new(ClockCall::ContextLast(read), None, core::ptr::null_mut()) };
         held.register(source).expect("room for one");
         RegisteredOrSystem::over(held)
     }

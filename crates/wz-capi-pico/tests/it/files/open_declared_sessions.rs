@@ -32,7 +32,9 @@ use wz_capi_pico::open_declared::{
     zext_session_start, ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, ZEXT_DECLARE_PUBLISHER,
     ZEXT_DECLARE_SUBSCRIBER, ZEXT_OPEN_START_LATER,
 };
-use wz_capi_pico::result::{ZEXT_ERR_SESSION_NOT_STARTED, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{
+    ZEXT_ERR_SESSION_NOT_STARTED, ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED,
+};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
     z_declare_publisher, z_delete, z_internal_bytes_check, z_internal_publisher_check,
@@ -523,8 +525,9 @@ fn an_undeclaration_before_the_close_retracts_the_key_its_entity_held_last() {
 
 /// A subscriber and a publisher are declared into a session before its listener is bound,
 /// the open answers `Z_OK` with both handles written, and the close undeclares both, leaves
-/// their handles null, drops the subscriber's closure once and closes the session. Turned red
-/// by an open that writes no handle, or a close that leaves an entity standing.
+/// their handles null, drops the subscriber's closure once and closes the session. A close whose
+/// elements hold a member this library does not have undeclares nothing. Turned red by an open that
+/// writes no handle, a close that leaves an entity standing, or one that passes over the member.
 #[test]
 fn a_session_opens_and_closes_with_its_declarations() {
     let _program = crate::programs::admit();
@@ -555,6 +558,28 @@ fn a_session_opens_and_closes_with_its_declarations() {
             drops.load(Ordering::SeqCst),
             0,
             "CONTROL: the closure is held"
+        );
+
+        // The program's struct is longer than this library's and it sets a byte past it.
+        #[repr(C)]
+        struct Wider {
+            base: zext_declaration_t,
+            later: [usize; 2],
+        }
+        let mut wider = declarations.map(|mut base| {
+            base.struct_size = std::mem::size_of::<Wider>();
+            Wider {
+                base,
+                later: [0, 0],
+            }
+        });
+        wider[1].later[1] = 1;
+        assert_eq!(wider[1].later, [0, 1]);
+        let ext = close_options(wider.as_mut_ptr().cast(), wider.len());
+        assert_eq!(close_with(&world, &mut session, &ext), ZEXT_ERR_UNSUPPORTED);
+        assert!(
+            z_internal_subscriber_check(&sub) && z_internal_publisher_check(&publ),
+            "nothing is undeclared"
         );
 
         let ext = close_options(declarations.as_mut_ptr(), declarations.len());

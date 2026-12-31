@@ -18,6 +18,9 @@
 //!   the session gave, the stamp goes on from that one rather than back to the system clock.
 //! * ARM 5, the registry full: it holds the build's `CLOCK_SOURCES` clocks and refuses one more,
 //!   writing no handle; an unregister frees a place, and a register need not ask for a handle.
+//! Each clock is handed over with a drop, which runs once: as the clock is refused, unregistered,
+//! or let go of with its registry.
+//!
 //! * ARM 6 (`object-pool`): giving the process's block back lets the registry go with it, its
 //!   clocks too: every door is refused as released. ARM 7: the next first object opens a new
 //!   registry, empty, which a handle of the earlier one names nothing in.
@@ -75,6 +78,18 @@ unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, _context: *mut 
     0
 }
 
+/// How many of the clocks handed to the library it has let go of.
+static DROPS: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "C" fn count_a_drop(_context: *mut c_void) {
+    DROPS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// How many clocks were let go of since this was last asked.
+fn dropped() -> u64 {
+    DROPS.swap(0, Ordering::SeqCst)
+}
+
 /// A session of `world` that listens on `streams` and has no peer.
 unsafe fn open_alone(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -97,10 +112,16 @@ unsafe fn every_door_answers(code: i8) {
     let read: zext_clock_read_fn = read_clock;
     let mut handle = u32::MAX;
     assert_eq!(
-        zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
+        zext_clock_source_register(
+            &mut handle,
+            Some(read),
+            Some(count_a_drop),
+            std::ptr::null_mut()
+        ),
         code
     );
     assert_eq!(handle, u32::MAX, "a refused register writes no handle");
+    assert_eq!(dropped(), 1, "and lets go of the clock it was handed");
     assert_eq!(zext_clock_source_unregister(0), code);
     assert_eq!(zext_clock_report(ZEXT_CLOCK_SYNC_ACQUIRED), code);
 }
@@ -131,7 +152,12 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         let read: zext_clock_read_fn = read_clock;
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
+            zext_clock_source_register(
+                &mut handle,
+                Some(read),
+                Some(count_a_drop),
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         let first = stamp(&session).expect("the registered clock stamps");
@@ -149,8 +175,11 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         );
 
         // ARM 4
+        assert_eq!(dropped(), 0, "CONTROL: held");
         assert_eq!(zext_clock_source_unregister(handle), Z_OK);
+        assert_eq!(dropped(), 1);
         assert_eq!(zext_clock_source_unregister(handle), Z_EINVAL);
+        assert_eq!(dropped(), 0, "once");
         let back = stamp(&session).expect("the system clock again");
         assert_eq!(
             back,
@@ -163,24 +192,41 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         for _ in 0..CLOCK_SOURCES {
             let mut handle = u32::MAX;
             assert_eq!(
-                zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
+                zext_clock_source_register(
+                    &mut handle,
+                    Some(read),
+                    Some(count_a_drop),
+                    std::ptr::null_mut()
+                ),
                 Z_OK
             );
             handles.push(handle);
         }
         let mut refused = u32::MAX;
         assert_eq!(
-            zext_clock_source_register(&mut refused, Some(read), std::ptr::null_mut()),
+            zext_clock_source_register(
+                &mut refused,
+                Some(read),
+                Some(count_a_drop),
+                std::ptr::null_mut()
+            ),
             Z_ERR_OVERFLOW,
             "every place is taken"
         );
         assert_eq!(refused, u32::MAX, "a refused register writes no handle");
+        assert_eq!(dropped(), 1, "and lets go of the clock it was handed");
         let freed = handles
             .pop()
             .expect("CONTROL: the build keeps a clock place");
         assert_eq!(zext_clock_source_unregister(freed), Z_OK);
+        assert_eq!(dropped(), 1);
         assert_eq!(
-            zext_clock_source_register(std::ptr::null_mut(), Some(read), std::ptr::null_mut()),
+            zext_clock_source_register(
+                std::ptr::null_mut(),
+                Some(read),
+                Some(count_a_drop),
+                std::ptr::null_mut()
+            ),
             Z_OK,
             "the place freed, taken with no handle asked for"
         );
@@ -201,7 +247,13 @@ unsafe fn released_and_opened_again(earlier: &[u32]) {
     use wz_capi_pico::{z_config_drop, z_config_move};
 
     // ARM 6
+    assert_eq!(dropped(), 0, "CONTROL: held");
     assert_eq!(zext_object_pool_release(), Z_OK, "no object is held");
+    assert_eq!(
+        dropped(),
+        CLOCK_SOURCES as u64,
+        "the clocks went with the registry"
+    );
     every_door_answers(ZEXT_ERR_PROCESS_RELEASED);
 
     // ARM 7
@@ -220,7 +272,12 @@ unsafe fn released_and_opened_again(earlier: &[u32]) {
     for _ in 0..CLOCK_SOURCES {
         let mut handle = u32::MAX;
         assert_eq!(
-            zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
+            zext_clock_source_register(
+                &mut handle,
+                Some(read),
+                Some(count_a_drop),
+                std::ptr::null_mut()
+            ),
             Z_OK,
             "the new registry holds every place empty"
         );

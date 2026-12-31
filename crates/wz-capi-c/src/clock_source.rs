@@ -23,7 +23,7 @@
 
 use std::ffi::c_void;
 
-use wz_node_time::observation::clock::{self, ClockRefusal};
+use wz_node_time::observation::clock::{self, ClockCall, ClockRefusal};
 
 use crate::ffi::guarded;
 use crate::result::{
@@ -80,7 +80,7 @@ pub unsafe extern "C" fn wz_capi_c_clock_source_register(
             return Z_ENULL;
         };
         // SAFETY: the caller's contract.
-        match unsafe { clock::register(read, context) } {
+        match unsafe { clock::register(ClockCall::ContextFirst(read), None, context) } {
             Ok(handle) => {
                 if !out_handle.is_null() {
                     // SAFETY: non-null and writable, by the contract.

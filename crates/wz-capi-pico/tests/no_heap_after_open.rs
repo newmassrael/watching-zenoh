@@ -3821,7 +3821,7 @@ impl Doors {
         };
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(&mut handle, Some(system_clock), std::ptr::null_mut()),
+            zext_clock_source_register(&mut handle, Some(system_clock), None, std::ptr::null_mut()),
             Z_OK,
             "a clock is registered"
         );

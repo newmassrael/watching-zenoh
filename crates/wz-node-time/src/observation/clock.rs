@@ -23,9 +23,10 @@
 
 use core::ffi::c_void;
 
-use crate::clock_registry::{ReadCallback, SourceId};
-pub use crate::clock_registry::{ReadContextLastFn, ReadFn};
+pub use crate::clock_registry::{ClockCall, ReadContextLastFn, ReadFn};
+use crate::clock_registry::{NotRegistered, ReadCallback, RegistryFull, SourceId};
 use crate::instruments::{with_clocks, Closed};
+pub use crate::program_closure::DropFn;
 
 /// Why a door of the registry refused: its own, apart from the other instruments' `Refusal`, as
 /// the registry lies in the block an ABI's first object opens.
@@ -64,44 +65,39 @@ pub const HOLDOVER_EXPIRED: u8 = 2;
 /// registry (`CLOCK_SOURCES`) are all taken; [`ClockRefusal::NotOpen`] or
 /// [`ClockRefusal::Released`] when there is no registry to register in.
 ///
-/// # Safety
-/// `read` must be a function that is safe to call from any thread for as long as the source is
-/// registered, and `context` must stay valid for as long.
-pub unsafe fn register(read: ReadFn, context: *mut c_void) -> Result<u32, ClockRefusal> {
-    // SAFETY: the contract of this function is the callback's.
-    held(ReadCallback::context_first(read, context))
-}
-
-/// [`register`], for a read that takes its context last.
+/// The library takes the clock whatever it answers: `drop`, if any, runs once, after the last
+/// read has returned, when the clock is unregistered or its registry let go of, or before this
+/// returns when it is refused. It runs with no lock of the library held.
 ///
 /// # Safety
-/// As [`register`].
-pub unsafe fn register_context_last(
-    read: ReadContextLastFn,
+/// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
+/// until `drop` has run; without one, until no read runs after the clock was let go of.
+pub unsafe fn register(
+    read: ClockCall,
+    drop: Option<DropFn>,
     context: *mut c_void,
 ) -> Result<u32, ClockRefusal> {
-    // SAFETY: as `register`.
-    held(ReadCallback::context_last(read, context))
-}
-
-fn held(source: ReadCallback) -> Result<u32, ClockRefusal> {
-    with_clocks(|clocks| clocks.register(source))?
-        .map(SourceId::into_raw)
-        .map_err(|_| ClockRefusal::Full)
+    // SAFETY: the contract of this function is the closure's.
+    let source = unsafe { ReadCallback::new(read, drop, context) };
+    // The refused one is let go of here, out of the instruments: its drop may be one that lets
+    // go of them, which waits for every door that is in.
+    match with_clocks(|clocks| clocks.register(source))? {
+        Ok(id) => Ok(id.into_raw()),
+        Err(RegistryFull(_refused)) => Err(ClockRefusal::Full),
+    }
 }
 
 /// Remove a clock registered earlier. [`ClockRefusal::Invalid`] for a handle that is not
 /// registered, one of an opening let go among them; [`ClockRefusal::NotOpen`] or
 /// [`ClockRefusal::Released`] when there is no registry.
 ///
-/// After it returns the library no longer calls the callback, and the program may release the
-/// context: a reading calling it holds the registry until it returns, which the removal waits
-/// for.
+/// No read of it begins after this, and none is waited for, so a clock may unregister itself from
+/// inside its own: its drop runs before this returns, or as the last read of it returns.
 pub fn unregister(handle: u32) -> Result<(), ClockRefusal> {
-    if with_clocks(|clocks| clocks.unregister(SourceId::from_raw(handle)))? {
-        Ok(())
-    } else {
-        Err(ClockRefusal::Invalid)
+    // What was removed is let go of here, out of the instruments, as in `register`.
+    match with_clocks(|clocks| clocks.unregister(SourceId::from_raw(handle)))? {
+        Ok(_let_go) => Ok(()),
+        Err(NotRegistered) => Err(ClockRefusal::Invalid),
     }
 }
 
@@ -144,9 +140,21 @@ mod tests {
     /// reaches a registry no opening lent places to.
     #[test]
     fn before_an_opening_every_door_is_refused_as_not_open() {
-        // SAFETY: a read safe from any thread that reads no context.
-        let registered = unsafe { register(never_set, core::ptr::null_mut()) };
+        unsafe extern "C" fn count(context: *mut c_void) {
+            // SAFETY: the test's local, live until its drop has run.
+            unsafe { *context.cast::<u32>() += 1 };
+        }
+        let mut drops = 0u32;
+        // SAFETY: a read safe from any thread that reads no context, refused here.
+        let registered = unsafe {
+            register(
+                ClockCall::ContextFirst(never_set),
+                Some(count),
+                (&raw mut drops).cast(),
+            )
+        };
         assert_eq!(registered, Err(ClockRefusal::NotOpen));
+        assert_eq!(drops, 1, "a refused clock is let go of");
         assert_eq!(unregister(u32::MAX), Err(ClockRefusal::NotOpen));
         assert_eq!(report(SYNC_ACQUIRED), Err(ClockRefusal::NotOpen));
         assert_eq!(report(99), Err(ClockRefusal::NotOpen));

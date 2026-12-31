@@ -86,6 +86,11 @@ unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut 
     0
 }
 
+/// Counts itself in the `u32` it is handed.
+unsafe extern "C" fn count_a_drop(context: *mut c_void) {
+    *context.cast::<u32>() += 1;
+}
+
 #[test]
 fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
     wz_host_sync::model::simulate(arms);
@@ -94,12 +99,13 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
 /// The arms, in order, on the simulation's clock.
 #[cfg(feature = "link-tcp")]
 fn arms() {
-    assert_eq!(ZEXT_SNAPSHOT_HAS_CPU, HAS_CPU);
-    assert_eq!(ZEXT_SNAPSHOT_HAS_HEAP, HAS_HEAP);
-    assert_eq!(ZEXT_SNAPSHOT_HAS_TASKS, HAS_TASKS);
+    assert_eq!(ZEXT_SNAPSHOT_HAS_CPU, u16::from(HAS_CPU));
+    assert_eq!(ZEXT_SNAPSHOT_HAS_HEAP, u16::from(HAS_HEAP));
+    assert_eq!(ZEXT_SNAPSHOT_HAS_TASKS, u16::from(HAS_TASKS));
     // SAFETY: fresh configs and sessions of the world, each closed before the function returns; the
     // buffers are sized by the door's own answer.
     unsafe {
+        let mut drops = 0u32;
         // ARM 1: before the first snapshot there is nothing to read, and the size is the build's.
         assert_eq!(zext_snapshot_get_size(), Decoded::SIZE);
         let mut one = [0u8; 1];
@@ -124,9 +130,10 @@ fn arms() {
         // ARM 2: with a source set, the first poll takes a snapshot of what the source answered and
         // of the messages the session received; a second poll at once finds none due.
         assert_eq!(
-            zext_snapshot_set_source(Some(platform), std::ptr::null_mut()),
+            zext_snapshot_set_source(Some(platform), Some(count_a_drop), (&raw mut drops).cast()),
             Z_OK
         );
+        assert_eq!(drops, 0, "CONTROL: held");
         assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
         assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 0);
         let first = read_latest();
@@ -194,7 +201,11 @@ fn arms() {
         // session is closed first, and the count of what the node received does not fall with it.
         world.close(dialler);
         wz_host_sync::sleep_ms(SNAPSHOT_PERIOD_MS as u64 + 100);
-        assert_eq!(zext_snapshot_set_source(None, std::ptr::null_mut()), Z_OK);
+        assert_eq!(
+            zext_snapshot_set_source(None, None, std::ptr::null_mut()),
+            Z_OK
+        );
+        assert_eq!(drops, 1, "the source cleared is let go of");
         assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
         let second = read_latest();
         assert_eq!(second.sequence, first.sequence.wrapping_add(1));

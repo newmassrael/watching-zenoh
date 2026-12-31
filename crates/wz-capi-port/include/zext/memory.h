@@ -96,8 +96,9 @@ extern "C" {
  * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): a
  * program compiled before a count was added states it as 0, its limit's
  * bound, and a struct_size short of the end of encodings, the counts every
- * program states, is refused with Z_EINVAL by every function that reads
- * counts, which then sizes and reserves nothing.
+ * program states, is refused with Z_EINVAL, and a longer struct with a byte
+ * set past this library's with ZEXT_ERR_UNSUPPORTED, by every function that
+ * reads counts, which then sizes and reserves nothing.
  *
  * RESERVING. With nothing reserved, the first object the program makes
  * reserves the build's pools: HELD_SESSIONS sessions, each with the entities
@@ -257,8 +258,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
  * an object is held in them or a session is open, or while a sink is set on
  * the library's log, which their block's head holds (log-sink), or while that
  * sink's write or drop runs, which keeps them. A thread writing a record into
- * the log is waited for, and the block goes back once it is done. Requires:
- * the object-pool capability. */
+ * the log is waited for, and the block goes back once it is done. The clocks
+ * the program registered go with the registry, and their drops run before this
+ * returns, or as the last read of each does (zext_clock_source_register).
+ * Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* ZEXT_FEATURE_OBJECT_POOL */
 

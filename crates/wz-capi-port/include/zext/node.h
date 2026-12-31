@@ -122,8 +122,9 @@ typedef uint8_t zext_supervision_state_t;
 #define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT ((zext_supervision_state_t)255)
 
 /* Which readings a resource source answers (zext_resource_reading_t's
- * available), one bit each. Since revision @abi-revision(zext-final-form). */
-typedef uint8_t zext_snapshot_parts_t;
+ * available), one bit each. Since revision @abi-revision(zext-final-form),
+ * of 16 bits since revision @abi-revision(sources-are-closures). */
+typedef uint16_t zext_snapshot_parts_t;
 #define ZEXT_SNAPSHOT_HAS_CPU ((zext_snapshot_parts_t)1)
 #define ZEXT_SNAPSHOT_HAS_HEAP ((zext_snapshot_parts_t)2)
 #define ZEXT_SNAPSHOT_HAS_TASKS ((zext_snapshot_parts_t)4)
@@ -135,9 +136,8 @@ typedef uint8_t zext_snapshot_parts_t;
  * second (below 1000000000). It answers Z_OK with both written, or any other
  * code when the clock cannot say what time it is: not set, not yet
  * synchronised, its bus silent. It is called from whichever thread stamps,
- * possibly several at once, and must be safe to call that way; context must
- * stay valid for as long as the source is registered. Since revision
- * @abi-revision(zext-final-form). */
+ * possibly several at once and with no lock of the library held, and must be
+ * safe to call that way. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
                                                 uint32_t *nanos,
                                                 void *context);
@@ -220,8 +220,11 @@ typedef struct zext_supervision_expiry_t {
  * source left in it. The library hands the source the struct with struct_size
  * set to its bytes, every field zeroed, and the source writes no byte past
  * struct_size: a field is only ever added at the end, so a source compiled
- * before it leaves it unanswered. 32 bytes on every target: struct_size
- * takes 8 on each. Since revision @abi-revision(zext-final-form). */
+ * before it leaves it unanswered. A reserved byte the source left other than
+ * zero, or a bit of available this library does not know, makes the whole
+ * answer no answer: what it means, this library cannot tell. 32 bytes on
+ * every target: struct_size takes 8 on each. Since revision
+ * @abi-revision(sources-are-closures). */
 typedef struct zext_resource_reading_t {
   size_t struct_size; /* set by the library; see above */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -229,10 +232,9 @@ typedef struct zext_resource_reading_t {
                              target */
 #endif
   zext_snapshot_parts_t available; /* the ZEXT_SNAPSHOT_HAS_* bits */
-  uint8_t reserved;                /* zero */
   uint16_t cpu_permille; /* busy share since the last reading, in thousandths */
   uint16_t tasks;        /* how many tasks the node runs */
-  uint16_t reserved2;    /* zero */
+  uint16_t reserved;     /* zero */
   uint64_t heap_in_use;     /* bytes on the heap in use now */
   uint64_t heap_high_water; /* the most bytes there have been in use */
 } zext_resource_reading_t;
@@ -262,7 +264,17 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * the program chose. out_handle receives the handle
  * zext_clock_source_unregister takes and may be NULL. Z_OK; ZEXT_ERR_NULL for
  * a NULL read; ZEXT_ERR_OVERFLOW when the registry's places are all taken.
- * Since revision @abi-revision(zext-final-form).
+ *
+ * The library takes read, drop and context as one closure, whatever it
+ * answers. drop, which may be NULL, runs once with context, after the last
+ * read has returned: read is not called after it, and context is the
+ * program's again. It runs when the clock is unregistered, when
+ * zext_object_pool_release lets go of the registry, and before
+ * zext_clock_source_register returns when it refuses the clock; where a read
+ * of the clock is running then, it runs as the last of them returns, on that
+ * thread. It runs with no lock of the library held. context must stay valid
+ * until then, and with no drop until the program knows that no read runs.
+ * Since revision @abi-revision(sources-are-closures).
  *
  * The registry is the process's instruments', its places laid in the block
  * the process's first object reserves (z_config_default, or any other first
@@ -272,14 +284,14 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * functions before the first object answers ZEXT_ERR_PROCESS_NOT_OPEN, and
  * after the release, until a next first object opens a new registry,
  * ZEXT_ERR_PROCESS_RELEASED: nothing is registered, removed or reported. With
- * no clock registered, z_timestamp_new reads the system clock. A read runs
- * while the library holds the registry, so the release waits for it: read
- * makes and drops none of the library's objects. Since revision
+ * no clock registered, z_timestamp_new reads the system clock. Neither the
+ * release nor an unregistration waits for a read that runs. Since revision
  * @abi-revision(process-instruments-hold-the-clock-registry).
  *
- * zext_clock_source_unregister removes a clock registered earlier; the
- * library then no longer calls it. Z_OK; Z_EINVAL for a handle that is not
- * registered, which a handle of a registry released is not.
+ * zext_clock_source_unregister removes a clock registered earlier: no read of
+ * it begins after this returns, and its drop runs as said above. A clock may
+ * unregister itself from inside its read. Z_OK; Z_EINVAL for a handle that is
+ * not registered, which a handle of a registry released is not.
  *
  * zext_clock_report tells the library about the registered clock. The library
  * cannot know whether the clock follows a reference; the program can. A build
@@ -302,7 +314,7 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
 #if defined(ZEXT_FEATURE_CLOCK_SOURCE) && ZEXT_FEATURE_CLOCK_SOURCE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_clock_source_register(uint32_t *out_handle, zext_clock_read_fn *read,
-                           void *context);
+                           z_closure_drop_callback_t drop, void *context);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_source_unregister(uint32_t handle);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_get_time(uint64_t *secs,
@@ -526,11 +538,19 @@ zext_supervision_get_state(uint8_t checkpoint);
 #if defined(ZEXT_FEATURE_RESOURCE_SNAPSHOT) && ZEXT_FEATURE_RESOURCE_SNAPSHOT == 1
 /* Set the source, or clear it with a NULL read. With none set, a snapshot is
  * still taken, with the message counts and no part of the platform's. The
- * source must be safe to call from the thread that calls zext_snapshot_poll,
- * and context must stay valid, for as long as it is set. Z_OK. Since
- * revision @abi-revision(zext-final-form). */
+ * source must be safe to call from the thread that calls zext_snapshot_poll.
+ *
+ * The library takes read, drop and context as one closure. drop, which may be
+ * NULL, runs once with context, after the last read has returned: when
+ * another source takes its place or it is cleared, or, where a read of it is
+ * running then, as the last of them returns, on that thread; for a NULL read,
+ * before this returns. It runs with no lock of the library held. context must
+ * stay valid until then, and with no drop until the program knows that no
+ * read runs. A source may set another or clear itself from inside its read.
+ * Z_OK. Since revision @abi-revision(sources-are-closures). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_snapshot_set_source(zext_snapshot_source_fn *read, void *context);
+zext_snapshot_set_source(zext_snapshot_source_fn *read,
+                         z_closure_drop_callback_t drop, void *context);
 
 /* Take a snapshot if the build's period has passed since the last, of the
  * session's received messages and whatever the source answers. 1 when one was
@@ -708,7 +728,8 @@ zext_internal_entropy_check(const zext_owned_entropy_t *this_);
  * a library it loads itself (GetProcAddress, dlsym): declared in every build,
  * as a type is. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_register_t)(
-    uint32_t *out_handle, zext_clock_read_fn *read, void *context);
+    uint32_t *out_handle, zext_clock_read_fn *read,
+    z_closure_drop_callback_t drop, void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_unregister_t)(
     uint32_t handle);
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_report_t)(
@@ -740,7 +761,8 @@ typedef bool (ZEXT_CALL *zext_pfn_supervision_get_healthy_t)(void);
 typedef zext_supervision_state_t (ZEXT_CALL *zext_pfn_supervision_get_state_t)(
     uint8_t checkpoint);
 typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_set_source_t)(
-    zext_snapshot_source_fn *read, void *context);
+    zext_snapshot_source_fn *read, z_closure_drop_callback_t drop,
+    void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_poll_t)(
     const z_loaned_session_t *session);
 typedef size_t (ZEXT_CALL *zext_pfn_snapshot_get_size_t)(void);

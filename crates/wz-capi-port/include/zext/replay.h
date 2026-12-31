@@ -291,8 +291,11 @@ ZEXT_API void ZEXT_CALL
 zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
 
 /* Declare the cache's queryable on keyexpr followed by suffix. options may be
- * NULL under frame-per-sample. Z_OK; ZEXT_ERR_NULL; Z_EINVAL for text that is not
- * UTF-8, a cache that serves already, or a chunk of 0 under segmented;
+ * NULL under frame-per-sample, which judges the ones it is given and uses none.
+ * Z_OK; ZEXT_ERR_NULL; Z_EINVAL for a struct_size short of the base, text that is
+ * not UTF-8, a cache that serves already, or a chunk of 0 under segmented;
+ * ZEXT_ERR_UNSUPPORTED for a reserved byte of options set, or a byte past this
+ * library's struct;
  * Z_EINVAL for a suffixed key that is no key expression;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a segment profile or values refused;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the key or a

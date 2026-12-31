@@ -24,18 +24,85 @@ use wz_session_core::resource_snapshot::{
 };
 
 use super::Refusal;
+pub use crate::program_closure::DropFn;
+use crate::program_closure::{self, Calls, Closure, Holds, Place};
 
 /// The snapshot this build takes: `SNAPSHOT_HISTOGRAM_BUCKETS` buckets.
 type BuildSnapshot = Snapshot<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>;
 
-/// What a source writes: the readings it has, and which of them it has.
+/// What a source writes: the readings it has, and which of them it has. 32 bytes on every target,
+/// `struct_size` taking 8 on each.
 ///
 /// `available` is the bits [`AVAILABLE_CPU`], [`AVAILABLE_HEAP`] and [`AVAILABLE_TASKS`]; a field
 /// whose bit is clear is not read, whatever the source left in it.
 ///
-/// The library hands the source this struct with `struct_size` set to its bytes, and the source
-/// writes no byte past them. A field is only ever added at the end, so a source compiled before it
-/// leaves it as the library set it: zeroed, and so unavailable when it carries a bit of its own.
+/// The library hands the source this struct with `struct_size` set to its bytes and every field
+/// zeroed, and the source writes no byte past them. A field is only ever added at the end, so a
+/// source compiled before it leaves it unanswered. A reserved byte the source left other than zero,
+/// or a bit of `available` this build does not know, is what a later build says there: the whole
+/// answer is then no answer, as this build cannot tell what it means.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceReading {
+    /// The bytes of the struct the library hands the source.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// Which of the readings the source answers.
+    pub available: u16,
+    /// How much of the time the CPU was busy since the last reading, in thousandths.
+    pub cpu_permille: u16,
+    /// How many tasks the node runs.
+    pub tasks: u16,
+    /// Zero.
+    pub reserved: u16,
+    /// Bytes on the heap in use now.
+    pub heap_in_use: u64,
+    /// The most bytes there have been in use.
+    pub heap_high_water: u64,
+}
+
+impl Default for SourceReading {
+    /// Nothing answered, sized as this build's struct.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            available: 0,
+            cpu_permille: 0,
+            tasks: 0,
+            reserved: 0,
+            heap_in_use: 0,
+            heap_high_water: 0,
+        }
+    }
+}
+
+impl SourceReading {
+    /// What the source answered, or nothing for an answer this build cannot read whole.
+    fn answered(&self) -> ResourceReading {
+        const KNOWN: u16 = AVAILABLE_CPU | AVAILABLE_HEAP | AVAILABLE_TASKS;
+        if self.available & !KNOWN != 0
+            || self.reserved != 0
+            || self.reserved_size.iter().any(|byte| *byte != 0)
+        {
+            return ResourceReading::default();
+        }
+        let has = |part| self.available & part != 0;
+        ResourceReading {
+            cpu_permille: has(AVAILABLE_CPU).then_some(self.cpu_permille),
+            heap: has(AVAILABLE_HEAP).then_some(HeapReading {
+                in_use: self.heap_in_use,
+                high_water: self.heap_high_water,
+            }),
+            tasks: has(AVAILABLE_TASKS).then_some(self.tasks),
+            events_dropped: None,
+        }
+    }
+}
+
+/// [`SourceReading`] as a source that takes its context first writes it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ResourceReadingC {
@@ -71,55 +138,88 @@ impl Default for ResourceReadingC {
     }
 }
 
+impl From<ResourceReadingC> for SourceReading {
+    /// The byte beside `available` is the high one of the wider `available`, where a bit set is a
+    /// part this build does not know.
+    fn from(out: ResourceReadingC) -> Self {
+        Self {
+            available: u16::from_le_bytes([out.available, out.reserved]),
+            cpu_permille: out.cpu_permille,
+            tasks: out.tasks,
+            reserved: out.reserved2,
+            heap_in_use: out.heap_in_use,
+            heap_high_water: out.heap_high_water,
+            ..Self::default()
+        }
+    }
+}
+
 /// The program's resource source: fills `out` and returns 0, or returns anything else when it
 /// cannot answer at all, which takes the snapshot with no part available.
 pub type SourceFn = unsafe extern "C" fn(context: *mut c_void, out: *mut ResourceReadingC) -> i8;
 
-/// The source answers the CPU use.
-pub const AVAILABLE_CPU: u8 = HAS_CPU;
-/// The source answers the heap.
-pub const AVAILABLE_HEAP: u8 = HAS_HEAP;
-/// The source answers the task count.
-pub const AVAILABLE_TASKS: u8 = HAS_TASKS;
+/// [`SourceFn`], with the context last.
+pub type SourceContextLastFn =
+    unsafe extern "C" fn(out: *mut SourceReading, context: *mut c_void) -> i8;
 
+/// A source, in the argument order of the ABI that set it.
 #[derive(Clone, Copy)]
-struct Source {
-    read: SourceFn,
-    context: *mut c_void,
+pub enum SourceCall {
+    /// The context first.
+    ContextFirst(SourceFn),
+    /// The context last.
+    ContextLast(SourceContextLastFn),
 }
 
-// SAFETY: the program owns the source's thread-safety and the context's lifetime; the context is
-// opaque here and only handed back to the source.
-unsafe impl Send for Source {}
+/// The source answers the CPU use.
+pub const AVAILABLE_CPU: u16 = HAS_CPU as u16;
+/// The source answers the heap.
+pub const AVAILABLE_HEAP: u16 = HAS_HEAP as u16;
+/// The source answers the task count.
+pub const AVAILABLE_TASKS: u16 = HAS_TASKS as u16;
 
-impl Source {
-    /// What the source answers, or nothing for a source that could not.
-    ///
-    /// # Safety
-    /// Under the contract of [`set_source`].
-    unsafe fn read(self) -> ResourceReading {
-        // Sized as this build's struct, so a source compiled against a shorter one writes its own
-        // prefix and the fields past it stay unanswered.
-        let mut out = ResourceReadingC::default();
-        if (self.read)(self.context, &mut out) != 0 {
-            return ResourceReading::default();
+/// What the source `read` answers called with `context`, a closure's, or nothing for a source that
+/// could not.
+fn read_source(read: SourceCall, context: *mut c_void) -> ResourceReading {
+    // Sized as this build's struct, so a source compiled against a shorter one writes its own
+    // prefix and the fields past it stay unanswered.
+    let mut out = SourceReading::default();
+    // SAFETY: the pointers are to locals that outlive the call; the source is the program's, under
+    // the contract of its closure (`Closure::new`).
+    let code = unsafe {
+        match read {
+            SourceCall::ContextFirst(read) => {
+                let mut own = ResourceReadingC::default();
+                let code = read(context, &mut own);
+                out = own.into();
+                code
+            }
+            SourceCall::ContextLast(read) => read(&mut out, context),
         }
-        ResourceReading {
-            cpu_permille: (out.available & HAS_CPU != 0).then_some(out.cpu_permille),
-            heap: (out.available & HAS_HEAP != 0).then_some(HeapReading {
-                in_use: out.heap_in_use,
-                high_water: out.heap_high_water,
-            }),
-            tasks: (out.available & HAS_TASKS != 0).then_some(out.tasks),
-            events_dropped: None,
-        }
+    };
+    if code == 0 {
+        out.answered()
+    } else {
+        ResourceReading::default()
     }
 }
 
 struct Doors {
     sampler: BuildSampler,
-    source: Option<Source>,
+    source: Place<SourceCall>,
     origin: Instant,
+}
+
+impl Holds for Doors {
+    type Call = SourceCall;
+
+    fn calls(&mut self) -> &mut Calls {
+        self.source.calls()
+    }
+
+    fn holds(&self, registration: u32) -> bool {
+        self.source.holds(registration)
+    }
 }
 
 impl Doors {
@@ -163,7 +263,7 @@ fn doors() -> &'static Mutex<Doors> {
             // The doors are the process's and no node's, so they hold no runtime limits of their
             // own: the sampler takes the build's period.
             sampler: sampler(&wz_session_core::limits::RuntimeLimits::BUILD),
-            source: None,
+            source: Place::new(),
             origin: Instant::now(),
         })
     })
@@ -173,36 +273,52 @@ fn locked() -> MutexGuard<'static, Doors> {
     doors().lock()
 }
 
-/// Set the source [`poll`] asks for the platform's readings, or clear it with `None`. With none
+/// Set the source [`poll`] asks for the platform's readings, or clear it with no `read`. With none
 /// set, a snapshot is still taken, with the message counts and no part of the platform's
 /// available.
 ///
+/// The library takes `read`, `drop` and `context` as one closure: `drop`, if any, runs once, after
+/// the last read has returned, when another source takes its place or it is cleared, or before this
+/// returns where there is no `read`. It runs with no lock of the library held.
+///
 /// # Safety
-/// `read` must be safe to call from the thread that calls [`poll`] for as long as it is set, and
-/// `context` must stay valid as long.
-pub unsafe fn set_source(read: Option<SourceFn>, context: *mut c_void) {
-    locked().source = read.map(|read| Source { read, context });
+/// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
+/// until `drop` has run; without one, until no read runs after the source was let go of.
+pub unsafe fn set_source(read: Option<SourceCall>, drop: Option<DropFn>, context: *mut c_void) {
+    // SAFETY: the contract of this function is the closure's.
+    let source = read.map(|read| unsafe { Closure::new(read, drop, context) });
+    let nothing_to_read = source.is_none();
+    let let_go = locked().source.put(source);
+    core::mem::drop(let_go);
+    if nothing_to_read {
+        // SAFETY: as above.
+        core::mem::drop(unsafe { Closure::new((), drop, context) });
+    }
 }
 
 /// Take a snapshot if the build's period has passed since the last, of the messages `messages`
 /// says the node has received and whatever the source answers. True when one was taken, false when
 /// none was due. The first call takes one.
 pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
-    let (now, source) = {
-        let doors = locked();
-        let now = doors.now();
-        if !doors.sampler.is_due(now) {
-            return false;
-        }
-        (now, doors.source)
-    };
+    let mut due = None;
     // The program's source and the engine's counters are read with no lock of the library held,
     // so a source that calls back into a door does not wait on this one.
-    let reading = match source {
-        // SAFETY: the program's source, under the contract of `set_source`.
-        Some(source) => unsafe { source.read() },
-        None => ResourceReading::default(),
+    let reading = program_closure::call(
+        doors(),
+        |doors| {
+            let now = doors.now();
+            if !doors.sampler.is_due(now) {
+                return None;
+            }
+            due = Some(now);
+            doors.source.held()
+        },
+        read_source,
+    );
+    let Some(now) = due else {
+        return false;
     };
+    let reading = reading.unwrap_or_default();
     let reading = with_events_dropped(reading);
     let messages = messages().unwrap_or_else(BuildMessageReading::empty);
     locked().sampler.take(now, reading, messages);
@@ -243,59 +359,223 @@ pub fn latest_json() -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Writes into the context the `struct_size` it was handed, and answers nothing.
-    unsafe extern "C" fn tell_the_size(context: *mut c_void, out: *mut ResourceReadingC) -> i8 {
-        // SAFETY: the tests hand a `usize` as the context, and the library a whole reading.
-        unsafe { *context.cast::<usize>() = (*out).struct_size };
-        0
+    /// What a test's source answers, and what it was handed.
+    struct Told {
+        code: i8,
+        answer: SourceReading,
+        handed: usize,
+        drops: u32,
+    }
+
+    impl Told {
+        fn answering(answer: SourceReading) -> Self {
+            Self {
+                code: 0,
+                answer,
+                handed: 0,
+                drops: 0,
+            }
+        }
+
+        fn context(&mut self) -> *mut c_void {
+            (self as *mut Self).cast()
+        }
+
+        fn read(&mut self) -> ResourceReading {
+            read_source(SourceCall::ContextLast(answer), self.context())
+        }
+    }
+
+    /// Writes what it is told past the size it is handed, which it records.
+    unsafe extern "C" fn answer(out: *mut SourceReading, context: *mut c_void) -> i8 {
+        // SAFETY: the tests hand a `Told` as the context, and the library a whole reading.
+        unsafe {
+            let told = &mut *context.cast::<Told>();
+            told.handed = (*out).struct_size;
+            *out = told.answer;
+            told.code
+        }
+    }
+
+    unsafe extern "C" fn dropped(context: *mut c_void) {
+        // SAFETY: as in `answer`.
+        unsafe { (*context.cast::<Told>()).drops += 1 };
     }
 
     /// Answers the CPU as a source compiled when the struct ended at `cpu_permille` does,
     /// writing no byte past it.
     unsafe extern "C" fn write_a_shorter_struct(
+        out: *mut SourceReading,
         _context: *mut c_void,
-        out: *mut ResourceReadingC,
     ) -> i8 {
         // SAFETY: the library hands a whole reading.
         unsafe {
-            (*out).available = HAS_CPU;
+            (*out).available = AVAILABLE_CPU;
             (*out).cpu_permille = 250;
         }
         0
     }
 
-    #[test]
-    fn the_size_is_the_first_field_and_the_readings_follow_it() {
-        assert_eq!(core::mem::offset_of!(ResourceReadingC, struct_size), 0);
-        assert_eq!(
-            core::mem::offset_of!(ResourceReadingC, available),
-            core::mem::size_of::<usize>()
-        );
+    const EVERY_PART: u16 = AVAILABLE_CPU | AVAILABLE_HEAP | AVAILABLE_TASKS;
+
+    fn whole() -> SourceReading {
+        SourceReading {
+            available: EVERY_PART,
+            cpu_permille: 250,
+            tasks: 7,
+            heap_in_use: 4096,
+            heap_high_water: 8192,
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn a_source_is_handed_the_bytes_of_the_struct_it_writes() {
-        let mut handed = 0usize;
-        let source = Source {
-            read: tell_the_size,
-            context: (&mut handed as *mut usize).cast(),
+    fn the_reading_lies_as_both_headers_declare_it() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(SourceReading, struct_size), 0);
+        assert_eq!(offset_of!(SourceReading, reserved_size), size_of::<usize>());
+        assert_eq!(offset_of!(SourceReading, available), 8);
+        assert_eq!(offset_of!(SourceReading, cpu_permille), 10);
+        assert_eq!(offset_of!(SourceReading, tasks), 12);
+        assert_eq!(offset_of!(SourceReading, reserved), 14);
+        assert_eq!(offset_of!(SourceReading, heap_in_use), 16);
+        assert_eq!(offset_of!(SourceReading, heap_high_water), 24);
+        assert_eq!(size_of::<SourceReading>(), 32);
+        assert_eq!(
+            offset_of!(ResourceReadingC, available),
+            size_of::<usize>(),
+            "the one that takes its context first"
+        );
+    }
+
+    /// A source is handed the bytes of the struct it writes, each part it answers is read, and a
+    /// source that says it could not answers nothing, whatever it wrote.
+    #[test]
+    fn a_source_answers_the_parts_it_says_it_has() {
+        let mut told = Told::answering(whole());
+        let reading = told.read();
+        assert_eq!(told.handed, core::mem::size_of::<SourceReading>());
+        assert_eq!((reading.cpu_permille, reading.tasks), (Some(250), Some(7)));
+        assert_eq!(
+            reading.heap,
+            Some(HeapReading {
+                in_use: 4096,
+                high_water: 8192
+            })
+        );
+        told.answer.available = AVAILABLE_TASKS;
+        assert_eq!(told.read().cpu_permille, None);
+        assert_eq!(told.read().tasks, Some(7));
+        told.code = -1;
+        assert_eq!(told.read(), ResourceReading::default());
+    }
+
+    /// A source that writes a reserved byte, or a part this build does not know, answers nothing:
+    /// what a later build puts there is not read as this one's zero. Turned red by a reading that
+    /// passes over either.
+    #[test]
+    fn a_reserved_byte_or_an_unknown_part_a_source_writes_is_no_answer() {
+        assert_eq!(
+            Told::answering(whole()).read().cpu_permille,
+            Some(250),
+            "CONTROL"
+        );
+        for answer in [
+            SourceReading {
+                reserved: 1,
+                ..whole()
+            },
+            SourceReading {
+                available: EVERY_PART | 0x8,
+                ..whole()
+            },
+            SourceReading {
+                available: EVERY_PART | 0x8000,
+                ..whole()
+            },
+            #[cfg(target_pointer_width = "32")]
+            SourceReading {
+                reserved_size: [0, 0, 0, 1],
+                ..whole()
+            },
+        ] {
+            assert_eq!(
+                Told::answering(answer).read(),
+                ResourceReading::default(),
+                "{answer:?}"
+            );
+        }
+    }
+
+    /// The same of a source that takes its context first.
+    #[test]
+    fn a_source_taking_its_context_first_is_judged_as_the_other() {
+        unsafe extern "C" fn first(context: *mut c_void, out: *mut ResourceReadingC) -> i8 {
+            // SAFETY: the test hands a reading as the context, and the library a whole one.
+            unsafe { *out = *context.cast::<ResourceReadingC>() };
+            0
+        }
+        let answers = |mut told: ResourceReadingC| {
+            read_source(
+                SourceCall::ContextFirst(first),
+                (&raw mut told).cast::<c_void>(),
+            )
         };
-        // SAFETY: the source reads only the struct it is handed and the `usize` above.
-        let reading = unsafe { source.read() };
-        assert_eq!(handed, core::mem::size_of::<ResourceReadingC>());
-        assert_eq!(reading, ResourceReading::default(), "nothing was answered");
+        let good = ResourceReadingC {
+            available: HAS_CPU,
+            cpu_permille: 250,
+            ..Default::default()
+        };
+        assert_eq!(answers(good).cpu_permille, Some(250), "CONTROL");
+        for told in [
+            ResourceReadingC {
+                reserved: 1,
+                ..good
+            },
+            ResourceReadingC {
+                reserved2: 1,
+                ..good
+            },
+            ResourceReadingC {
+                available: HAS_CPU | 0x80,
+                ..good
+            },
+        ] {
+            assert_eq!(answers(told), ResourceReading::default());
+        }
     }
 
     #[test]
     fn a_field_past_what_a_source_writes_is_not_answered() {
-        let source = Source {
-            read: write_a_shorter_struct,
-            context: core::ptr::null_mut(),
-        };
-        // SAFETY: the source writes a prefix of the struct it is handed.
-        let reading = unsafe { source.read() };
+        let reading = read_source(
+            SourceCall::ContextLast(write_a_shorter_struct),
+            core::ptr::null_mut(),
+        );
         assert_eq!(reading.cpu_permille, Some(250));
         assert_eq!(reading.tasks, None);
         assert_eq!(reading.heap, None);
+    }
+
+    /// The process's place for a source: one is let go of as another takes its place, as it is
+    /// cleared, and at once where it names no read. Turned red by a drop left out or run twice.
+    #[test]
+    fn a_source_is_dropped_as_it_leaves_its_place() {
+        let mut told = [(); 3].map(|()| Told::answering(whole()));
+        let [first, second, unread] = &mut told;
+        let read = Some(SourceCall::ContextLast(answer));
+        let drops = |told: &Told| told.drops;
+        // SAFETY: the contexts are the test's locals, dropped before it returns, and no other test
+        // of this crate polls.
+        unsafe {
+            set_source(read, Some(dropped), first.context());
+            assert_eq!(drops(first), 0, "CONTROL: held");
+            set_source(read, Some(dropped), second.context());
+            assert_eq!((drops(first), drops(second)), (1, 0));
+            set_source(None, Some(dropped), unread.context());
+            assert_eq!((drops(first), drops(second)), (1, 1));
+            assert_eq!(drops(unread), 1, "a source with no read");
+            set_source(None, None, core::ptr::null_mut());
+        }
+        assert_eq!(told.map(|told| told.drops), [1; 3]);
     }
 }

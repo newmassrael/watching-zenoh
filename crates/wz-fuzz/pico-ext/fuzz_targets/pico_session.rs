@@ -213,6 +213,9 @@ unsafe extern "C" fn on_watch_drop(context: *mut c_void) {
 struct Source {
     reading: Cell<[u8; 32]>,
     says: Cell<bool>,
+    /// How many times it was set, and let go of.
+    sets: Cell<u32>,
+    drops: Cell<u32>,
 }
 
 unsafe extern "C" fn read_source(out: *mut zext_resource_reading_t, context: *mut c_void) -> i8 {
@@ -222,11 +225,17 @@ unsafe extern "C" fn read_source(out: *mut zext_resource_reading_t, context: *mu
     }
     let out = &mut *out;
     let bytes = source.reading.get();
-    out.available = bytes[0];
+    out.available = u16::from_le_bytes([bytes[0], bytes[13]]);
     out.cpu_permille = u16::from_le_bytes([bytes[1], bytes[2]]);
     out.tasks = u16::from_le_bytes([bytes[3], bytes[4]]);
     out.heap_in_use = u64::from_le_bytes(bytes[5..13].try_into().expect("eight bytes"));
+    out.reserved = u16::from(bytes[14]);
     0
+}
+
+unsafe extern "C" fn drop_source(context: *mut c_void) {
+    let source = &*(context as *const Source);
+    source.drops.set(source.drops.get() + 1);
 }
 
 /// A view of a key the program holds for the call.
@@ -398,9 +407,10 @@ fuzz_target!(|data: &[u8]| {
     }
     // SAFETY: a null source; the snapshot reads none after this.
     assert_eq!(
-        unsafe { zext_snapshot_set_source(None, core::ptr::null_mut()) },
+        unsafe { zext_snapshot_set_source(None, None, core::ptr::null_mut()) },
         Z_OK
     );
+    assert_eq!(source.drops.get(), source.sets.get());
     drop(source);
     drop(entities);
 });
@@ -984,9 +994,19 @@ fn snapshot(far: &FarEnd, source: &Source, taken: &mut bool, a: &mut Reader) {
             source.says.set(reading[31] & 1 == 0);
             // SAFETY: `source` outlives the setting, which the input clears at its end.
             let rc = unsafe {
-                zext_snapshot_set_source(Some(read_source), source as *const Source as *mut c_void)
+                zext_snapshot_set_source(
+                    Some(read_source),
+                    Some(drop_source),
+                    source as *const Source as *mut c_void,
+                )
             };
             assert_eq!(rc, Z_OK, "snapshot_set_source");
+            assert_eq!(
+                source.drops.get(),
+                source.sets.get(),
+                "the source set before is let go of, and the one set now is not"
+            );
+            source.sets.set(source.sets.get() + 1);
         }
         1 => {
             // SAFETY: a live session.

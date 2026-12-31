@@ -642,6 +642,11 @@ struct Elements {
 }
 
 impl Elements {
+    /// Where the element at `at`, below the count, lies.
+    fn place(&self, at: usize) -> *const u8 {
+        self.base.wrapping_add(at.wrapping_mul(self.stride))
+    }
+
     /// The element at `at`, below the count, as far as the program's struct goes: a field past it
     /// is zero, its absent value.
     ///
@@ -654,7 +659,7 @@ impl Elements {
         // over them are the program's.
         unsafe {
             crate::sized_in::read_judged(
-                self.base.wrapping_add(at.wrapping_mul(self.stride)),
+                self.place(at),
                 element.as_mut_ptr().cast::<u8>(),
                 core::mem::size_of::<zext_declaration_t>(),
                 crate::struct_bases::zext_declaration_t,
@@ -663,28 +668,43 @@ impl Elements {
         }
     }
 
-    /// What every element states, judged before anything is taken: its kind known and built, its
-    /// key and its handle given, a closure given exactly where its kind takes one, and no byte set
-    /// that this build has no member for.
+    /// Whether this build has every member the elements set: `ZEXT_ERR_UNSUPPORTED` for a byte set
+    /// past its struct, or a reserved one.
+    ///
+    /// # Safety
+    /// The array is the program's, as [`elements`] judged its sizes.
+    unsafe fn known(&self) -> Result<(), ZResult> {
+        for at in 0..self.count {
+            // SAFETY: the element is `stride` bytes of the program's, which its `struct_size` states.
+            let code = unsafe {
+                crate::sized_in::judge_size(
+                    self.place(at),
+                    core::mem::size_of::<zext_declaration_t>(),
+                    crate::struct_bases::zext_declaration_t,
+                )
+            };
+            if code != Z_OK {
+                return Err(code);
+            }
+            let element = self.at(at);
+            if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
+                return Err(ZEXT_ERR_UNSUPPORTED);
+            }
+        }
+        Ok(())
+    }
+
+    /// What every element states, judged before anything is taken: every member of it this build's
+    /// ([`Self::known`]), its kind known and built, its key and its handle given, and a closure given
+    /// exactly where its kind takes one.
     ///
     /// # Safety
     /// The array is the program's, as [`elements`] read it.
     unsafe fn judged(&self) -> Result<(), ZResult> {
+        self.known()?;
         for at in 0..self.count {
             let element = self.at(at);
             let parts = Parts::of(&element)?;
-            if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
-                return Err(ZEXT_ERR_UNSUPPORTED);
-            }
-            // The size was read as the array's stride, so this refuses a member past this build's.
-            let past = crate::sized_in::judge_size(
-                self.base.wrapping_add(at.wrapping_mul(self.stride)),
-                core::mem::size_of::<zext_declaration_t>(),
-                crate::struct_bases::zext_declaration_t,
-            );
-            if past != Z_OK {
-                return Err(past);
-            }
             if parts.keyexpr.is_null()
                 || parts.entity.is_null()
                 || (parts.takes_closure() && parts.callback.is_null())
@@ -994,9 +1014,8 @@ unsafe fn open_judged(
 /// `ext` NULL, or a count of 0 with no member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
 /// the base, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
-/// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` with a byte set past
-/// this build's, and for
-/// a close that waits for the session's threads in a build without `close-keep-closing`;
+/// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` or element with a byte
+/// set past this build's, and for a close that waits for the session's threads in a build without `close-keep-closing`;
 /// nothing undeclared or closed on these. An element whose handle is null is passed over.
 ///
 /// # Safety
@@ -1033,6 +1052,9 @@ pub unsafe extern "C" fn zext_close(
             Ok(elements) => elements,
             Err(code) => return code,
         };
+        if let Err(code) = elements.known() {
+            return code;
+        }
         // A close waits for what the frames below this call hold, so its steps are not begun.
         if crate::session::is_in_program_call(session) {
             return crate::session::refused_in_call();

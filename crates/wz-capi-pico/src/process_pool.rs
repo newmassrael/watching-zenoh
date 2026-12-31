@@ -133,7 +133,7 @@ use wz_session_core::shared_key_ids::{BlockDoor, DoorAsk, BLOCK_ALIGN, PLACE_BYT
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-use wz_node_time::instruments::{Instruments, Opened};
+use wz_node_time::instruments::{Instruments, Opened, Released};
 
 /// How many slot sizes the pools are reported by, the smallest 16 bytes and each one twice the one
 /// before, up to 16 KiB. The classes size no slot, so they are kept, as the counts are
@@ -1400,13 +1400,13 @@ impl Pools {
     }
 
     /// Let the process's instruments this region opened go: the doors are refused from here on,
-    /// and none is in when this returns, so the tail may go with the region.
+    /// and none is in when this returns, so the tail may go with the region once what the release
+    /// let go of has.
     #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-    fn let_go_of_instruments(&mut self) {
-        if let Some((instruments, opened)) = self.instruments.take() {
-            // Refused only for a token of another opening, which a region's own is not.
-            let _ = instruments.release(opened);
-        }
+    fn let_go_of_instruments(&mut self) -> Option<Released> {
+        let (instruments, opened) = self.instruments.take()?;
+        // Refused only for a token of another opening, which a region's own is not.
+        instruments.release(opened).ok()
     }
 
     /// Lay the pools at `at` over the memory at `base` by `plan`, the table its classes lay and the
@@ -1875,11 +1875,15 @@ impl Pools {
 
 /// Pools let go of the instruments they opened over their region's tail before the context they
 /// lie in gives the region's memory back ([`Context::let_go`]): none of their doors is in when the
-/// memory goes.
+/// memory goes. A release let go of them before ([`Reserved::decide_release`]), so what comes here
+/// with them open is an image being unloaded, which calls none of the drops the program registered
+/// ([`let_go_at_unload`]).
 #[cfg(any(feature = "event-ring", feature = "clock-source"))]
 impl Drop for Pools {
     fn drop(&mut self) {
-        self.let_go_of_instruments();
+        if let Some(released) = self.let_go_of_instruments() {
+            released.abandon();
+        }
     }
 }
 
@@ -2065,7 +2069,7 @@ impl Reserved {
             return Decided::Kept;
         }
         if self.context.is_none() {
-            return Decided::Released(None, false);
+            return Decided::Released(Taken::default());
         }
         #[cfg(feature = "log-sink")]
         let taken = self.attached().take();
@@ -2076,17 +2080,15 @@ impl Reserved {
             }
             return Decided::Kept;
         }
-        // Under the lock: an object that reserves the next region after it finds the instruments
-        // released, and opens them over its own tail.
-        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-        if let Some(pools) = self.pools_mut() {
-            pools.let_go_of_instruments();
-        }
-        #[cfg(feature = "log-sink")]
-        let reached = taken.is_some();
-        #[cfg(not(feature = "log-sink"))]
-        let reached = false;
-        Decided::Released(self.context.take(), reached)
+        Decided::Released(Taken {
+            // Under the lock: an object that reserves the next region after it finds the
+            // instruments released, and opens them over its own tail.
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+            instruments: self.pools_mut().and_then(Pools::let_go_of_instruments),
+            context: self.context.take(),
+            #[cfg(feature = "log-sink")]
+            reached: taken.is_some(),
+        })
     }
 
     /// The instruments a region opens over its tail: the process's, or a test's own.
@@ -3535,8 +3537,21 @@ enum Decided {
     /// The log reached is not the one held still when the lock was taken: asked again.
     #[cfg(feature = "log-sink")]
     Moved,
-    /// The context taken, to be let go of, and whether its log was reached until now.
-    Released(Option<NonNull<Context>>, bool),
+    /// The context taken, to be let go of.
+    Released(Taken),
+}
+
+/// What a release took under the lock of the context, let go of once nothing is held.
+#[cfg(feature = "object-pool")]
+#[derive(Default)]
+struct Taken {
+    /// What the process's instruments let go of, which lies in the context's block.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    instruments: Option<Released>,
+    context: Option<NonNull<Context>>,
+    /// Whether the context's log was reached until now.
+    #[cfg(feature = "log-sink")]
+    reached: bool,
 }
 
 /// [`release`] of the context `reserved` holds, the count of sessions let go of by `rows`, which
@@ -3559,19 +3574,23 @@ fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
     };
     #[cfg(not(feature = "log-sink"))]
     let decided = reserved.hold(|reserved| reserved.decide_release(&mut rows));
-    let Decided::Released(context, reached) = decided else {
+    let Decided::Released(taken) = decided else {
         return false;
     };
     // After the lock, holding nothing, as a thread that reached the log may take the lock before
     // it lets go of the log.
     #[cfg(feature = "log-sink")]
-    if reached {
+    if taken.reached {
         attached.wait_for_pins();
     }
-    #[cfg(not(feature = "log-sink"))]
-    let _ = reached;
+    // The drops of the program's clocks, which may call any door: after the lock, before the block
+    // they lie in goes.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    if let Some(instruments) = taken.instruments {
+        instruments.let_go();
+    }
     // Freed after the lock, as nothing let go under it may take it again.
-    if let Some(context) = context {
+    if let Some(context) = taken.context {
         // SAFETY: the context was held, so laid, no reservation holds it after the take, and no
         // thread reaches its log any longer.
         unsafe { Context::let_go(context) }

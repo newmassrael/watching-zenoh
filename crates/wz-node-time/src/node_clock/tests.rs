@@ -709,25 +709,28 @@ fn the_policy_trusted_only_stamps_nothing_until_a_reference_is_reported_and_afte
 #[cfg(feature = "clock-source")]
 #[test]
 fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothing() {
-    use crate::clock_registry::{ClockRegistry, ClockSlot};
-    // The two clocks the test registers in turn, as one type a registry holds in place.
-    enum Registered {
-        Ahead(AheadEpoch),
-        Unset(UnsetEpoch),
-    }
-    impl wz_session_core::epoch::EpochSource for Registered {
-        fn try_since_epoch(
-            &self,
-        ) -> Result<wz_session_core::epoch::SinceEpoch, wz_session_core::epoch::EpochUnavailable>
-        {
-            match self {
-                Self::Ahead(clock) => clock.try_since_epoch(),
-                Self::Unset(clock) => clock.try_since_epoch(),
-            }
+    use crate::clock_registry::{ClockCall, ClockRegistry, ClockSlot, ReadCallback};
+    use core::ffi::c_void;
+    // The two clocks the test registers in turn. The first is set ahead of the system clock because
+    // a hybrid logical clock never goes back: a source that read earlier than the stamp already
+    // made would be stamped over, not followed.
+    unsafe extern "C" fn ahead(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
+        // SAFETY: the registry hands its own locals.
+        unsafe {
+            *secs = 4_000_000_000;
+            *nanos = 0;
         }
+        0
     }
+    unsafe extern "C" fn unset(_: *mut u64, _: *mut u32, _: *mut c_void) -> i8 {
+        -1
+    }
+    let clock = |read| {
+        // SAFETY: neither read touches its context, and there is no drop.
+        unsafe { ReadCallback::new(ClockCall::ContextLast(read), None, core::ptr::null_mut()) }
+    };
     let places = Vec::from_iter((0..2).map(|_| ClockSlot::new())).leak();
-    let registry: &'static ClockRegistry<'static, Registered> =
+    let registry: &'static ClockRegistry<'static> =
         Box::leak(Box::new(ClockRegistry::over(places)));
     let node = NodeHlc::for_node_with_registry_by(
         &[0x05],
@@ -742,23 +745,9 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
         "nothing registered: the system clock"
     );
 
-    // The application's own clock, registered after the node exists: its date is the node's. It
-    // is set ahead of the system clock because a hybrid logical clock never goes back: a source
-    // that read earlier than the stamp already made would be stamped over, not followed.
-    struct AheadEpoch;
-    impl wz_session_core::epoch::EpochSource for AheadEpoch {
-        fn try_since_epoch(
-            &self,
-        ) -> Result<wz_session_core::epoch::SinceEpoch, wz_session_core::epoch::EpochUnavailable>
-        {
-            Ok(wz_session_core::epoch::SinceEpoch {
-                secs: 4_000_000_000,
-                nanos: 0,
-            })
-        }
-    }
+    // The application's own clock, registered after the node exists: its date is the node's.
     let id = registry
-        .register(Registered::Ahead(AheadEpoch))
+        .register(clock(ahead))
         .expect("room for one source");
     let stamp = node.stamp().expect("the registered source answers");
     assert_eq!(
@@ -768,10 +757,8 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
     );
 
     // A registered clock that does not know the date leaves the node without one.
-    registry.unregister(id);
-    registry
-        .register(Registered::Unset(UnsetEpoch))
-        .expect("room");
+    assert!(registry.unregister(id).is_ok());
+    registry.register(clock(unset)).expect("room");
     assert!(
         node.stamp().is_none(),
         "the system clock is not the fallback of a clock the application chose"
@@ -783,7 +770,7 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
 fn nodes_over_one_registry_share_its_standing_and_the_host_reports_through_either() {
     use crate::clock_registry::{ClockRegistry, ClockSlot};
     let places = Vec::from_iter([ClockSlot::new()]).leak();
-    let registry: &'static ClockRegistry<'static, UnsetEpoch> =
+    let registry: &'static ClockRegistry<'static> =
         Box::leak(Box::new(ClockRegistry::over(places)));
     let build = |zid: u8| {
         NodeHlc::for_node_with_registry_by(
