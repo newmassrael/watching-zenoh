@@ -426,7 +426,8 @@ impl SensorMonitorInject for ::sce_rust_runtime::Engine<SensorMonitorPolicy> {
 pub struct SensorMonitorPolicy {
     // W3C SCXML 5.10: the session's id (script engine, invoke tracking, the
     // saved state), bound when the machine is built and never empty
-    // (docs/adr/0045): drawn, given by the host, or given by the parent.
+    // (docs/adr/0045): drawn, given by the host, or given by the parent; none
+    // on a machine taken up at rest, which reads none (docs/adr/0252, D2).
     pub session_id: Option<String>,
     // docs/adr/0150, D6: the incarnation of the session's root, drawn with its
     // id or given with it, its parent's for a child, and the one a restore
@@ -450,6 +451,26 @@ pub struct SensorMonitorPolicy {
 }
 
 impl SensorMonitorPolicy {
+
+    /// The policy of a machine taken up at rest (docs/adr/0252): its variables
+    /// read from what the machine was put down as, in declaration order, and
+    /// everything else as a policy is built with it, but for the session id,
+    /// which it has none of.
+    fn sce_taken_up(_sce_held: &mut ::sce_rust_runtime::compiled::HeldReader<'_, SENSOR_MONITOR_HELD_BYTES>) -> Self {
+        Self {
+            session_id: None,
+
+            incarnation: None,
+
+            parent_external_queue: None,
+
+            invoke_id: String::new(),
+
+            parent_session_id: String::new(),
+
+
+        }
+    }
 
     fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String, incarnation: Option<::sce_rust_runtime::helpers::session_id::Incarnation>) -> &'s mut Self {
         let sce_policy = sce_slot.as_mut_ptr();
@@ -1116,6 +1137,9 @@ impl SensorMonitorPolicy {
 /// `transition-observer` feature, each transition it takes, by the names
 /// `EngineState` answers them. It links none of the engine: one event is the
 /// door every delivery meets and one `match` on the state and the event.
+///
+/// Between two events it is put down as [`SensorMonitorHeld`], a value of
+/// SENSOR_MONITOR_HELD_BYTES bytes, and taken up again (docs/adr/0252).
 pub struct SensorMonitorCompiled {
     policy: SensorMonitorPolicy,
     run: ::sce_rust_runtime::CompiledRun<SensorMonitorState, SensorMonitorEvent>,
@@ -1317,5 +1341,98 @@ impl ::core::ops::Deref for SensorMonitorCompiled {
 impl ::core::ops::DerefMut for SensorMonitorCompiled {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.run
+    }
+}
+
+/// How many bytes [`SensorMonitorHeld`] is.
+pub const SENSOR_MONITOR_HELD_BYTES: usize = 1;
+
+/// The machine at rest, put down as a small value (docs/adr/0252): what its
+/// next event is taken against and nothing else, its configuration and its variables, in packed bits.
+///
+/// [`SensorMonitorCompiled::held`] puts a machine down between two events
+/// and [`SensorMonitorCompiled::from_held`] takes it up again, so a host
+/// that keeps many machines keeps this for each and holds one machine for the
+/// length of one event. Two machines at rest alike are put down as equal
+/// values.
+///
+/// What a machine only reports is not kept: the events it discarded, never
+/// looked at or left unhandled and the last of each, and the transition observer. A host
+/// that wants them reads them before it lets the machine go.
+///
+/// It is no saved state: its layout is private to this build of this document
+/// and is checked by nothing, so it is given in no form to store or send. A
+/// machine that crosses a process or a version is saved by `Engine`
+/// (docs/adr/0045).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SensorMonitorHeld([u8; SENSOR_MONITOR_HELD_BYTES]);
+
+impl SensorMonitorHeld {
+    /// The atomic states a run that goes on rests in, each at the number it is
+    /// put down as.
+    const RESTS_IN: [SensorMonitorState; 3] = [
+        // idle
+        SensorMonitorState::Idle,
+        // hot
+        SensorMonitorState::Hot,
+        // alarm
+        SensorMonitorState::Alarm,
+    ];
+}
+
+impl SensorMonitorHeld {
+    /// What `initialize` leaves, for a machine that has taken no event: the
+    /// document's first entry runs no content, raises nothing and enables no
+    /// eventless transition, so a machine taken up from this has skipped
+    /// nothing.
+    pub const INITIAL: Self = {
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldWriter::new();
+        // The atomic state.
+        sce_held.put(2, 0);
+        Self(sce_held.done())
+    };
+}
+
+impl SensorMonitorCompiled {
+    /// The machine put down as a small value (docs/adr/0252), which
+    /// [`from_held`](Self::from_held) takes up again. The machine is left as it
+    /// is, so its host lets it go after.
+    ///
+    /// # Errors
+    ///
+    /// A machine that is not between two events of its run says why
+    /// ([`::sce_rust_runtime::NotAtRest`]): it was not started or was stopped,
+    /// its run ended, or its last macrostep was stopped at its budget with work
+    /// left over.
+    ///
+    /// An action cannot put down the machine that runs it, which every call
+    /// borrows whole.
+    pub fn held(&self) -> ::core::result::Result<SensorMonitorHeld, ::sce_rust_runtime::NotAtRest> {
+        self.run.at_rest()?;
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldWriter::new();
+        // The atomic state.
+        sce_held.put(2, ::sce_rust_runtime::compiled::number_of(&SensorMonitorHeld::RESTS_IN, self.run.get_current_state()));
+        ::core::result::Result::Ok(SensorMonitorHeld(sce_held.done()))
+    }
+
+    /// The machine `held` was put down from, taken up again (docs/adr/0252):
+    /// running, in the same configuration and with the same variables, its
+    /// reports at nothing. This starts no run and runs no content.
+    ///
+    /// It has no session id, since the row `held` lies in is what names it and
+    /// nothing of its document reads one: its policy's `own_session_id` answers
+    /// the empty text.
+    pub fn from_held(held: SensorMonitorHeld) -> Self {
+        Self::sce_from_held(held)
+    }
+
+    fn sce_from_held(held: SensorMonitorHeld) -> Self {
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldReader::new(&held.0);
+        // The atomic state.
+        let sce_current = ::sce_rust_runtime::compiled::case_at(&SensorMonitorHeld::RESTS_IN, sce_held.take(2));
+        let mut sce_machine = Self::new(SensorMonitorPolicy::sce_taken_up(&mut sce_held));
+        sce_machine.run.start();
+        sce_machine.run.enter(sce_current);
+        sce_machine
     }
 }

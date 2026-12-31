@@ -79,27 +79,24 @@ mod models {
     fn message_passing_over_a_stack(ordered: bool) {
         check(move || {
             let data = Arc::new(AtomicU32::new(0));
-            let stack = Arc::new(std::sync::Mutex::new((false, Handover::default())));
+            // Written once and read without a wait, so it holds back no turn.
+            let stack = Arc::new(std::sync::OnceLock::<Handover>::new());
             let writer = {
                 let (data, stack) = (Arc::clone(&data), Arc::clone(&stack));
                 spawn_fn(move || {
                     data.store(42, Ordering::Release);
                     switch_point();
-                    let mut stack = stack.lock().expect("no thread panicked");
-                    stack.0 = true;
+                    let mut carried = Handover::default();
                     if ordered {
-                        stack.1.give();
+                        carried.give();
                     }
+                    stack.set(carried).expect("one thread gives the byte");
                 })
                 .expect("a thread of the model")
             };
             switch_point();
-            let came = {
-                let stack = stack.lock().expect("no thread panicked");
-                stack.1.take();
-                stack.0
-            };
-            if came {
+            if let Some(carried) = stack.get() {
+                carried.take();
                 assert_eq!(
                     data.load(Ordering::Acquire),
                     42,

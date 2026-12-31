@@ -7120,7 +7120,7 @@ pub trait TransportMessageGatedHook0<'f>: super::transport_init::TransportInitHo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7158,7 +7158,7 @@ pub trait TransportMessageGatedHook0<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -7199,7 +7199,7 @@ pub trait TransportMessageGatedHook1<'f>: super::transport_open::TransportOpenHo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7237,7 +7237,7 @@ pub trait TransportMessageGatedHook1<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -7278,7 +7278,7 @@ pub trait TransportMessageGatedHook2<'f>: super::transport_close::TransportClose
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7316,7 +7316,7 @@ pub trait TransportMessageGatedHook2<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -7357,7 +7357,7 @@ pub trait TransportMessageGatedHook3<'f>: super::transport_keep_alive::Transport
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7395,7 +7395,7 @@ pub trait TransportMessageGatedHook3<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -7436,7 +7436,7 @@ pub trait TransportMessageGatedHook4<'f>: super::transport_fragment_header::Tran
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7474,7 +7474,7 @@ pub trait TransportMessageGatedHook4<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -7515,7 +7515,7 @@ pub trait TransportMessageGatedHook5<'f>: super::transport_join::TransportJoinHo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7553,7 +7553,7 @@ pub trait TransportMessageGatedHook5<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -7619,7 +7619,7 @@ pub trait TransportMessageHook<'f>: super::transport_oam::TransportOamHook<'f> +
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -7656,7 +7656,7 @@ impl<'f, H: ?Sized + TransportMessageHook<'f>> ::sce_forge_runtime::table::Table
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -7880,7 +7880,16 @@ impl<'a> TransportMessageView<'a> {
             #[cfg(not(feature = "codec-close"))]
             3u8 => cursor.fail(CodecError::VariantArmNotBuilt),
             #[cfg(feature = "codec-keep-alive")]
-            4u8 => _out.body = TransportMessageViewVariant::CodecZenohTransportKeepAlive(TransportKeepAliveView::read_with(cursor, _hook)),
+            4u8 => {
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, TransportMessageViewVariant::CodecZenohTransportKeepAlive(_)) {
+                    _out.body = TransportMessageViewVariant::CodecZenohTransportKeepAlive(TransportKeepAliveView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let TransportMessageViewVariant::CodecZenohTransportKeepAlive(_b) = &mut _out.body {
+                    TransportKeepAliveView::read_into_with(cursor, _b, _hook);
+                }
+            }
             #[cfg(not(feature = "codec-keep-alive"))]
             4u8 => cursor.fail(CodecError::VariantArmNotBuilt),
             5u8 => {
