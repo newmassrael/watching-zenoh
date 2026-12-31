@@ -493,8 +493,11 @@ impl Script {
 
 impl wz_capi_port::KeyHolds for Script {
     // The script declares no key (`acquire_keyexpr` above), so no hold reaches here.
-    fn release_keyexpr(&self, _row: wz_session_core::session_tables::KeyexprHandle) -> bool {
-        false
+    fn release_keyexpr(
+        &self,
+        _row: wz_session_core::session_tables::KeyexprHandle,
+    ) -> wz_capi_port::Retraction {
+        wz_capi_port::Retraction::Retracted
     }
 
     // The script declares no key, so no row is its.
