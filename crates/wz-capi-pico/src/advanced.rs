@@ -4719,7 +4719,7 @@ mod tests {
             release: Some(count_release),
             release_context: core::ptr::from_ref(released).cast_mut().cast(),
             overflow,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 

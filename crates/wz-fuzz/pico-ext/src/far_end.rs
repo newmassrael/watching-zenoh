@@ -343,7 +343,7 @@ impl FarEnd {
             drained: None,
             drop: Some(on_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut transport: Box<zext_owned_transport_t> = Box::new(core::mem::zeroed());
         let transport_storage = ProgramStorage::of(zext_transport_storage_size);
@@ -413,7 +413,7 @@ impl FarEnd {
             },
             count: declarations.len(),
             start: ZEXT_OPEN_START_NOW,
-            reserved_start: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let rc = zext_open(
             &mut *session,
@@ -634,7 +634,7 @@ impl FarEnd {
             on_failure: ZEXT_CLOSE_CONTINUE,
             pending: ZEXT_CLOSE_PENDING_END,
             timeout_ms: 0,
-            reserved_timeout: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let rc = zext_close(
             z_session_loan_mut(&mut *self.session),

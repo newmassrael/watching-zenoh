@@ -986,7 +986,7 @@ pub(crate) mod tests {
                     declarations: declarations.as_mut_ptr(),
                     count: declarations.len(),
                     start: ZEXT_OPEN_START_LATER,
-                    reserved_start: 0,
+                    reserved: [0; core::mem::size_of::<usize>() - 4],
                 };
                 let mut session: z_owned_session_t = core::mem::zeroed();
                 assert_eq!(

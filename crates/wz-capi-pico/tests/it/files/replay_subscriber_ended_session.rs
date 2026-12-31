@@ -150,7 +150,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             drained: None,
             drop: None,
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let storage = ProgramStorage::leaked(zext_transport_storage_size);
         assert_eq!(

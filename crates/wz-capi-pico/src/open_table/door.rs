@@ -43,10 +43,10 @@ pub struct zext_open_table_t {
     pub table_format: u32,
     /// Every byte of the table, this struct's among them.
     pub table_size: u32,
-    /// The conformance digest of the library that made it.
-    pub digest: [u8; 32],
     /// `ZEXT_OPEN_TABLE_*`.
     pub flags: zext_open_table_flags_t,
+    /// The conformance digest of the library that made it.
+    pub digest: [u8; 32],
     /// Zero.
     pub reserved: [u8; 4],
 }
@@ -57,8 +57,8 @@ const _: () = {
     assert!(size_of::<zext_open_table_t>() == HEAD_BYTES);
     assert!(offset_of!(zext_open_table_t, table_format) == 8);
     assert!(offset_of!(zext_open_table_t, table_size) == 12);
-    assert!(offset_of!(zext_open_table_t, digest) == DIGEST_AT);
     assert!(offset_of!(zext_open_table_t, flags) == FLAGS_AT);
+    assert!(offset_of!(zext_open_table_t, digest) == DIGEST_AT);
 };
 
 /// What one device brings to an open from a table. Sized by the program (`crate::sized_in`); all
@@ -90,7 +90,7 @@ pub struct zext_open_device_t {
     /// 0 for none, 4 for one of IPv4 and 16 for one of IPv6.
     pub owned_address_len: u8,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 // The layout `zext.h` declares.
@@ -108,7 +108,7 @@ const _: () = {
     assert!(offset_of!(zext_open_device_t, owned_address) == 9 * WORD);
     assert!(offset_of!(zext_open_device_t, owned_address_len) == 16 + 9 * WORD);
     assert!(offset_of!(zext_open_device_t, reserved) == 17 + 9 * WORD);
-    assert!(size_of::<zext_open_device_t>() == 24 + 9 * WORD);
+    assert!(size_of::<zext_open_device_t>() == 16 + 10 * WORD);
 };
 
 impl zext_open_device_t {
@@ -125,7 +125,7 @@ impl zext_open_device_t {
         value_count: 0,
         owned_address: [0; 16],
         owned_address_len: 0,
-        reserved: [0; 7],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
 }
 
@@ -255,7 +255,7 @@ pub(super) unsafe fn state_open(
     } else {
         crate::sized_in::read_in(device)?
     };
-    if device.reserved != [0; 7] {
+    if device.reserved != [0; core::mem::size_of::<usize>() - 1] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if !matches!(device.owned_address_len, 0 | 4 | 16) {

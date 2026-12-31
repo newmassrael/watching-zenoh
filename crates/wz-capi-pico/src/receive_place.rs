@@ -289,7 +289,7 @@ mod tests {
             drained: Some(on_drained),
             drop: Some(on_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = zext_owned_transport_t {
             handle: core::ptr::null_mut(),

@@ -60,7 +60,7 @@ pub struct zext_publisher_metadata_t {
     /// change as handed to the change.
     pub stated: zext_metadata_stated_t,
     /// Zero.
-    pub reserved: u32,
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 impl Default for zext_publisher_metadata_t {
@@ -69,7 +69,7 @@ impl Default for zext_publisher_metadata_t {
         Self {
             struct_size: core::mem::size_of::<Self>(),
             stated: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
             encoding: core::ptr::null(),
             attachment: core::ptr::null(),
             attachment_len: 0,
@@ -130,7 +130,7 @@ fn metadata_of(at: &MetadataAt) -> zext_publisher_metadata_t {
         stated: stated(!at.encoding.is_null(), ZEXT_METADATA_ENCODING)
             | stated(!at.attachment.is_null(), ZEXT_METADATA_ATTACHMENT)
             | stated(!at.source_info.is_null(), ZEXT_METADATA_SOURCE_INFO),
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
         encoding: at.encoding,
         attachment: at.attachment,
         attachment_len: at.attachment_len,
@@ -149,7 +149,9 @@ unsafe fn change_of<'a>(
     metadata: &zext_publisher_metadata_t,
     encoding: Option<EncodingRef<'a>>,
 ) -> Result<MetadataChange<'a>, ZResult> {
-    if metadata.reserved != 0 || metadata.stated & !METADATA_KNOWN != 0 {
+    if metadata.reserved != [0; core::mem::size_of::<usize>() - 4]
+        || metadata.stated & !METADATA_KNOWN != 0
+    {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let stated = |member: u32| metadata.stated & member != 0;
@@ -378,9 +380,11 @@ mod tests {
                 },
                 ZEXT_ERR_UNSUPPORTED,
             ),
+            // The bytes a 64-bit target's struct ends in; a 32-bit one's has none.
+            #[cfg(target_pointer_width = "64")]
             (
                 zext_publisher_metadata_t {
-                    reserved: 1,
+                    reserved: [1; core::mem::size_of::<usize>() - 4],
                     ..full
                 },
                 ZEXT_ERR_UNSUPPORTED,

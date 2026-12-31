@@ -56,39 +56,35 @@ pub struct zext_moved_e2e_sender_t {
 pub struct zext_e2e_sender_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The counter the first frame of every stream carries.
-    pub first_counter: u64,
     /// How many streams the sender keeps a counter for, at least 1.
     pub streams: usize,
+    /// The counter the first frame of every stream carries.
+    pub first_counter: u64,
     /// A `ZEXT_E2E_ROLLOVER_*` value.
     pub rollover: zext_e2e_rollover_t,
     /// Whether a stream keeps its last frame, to protect an unchanged payload again without the
     /// full CRC computation. The frame is the same either way.
     pub crc_cache: bool,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
+    pub reserved: [u8; 6],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_e2e_sender_options_t, first_counter) == 8);
-    assert!(offset_of!(zext_e2e_sender_options_t, streams) == 16);
-    assert!(offset_of!(zext_e2e_sender_options_t, rollover) == 16 + W);
-    assert!(offset_of!(zext_e2e_sender_options_t, crc_cache) == 17 + W);
-    assert!(offset_of!(zext_e2e_sender_options_t, reserved) == 18 + W);
+    assert!(offset_of!(zext_e2e_sender_options_t, streams) == W);
+    assert!(offset_of!(zext_e2e_sender_options_t, first_counter) == 2 * W);
+    assert!(offset_of!(zext_e2e_sender_options_t, rollover) == 8 + 2 * W);
+    assert!(offset_of!(zext_e2e_sender_options_t, crc_cache) == 9 + 2 * W);
+    assert!(offset_of!(zext_e2e_sender_options_t, reserved) == 10 + 2 * W);
     assert!(size_of::<zext_e2e_sender_options_t>() == 16 + 2 * W);
 };
 
 impl Default for zext_e2e_sender_options_t {
     fn default() -> Self {
         Self {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            reserved: [0; core::mem::size_of::<usize>() - 2],
+            reserved: [0; 6],
             struct_size: core::mem::size_of::<Self>(),
             first_counter: 0,
             streams: 1,
@@ -100,7 +96,7 @@ impl Default for zext_e2e_sender_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no stream, the
 // refusing rollover, no cache), which the door refuses or reads as it reads a program's.
-crate::sized_in::sized_in!(unsafe zext_e2e_sender_options_t, reserved: [reserved_size, reserved]);
+crate::sized_in::sized_in!(unsafe zext_e2e_sender_options_t, reserved: [reserved]);
 
 /// The handle word of a loaned sender.
 fn word(this_: *const zext_loaned_e2e_sender_t) -> *const *mut c_void {
@@ -121,12 +117,7 @@ pub(crate) unsafe fn sender_options(
     } else {
         crate::sized_in::read_in(options)?
     };
-    if options
-        .reserved_size
-        .iter()
-        .chain(&options.reserved)
-        .any(|byte| *byte != 0)
-    {
+    if options.reserved != [0; 6] {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     let rollover = match options.rollover {

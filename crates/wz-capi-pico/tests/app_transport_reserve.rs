@@ -211,7 +211,7 @@ fn listeners_over_the_programs_transport_reserve_no_queue_of_a_link_not_given() 
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     unsafe {
         let mut transport: zext_owned_transport_t = std::mem::zeroed();

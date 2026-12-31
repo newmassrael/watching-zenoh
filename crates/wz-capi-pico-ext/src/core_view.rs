@@ -227,7 +227,7 @@ pub mod ext_interface {
         pub struct_size: usize,
         pub major: u16,
         pub minor: u16,
-        pub reserved: u32,
+        pub reserved: [u8; core::mem::size_of::<usize>() - 4],
     }
 
     // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -249,7 +249,7 @@ pub mod ext_interface {
         pub entity_link_restriction: bool,
         pub publisher_admission_retry: bool,
         pub link_peer_carried: bool,
-        pub reserved_tail: [u8; 7],
+        pub reserved: [u8; core::mem::size_of::<usize>() - 1],
     }
 
     /// What the core says of the process's runtime (`zext_runtime_facts_t`).
@@ -303,8 +303,8 @@ pub mod ext_interface {
     pub struct zext_after_answer_t {
         pub run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
         pub context: *mut core::ffi::c_void,
-        pub reserved_next: *mut core::ffi::c_void,
-        pub reserved_waits: u32,
+        pub next: *mut core::ffi::c_void,
+        pub waits: u32,
         pub awaits: u32,
     }
 
@@ -315,8 +315,12 @@ pub mod ext_interface {
         pub after: zext_after_answer_t,
         pub publisher: *const super::pubsub::z_loaned_publisher_t,
         pub link: u64,
-        pub reserved_words: [u32; 4],
-        pub reserved: [*mut core::ffi::c_void; 2],
+        pub report_or_thread: *mut core::ffi::c_void,
+        pub run_of: *mut core::ffi::c_void,
+        pub filter: u32,
+        pub place: u32,
+        pub state: u32,
+        pub request: u32,
         pub passes_from: u32,
         pub gives_up: u32,
     }
@@ -325,7 +329,7 @@ pub mod ext_interface {
         extern "C" {
             pub fn zext_interface_version(out: *mut zext_interface_version_t)
                 -> crate::result::ZResult;
-            pub fn zext_interface_major_2() -> u16;
+            pub fn zext_interface_major_3() -> u16;
             #[cfg(any(
                 feature = "query",
                 all(
@@ -728,7 +732,7 @@ pub mod publication {
     pub struct zext_send_report_t {
         pub struct_size: usize,
         pub outcome: zext_send_outcome_t,
-        pub reserved: [u8; 7],
+        pub reserved: [u8; core::mem::size_of::<usize>() - 1],
     }
 
     /// What a write states beside its upstream options (`zext_put_options_t`), one struct for a put
@@ -1135,7 +1139,7 @@ pub mod decl_watch {
     #[repr(C)]
     pub struct zext_owned_declaration_listener_t {
         pub _handle: *mut core::ffi::c_void,
-        pub _pad: [*mut core::ffi::c_void; 2],
+        pub _row: [*mut core::ffi::c_void; 2],
     }
 
     /// How a listener is declared (`zext_declaration_listener_options_t`).
@@ -1188,7 +1192,7 @@ pub mod closures {
 
     /// The bytes of a sample the core states (`REPLAY_SAMPLE_BYTES`).
     #[cfg(feature = "replay-cache")]
-    pub const REPLAY_SAMPLE_BYTES: usize = 4 * core::mem::size_of::<usize>() + 24;
+    pub const REPLAY_SAMPLE_BYTES: usize = 5 * core::mem::size_of::<usize>() + 16;
     /// The alignment of a sample the core states (`REPLAY_SAMPLE_ALIGN`).
     #[cfg(feature = "replay-cache")]
     pub const REPLAY_SAMPLE_ALIGN: usize = core::mem::align_of::<usize>();

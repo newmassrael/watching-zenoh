@@ -94,7 +94,7 @@ pub struct zext_history_storage_t {
     /// `ZEXT_HISTORY_EVICT_OLDEST` or `ZEXT_HISTORY_REFUSE_NEW`.
     pub overflow: zext_history_overflow_t,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 #[cfg(feature = "advanced-lent-storage")]
@@ -106,7 +106,7 @@ impl zext_history_storage_t {
         release: None,
         release_context: core::ptr::null_mut(),
         overflow: ZEXT_HISTORY_EVICT_OLDEST,
-        reserved: [0; 7],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
 }
 
@@ -125,7 +125,7 @@ pub struct zext_advanced_publisher_options_t {
     /// publisher's puts (`link-history-gate`); 0: no link is gated.
     pub link_history_ms: u32,
     /// Zero.
-    pub reserved: [u8; 4],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 /// What `zext_declare_advanced_subscriber` adds to `ze_declare_advanced_subscriber`, sized by
@@ -143,7 +143,7 @@ pub struct zext_advanced_subscriber_options_t {
     /// (`link-history-gate`); 0: no link has it asked.
     pub link_history: u8,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 #[cfg(feature = "advanced-lent-storage")]
@@ -153,7 +153,7 @@ impl zext_advanced_publisher_options_t {
         struct_size: core::mem::size_of::<Self>(),
         storage: zext_history_storage_t::NONE,
         link_history_ms: 0,
-        reserved: [0; 4],
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
 }
 
@@ -164,12 +164,11 @@ impl zext_advanced_subscriber_options_t {
         struct_size: core::mem::size_of::<Self>(),
         storage: zext_history_storage_t::NONE,
         link_history: 0,
-        reserved: [0; 7],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
 }
 
-// The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4. The
-// bundle's tail is 8 bytes on both, so its size is a whole number of words on both.
+// The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4.
 #[cfg(feature = "advanced-lent-storage")]
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
@@ -181,16 +180,16 @@ const _: () = {
     assert!(offset_of!(zext_history_storage_t, release_context) == 3 * W);
     assert!(offset_of!(zext_history_storage_t, overflow) == 4 * W);
     assert!(offset_of!(zext_history_storage_t, reserved) == 4 * W + 1);
-    assert!(size_of::<zext_history_storage_t>() == 4 * W + 8);
+    assert!(size_of::<zext_history_storage_t>() == 5 * W);
     assert!(align_of::<zext_history_storage_t>() == W);
     assert!(offset_of!(zext_advanced_publisher_options_t, storage) == W);
-    assert!(offset_of!(zext_advanced_publisher_options_t, link_history_ms) == 5 * W + 8);
-    assert!(offset_of!(zext_advanced_publisher_options_t, reserved) == 5 * W + 12);
-    assert!(size_of::<zext_advanced_publisher_options_t>() == 5 * W + 16);
+    assert!(offset_of!(zext_advanced_publisher_options_t, link_history_ms) == 6 * W);
+    assert!(offset_of!(zext_advanced_publisher_options_t, reserved) == 6 * W + 4);
+    assert!(size_of::<zext_advanced_publisher_options_t>() == 7 * W);
     assert!(offset_of!(zext_advanced_subscriber_options_t, storage) == W);
-    assert!(offset_of!(zext_advanced_subscriber_options_t, link_history) == 5 * W + 8);
-    assert!(offset_of!(zext_advanced_subscriber_options_t, reserved) == 5 * W + 9);
-    assert!(size_of::<zext_advanced_subscriber_options_t>() == 5 * W + 16);
+    assert!(offset_of!(zext_advanced_subscriber_options_t, link_history) == 6 * W);
+    assert!(offset_of!(zext_advanced_subscriber_options_t, reserved) == 6 * W + 1);
+    assert!(size_of::<zext_advanced_subscriber_options_t>() == 7 * W);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no lent bytes and no link
@@ -234,7 +233,7 @@ pub(crate) unsafe fn take(
     storage: &zext_history_storage_t,
     least: Option<usize>,
 ) -> Result<Option<HistoryStorage>, ZResult> {
-    let reserved_set = storage.reserved != [0; 7];
+    let reserved_set = storage.reserved != [0; core::mem::size_of::<usize>() - 1];
     // SAFETY: the caller's.
     let Some(lent) = (unsafe { Lent::new(storage.bytes, storage.len) }) else {
         let lends_nothing = storage.len == 0
@@ -404,7 +403,9 @@ unsafe fn publisher_ext(
     // SAFETY: the caller's.
     let storage = unsafe { take(&ext.storage, lent_span_bytes(1, 0)) }?;
     let gated = ext.link_history_ms != 0;
-    if ext.reserved != [0; 4] || (gated && !cfg!(feature = "link-history-gate")) {
+    if ext.reserved != [0; core::mem::size_of::<usize>() - 4]
+        || (gated && !cfg!(feature = "link-history-gate"))
+    {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     Ok((storage, core::num::NonZeroU32::new(ext.link_history_ms)))
@@ -540,7 +541,9 @@ unsafe fn subscriber_ext(
         1 => true,
         _ => return Err(Z_EINVAL),
     };
-    if ext.reserved != [0; 7] || (link_history && !cfg!(feature = "link-history-gate")) {
+    if ext.reserved != [0; core::mem::size_of::<usize>() - 1]
+        || (link_history && !cfg!(feature = "link-history-gate"))
+    {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     Ok((storage, link_history))
@@ -645,7 +648,7 @@ mod tests {
             release: Some(count_release),
             release_context: core::ptr::from_ref(released).cast_mut().cast(),
             overflow,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 
@@ -685,7 +688,7 @@ mod tests {
         assert_eq!(released.0.load(Ordering::SeqCst), 1);
 
         let mut reserved = storage(&mut words, 0, 512, 0, &released);
-        reserved.reserved[6] = 1;
+        reserved.reserved[2] = 1;
         let refused = [
             (storage(&mut words, 0, 512, 2, &released), Z_EINVAL),
             (reserved, crate::result::ZEXT_ERR_UNSUPPORTED),
@@ -760,7 +763,7 @@ mod tests {
             );
         }
         let reserved = zext_history_storage_t {
-            reserved: [0, 0, 0, 1, 0, 0, 0],
+            reserved: [1; core::mem::size_of::<usize>() - 1],
             ..zext_history_storage_t::NONE
         };
         // SAFETY: a bundle of no bytes.
@@ -884,7 +887,7 @@ mod tests {
             link_history: 0,
             ..gated
         };
-        reserved.reserved[3] = 1;
+        reserved.reserved[2] = 1;
         assert_eq!(gate(&reserved), Err(ZEXT_ERR_UNSUPPORTED));
         assert_eq!(
             released.0.load(Ordering::SeqCst),

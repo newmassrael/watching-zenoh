@@ -121,10 +121,9 @@ pub const ZEXT_DATAGRAM_FACT_INTERFACE: zext_datagram_facts_t = DatagramFacts::I
 /// The calls the program supplies. `open`, `send` and `close` are required; `drained` and `drop`
 /// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized`): a call
 /// added later lies past the base, and a program's table that ends before it has it as NULL.
-/// `datagram_facts`, past the base, is what the program hands with every group datagram
-/// (`ZEXT_DATAGRAM_FACT_*`), 0 in a table that ends before it. `reserved` holds the bytes a 64-bit
-/// target would leave as padding after it, so every byte of the table is a member: zero, and a
-/// table that sets it is refused.
+/// `datagram_facts` is what the program hands with every group datagram
+/// (`ZEXT_DATAGRAM_FACT_*`). `reserved` holds the bytes a 64-bit target would leave as padding
+/// after it, so every byte of the table is a member: zero, and a table that sets it is refused.
 #[repr(C)]
 pub struct zext_transport_t {
     pub struct_size: usize,
@@ -135,7 +134,7 @@ pub struct zext_transport_t {
     pub drained: Option<zext_transport_drained_fn>,
     pub drop: Option<zext_transport_drop_fn>,
     pub datagram_facts: zext_datagram_facts_t,
-    pub reserved: u32,
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
@@ -144,9 +143,7 @@ crate::sized_in::sized_in!(unsafe zext_transport_t, reserved: [reserved]);
 
 /// What the program hands with one datagram (`zext_transport_received`): the locator it came
 /// from, the address it was sent to and the interface it arrived on, each NUL-terminated or NULL.
-/// `struct_size` is the program's `sizeof` of the struct (`crate::sized`): `destination` and
-/// `iface` lie past the base and read as NULL in a struct that ends before them. Not `interface`,
-/// which a Windows SDK header defines as a macro, so no C program could name the member.
+/// `struct_size` is the program's `sizeof` of the struct (`crate::sized`). Not `interface`, which a Windows SDK header defines as a macro, so no C program could name the member.
 #[repr(C)]
 pub struct zext_datagram_meta_t {
     pub struct_size: usize,
@@ -239,7 +236,7 @@ pub unsafe extern "C" fn zext_transport_storage_size(out: *mut usize) -> ZResult
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
 /// `close`;
-/// Z_EINVAL for a `struct_size` short of `close`, or a `len` short of what
+/// Z_EINVAL for a `struct_size` short of the base, or a `len` short of what
 /// `zext_transport_storage_size` says;
 /// ZEXT_ERR_UNSUPPORTED for a `datagram_facts` bit no `ZEXT_DATAGRAM_FACT_*` names, for a
 /// `reserved` that is not 0, or for a `struct_size` past this build's
@@ -272,7 +269,7 @@ pub unsafe extern "C" fn zext_transport_new_in(
             return Z_ERR_NULL;
         };
         // A later library may give the member a meaning; this one has none to give it.
-        if calls.reserved != 0 {
+        if calls.reserved != [0; core::mem::size_of::<usize>() - 4] {
             return crate::result::ZEXT_ERR_UNSUPPORTED;
         }
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
@@ -333,7 +330,7 @@ pub unsafe extern "C" fn zext_config_set_transport(
 /// the call answers Z_OK. On any other link the destination and interface are not read.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport, NULL data with a length, or a group datagram with no
-/// source; Z_EINVAL for a `struct_size` short of `source`, a string that is not UTF-8, a group
+/// source; Z_EINVAL for a `struct_size` short of the base, a string that is not UTF-8, a group
 /// datagram without a fact the transport's `datagram_facts` states, or more than a link could ever
 /// hold at once (more bytes than its bound, a datagram past 65,535 bytes, a locator past 254);
 /// ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this build's; ZEXT_ERR_LINK_UNKNOWN
@@ -712,7 +709,7 @@ mod tests {
             drained: None,
             drop: Some(count_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = zext_owned_transport_t {
             handle: core::ptr::NonNull::dangling().as_ptr(),
@@ -776,7 +773,7 @@ mod tests {
             drained: None,
             drop: Some(count_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut taken = 0;
         let lay = |at: *mut c_void, len: usize| {
@@ -804,10 +801,9 @@ mod tests {
         );
     }
 
-    /// The program's table is read no further than its `struct_size`: this build's table whole, a
-    /// table that ends after `close` in a buffer exactly that long (its `drop` then absent, so not
-    /// run), a table longer than this build's with its tail zero, each made a transport; a size
-    /// short of `close` and 0 refused with `Z_EINVAL`, a longer table with a byte set past this
+    /// The program's table is read no further than its `struct_size`: this build's table whole
+    /// in a buffer exactly that long and a table longer with its tail zero, each made a transport; a size
+    /// short of the base and 0 refused with `Z_EINVAL`, a longer table with a byte set past this
     /// build's refused with `ZEXT_ERR_UNSUPPORTED`, each leaving the gravestone. Turned red by a
     /// door that reads the whole table whatever its size, or skips the tail's check.
     #[test]
@@ -822,7 +818,7 @@ mod tests {
             drained: None,
             drop: Some(count_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut taken = 0;
         crate::sized_in::the_size_rule_holds::<zext_transport_t>(&full, Z_OK, |at| {
@@ -842,8 +838,8 @@ mod tests {
         assert_eq!(taken, 3, "the whole, the base and the zero-tailed tables");
         assert_eq!(
             drops.load(Ordering::SeqCst),
-            2,
-            "a table of the base has no drop to run"
+            3,
+            "each table taken has its drop run once"
         );
     }
 
@@ -877,7 +873,7 @@ mod tests {
             drained: None,
             drop: None,
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
@@ -977,43 +973,27 @@ mod tests {
         unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
 
-    /// The table's base ends after its last required call.
-    #[test]
-    fn the_tables_base_ends_after_close() {
-        assert_eq!(
-            crate::struct_bases::zext_transport_t,
-            core::mem::offset_of!(zext_transport_t, close)
-                + core::mem::size_of::<Option<zext_transport_close_fn>>()
-        );
-    }
-
     /// Every byte of the table is a member, on a target of either pointer width: `reserved` takes
-    /// the four bytes after `datagram_facts` that a 64-bit target leaves as padding, so the table
-    /// is 64 bytes there and 36 on a 32-bit one. Turned red by a member that leaves a hole, or by a
-    /// table that ends at `datagram_facts`.
+    /// the four bytes after `datagram_facts` that a 64-bit target would leave as padding, and none on a
+    /// 32-bit one. Turned red by a member that leaves a hole, or by a reserve past what the alignment
+    /// asks.
     #[test]
     fn the_transport_table_has_no_padding_on_either_pointer_width() {
+        let word = core::mem::size_of::<usize>();
         let facts = core::mem::offset_of!(zext_transport_t, datagram_facts);
         let reserved = core::mem::offset_of!(zext_transport_t, reserved);
+        assert_eq!(facts, 7 * word);
         assert_eq!(
             reserved,
             facts + core::mem::size_of::<zext_datagram_facts_t>()
         );
-        assert_eq!(
-            core::mem::size_of::<zext_transport_t>(),
-            reserved + core::mem::size_of::<u32>()
-        );
-        let expected = if cfg!(target_pointer_width = "64") {
-            64
-        } else {
-            36
-        };
-        assert_eq!(core::mem::size_of::<zext_transport_t>(), expected);
+        assert_eq!(core::mem::size_of::<zext_transport_t>(), 8 * word);
     }
 
     /// A table whose `reserved` is not 0 is refused with `ZEXT_ERR_UNSUPPORTED` and leaves the
     /// gravestone, as a set byte past this build's table is; the same table with it 0 is taken.
     /// Turned red by a door that does not read the member.
+    #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_table_that_sets_reserved_is_refused() {
         let calls = zext_transport_t {
@@ -1025,7 +1005,7 @@ mod tests {
             drained: None,
             drop: None,
             datagram_facts: 0,
-            reserved: 1,
+            reserved: [1; core::mem::size_of::<usize>() - 4],
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
@@ -1034,7 +1014,7 @@ mod tests {
         // SAFETY: `this` is a live slot.
         assert!(!unsafe { zext_internal_transport_check(&this) });
         let taken = zext_transport_t {
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
             ..calls
         };
         // SAFETY: as above.
@@ -1114,7 +1094,7 @@ mod tests {
             drained: None,
             drop: None,
             datagram_facts: facts,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
@@ -1249,9 +1229,9 @@ mod tests {
         unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
 
-    /// The meta is read no further than its `struct_size`: a struct that ends after `source` is
-    /// a datagram of the link it is handed on, its destination absent; NULL meta, which states no
-    /// source a group's datagram needs, a size short of `source` and a byte set past this build's struct are refused, and a string that is not
+    /// The meta is read no further than its `struct_size`: one with no destination is a datagram of
+    /// the link it is handed on; NULL meta, which states no source a group's datagram needs, a size
+    /// short of the base and a byte set past this build's struct are refused, and a string that is not
     /// UTF-8 is refused. Turned red by a door that reads the destination past the program's size.
     #[test]
     fn the_datagram_meta_is_read_no_further_than_its_size() {
@@ -1425,7 +1405,7 @@ mod tests {
                 drained: None,
                 drop: None,
                 datagram_facts: wire.facts,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             // SAFETY: a writable slot, a storage nothing else is given and a whole table.
             assert_eq!(unsafe { made(this, &calls) }, Z_OK);

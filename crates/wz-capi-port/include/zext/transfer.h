@@ -380,13 +380,10 @@ typedef struct zext_moved_transfer_sender_t {
 /* How a sender is made: 16 bytes and two words, with no padding. */
 typedef struct zext_transfer_sender_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t first_transfer; /* the number the first message carries */
   size_t stream;           /* the protection's stream the frames count on */
+  uint64_t first_transfer; /* the number the first message carries */
   zext_transfer_rollover_t rollover; /* ZEXT_TRANSFER_ROLLOVER_* */
-  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
+  uint8_t reserved[7];     /* zero */
 } zext_transfer_sender_options_t;
 
 /* How far one put or split went. */

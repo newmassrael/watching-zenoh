@@ -9969,7 +9969,7 @@ mod host_channel_tests {
             drained: None,
             drop: None,
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = abi::zext_owned_transport_t {
             handle: core::ptr::null_mut(),

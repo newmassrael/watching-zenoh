@@ -1244,7 +1244,7 @@ pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_tr
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     pipe.transports.make(side.index(), &calls, storage)
 }
@@ -1905,7 +1905,7 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
         drained: Some(group_drained),
         drop: Some(group_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     group.transports.make(member, &calls, storage)
 }

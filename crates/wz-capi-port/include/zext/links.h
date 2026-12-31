@@ -262,7 +262,7 @@ typedef struct zext_matching_links_t {
   zext_link_set_t routed;
   bool matching_unnamed;
   bool routed_unnamed;
-  uint8_t reserved_tail[6]; /* zero */
+  uint8_t reserved[6]; /* zero */
 } zext_matching_links_t;
 
 /* z_publisher_get_matching_status and z_querier_get_matching_status link by

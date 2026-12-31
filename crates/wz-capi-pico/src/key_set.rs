@@ -37,16 +37,16 @@ use crate::sized_in::read_in;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_key_set_entity_t {
-    /// One of the `ZEXT_ENTITY_*` kinds.
-    pub kind: zext_entity_kind_t,
-    /// Zero.
-    pub reserved: u8,
+    /// The key's place in the sorted key table.
+    pub key: u32,
     /// The number of the entity's set of links in the config's table of sets
     /// (`zext_config_set_link_sets`), from 1; 0 for none, every link. A build without
     /// `entity-link-table` refuses a row that names one.
     pub link_set: u16,
-    /// The key's place in the sorted key table.
-    pub key: u32,
+    /// One of the `ZEXT_ENTITY_*` kinds.
+    pub kind: zext_entity_kind_t,
+    /// Zero.
+    pub reserved: u8,
 }
 
 // The entity rows are read in place as the catalogue's own: the same bytes at the same places.

@@ -386,7 +386,7 @@ impl Streams {
             drained: Some(drained),
             drop: Some(dropped),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         // SAFETY: a zeroed owned transport is the gravestone, which the door overwrites; the
         // calls are copied; `config` is the caller's.

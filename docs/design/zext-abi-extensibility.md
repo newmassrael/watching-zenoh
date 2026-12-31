@@ -48,14 +48,13 @@ the replay publisher's and subscriber's counts, the object pool's counts and cla
   the library sets `struct_size` to the bytes it filled, and a program built against a later header
   reads a member only when its `offsetof` lies under `struct_size`.
 
-**The base** of each struct is the struct as it is when it takes its size, as the header's rule says,
-except the two callback tables, whose base ends after their last required call, so a table without
-the optional calls is a whole table.
+**The base** of each struct is the whole struct as it is when a major of the ABI starts, as the header's
+rule says; a callback table leaves an optional call NULL rather than out.
 
 | Struct | Side | Base ends after |
 |---|---|---|
-| `zext_transport_t` | read | `close` (`drained`, `drop` optional) |
-| `zext_time_base_t` | read | `now_ns` (`drop` optional) |
+| `zext_transport_t` | read | the whole struct (`drained`, `drop` may be NULL) |
+| `zext_time_base_t` | read | the whole struct (`drop` may be NULL) |
 | `zext_segment_put_options_t` | read, `*_default` | the whole struct |
 | `zext_e2e_sender_options_t` | read, `*_default` | the whole struct |
 | `zext_e2e_receiver_options_t` | read, `*_default` | the whole struct |

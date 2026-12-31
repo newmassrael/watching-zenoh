@@ -501,8 +501,8 @@ fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
             let after = Box::new(core::cell::UnsafeCell::new(zext_after_answer_t {
                 run: Some(nothing),
                 context: core::ptr::null_mut(),
-                reserved_next: core::ptr::null_mut(),
-                reserved_waits: 0,
+                next: core::ptr::null_mut(),
+                waits: 0,
                 awaits: ZEXT_AFTER_ANSWER_OVER,
             }));
             let world = World::moving(STEP_MS);

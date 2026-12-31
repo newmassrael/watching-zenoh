@@ -61,5 +61,5 @@ pub struct zext_link_report_t {
     /// How a group's send is noted: `ZEXT_GROUP_ENTRIES_ONCE` or `ZEXT_GROUP_ENTRIES_PER_MEMBER`.
     pub group_entries: zext_group_entries_t,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }

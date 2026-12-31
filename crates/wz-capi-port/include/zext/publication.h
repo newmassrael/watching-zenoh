@@ -238,7 +238,7 @@ typedef struct zext_encoding_parts_t {
   const uint8_t *text_schema; /* that text's schema; NULL for none */
   size_t text_schema_len;
   uint16_t id;          /* the encoding's id */
-  uint8_t reserved[6];  /* written zero */
+  uint8_t reserved[sizeof(size_t) - 2]; /* written zero */
 } zext_encoding_parts_t;
 
 /* The parts of encoding, in out. A NULL encoding reads as the default it is
@@ -385,7 +385,7 @@ typedef uint32_t zext_qos_stated_t;
 typedef struct zext_send_report_t {
   size_t struct_size;          /* set by the program */
   zext_send_outcome_t outcome;
-  uint8_t reserved[7];
+  uint8_t reserved[sizeof(size_t) - 1]; /* written zero */
 } zext_send_report_t;
 
 /* The slot of a report's entry for a link no slot names (a port past the
@@ -472,7 +472,7 @@ typedef struct zext_link_report_t {
   size_t count;
   size_t past_capacity;
   zext_group_entries_t group_entries; /* a ZEXT_GROUP_ENTRIES_* value */
-  uint8_t reserved[7];                /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_link_report_t;
 
 /* The QoS one write states, laid over the write's for that write alone (a
@@ -800,7 +800,7 @@ typedef struct zext_publisher_settings_t {
   uint8_t allowed_destination;   /* a z_locality_t value */
   bool is_timestamped;           /* whether each write carries a timestamp */
   bool is_matching;              /* whether it takes a matching listener */
-  uint8_t reserved[5];           /* zero */
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } zext_publisher_settings_t;
 
 /* The bits of zext_publisher_metadata_t::stated and
@@ -822,7 +822,9 @@ typedef struct zext_publisher_metadata_t {
   size_t attachment_len;               /* its bytes; 0 for NULL */
   const z_source_info_t *source_info;  /* NULL for none */
   zext_metadata_stated_t stated; /* ZEXT_METADATA_* of the members it holds */
-  uint32_t reserved;             /* zero */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_publisher_metadata_t;
 
 /* What is reserved for a publisher, fixed when it is declared

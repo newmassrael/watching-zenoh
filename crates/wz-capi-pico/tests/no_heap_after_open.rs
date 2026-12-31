@@ -6283,7 +6283,7 @@ impl GroupWrites {
             count: 0,
             past_capacity: 0,
             group_entries: 0,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let ext = zext_put_options_t {
             destination: &self.receiver_id,
@@ -8257,7 +8257,7 @@ impl Stated {
         let mut report = zext_send_report_t {
             struct_size: std::mem::size_of::<zext_send_report_t>(),
             outcome: u8::MAX,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         self.put_stated(zext_put_options_t {
             qos: zext_qos_t {
@@ -8299,7 +8299,7 @@ impl Stated {
             count: 0,
             past_capacity: 0,
             group_entries: 0,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         self.put_stated(zext_put_options_t {
             targets: list.as_ptr(),

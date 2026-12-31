@@ -399,14 +399,11 @@ typedef struct zext_moved_e2e_sender_t {
  * zext_e2e_sender_options_default and changes what it needs. */
 typedef struct zext_e2e_sender_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t first_counter; /* the first frame of every stream carries it */
   size_t streams;         /* how many streams, at least 1 */
+  uint64_t first_counter; /* the first frame of every stream carries it */
   zext_e2e_rollover_t rollover; /* ZEXT_E2E_ROLLOVER_* */
   bool crc_cache;         /* keep each stream's last frame */
-  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
+  uint8_t reserved[6];    /* zero */
 } zext_e2e_sender_options_t;
 
 /* The parts of the profile's message cell one frame states for itself, in
@@ -529,16 +526,13 @@ typedef struct zext_moved_e2e_receiver_t {
  * zext_e2e_receiver_options_default and changes what it needs. */
 typedef struct zext_e2e_receiver_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
-                             0 for the profile's own */
   const uint64_t *senders; /* the bound list, BORROWED for the call */
   size_t senders_len;
   size_t streams;         /* streams, or sender slots, at least 1 */
+  uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
+                             0 for the profile's own */
   zext_e2e_keying_t keying; /* ZEXT_E2E_KEYING_* */
-  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
+  uint8_t reserved[7];    /* zero */
 } zext_e2e_receiver_options_t;
 
 /* One stream named by the program, the profile's gap. */

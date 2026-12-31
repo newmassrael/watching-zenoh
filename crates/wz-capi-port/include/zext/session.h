@@ -686,7 +686,9 @@ typedef struct zext_open_options_t {
   zext_declaration_t *declarations;
   size_t count;
   zext_open_start_t start;  /* ZEXT_OPEN_START_* */
-  uint32_t reserved_start;  /* zero */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_open_options_t;
 
 /* What a step of zext_close that fails does (zext_close_options_t's
@@ -733,8 +735,10 @@ typedef struct zext_close_options_t {
   size_t count;
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
-  uint32_t timeout_ms;       /* milliseconds */
-  uint32_t reserved_timeout; /* zero */
+  uint32_t timeout_ms; /* milliseconds */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
@@ -875,7 +879,7 @@ zext_session_start(const z_loaned_session_t *session);
  * unless stated. With "query" the peer is asked, and the close returns as soon
  * as it answered; zext/config.h states which peers can be asked.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
- * ext whose struct_size is short of the base (the struct before on_failure),
+ * ext whose struct_size is short of the base,
  * a member no ZEXT_CLOSE_* of the build reads (in a build
  * without session-state, ZEXT_CLOSE_STAY_CLOSING and
  * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a
@@ -934,8 +938,8 @@ typedef struct zext_open_table_t {
 #endif
   uint32_t table_format; /*  8 how the bytes after this struct are laid out */
   uint32_t table_size;   /* 12 every byte, this struct included */
-  uint8_t digest[32];    /* 16 */
-  zext_open_table_flags_t flags; /* 48 ZEXT_OPEN_TABLE_* */
+  zext_open_table_flags_t flags; /* 16 ZEXT_OPEN_TABLE_* */
+  uint8_t digest[32];            /* 20 */
   uint8_t reserved[4];           /* 52 zero */
 } zext_open_table_t;
 
@@ -974,7 +978,7 @@ typedef struct zext_open_device_t {
   size_t value_count;
   uint8_t owned_address[16]; /* the node's own address, in place of the table's */
   uint8_t owned_address_len; /* 0: none, 4: IPv4, 16: IPv6 */
-  uint8_t reserved[7];       /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_open_device_t;
 
 /* A device that brings nothing, its size stated. */
@@ -1089,7 +1093,7 @@ typedef uint8_t zext_session_phase_t;
 #define ZEXT_SESSION_CLOSED ((zext_session_phase_t)5)
 
 /* Where a session is in its life, sized by the program, struct_size first:
- * 16 bytes on a 64-bit target, 12 on a 32-bit one. busy is true while the session owes its program a
+ * 16 bytes on a 64-bit target, 8 on a 32-bit one. busy is true while the session owes its program a
  * get's end or a query's Final (what ZEXT_CLOSE_PENDING_REFUSE waits for),
  * false otherwise and for a closed session. open_failure is why the links of a session whose open
  * returned before them did not come up, which closed it: the code z_open would
@@ -1100,7 +1104,7 @@ typedef struct zext_session_state_t {
   zext_session_phase_t phase; /* ZEXT_SESSION_* */
   bool busy;
   z_result_t open_failure;
-  uint8_t reserved[5]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } zext_session_state_t;
 
 #if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1

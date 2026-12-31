@@ -370,7 +370,7 @@ typedef struct zext_transfer_send_options_t {
   uint8_t reserved[7]; /* zero */
 } zext_transfer_send_options_t;
 
-/* A sample to put: 56 bytes on a 64-bit target, 40 on a 32-bit one, with no
+/* A sample to put: 56 bytes on a 64-bit target, 36 on a 32-bit one, with no
  * padding. */
 typedef struct zext_transfer_put_t {
   size_t struct_size;  /* sizeof this struct, set by the program */
@@ -383,7 +383,7 @@ typedef struct zext_transfer_put_t {
   zext_transfer_class_t kind; /* ZEXT_TRANSFER_CLASS_* */
   zext_transfer_to_t to;       /* ZEXT_TRANSFER_TO_* */
   bool has_node;
-  uint8_t reserved[5];
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } zext_transfer_put_t;
 
 /* What came of a message: 112 bytes on a 64-bit target, 104 on a 32-bit one,

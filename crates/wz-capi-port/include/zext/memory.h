@@ -333,7 +333,7 @@ typedef uint8_t zext_channel_full_t;
 
 /* Read under SIZED STRUCTS, and written by zext_channel_options_default:
  * zero it and set struct_size before asking for the defaults. 40 bytes on a
- * 64-bit target, 24 on a 32-bit one. */
+ * 64-bit target, 20 on a 32-bit one. */
 typedef struct zext_channel_options_t {
   size_t struct_size;       /* sizeof this struct, set by the program */
   size_t capacity;          /* elements held at once, at least 1; the
@@ -344,7 +344,7 @@ typedef struct zext_channel_options_t {
                                key, payload, attachment, encoding schema and
                                source id; 0, the largest a session delivers */
   zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
-  uint8_t reserved[7];      /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_channel_options_t;
 
 /* Written by get_counts under SIZED STRUCTS. struct_size is followed by size_t
@@ -400,7 +400,7 @@ typedef struct zext_moved_channel_reply_t {
  * the build holds at once, fewer where the library's payload memory admits
  * fewer when it holds nothing else, and at least 1; refusing when full, no bound
  * in bytes, element_bytes 0 (the largest element). Written no further than its struct_size, which is kept; nothing
- * for NULL or a struct_size short of the members before max_bytes.
+ * for NULL or a struct_size short of the base.
  * Requires: the placed-channels capability. */
 ZEXT_API void ZEXT_CALL
 zext_channel_options_default(zext_channel_options_t *options);
@@ -772,7 +772,7 @@ typedef struct zext_session_memory_t {
   bool bounded;       /* true when every row is: total_bytes is then the
                          most */
   bool enforced;      /* true when the build refuses past every row as well */
-  uint8_t reserved[6]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_session_memory_t;
 
 /* One row of that report, written by zext_session_get_memory_row: what holds
@@ -787,7 +787,7 @@ typedef struct zext_session_memory_row_t {
   size_t total_bytes; /* count * entry_bytes; 0 when bounded is false */
   bool bounded;       /* true when the row has a count */
   bool enforced;      /* true when the build refuses past it */
-  uint8_t reserved[6]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_session_memory_row_t;
 
 /* The most session holds, in out. A closed session reports what it held
@@ -899,7 +899,7 @@ typedef void ZEXT_CALL zext_history_release_fn(void *bytes, void *context);
 
 /* Bytes a program lends a history, and how they come back: a bundle of the
  * advanced options, with no struct_size of its own. 40 bytes on a 64-bit
- * target, 24 on a 32-bit one, and stays so: it lies inside both options, so a
+ * target, 20 on a 32-bit one, and stays so: it lies inside both options, so a
  * later member takes reserved bytes or is one of theirs. */
 typedef struct zext_history_storage_t {
   void *bytes; /* the first byte, at any address; NULL: none */
@@ -908,7 +908,7 @@ typedef struct zext_history_storage_t {
   void *release_context;            /* handed to release */
   zext_history_overflow_t overflow; /* ZEXT_HISTORY_EVICT_OLDEST or
                                        ZEXT_HISTORY_REFUSE_NEW */
-  uint8_t reserved[7];              /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_history_storage_t;
 
 /* What zext_declare_advanced_publisher adds to ze_declare_advanced_publisher,
@@ -924,7 +924,9 @@ typedef struct zext_advanced_publisher_options_t {
                                passed (link-history-gate), a link to the
                                same node that stands already taking each
                                of them; 0: no link is gated */
+#if SIZE_MAX > 0xFFFFFFFFu
   uint8_t reserved[4]; /* zero */
+#endif
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
@@ -936,7 +938,7 @@ typedef struct zext_advanced_subscriber_options_t {
                         has the history of its far node asked of that node
                         alone, and its live samples are held until that
                         history is in (link-history-gate) */
-  uint8_t reserved[7]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_advanced_subscriber_options_t;
 
 /* What an advanced subscriber lost that no miss listener was told of yet, as
@@ -1311,9 +1313,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
  * above are fixed with this header, as a plan holds an array of it: what more
  * is to be said takes a member at the end of zext_config_plan_t. */
 typedef struct zext_limit_violation_t {
-  char limit[ZEXT_LIMIT_ID_BYTES]; /* its id, MAX_FACES or the like, and NUL */
   size_t stated;                   /* what the config states */
   size_t bound;                    /* the most that is held */
+  char limit[ZEXT_LIMIT_ID_BYTES]; /* its id, MAX_FACES or the like, and NUL */
 } zext_limit_violation_t;
 
 /* What an open of a config takes, written by zext_config_get_plan. */

@@ -160,7 +160,7 @@ fn the_last_commit_gives_back_the_sessions_memory_and_then_the_transport() {
             drained: None,
             drop: Some(on_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let storage = &program.storage;
 

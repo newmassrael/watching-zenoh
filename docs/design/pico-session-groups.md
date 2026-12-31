@@ -353,7 +353,7 @@ session another group's datagrams, the preset does not.
   then share a port among groups. Whether its stack binds a group address is the deployment's fact."
 - The door the destination is handed with, agreed with the owner of the extensible-struct rule
   (`docs/design/zext-abi-extensibility.md` on `zext-abi-1201`), read with `crate::sized_in::read_in`
-  (its base ends after `source`; `destination` and `iface` read as NULL past `struct_size`; the
+  (its base is the whole struct; the
   member is not `interface`, which a Windows SDK header defines as a macro):
 
   ```c
@@ -370,8 +370,7 @@ session another group's datagrams, the preset does not.
                                           size_t len, const zext_datagram_meta_t *meta);
   ```
 
-  `zext_transport_t` gains an optional member after `drop` (its base ends after `close`, so an older
-  program's table reads it as 0), `uint32_t datagram_facts`, the facts
+  `zext_transport_t` gains a member after `drop`, `uint32_t datagram_facts`, the facts
   every group datagram the program hands carries: `ZEXT_DATAGRAM_FACT_DESTINATION` (1),
   `ZEXT_DATAGRAM_FACT_INTERFACE` (2). Zero, what a program built before it passes, is today's
   transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`

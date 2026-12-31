@@ -164,14 +164,14 @@ typedef struct zext_declaration_event_t {
 /* A declaration listener, in a handle's owned, loaned and moved forms. An
  * owned listener holds none when _handle is NULL. Its three words hold an
  * entity's handle, as a matching listener's do: the session's place, which
- * _handle is, and the listener's row there; _pad is the library's. */
+ * _handle is, and the listener's row there, which _row is. */
 typedef struct zext_owned_declaration_listener_t {
   void *_handle;
-  void *_pad[2];
+  void *_row[2];
 } zext_owned_declaration_listener_t;
 typedef struct zext_loaned_declaration_listener_t {
   void *_handle;
-  void *_pad[2];
+  void *_row[2];
 } zext_loaned_declaration_listener_t;
 typedef struct zext_moved_declaration_listener_t {
   zext_owned_declaration_listener_t _this;
@@ -658,11 +658,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * bytes: they were of uint16_t and 4.
  * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
-  zext_entity_kind_t kind;
-  uint8_t reserved;  /* zero */
+  uint32_t key;      /* the key's place in the sorted key table */
   uint16_t link_set; /* the number of the entity's set of links
                         (zext_config_set_link_sets), 0 for none */
-  uint32_t key;      /* the key's place in the sorted key table */
+  zext_entity_kind_t kind;
+  uint8_t reserved; /* zero */
 } zext_key_set_entity_t;
 
 /* The closed key set, as stated above, handed to zext_config_set_key_set. */

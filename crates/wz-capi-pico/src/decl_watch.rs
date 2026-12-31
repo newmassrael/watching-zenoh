@@ -205,14 +205,14 @@ fn phase_code(event: &DeclWatchEvent<'_>) -> zext_declaration_phase_t {
 #[repr(C)]
 pub struct zext_owned_declaration_listener_t {
     pub _handle: *mut c_void,
-    pub _pad: [*mut c_void; 2],
+    pub _row: [*mut c_void; 2],
 }
 
 /// A loaned declaration listener, the owned one's words.
 #[repr(C)]
 pub struct zext_loaned_declaration_listener_t {
     pub _handle: *mut c_void,
-    pub _pad: [*mut c_void; 2],
+    pub _row: [*mut c_void; 2],
 }
 
 /// A moved declaration listener.
@@ -226,7 +226,7 @@ impl zext_owned_declaration_listener_t {
     pub(crate) const fn null_value() -> Self {
         Self {
             _handle: core::ptr::null_mut(),
-            _pad: [core::ptr::null_mut(); 2],
+            _row: [core::ptr::null_mut(); 2],
         }
     }
 }
@@ -815,7 +815,7 @@ mod tests {
         );
         assert_eq!(offset_of!(zext_owned_declaration_listener_t, _handle), 0);
         assert_eq!(
-            offset_of!(zext_owned_declaration_listener_t, _pad),
+            offset_of!(zext_owned_declaration_listener_t, _row),
             size_of::<*mut c_void>()
         );
         assert!(
@@ -1022,7 +1022,7 @@ mod tests {
         unsafe {
             let mut watch = zext_owned_declaration_listener_t {
                 _handle: core::ptr::addr_of_mut!(stale).cast::<c_void>(),
-                _pad: [core::ptr::addr_of_mut!(stale).cast::<c_void>(); 2],
+                _row: [core::ptr::addr_of_mut!(stale).cast::<c_void>(); 2],
             };
             assert_eq!(
                 zext_declare_declaration_listener(
@@ -1111,7 +1111,7 @@ mod tests {
         let at_word = core::ptr::addr_of_mut!(word).cast::<c_void>();
         let mut listener = zext_owned_declaration_listener_t {
             _handle: at_word,
-            _pad: [at_word; 2],
+            _row: [at_word; 2],
         };
         let at = core::ptr::addr_of_mut!(listener) as usize;
         // SAFETY: a local listener, read and written in place; null pointers are the cases under
@@ -1122,7 +1122,7 @@ mod tests {
             assert_eq!(zext_declaration_listener_move(&mut listener) as usize, at);
             zext_internal_declaration_listener_null(&mut listener);
             assert!(listener._handle.is_null());
-            assert!(listener._pad.iter().all(|word| word.is_null()));
+            assert!(listener._row.iter().all(|word| word.is_null()));
             assert!(!zext_internal_declaration_listener_check(&listener));
             assert!(!zext_internal_declaration_listener_check(core::ptr::null()));
             zext_internal_declaration_listener_null(core::ptr::null_mut());

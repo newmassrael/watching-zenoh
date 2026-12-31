@@ -85,7 +85,7 @@ pub struct zext_publisher_settings_t {
     /// publisher is declared.
     pub is_matching: u8,
     /// Zero.
-    pub reserved: [u8; 5],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 3],
 }
 
 /// What a publisher was declared with that no change moves and a change is judged by.
@@ -133,7 +133,7 @@ fn settings_of(live: LiveSettings) -> zext_publisher_settings_t {
         },
         is_express: u8::from(levels.is_express),
         allowed_destination: levels.destination as u8,
-        reserved: [0; 5],
+        reserved: [0; core::mem::size_of::<usize>() - 3],
         is_timestamped: u8::from(timestamps),
         is_matching: u8::from(matching),
         retry,
@@ -154,7 +154,7 @@ fn changed(
     live: LiveSettings,
     fixed: Fixed,
 ) -> Result<LiveSettings, ZResult> {
-    if settings.reserved != [0; 5] {
+    if settings.reserved != [0; core::mem::size_of::<usize>() - 3] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let stated = QosBytes {
@@ -451,7 +451,7 @@ mod tests {
         );
         assert_eq!(plain.is_express, 0);
         assert_eq!(plain.is_timestamped, 0);
-        assert_eq!(plain.reserved, [0; 5]);
+        assert_eq!(plain.reserved, [0; core::mem::size_of::<usize>() - 3]);
         assert_eq!(plain.retry, zext_retry_t::default());
     }
 
@@ -529,7 +529,7 @@ mod tests {
             "a bit past the members"
         );
         let mut reserved = stating(0);
-        reserved.reserved[4] = 1;
+        reserved.reserved[0] = 1;
         assert_eq!(
             changed(&reserved, base, unaddressed()),
             Err(ZEXT_ERR_UNSUPPORTED)
@@ -852,7 +852,7 @@ mod sessions {
         zext_encoding_parts_t {
             struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
             id: 0xA5A5,
-            reserved: [0xA5; 6],
+            reserved: [0xA5; core::mem::size_of::<usize>() - 2],
             mime: core::ptr::null(),
             mime_len: 0,
             schema: core::ptr::null(),

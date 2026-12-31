@@ -290,7 +290,7 @@ pub struct zext_send_report_t {
     /// What became of the write (`ZEXT_SEND_*`).
     pub outcome: zext_send_outcome_t,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -1480,7 +1480,7 @@ impl WriteStatements {
             report.put(&zext_send_report_t {
                 struct_size: 0,
                 outcome,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             });
         }
         code
@@ -2763,7 +2763,7 @@ mod members {
             let mut report = zext_send_report_t {
                 struct_size: core::mem::size_of::<zext_send_report_t>(),
                 outcome: ZEXT_SEND_SENT,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             };
             let reported = zext_put_options_t {
                 report: &mut report,
@@ -2795,10 +2795,8 @@ mod members {
     fn the_structs_are_laid_out_as_the_header_says() {
         use core::mem::{offset_of, size_of};
         let word = size_of::<usize>();
-        assert_eq!(
-            size_of::<zext_send_report_t>(),
-            offset_of!(zext_send_report_t, reserved) + 7
-        );
+        assert_eq!(size_of::<zext_send_report_t>(), 2 * word);
+        assert_eq!(offset_of!(zext_send_report_t, reserved), word + 1);
         assert_eq!(offset_of!(zext_send_report_t, outcome), word);
         assert_eq!(
             size_of::<zext_qos_t>(),
@@ -2961,7 +2959,7 @@ mod tests {
             count: 7,
             past_capacity: 7,
             group_entries: 0,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let unfilled = zext_put_options_t {
             link_report: &mut report,
@@ -3187,7 +3185,7 @@ mod tests {
             let mut report = zext_send_report_t {
                 struct_size: core::mem::size_of::<zext_send_report_t>(),
                 outcome: 0xee,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             };
             let options = zext_put_options_t {
                 report: &mut report,
@@ -3249,7 +3247,7 @@ mod tests {
             let mut report = zext_send_report_t {
                 struct_size: core::mem::size_of::<zext_send_report_t>(),
                 outcome: 0xee,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             };
             let options = zext_put_options_t {
                 targets_mode: mode,
@@ -3535,7 +3533,7 @@ mod tests {
         let fresh = || zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: 0xA5,
-            reserved: [0xA5; 7],
+            reserved: [0xA5; core::mem::size_of::<usize>() - 1],
         };
         let read = |report: &mut zext_send_report_t| {
             let options = zext_put_options_t {
@@ -3614,7 +3612,7 @@ mod tests {
                 zext_send_report_t {
                     struct_size: core::mem::size_of::<zext_send_report_t>(),
                     outcome,
-                    reserved: [0; 7],
+                    reserved: [0; core::mem::size_of::<usize>() - 1],
                 }
             );
         }
@@ -3898,7 +3896,7 @@ mod sessions {
         zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: 0xA5,
-            reserved: [0xA5; 7],
+            reserved: [0xA5; core::mem::size_of::<usize>() - 1],
         }
     }
 
@@ -5912,7 +5910,7 @@ mod sessions {
                     count: 7,
                     past_capacity: 7,
                     group_entries: 0,
-                    reserved: [0; 7],
+                    reserved: [0; core::mem::size_of::<usize>() - 1],
                 };
                 let mut report = fresh_report();
                 let stated = zext_put_options_t {

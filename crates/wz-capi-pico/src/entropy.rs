@@ -236,7 +236,7 @@ pub unsafe extern "C" fn zext_entropy_storage_size(out: *mut usize) -> ZResult {
 /// the gravestone on every error, and the storage is then untouched.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `entropy`, or a NULL `fill`; Z_EINVAL for a
-/// `struct_size` short of `fill`, or a `len` short of what `zext_entropy_storage_size` says;
+/// `struct_size` short of the base, or a `len` short of what `zext_entropy_storage_size` says;
 /// ZEXT_ERR_UNSUPPORTED for a `struct_size` past this build's table with a call set this build does
 /// not have.
 ///
@@ -504,9 +504,8 @@ mod tests {
         );
     }
 
-    /// The program's table is read no further than its `struct_size`: this build's table whole, a
-    /// table that ends after `fill` (its `drop` then absent, so not run), a longer one with its
-    /// tail zero, each made a source; a size short of `fill` and 0 refused, a longer table with a
+    /// The program's table is read no further than its `struct_size`: this build's table whole
+    /// and a longer one with its tail zero, each made a source; a size short of the base and 0 refused, a longer table with a
     /// byte set past this build's refused, each leaving the gravestone. Turned red by a door that
     /// reads the whole table whatever its size, or skips the tail's check.
     #[test]
@@ -533,8 +532,8 @@ mod tests {
         assert_eq!(taken, 3, "the whole, the base and the zero-tailed tables");
         assert_eq!(
             program.drops.load(Ordering::SeqCst),
-            2,
-            "a table of the base has no drop to run"
+            3,
+            "each table taken has its drop run once"
         );
     }
 

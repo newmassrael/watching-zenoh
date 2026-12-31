@@ -87,7 +87,7 @@ impl ReportOut {
     pub(crate) unsafe fn of(at: *mut zext_link_report_t) -> Result<Self, crate::result::ZResult> {
         // SAFETY: the caller's.
         let read = unsafe { crate::sized_in::read_in(at.cast_const()) }?;
-        if read.reserved != [0; 7] {
+        if read.reserved != [0; core::mem::size_of::<usize>() - 1] {
             return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
         }
         let by_member = match read.group_entries {
@@ -185,7 +185,7 @@ impl ReportOut {
                 count: 0,
                 past_capacity: 0,
                 group_entries: ZEXT_GROUP_ENTRIES_ONCE,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             };
         };
         // SAFETY: `of`'s caller's: the report is readable for its `struct_size`, which is the
@@ -366,7 +366,7 @@ mod tests {
             count: 7,
             past_capacity: 7,
             group_entries: ZEXT_GROUP_ENTRIES_ONCE,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 
@@ -590,7 +590,7 @@ mod tests {
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER + 1;
         assert_eq!(read(&mut report).err(), Some(crate::result::Z_EINVAL));
         report.group_entries = ZEXT_GROUP_ENTRIES_ONCE;
-        report.reserved[6] = 1;
+        report.reserved[2] = 1;
         assert_eq!(
             read(&mut report).err(),
             Some(crate::result::ZEXT_ERR_UNSUPPORTED)
@@ -692,7 +692,7 @@ mod tests {
         assert_eq!(offset_of!(zext_link_report_t, past_capacity), 4 * word);
         assert_eq!(offset_of!(zext_link_report_t, group_entries), 5 * word);
         assert_eq!(offset_of!(zext_link_report_t, reserved), 1 + 5 * word);
-        assert_eq!(size_of::<zext_link_report_t>(), 8 + 5 * word);
+        assert_eq!(size_of::<zext_link_report_t>(), 6 * word);
     }
 }
 
@@ -816,7 +816,7 @@ mod world_tests {
             count: 7,
             past_capacity: 7,
             group_entries: 0,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let ended = AtomicUsize::new(0);
         assert_eq!(get(&dialling, &key, &mut report, &ended), Z_OK);

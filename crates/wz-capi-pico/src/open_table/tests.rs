@@ -58,8 +58,8 @@ fn table_as(format: u32, digest: [u8; 32], flags: u32, parts: &[Vec<u8>]) -> Vec
         word(0),
         word(format),
         word(len),
-        digest.to_vec(),
         word(flags),
+        digest.to_vec(),
         word(0),
     ]
     .concat();
@@ -72,7 +72,7 @@ const SIZE: usize = 0;
 const SIZE_PAST: usize = 1;
 const LAYOUT: usize = 2;
 const LEN: usize = 3;
-const FLAGS: usize = 12;
+const FLAGS: usize = 4;
 const RESERVED: usize = 13;
 
 fn table(parts: &[Vec<u8>]) -> Vec<u32> {
@@ -438,7 +438,7 @@ fn what_the_device_brings_stands_in_the_config() {
         };
         assert_eq!(answer(device), Some(code), "an address of {len} bytes");
     }
-    for at in 0..7 {
+    for at in 0..core::mem::size_of::<usize>() - 1 {
         let mut reserved = bringing(&router);
         reserved.reserved[at] = 1;
         assert_eq!(answer(reserved), Some(ZEXT_ERR_UNSUPPORTED), "{at}");

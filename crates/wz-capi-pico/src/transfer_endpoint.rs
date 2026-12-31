@@ -402,7 +402,7 @@ mod port {
         let mut report = zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: ZEXT_SEND_NO_ROUTE,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let mut payload: z_owned_bytes_t = core::mem::zeroed();
         let copied = crate::ffi::aside(|| {

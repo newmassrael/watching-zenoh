@@ -62,12 +62,6 @@ pub struct zext_moved_e2e_receiver_t {
 pub struct zext_e2e_receiver_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The largest gap, in place of the profile's own and at most its ceiling; 0 for the
-    /// profile's.
-    pub max_gap: u64,
     /// The senders the slots are bound to, for `ZEXT_E2E_KEYING_SENDERS_BOUND`; BORROWED for the
     /// call.
     pub senders: *const u64,
@@ -76,30 +70,32 @@ pub struct zext_e2e_receiver_options_t {
     /// How many streams (indexed keying) or sender slots (sender keying), at least 1. The storage
     /// is allocated once, here.
     pub streams: usize,
+    /// The largest gap, in place of the profile's own and at most its ceiling; 0 for the
+    /// profile's.
+    pub max_gap: u64,
     /// A `ZEXT_E2E_KEYING_*` value.
     pub keying: zext_e2e_keying_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
+    pub reserved: [u8; 7],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_e2e_receiver_options_t, max_gap) == 8);
-    assert!(offset_of!(zext_e2e_receiver_options_t, senders) == 16);
-    assert!(offset_of!(zext_e2e_receiver_options_t, senders_len) == 16 + W);
-    assert!(offset_of!(zext_e2e_receiver_options_t, streams) == 16 + 2 * W);
-    assert!(offset_of!(zext_e2e_receiver_options_t, keying) == 16 + 3 * W);
-    assert!(offset_of!(zext_e2e_receiver_options_t, reserved) == 17 + 3 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, senders) == W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, senders_len) == 2 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, streams) == 3 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, max_gap) == 4 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, keying) == 8 + 4 * W);
+    assert!(offset_of!(zext_e2e_receiver_options_t, reserved) == 9 + 4 * W);
     assert!(size_of::<zext_e2e_receiver_options_t>() == 16 + 4 * W);
 };
 
 impl Default for zext_e2e_receiver_options_t {
     fn default() -> Self {
         Self {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            reserved: [0; core::mem::size_of::<usize>() - 1],
+            reserved: [0; 7],
             struct_size: core::mem::size_of::<Self>(),
             max_gap: 0,
             senders: core::ptr::null(),
@@ -112,7 +108,7 @@ impl Default for zext_e2e_receiver_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
 // refuses or reads as it reads a program's.
-crate::sized_in::sized_in!(unsafe zext_e2e_receiver_options_t, reserved: [reserved_size, reserved]);
+crate::sized_in::sized_in!(unsafe zext_e2e_receiver_options_t, reserved: [reserved]);
 
 /// What a receiver judged in no slot, by reason, written into a struct the program sized
 /// (`crate::sized`).
@@ -310,12 +306,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
             Ok(options) => options,
             Err(code) => return code,
         };
-        if options
-            .reserved_size
-            .iter()
-            .chain(&options.reserved)
-            .any(|byte| *byte != 0)
-        {
+        if options.reserved != [0; 7] {
             return crate::result::ZEXT_ERR_UNSUPPORTED;
         }
         let keying = match options.keying {

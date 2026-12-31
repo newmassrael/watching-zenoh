@@ -36,7 +36,7 @@ pub const ZEXT_LAYOUT_POINTER_64: zext_layout_t = 1 << 5;
 /// A capability's stable id, a `ZEXT_CAP_*` of `zext/version.h`; 0 is none.
 pub type zext_capability_t = u32;
 
-/// Which library this is. 24 bytes on a 64-bit target, 20 on a 32-bit one, with no padding.
+/// Which library this is. 24 bytes on a 64-bit target, 16 on a 32-bit one, with no padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_version_info_t {
@@ -48,11 +48,11 @@ pub struct zext_version_info_t {
     pub revision: u32,
     /// The `ZEXT_LAYOUT_*` bits of the arm this library is.
     pub layout: zext_layout_t,
-    /// Zero: the word keeps the struct free of padding on every target.
-    pub reserved: u32,
+    /// Zero: the bytes a C compiler would pad a 64-bit target's struct with, named; none on a 32-bit one.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
-const _: () = assert!(size_of::<zext_version_info_t>() == size_of::<usize>() + 16);
+const _: () = assert!(size_of::<zext_version_info_t>() == 2 * size_of::<usize>() + 8);
 
 // SAFETY: `#[repr(C)]`, and `struct_size: usize` is its first field.
 crate::sized::sized_out!(unsafe zext_version_info_t);
@@ -75,7 +75,7 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
     | bit_if(cfg!(target_pointer_width = "64"), ZEXT_LAYOUT_POINTER_64);
 
 /// Write which library this is into `out`, whose `struct_size` the program has set: the ABI
-/// major, the revision and the layout bits, its reserved word zero. In every build.
+/// major, the revision and the layout bits, its reserved bytes zero. In every build.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` (`ZEXT_ERR_NULL`) for a null `out`; `Z_EINVAL` for a
 /// `struct_size` short of the base, nothing written.
@@ -95,7 +95,7 @@ pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZRe
             abi_major: WZ_CAPI_PICO_ABI_MAJOR,
             revision: WZ_CAPI_PICO_ABI_REVISION,
             layout: LAYOUT,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         });
         Z_OK
     })
@@ -221,7 +221,7 @@ mod tests {
         let members: Vec<&str> = body
             .lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .collect();
         assert_eq!(
             members,
@@ -230,7 +230,7 @@ mod tests {
                 "uint32_t abi_major;",
                 "uint32_t revision;",
                 "zext_layout_t layout;",
-                "uint32_t reserved;",
+                "uint8_t reserved[4]; /* zero */",
             ]
         );
     }
@@ -286,9 +286,9 @@ mod tests {
         assert_eq!(ids.len(), declared.len(), "an id is given once");
     }
 
-    /// A struct of this build's size is written whole and told so, its reserved word zero
-    /// whatever the program left there. Turned red by a door that leaves the reserved word as it
-    /// was or writes anything but zero into it.
+    /// A struct of this build's size is written whole and told so, its reserved bytes zero
+    /// whatever the program left there. Turned red by a door that leaves the reserved bytes as they
+    /// were or writes anything but zero into them.
     #[test]
     fn the_door_writes_which_library_this_is() {
         let mut info = zext_version_info_t {
@@ -296,7 +296,7 @@ mod tests {
             abi_major: 0,
             revision: 0,
             layout: 0,
-            reserved: u32::MAX,
+            reserved: [0xFF; core::mem::size_of::<usize>() - 4],
         };
         // SAFETY: `info` is a live struct of its stated size.
         assert_eq!(unsafe { zext_version_info(&mut info) }, Z_OK);
@@ -307,7 +307,7 @@ mod tests {
                 abi_major: WZ_CAPI_PICO_ABI_MAJOR,
                 revision: WZ_CAPI_PICO_ABI_REVISION,
                 layout: LAYOUT,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             }
         );
     }
@@ -351,7 +351,7 @@ mod tests {
                 abi_major: 0,
                 revision: 0,
                 layout: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             },
             later: 0xA5A5,
         };

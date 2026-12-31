@@ -389,7 +389,7 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(keyexpr::z_view_keyexpr_loan(_));
     same_fn!(keyexpr::z_view_string_loan(_));
     same_fn!(ext_interface::zext_interface_version(_));
-    same_fn!(ext_interface::zext_interface_major_2());
+    same_fn!(ext_interface::zext_interface_major_3());
     same_fn!(ext_interface::zext_interface_bytes_view(_, _, _));
     same_fn!(ext_interface::zext_interface_runtime_facts(_));
     same_fn!(ext_interface::zext_interface_run_in_callback(_, _));
@@ -806,7 +806,7 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         entity_link_restriction,
         publisher_admission_retry,
         link_peer_carried,
-        reserved_tail,
+        reserved,
     );
     same_size!(
         view::ext_interface::zext_runtime_facts_t,
@@ -846,7 +846,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_after_answer_t,
         crate::ext_interface::zext_after_answer_t;
-        run, context, reserved_next, reserved_waits, awaits
+        run, context, next, waits, awaits
     );
     same_size!(
         view::ext_interface::zext_after_answer_link_t,
@@ -855,7 +855,8 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_after_answer_link_t,
         crate::ext_interface::zext_after_answer_link_t;
-        after, publisher, link, reserved_words, reserved, passes_from, gives_up
+        after, publisher, link, report_or_thread, run_of, filter, place, state, request, passes_from,
+        gives_up
     );
     same_size!(view::query::z_owned_query_t, crate::query::z_owned_query_t);
     same_size!(
@@ -952,7 +953,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         view::decl_watch::zext_owned_declaration_listener_t,
         crate::decl_watch::zext_owned_declaration_listener_t;
         _handle,
-        _pad
+        _row
     );
     same_size!(
         view::decl_watch::zext_owned_closure_declaration_event_t,
@@ -1092,6 +1093,6 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
 #[test]
 fn the_view_s_import_of_the_major_version_reaches_the_core() {
     // SAFETY: an import of a function that takes nothing and reads a constant.
-    let imported = unsafe { view::ext_interface::zext_interface_major_2() };
-    assert_eq!(imported, crate::ext_interface::zext_interface_major_2());
+    let imported = unsafe { view::ext_interface::zext_interface_major_3() };
+    assert_eq!(imported, crate::ext_interface::zext_interface_major_3());
 }

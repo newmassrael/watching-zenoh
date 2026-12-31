@@ -203,21 +203,21 @@ impl<Id: Numbered> Kept<Id> {
 }
 
 /// One row of the entity table: what an entity is, the set of links it is declared on and the key
-/// it is declared on. Laid out as C lays out a struct of two `uint8_t`, a `uint16_t` and a
-/// `uint32_t`, so a table a program lays out in C is read in place once its kinds are judged.
+/// it is declared on. Laid out as C lays out a struct of a `uint32_t`, a `uint16_t` and two
+/// `uint8_t`, so a table a program lays out in C is read in place once its kinds are judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct EntityRow {
-    /// What the entity is.
-    pub kind: EntityKind,
-    /// Zero.
-    reserved: u8,
+    /// The key its pattern is: the entity's pattern is that key's text.
+    pub key: KeyId,
     /// The number of the set of links the entity is declared on, in the table of sets its session
     /// holds, from 1; 0 for none, which leaves the entity every link. The set is the entity's own,
     /// so two entities whose keys overlap keep sets of their own.
     pub link_set: u16,
-    /// The key its pattern is: the entity's pattern is that key's text.
-    pub key: KeyId,
+    /// What the entity is.
+    pub kind: EntityKind,
+    /// Zero.
+    reserved: u8,
 }
 
 impl EntityRow {

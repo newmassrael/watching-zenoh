@@ -26,7 +26,7 @@
 //! struct. A library written against major M and minor N runs over a core of major M and minor N
 //! or later.
 //!
-//! The major version is also the name of a function the core exports, `zext_interface_major_2`
+//! The major version is also the name of a function the core exports, `zext_interface_major_3`
 //! for major 2. The doors of the additional features call it, so a library of them built apart
 //! from the core (`docs/capi-pico-additional-library.md`) names it among its imports, and the
 //! system's loader refuses to load that library over a core of another major version before any
@@ -68,7 +68,7 @@ pub const ZEXT_REPLAY_LIVE_DELIVER: zext_replay_live_t = 0;
 /// `replay_live_before_answer` of the session facts: live samples wait for the first round.
 pub const ZEXT_REPLAY_LIVE_HOLD_BACK: zext_replay_live_t = 1;
 
-/// The version of this interface. 16 bytes on a 64-bit target, 12 on a 32-bit one.
+/// The version of this interface. 16 bytes on a 64-bit target, 8 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_interface_version_t {
@@ -77,12 +77,12 @@ pub struct zext_interface_version_t {
     pub major: u16,
     pub minor: u16,
     /// Zero.
-    pub reserved: u32,
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 /// What the core says of a session that a door of the additional features reads: the numbers, then
 /// the flags, each of which says what the session can do, its policy and the build together. 40 bytes
-/// on a 64-bit target, 28 on a 32-bit one.
+/// on a 64-bit target, 24 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_session_facts_t {
@@ -120,7 +120,7 @@ pub struct zext_session_facts_t {
     /// and the link peer's doors, off in any other.
     pub link_peer_carried: bool,
     /// Zero: the struct's end, held to its alignment with no padding the compiler adds.
-    pub reserved_tail: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 /// Whether the session facts are read by a transfer endpoint's binding, the door that asks
@@ -168,8 +168,8 @@ const _: () = {
     assert!(offset_of!(zext_session_facts_t, entity_link_restriction) == 3 * WORD + 6);
     assert!(offset_of!(zext_session_facts_t, publisher_admission_retry) == 3 * WORD + 7);
     assert!(offset_of!(zext_session_facts_t, link_peer_carried) == 3 * WORD + 8);
-    assert!(offset_of!(zext_session_facts_t, reserved_tail) == 3 * WORD + 9);
-    assert!(size_of::<zext_session_facts_t>() == 3 * WORD + 16);
+    assert!(offset_of!(zext_session_facts_t, reserved) == 3 * WORD + 9);
+    assert!(size_of::<zext_session_facts_t>() == 4 * WORD + 8);
 };
 
 /// What the core says of the process's runtime that a door of the additional features reads: the
@@ -229,7 +229,7 @@ pub unsafe extern "C" fn zext_interface_version(out: *mut zext_interface_version
             struct_size: size_of::<zext_interface_version_t>(),
             major: ZEXT_INTERFACE_MAJOR,
             minor: ZEXT_INTERFACE_MINOR,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         });
         Z_OK
     })
@@ -238,7 +238,7 @@ pub unsafe extern "C" fn zext_interface_version(out: *mut zext_interface_version
 /// The major version of this interface, exported under a name that carries it: a library that calls
 /// it cannot be loaded over a core of another major version, whose function has another name.
 #[no_mangle]
-pub extern "C" fn zext_interface_major_2() -> u16 {
+pub extern "C" fn zext_interface_major_3() -> u16 {
     ZEXT_INTERFACE_MAJOR
 }
 
@@ -301,7 +301,7 @@ pub unsafe extern "C" fn zext_interface_session_facts(
             entity_link_restriction: LINK_SETS_CARRIED && policy.entity_link_restriction(),
             publisher_admission_retry: RETRY_CARRIED && policy.publisher_admission_retry(),
             link_peer_carried: LINK_PEER_CARRIED,
-            reserved_tail: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         });
         Z_OK
     })
@@ -412,10 +412,10 @@ pub struct zext_after_answer_t {
     /// Called with `context` once for each answer waited for.
     pub run: Option<unsafe extern "C" fn(context: *mut c_void)>,
     pub context: *mut c_void,
-    /// Zero, then the library's.
-    pub reserved_next: *mut c_void,
-    /// Zero, then the library's.
-    pub reserved_waits: u32,
+    /// Zero, then the library's: the next that waits.
+    pub next: *mut c_void,
+    /// Zero, then the library's: the queries it waits for, a bit each.
+    pub waits: u32,
     /// What it waits for, a `ZEXT_AFTER_ANSWER_*`, an end of the answer with
     /// `ZEXT_AFTER_ANSWER_PUTS` added or not. The library sets and clears
     /// `ZEXT_AFTER_ANSWER_CUT` in it as it runs an end.
@@ -434,10 +434,19 @@ pub struct zext_after_answer_link_t {
     /// link never has in that session, one at the same address after it among them. Of a put
     /// (`ZEXT_AFTER_ANSWER_LEFT`), its number, set by the caller.
     pub link: u64,
+    /// Of a put, null or its `zext_send_report_t`; else zero, then the library's: the thread its run
+    /// is on.
+    pub report_or_thread: *mut c_void,
+    /// Zero, then the library's: its run under way.
+    pub run_of: *mut c_void,
+    /// Zero, then the library's: the write filter of its publisher.
+    pub filter: u32,
+    /// Zero, then the library's: its link's place among the session's.
+    pub place: u32,
     /// Zero, then the library's.
-    pub reserved_words: [u32; 4],
-    /// Zero, then the library's. Of a put, the first is null or its `zext_send_report_t`.
-    pub reserved: [*mut c_void; 2],
+    pub state: u32,
+    /// Zero, then the library's: the id of the query.
+    pub request: u32,
     /// The number of the first put that passes the link over, zero for none: the caller's alone, written
     /// by an atomic store.
     pub passes_from: u32,
@@ -456,6 +465,24 @@ const _: () = {
     assert!(size_of::<zext_after_answer_link_t>() == size_of::<wz_capi_port::AfterLink>());
     assert!(align_of::<zext_after_answer_link_t>() == align_of::<wz_capi_port::AfterLink>());
     assert!(ZEXT_AFTER_ANSWER_LINK == wz_capi_port::LINK);
+    let ours = [
+        core::mem::offset_of!(zext_after_answer_link_t, publisher),
+        core::mem::offset_of!(zext_after_answer_link_t, link),
+        core::mem::offset_of!(zext_after_answer_link_t, report_or_thread),
+        core::mem::offset_of!(zext_after_answer_link_t, run_of),
+        core::mem::offset_of!(zext_after_answer_link_t, filter),
+        core::mem::offset_of!(zext_after_answer_link_t, place),
+        core::mem::offset_of!(zext_after_answer_link_t, state),
+        core::mem::offset_of!(zext_after_answer_link_t, request),
+        core::mem::offset_of!(zext_after_answer_link_t, passes_from),
+        core::mem::offset_of!(zext_after_answer_link_t, gives_up),
+    ];
+    let engines = wz_capi_port::AfterLink::OFFSETS;
+    let mut at = 0;
+    while at < ours.len() {
+        assert!(ours[at] == engines[at]);
+        at += 1;
+    }
 };
 
 /// Run `after`'s `run(context)` once the answer to `query` is over: its callbacks have returned, the
@@ -635,8 +662,8 @@ pub unsafe extern "C" fn zext_interface_after_answer(
 /// where the call names a query (`asked`) or its number is past 32 bits.
 ///
 /// # Safety
-/// `put.after.context` is null or a moved payload, `put.publisher` null or a live loan, the first word
-/// reserved null or a report as `zext_publisher_put` takes one.
+/// `put.after.context` is null or a moved payload, `put.publisher` null or a live loan,
+/// `put.report_or_thread` null or a report as `zext_publisher_put` takes one.
 #[cfg(feature = "replay-cache")]
 unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
     let payload = put.after.context.cast::<crate::abi::z_moved_bytes_t>();
@@ -646,7 +673,9 @@ unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
         unsafe { crate::bytes::z_bytes_drop(payload) };
         return Z_EINVAL;
     };
-    let report = put.reserved[0].cast::<crate::publication::zext_send_report_t>();
+    let report = put
+        .report_or_thread
+        .cast::<crate::publication::zext_send_report_t>();
     // SAFETY: the caller's.
     unsafe { crate::pubsub::publisher_put_left(put.publisher, payload, number, report) }
 }
@@ -1106,8 +1135,8 @@ mod tests {
         let mut after = zext_after_answer_t {
             run: Some(ran),
             context: core::ptr::addr_of_mut!(run).cast::<c_void>(),
-            reserved_next: core::ptr::null_mut(),
-            reserved_waits: 0,
+            next: core::ptr::null_mut(),
+            waits: 0,
             awaits: ZEXT_AFTER_ANSWER_OVER,
         };
         let after = core::ptr::addr_of_mut!(after);
@@ -1163,14 +1192,18 @@ mod tests {
                     after: zext_after_answer_t {
                         run: None,
                         context: crate::bytes::z_bytes_move(&mut payload).cast(),
-                        reserved_next: core::ptr::null_mut(),
-                        reserved_waits: 0,
+                        next: core::ptr::null_mut(),
+                        waits: 0,
                         awaits: ZEXT_AFTER_ANSWER_LEFT,
                     },
                     publisher: core::ptr::null(),
                     link: number,
-                    reserved_words: [0; 4],
-                    reserved: [report.cast(), core::ptr::null_mut()],
+                    report_or_thread: report.cast(),
+                    run_of: core::ptr::null_mut(),
+                    filter: 0,
+                    place: 0,
+                    state: 0,
+                    request: 0,
                     passes_from: 0,
                     gives_up: 0,
                 };
@@ -1183,7 +1216,7 @@ mod tests {
         let mut report = crate::publication::zext_send_report_t {
             struct_size: 0,
             outcome: 0xA5,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         assert_eq!(of(core::ptr::null(), 1, &mut report), Z_EINVAL, "too short");
         assert_eq!(report.outcome, 0xA5, "nothing is written past its size");
@@ -1331,7 +1364,7 @@ mod tests {
         let word = size_of::<usize>();
         assert_eq!(offset_of!(zext_interface_version_t, major), word);
         assert_eq!(offset_of!(zext_interface_version_t, reserved), word + 4);
-        assert_eq!(size_of::<zext_interface_version_t>(), word + 8);
+        assert_eq!(size_of::<zext_interface_version_t>(), 2 * word);
         assert_eq!(
             offset_of!(zext_runtime_facts_t, message_catalog_entries),
             word
@@ -1412,10 +1445,10 @@ mod tests {
 
     #[test]
     fn the_function_named_by_the_major_version_answers_it() {
-        assert_eq!(zext_interface_major_2(), ZEXT_INTERFACE_MAJOR);
+        assert_eq!(zext_interface_major_3(), ZEXT_INTERFACE_MAJOR);
         assert_eq!(
-            ZEXT_INTERFACE_MAJOR, 2,
-            "a new major version renames zext_interface_major_2 with its number"
+            ZEXT_INTERFACE_MAJOR, 3,
+            "a new major version renames zext_interface_major_3 with its number"
         );
     }
 
@@ -1425,7 +1458,7 @@ mod tests {
             struct_size: size_of::<zext_interface_version_t>(),
             major: 0,
             minor: 0,
-            reserved: 7,
+            reserved: [7; core::mem::size_of::<usize>() - 4],
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_interface_version(&mut version) }, Z_OK);
@@ -1435,7 +1468,7 @@ mod tests {
                 struct_size: size_of::<zext_interface_version_t>(),
                 major: ZEXT_INTERFACE_MAJOR,
                 minor: ZEXT_INTERFACE_MINOR,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             }
         );
     }
@@ -1446,7 +1479,7 @@ mod tests {
             struct_size: size_of::<zext_interface_version_t>() - 1,
             major: 9,
             minor: 9,
-            reserved: 9,
+            reserved: [9; core::mem::size_of::<usize>() - 4],
         };
         let mut version = stale;
         // SAFETY: a local the door may write, and a null pointer.
@@ -1469,7 +1502,7 @@ mod tests {
                 struct_size: size_of::<Later>(),
                 major: 0,
                 minor: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             },
             added: 0xdead_beef,
         };
@@ -1502,7 +1535,7 @@ mod tests {
             entity_link_restriction: true,
             publisher_admission_retry: true,
             link_peer_carried: true,
-            reserved_tail: [7; 7],
+            reserved: [7; core::mem::size_of::<usize>() - 1],
         };
         let mut facts = blank;
         // SAFETY: a local the doors may write, a null session and a gravestone's loan.

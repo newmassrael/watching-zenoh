@@ -239,7 +239,7 @@ fuzz_target!(|data: &[u8]| {
         drained: None,
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     let storage = ProgramStorage::of(zext_transport_storage_size);
     let mut transport: Box<zext_owned_transport_t> = Box::new(unsafe { core::mem::zeroed() });

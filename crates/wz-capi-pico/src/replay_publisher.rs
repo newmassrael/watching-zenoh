@@ -246,36 +246,27 @@ crate::sized::sized_out!(unsafe zext_replay_publisher_counts_t);
 pub struct zext_replay_serve_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
-    /// on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     pub segment_profile: *const c_char,
     pub segment_values: *const c_char,
-    pub first_transfer: u64,
     pub chunk_bytes: usize,
-    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
-    /// on a 64-bit one.
-    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+    pub first_transfer: u64,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_replay_serve_options_t, segment_profile) == 8);
-    assert!(offset_of!(zext_replay_serve_options_t, segment_values) == 8 + W);
-    assert!(offset_of!(zext_replay_serve_options_t, first_transfer) == 8 + 2 * W);
-    assert!(offset_of!(zext_replay_serve_options_t, chunk_bytes) == 16 + 2 * W);
-    assert!(offset_of!(zext_replay_serve_options_t, reserved_tail) == 16 + 3 * W);
-    assert!(size_of::<zext_replay_serve_options_t>() == 24 + 2 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, segment_profile) == W);
+    assert!(offset_of!(zext_replay_serve_options_t, segment_values) == 2 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, chunk_bytes) == 3 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, first_transfer) == 4 * W);
+    assert!(size_of::<zext_replay_serve_options_t>() == 4 * W + 8);
 };
 
 impl Default for zext_replay_serve_options_t {
     /// No profile, no values, the first transfer 0 and no chunk, in a struct of this build's size.
     fn default() -> Self {
         Self {
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             segment_profile: core::ptr::null(),
             segment_values: core::ptr::null(),
@@ -286,27 +277,18 @@ impl Default for zext_replay_serve_options_t {
 }
 
 impl zext_replay_serve_options_t {
-    /// The options at `at`, read under the size rule (`crate::sized_in`): its codes, and
-    /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
+    /// The options at `at`, read under the size rule (`crate::sized_in`): its codes.
     ///
     /// # Safety
     /// As `crate::sized_in::read_in`'s.
     unsafe fn read(at: *const Self) -> Result<Self, ZResult> {
         // SAFETY: the caller's.
-        let options = unsafe { crate::sized_in::read_in(at) }?;
-        let mut reserved = options.reserved_size.iter().chain(&options.reserved_tail);
-        if reserved.any(|byte| *byte != 0) {
-            return Err(ZEXT_ERR_UNSUPPORTED);
-        }
-        Ok(options)
+        unsafe { crate::sized_in::read_in(at) }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
-crate::sized_in::sized_in!(unsafe zext_replay_serve_options_t, reserved: [
-    reserved_size,
-    reserved_tail,
-]);
+crate::sized_in::sized_in!(unsafe zext_replay_serve_options_t);
 
 /// An owned cache: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -414,8 +396,12 @@ impl Lane {
                 after: awaiting(after_link, 0),
                 publisher: core::ptr::null(),
                 link: 0,
-                reserved_words: [0; 4],
-                reserved: [core::ptr::null_mut(); 2],
+                report_or_thread: core::ptr::null_mut(),
+                run_of: core::ptr::null_mut(),
+                filter: 0,
+                place: 0,
+                state: 0,
+                request: 0,
                 passes_from: 0,
                 gives_up: 0,
             }),
@@ -453,8 +439,12 @@ impl Lane {
             after: awaiting(after_link, ZEXT_AFTER_ANSWER_AGAIN),
             publisher,
             link: 0,
-            reserved_words: [0; 4],
-            reserved: [core::ptr::null_mut(); 2],
+            report_or_thread: core::ptr::null_mut(),
+            run_of: core::ptr::null_mut(),
+            filter: 0,
+            place: 0,
+            state: 0,
+            request: 0,
             passes_from: 0,
             gives_up: 0,
         };
@@ -858,14 +848,18 @@ unsafe fn put_left(
         after: zext_after_answer_t {
             run: None,
             context: payload.cast(),
-            reserved_next: core::ptr::null_mut(),
-            reserved_waits: 0,
+            next: core::ptr::null_mut(),
+            waits: 0,
             awaits: ZEXT_AFTER_ANSWER_LEFT,
         },
         publisher,
         link: as_of.into(),
-        reserved_words: [0; 4],
-        reserved: [report.cast(), core::ptr::null_mut()],
+        report_or_thread: report.cast(),
+        run_of: core::ptr::null_mut(),
+        filter: 0,
+        place: 0,
+        state: 0,
+        request: 0,
         passes_from: 0,
         gives_up: 0,
     };
@@ -1771,8 +1765,8 @@ fn awaiting(run: unsafe extern "C" fn(*mut c_void), awaits: u32) -> zext_after_a
     zext_after_answer_t {
         run: Some(run),
         context: core::ptr::null_mut(),
-        reserved_next: core::ptr::null_mut(),
-        reserved_waits: 0,
+        next: core::ptr::null_mut(),
+        waits: 0,
         awaits,
     }
 }

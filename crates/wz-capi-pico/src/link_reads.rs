@@ -72,7 +72,7 @@ pub struct zext_matching_links_t {
     /// Whether a write goes to a link no slot names.
     pub routed_unnamed: bool,
     /// Zero: the bytes a C compiler would pad the struct with, named.
-    pub reserved_tail: [u8; 6],
+    pub reserved: [u8; 6],
 }
 
 // The layout `zext.h` declares, the same on every target.
@@ -83,7 +83,7 @@ const _: () = {
     assert!(offset_of!(zext_matching_links_t, routed) == 16);
     assert!(offset_of!(zext_matching_links_t, matching_unnamed) == 24);
     assert!(offset_of!(zext_matching_links_t, routed_unnamed) == 25);
-    assert!(offset_of!(zext_matching_links_t, reserved_tail) == 26);
+    assert!(offset_of!(zext_matching_links_t, reserved) == 26);
     assert!(size_of::<zext_matching_links_t>() == 32);
 };
 
@@ -123,7 +123,7 @@ unsafe fn matching_links(
                 },
                 matching_unnamed: links.matching_unnamed,
                 routed_unnamed: links.routed_unnamed,
-                reserved_tail: [0; 6],
+                reserved: [0; 6],
             });
             Z_OK
         }
@@ -460,7 +460,7 @@ mod tests {
                 routed: zext_link_set_t { slots: 0xA5 },
                 matching_unnamed: true,
                 routed_unnamed: true,
-                reserved_tail: [0xA5; 6],
+                reserved: [0xA5; 6],
             };
             let before = out;
             assert_eq!(door(&mut out), Z_ERR_NULL, "no entity");
@@ -561,7 +561,7 @@ mod tests {
                 routed: zext_link_set_t { slots: u64::MAX },
                 matching_unnamed: true,
                 routed_unnamed: true,
-                reserved_tail: [0xFF; 6],
+                reserved: [0xFF; 6],
             }
         }
 
@@ -579,7 +579,7 @@ mod tests {
             assert!(
                 out.reserved_size
                     .iter()
-                    .chain(&out.reserved_tail)
+                    .chain(&out.reserved)
                     .all(|b| *b == 0),
                 "the reserved bytes are written zero"
             );

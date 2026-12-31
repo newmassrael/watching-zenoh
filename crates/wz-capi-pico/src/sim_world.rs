@@ -1395,7 +1395,7 @@ impl World {
             drained: Some(drained),
             drop: Some(dropped),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let owned = Box::into_raw(Box::new(zext_owned_transport_t {
             handle: core::ptr::null_mut(),

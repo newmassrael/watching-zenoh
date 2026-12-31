@@ -119,7 +119,7 @@ pub(crate) unsafe fn over(program: &Program, storage: &ProgramStorage) -> zext_o
         drained: None,
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     // SAFETY: a zeroed transport is the gravestone, which the door overwrites; the calls are copied.
     unsafe {

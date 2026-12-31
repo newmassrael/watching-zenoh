@@ -213,16 +213,10 @@ typedef struct zext_replay_publisher_counts_t {
  * largest number the field holds. */
 typedef struct zext_replay_serve_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   const char *segment_profile;
   const char *segment_values;
-  uint64_t first_transfer;
   size_t chunk_bytes;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
-#endif
+  uint64_t first_transfer;
 } zext_replay_serve_options_t;
 
 typedef struct zext_owned_replay_publisher_t {
@@ -328,7 +322,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
 #endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
-/* One sample handed to the program: 56 bytes on a 64-bit target, 40 on a 32-bit
+/* One sample handed to the program: 56 bytes on a 64-bit target, 36 on a 32-bit
  * one, with no padding. It, the frame and the verdict it points to are valid
  * only for the call; struct_size states the bytes the library filled (THE
  * STRUCTS A CALLBACK IS HANDED, at zext_declaration_event_t in routing.h), and
@@ -345,7 +339,7 @@ typedef struct zext_replay_sample_t {
   bool from_replay;             /* a reply; false for a live sample */
   bool judged;                  /* false when stream is none the receiver
                                    has */
-  uint8_t reserved[5];          /* zero */
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } zext_replay_sample_t;
 
 /* The options of a subscriber, read by zext_replay_subscriber_storage_size and

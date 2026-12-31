@@ -34,7 +34,7 @@ pub const ZEXT_SESSION_CLOSED: zext_session_phase_t = 5;
 
 /// Where a session is in its life (`zext_session_get_state`). Sized by the program: a later build
 /// appends its fields at the end, and the door writes no further than `struct_size`. 16 bytes on
-/// a 64-bit target, 12 on a 32-bit one.
+/// a 64-bit target, 8 on a 32-bit one.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_state_t {
@@ -52,7 +52,7 @@ pub struct zext_session_state_t {
     /// failed, and for a session whose open, or whose start, answered itself.
     pub open_failure: ZResult,
     /// Zero.
-    pub reserved: [u8; 5],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 3],
 }
 
 impl zext_session_state_t {
@@ -71,7 +71,7 @@ impl zext_session_state_t {
             phase,
             busy: !settled,
             open_failure,
-            reserved: [0; 5],
+            reserved: [0; core::mem::size_of::<usize>() - 3],
         }
     }
 }
@@ -84,7 +84,7 @@ const _: () = {
     assert!(offset_of!(zext_session_state_t, busy) == 1 + WORD);
     assert!(offset_of!(zext_session_state_t, open_failure) == 2 + WORD);
     assert!(offset_of!(zext_session_state_t, reserved) == 3 + WORD);
-    assert!(size_of::<zext_session_state_t>() == 8 + WORD);
+    assert!(size_of::<zext_session_state_t>() == 2 * WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
@@ -169,7 +169,7 @@ mod tests {
             written.struct_size,
             core::mem::size_of::<zext_session_state_t>()
         );
-        assert_eq!(written.reserved, [0; 5]);
+        assert_eq!(written.reserved, [0; core::mem::size_of::<usize>() - 3]);
     }
 
     /// A struct short of its base is refused before the session is looked at, untouched; a NULL

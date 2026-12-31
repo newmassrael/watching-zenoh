@@ -430,8 +430,8 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * library's context when no object has, so a program that hands its block
  * over (zext_object_pool_place) does so before it sets a sink, and
  * zext_object_pool_release keeps the context while a sink is set. Z_OK;
- * ZEXT_ERR_NULL for a NULL write; Z_EINVAL for a struct_size short of the end
- * of write; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * ZEXT_ERR_NULL for a NULL write; Z_EINVAL for a struct_size short of the
+ * base; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
  * whose bytes past it are not all zero, or when another logger of the process
  * took the library's log first; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when no context
  * is reserved and the build's memory has none to give for one;
@@ -627,8 +627,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_time_base_storage_size(size_t *out);
 /* A time base over the calls in time_base, which are copied, lying in the len
  * bytes at storage. this_ holds the null state on every error, and storage is
  * then not written. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or
- * time_base, or a NULL now_ns; Z_EINVAL for a struct_size short of the end of
- * now_ns, or a len under what zext_time_base_storage_size answers;
+ * time_base, or a NULL now_ns; Z_EINVAL for a struct_size short of the
+ * base, or a len under what zext_time_base_storage_size answers;
  * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
  * bytes past it are not all zero. Since revision
  * @abi-revision(storage-told-its-length). */
@@ -698,7 +698,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_entropy_storage_size(size_t *out);
 /* A source over the calls in entropy, which are copied, lying in the len bytes
  * at storage. this_ holds the null state on every error, and storage is then
  * not written. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or entropy, or a
- * NULL fill; Z_EINVAL for a struct_size short of the end of fill, or a len
+ * NULL fill; Z_EINVAL for a struct_size short of the base, or a len
  * under what zext_entropy_storage_size answers; ZEXT_ERR_UNSUPPORTED for a
  * struct_size past this library's table whose bytes past it are not all zero.
  * Since revision @abi-revision(storage-told-its-length). */

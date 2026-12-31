@@ -32,12 +32,12 @@ const _: () = assert!(HELD < ZEXT_CONFIG_PLAN_VIOLATIONS);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_limit_violation_t {
-    /// The limit's id as its declaration spells it, NUL-terminated.
-    pub limit: [c_char; ZEXT_LIMIT_ID_BYTES],
     /// What the config states.
     pub stated: usize,
     /// The most that is held.
     pub bound: usize,
+    /// The limit's id as its declaration spells it, NUL-terminated.
+    pub limit: [c_char; ZEXT_LIMIT_ID_BYTES],
 }
 
 impl zext_limit_violation_t {

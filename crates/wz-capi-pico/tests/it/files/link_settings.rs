@@ -796,7 +796,7 @@ mod cooperative {
                 drained: None,
                 drop: Some(dropped),
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             let mut transport: zext_owned_transport_t = std::mem::zeroed();
             let storage = ProgramStorage::leaked(zext_transport_storage_size);

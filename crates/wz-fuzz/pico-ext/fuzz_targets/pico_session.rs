@@ -739,7 +739,7 @@ impl Statement {
             report: Box::new(zext_send_report_t {
                 struct_size: core::mem::size_of::<zext_send_report_t>(),
                 outcome: u8::MAX,
-                reserved: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
             }),
             destination,
             attachment: Box::new(unsafe { core::mem::zeroed() }),

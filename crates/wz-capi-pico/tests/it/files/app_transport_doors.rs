@@ -497,7 +497,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     let owned = pipe.transports.make(side.index(), &calls, storage);
     assert!(unsafe { zext_internal_transport_check(owned) });
@@ -1232,7 +1232,7 @@ fn the_programs_calls_are_refused_by_name() {
                 drained: None,
                 drop: None,
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             let mut owned: zext_owned_transport_t = std::mem::zeroed();
             let storage = ProgramStorage::leaked(zext_transport_storage_size);

@@ -179,7 +179,7 @@ pub struct zext_replay_sample_t {
     /// one the receiver judges in.
     pub judged: bool,
     /// Zero.
-    pub reserved: [u8; 5],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 3],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
@@ -194,7 +194,7 @@ const _: () = {
     assert!(offset_of!(zext_replay_sample_t, from_replay) == 17 + 4 * WORD);
     assert!(offset_of!(zext_replay_sample_t, judged) == 18 + 4 * WORD);
     assert!(offset_of!(zext_replay_sample_t, reserved) == 19 + 4 * WORD);
-    assert!(size_of::<zext_replay_sample_t>() == 24 + 4 * WORD);
+    assert!(size_of::<zext_replay_sample_t>() == 16 + 5 * WORD);
 };
 
 // The size and alignment the core states for the doors' library, whose view holds a sample as
@@ -562,7 +562,7 @@ impl State {
             from_replay: from.is_some(),
             judged,
             zid_len: 0,
-            reserved: [0; 5],
+            reserved: [0; core::mem::size_of::<usize>() - 3],
             zid: [0; ZID_MAX],
         };
         if let Some(zid) = from {

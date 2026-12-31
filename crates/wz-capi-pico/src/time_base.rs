@@ -115,7 +115,7 @@ pub unsafe extern "C" fn zext_time_base_storage_size(out: *mut usize) -> ZResult
 /// the gravestone on every error, and the storage is then untouched.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `time_base`, or a NULL `now_ns`; Z_EINVAL
-/// for a `struct_size` short of `now_ns`, or a `len` short of what `zext_time_base_storage_size`
+/// for a `struct_size` short of the base, or a `len` short of what `zext_time_base_storage_size`
 /// says; ZEXT_ERR_UNSUPPORTED for a `struct_size` past this build's table with a call set this build
 /// does not have.
 ///
@@ -404,10 +404,9 @@ mod tests {
         unsafe { zext_time_base_new_in(time_base, storage.at(), storage.bytes(), calls) }
     }
 
-    /// The program's table is read no further than its `struct_size`: this build's table whole, a
-    /// table that ends after `now_ns` in a buffer exactly that long (its `drop` then absent, so
-    /// not run), a table longer than this build's with its tail zero, each made a time base; a
-    /// size short of `now_ns` and 0 refused with `Z_EINVAL`, a longer table with a byte set past
+    /// The program's table is read no further than its `struct_size`: this build's table whole
+    /// in a buffer exactly that long and a table longer with its tail zero, each made a time base; a
+    /// size short of the base and 0 refused with `Z_EINVAL`, a longer table with a byte set past
     /// this build's refused with `ZEXT_ERR_UNSUPPORTED`, each leaving the gravestone. Turned red
     /// by a door that reads the whole table whatever its size, or skips the tail's check.
     #[test]
@@ -430,8 +429,8 @@ mod tests {
         assert_eq!(taken, 3, "the whole, the base and the zero-tailed tables");
         assert_eq!(
             program.drops.load(Ordering::SeqCst),
-            2,
-            "a table of the base has no drop to run"
+            3,
+            "each table taken has its drop run once"
         );
     }
 

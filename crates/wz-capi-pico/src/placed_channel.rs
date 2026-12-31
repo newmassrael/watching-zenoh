@@ -93,7 +93,7 @@ pub struct zext_channel_options_t {
     /// `ZEXT_CHANNEL_FULL_REFUSE` or `ZEXT_CHANNEL_FULL_DROP_OLDEST`.
     pub full: zext_channel_full_t,
     /// Zero.
-    pub reserved: [u8; 7],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4.
@@ -105,7 +105,7 @@ const _: () = {
     assert!(offset_of!(zext_channel_options_t, element_bytes) == 3 * WORD);
     assert!(offset_of!(zext_channel_options_t, full) == 4 * WORD);
     assert!(offset_of!(zext_channel_options_t, reserved) == 1 + 4 * WORD);
-    assert!(size_of::<zext_channel_options_t>() == 8 + 4 * WORD);
+    assert!(size_of::<zext_channel_options_t>() == 5 * WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
@@ -500,7 +500,7 @@ struct Shape {
 unsafe fn shape(options: *const zext_channel_options_t) -> Result<Shape, ZResult> {
     // SAFETY: the caller's.
     let options = unsafe { read_in(options)? };
-    if options.reserved != [0; 7] {
+    if options.reserved != [0; core::mem::size_of::<usize>() - 1] {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     let full = Full::of_tag(options.full).ok_or(Z_EINVAL)?;
@@ -1372,7 +1372,7 @@ mod tests {
         element_bytes: usize,
     ) -> zext_channel_options_t {
         zext_channel_options_t {
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: size_of::<zext_channel_options_t>(),
             capacity,
             full,
@@ -1497,7 +1497,7 @@ mod tests {
     #[test]
     fn a_reserved_byte_set_is_refused() {
         let mut set = options(4, ZEXT_CHANNEL_FULL_REFUSE);
-        set.reserved[6] = 1;
+        set.reserved[2] = 1;
         let mut bytes = usize::MAX;
         // SAFETY: each pointer is a live local.
         let code = unsafe { zext_channel_sample_storage_size(&set, &mut bytes) };

@@ -2639,7 +2639,7 @@ typedef struct wz_capi_c_transfer_send_options_t {
   uint8_t reserved[7]; /* zero */
 } wz_capi_c_transfer_send_options_t;
 
-/* A sample to put: 56 bytes on a 64-bit target, 40 on a 32-bit one, with no
+/* A sample to put: 56 bytes on a 64-bit target, 36 on a 32-bit one, with no
  * padding. */
 typedef struct wz_capi_c_transfer_put_t {
   size_t struct_size;  /* sizeof this struct, set by the program */
@@ -2652,7 +2652,7 @@ typedef struct wz_capi_c_transfer_put_t {
   wz_capi_c_transfer_class_t kind; /* WZ_CAPI_C_TRANSFER_CLASS_* */
   wz_capi_c_transfer_to_t to;       /* WZ_CAPI_C_TRANSFER_TO_* */
   bool has_node;
-  uint8_t reserved[5];
+  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
 } wz_capi_c_transfer_put_t;
 
 /* What came of a message: 112 bytes on a 64-bit target, 104 on a 32-bit one,

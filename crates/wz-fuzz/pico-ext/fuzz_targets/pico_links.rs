@@ -505,7 +505,7 @@ fn read_matching(far: &FarEnd, entity: &Entity, cut: usize) {
         routed: zext_link_set_t { slots: u64::MAX },
         matching_unnamed: true,
         routed_unnamed: true,
-        reserved_tail: [0; 6],
+        reserved: [0; 6],
     };
     // SAFETY: each handle is live; `out` is writable for its size.
     let rc = unsafe {
@@ -1517,7 +1517,7 @@ fn lend(
         release: Some(count_release),
         release_context: &*lent.released as *const AtomicUsize as *mut c_void,
         overflow,
-        reserved: [0; 7],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
     let refused = cut || overflow > ZEXT_HISTORY_REFUSE_NEW || len < least;
     (lent, storage, samples, refused, cut)

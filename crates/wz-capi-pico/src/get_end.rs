@@ -922,7 +922,7 @@ mod members {
             count: 7,
             past_capacity: 7,
             group_entries: 0,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let ext = zext_get_options_t {
             link_report: &mut report,

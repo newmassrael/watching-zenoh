@@ -408,7 +408,8 @@ typedef uint32_t zext_datagram_facts_t;
  * stated, a group datagram handed without it is refused with Z_EINVAL.
  * reserved is 0: it holds the bytes a 64-bit target would leave as padding
  * after datagram_facts, so every byte of the table is a member the library
- * reads, and a table that sets it is refused (ZEXT_ERR_UNSUPPORTED). */
+ * reads, and a table that sets it is refused (ZEXT_ERR_UNSUPPORTED). 64 bytes
+ * on a 64-bit target, 32 on a 32-bit one. */
 typedef struct zext_transport_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -422,7 +423,9 @@ typedef struct zext_transport_t {
   void (ZEXT_CALL *drained)(void *context, zext_link_t link);
   void (ZEXT_CALL *drop)(void *context);
   zext_datagram_facts_t datagram_facts; /* ZEXT_DATAGRAM_FACT_*, or 0 */
-  uint32_t reserved;                    /* zero */
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } zext_transport_t;
 
 typedef struct zext_owned_transport_t {
@@ -439,9 +442,8 @@ typedef struct zext_moved_transport_t {
  * address it was sent to ("udp/<group>:<port>", SEVERAL GROUPS) and the
  * interface it arrived on, named as the program reads #iface=; each
  * NUL-terminated, or NULL. Sized by the program as every zext struct is:
- * struct_size first, sizeof(zext_datagram_meta_t) when written; its base
- * ends after source, and destination and iface read as NULL past a shorter
- * struct_size. iface is not named interface, which a Windows SDK header
+ * struct_size first, sizeof(zext_datagram_meta_t) when written; its base is
+ * the whole struct. iface is not named interface, which a Windows SDK header
  * defines as a macro. */
 typedef struct zext_datagram_meta_t {
   size_t struct_size;
@@ -462,7 +464,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
  * bytes at storage (WHO OWNS WHAT). this_ holds the null state on every error,
  * and storage is then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage
  * or transport, or a NULL open, send or close; Z_EINVAL for a struct_size
- * short of the end of close, or a len under what zext_transport_storage_size
+ * short of the base, or a len under what zext_transport_storage_size
  * answers; ZEXT_ERR_UNSUPPORTED for a datagram_facts bit no
  * ZEXT_DATAGRAM_FACT_* names (since revision
  * @abi-revision(unnamed-values-answers)), for a reserved that is not 0, or
@@ -471,8 +473,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
  * zext_time_base_t) is read no further than its struct_size; a call past it
- * is read as NULL. Its base, the struct_size every program gives at
- * least, ends after its last required call; a call added later is optional.
+ * is read as NULL. Its base, the struct_size every program gives at least, is
+ * the whole table; a call a later revision adds past it is optional.
  * A table longer than the library's is taken when every byte past the
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled.
@@ -501,7 +503,7 @@ zext_config_set_transport(z_loaned_config_t *config,
  * Z_OK (SEVERAL GROUPS); on any other link destination and interface are not
  * read. Z_OK; ZEXT_ERR_NULL for a NULL transport, NULL data with a length, or
  * a group's datagram with no source; Z_EINVAL for a struct_size short of
- * source, a string that is not UTF-8, a group's datagram without a fact the
+ * the base, a string that is not UTF-8, a group's datagram without a fact the
  * table's datagram_facts states, or more than a link could ever hold at once
  * (THE RECEIVE BOUND); ZEXT_ERR_UNSUPPORTED for a longer struct with a byte
  * set past this library's; ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED or _KIND
@@ -689,11 +691,11 @@ zext_transport_receive_commit(zext_receive_place_t *place, size_t len);
  * program's stack binds the link as the sockets would. Nothing is stored and
  * nothing allocated. An address is 24 bytes and stays so. */
 typedef struct zext_link_address_t {
+  uint32_t scope_id;   /* the IPv6 scope, 0 otherwise */
+  uint16_t port;       /* host order; 0 where none is stated */
+  uint8_t address[16]; /* network order; an IPv4 address in the first four */
   zext_link_address_family_t family; /* ZEXT_LINK_ADDRESS_* */
   uint8_t reserved;                  /* zero */
-  uint16_t port;       /* host order; 0 where none is stated */
-  uint32_t scope_id;   /* the IPv6 scope, 0 otherwise */
-  uint8_t address[16]; /* network order; an IPv4 address in the first four */
 } zext_link_address_t;
 
 /* A group link's binding, written by zext_group_binding_from_locator: the
@@ -701,11 +703,11 @@ typedef struct zext_link_address_t {
  * interface as the locator names it. */
 typedef struct zext_group_binding_t {
   size_t struct_size;          /* sizeof, set by the program; set to the bytes written */
+  const char *iface;           /* iface= as written, into locator; NULL if absent */
+  size_t iface_len;            /* its bytes, no terminator; 0 if absent */
   zext_link_address_t group;   /* the group's address and port */
   zext_link_address_t send;    /* bind=: the sending side's address; NONE if absent */
   zext_link_address_t receive; /* iface= naming an address, port 0; NONE otherwise */
-  const char *iface;           /* iface= as written, into locator; NULL if absent */
-  size_t iface_len;            /* its bytes, no terminator; 0 if absent */
 } zext_group_binding_t;
 
 /* Read the binding of the group locator names into out, no further than its

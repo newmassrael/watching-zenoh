@@ -177,7 +177,7 @@ impl Supplied {
                 drained: None,
                 drop: links.drop_call(),
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             let [time, source, links] = [time, source, links].map(LentStorage::place);
             assert_eq!(
@@ -811,7 +811,7 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
         release: Some(released),
         release_context: core::ptr::from_ref(&releases).cast_mut().cast(),
         overflow: ZEXT_HISTORY_EVICT_OLDEST,
-        reserved: [0; 7],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
     // SAFETY: a live session, values of this frame, and lent bytes that stand until their release.
     unsafe {

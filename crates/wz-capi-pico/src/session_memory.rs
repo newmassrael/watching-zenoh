@@ -67,7 +67,7 @@ pub struct zext_session_memory_t {
     /// True when, besides, the build refuses past every row's count and entry size.
     pub enforced: bool,
     /// Zero.
-    pub reserved: [u8; 6],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
 }
 
 /// One part of what a session holds, as `zext_session_get_memory_row` reports it, into a struct the
@@ -93,7 +93,7 @@ pub struct zext_session_memory_row_t {
     pub bounded: bool,
     /// True when the build refuses past the row's count and entry size.
     pub enforced: bool,
-    pub reserved: [u8; 6],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
 }
 
 /// Hand `each` every row of `handle`'s report, in the order the doors count them: the engine's of
@@ -202,14 +202,14 @@ impl Default for zext_session_memory_t {
             rows: 0,
             bounded: false,
             enforced: false,
-            reserved: [0; 6],
+            reserved: [0; core::mem::size_of::<usize>() - 2],
             committed_bytes: 0,
         }
     }
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4, and the
-// two truths and their reserved bytes a tail of 8, a whole number of words on both.
+// two truths and their reserved bytes a tail of a word on both.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
@@ -221,7 +221,7 @@ const _: () = {
     assert!(offset_of!(zext_session_memory_t, bounded) == 4 * W);
     assert!(offset_of!(zext_session_memory_t, enforced) == 4 * W + 1);
     assert!(offset_of!(zext_session_memory_t, reserved) == 4 * W + 2);
-    assert!(size_of::<zext_session_memory_t>() == 4 * W + 8);
+    assert!(size_of::<zext_session_memory_t>() == 5 * W);
     assert!(offset_of!(zext_session_memory_row_t, struct_size) == 0);
     assert!(offset_of!(zext_session_memory_row_t, part) == W);
     assert!(offset_of!(zext_session_memory_row_t, basis) == 2 * W);
@@ -231,7 +231,7 @@ const _: () = {
     assert!(offset_of!(zext_session_memory_row_t, bounded) == 6 * W);
     assert!(offset_of!(zext_session_memory_row_t, enforced) == 6 * W + 1);
     assert!(offset_of!(zext_session_memory_row_t, reserved) == 6 * W + 2);
-    assert!(size_of::<zext_session_memory_row_t>() == 6 * W + 8);
+    assert!(size_of::<zext_session_memory_row_t>() == 7 * W);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -252,7 +252,7 @@ fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {
         total_bytes: total.unwrap_or(0),
         bounded: total.is_some(),
         enforced: total.is_some() && row.enforced,
-        reserved: [0; 6],
+        reserved: [0; core::mem::size_of::<usize>() - 2],
     }
 }
 
@@ -286,7 +286,7 @@ pub unsafe extern "C" fn zext_session_get_memory(
             rows: total.rows,
             bounded: total.bytes.is_some(),
             enforced: total.bytes.is_some() && total.enforced,
-            reserved: [0; 6],
+            reserved: [0; core::mem::size_of::<usize>() - 2],
             committed_bytes: total.bytes.map_or(0, |bytes| bytes.saturating_sub(waiting)),
         });
         Z_OK

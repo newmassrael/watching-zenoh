@@ -2038,7 +2038,7 @@ mod shared_transport_tests {
                 drained: None,
                 drop: None,
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             let storage = ProgramStorage::leaked(zext_transport_storage_size);
             // SAFETY: a slot whose zeroes are its null, a storage nothing else is given and a whole

@@ -481,7 +481,7 @@ mod history_tests {
                     release: None,
                     release_context: core::ptr::null_mut(),
                     overflow,
-                    reserved: [0; 7],
+                    reserved: [0; core::mem::size_of::<usize>() - 1],
                 },
                 ..zext_advanced_publisher_options_t::DEFAULT
             };

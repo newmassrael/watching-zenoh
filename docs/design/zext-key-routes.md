@@ -168,10 +168,10 @@ z_result_t zext_config_set_link_sets(z_loaned_config_t *config,
                                      const zext_link_set_t *sets, size_t count);
 
 typedef struct zext_key_set_entity_t {
+  uint32_t key;
+  uint16_t link_set;  /* the number of the entity's set, from 1; 0 for none */
   zext_entity_kind_t kind;
   uint8_t reserved;   /* zero */
-  uint16_t link_set;  /* the number of the entity's set, from 1; 0 for none */
-  uint32_t key;
 } zext_key_set_entity_t;
 ```
 

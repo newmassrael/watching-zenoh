@@ -66,26 +66,24 @@ pub struct zext_moved_transfer_sender_t {
 pub struct zext_transfer_sender_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The number the first message carries.
-    pub first_transfer: u64,
     /// The protection's stream the frames count on.
     pub stream: usize,
+    /// The number the first message carries.
+    pub first_transfer: u64,
     /// A `ZEXT_TRANSFER_ROLLOVER_*` value.
     pub rollover: zext_transfer_rollover_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
+    pub reserved: [u8; 7],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_transfer_sender_options_t, first_transfer) == 8);
-    assert!(offset_of!(zext_transfer_sender_options_t, stream) == 16);
-    assert!(offset_of!(zext_transfer_sender_options_t, rollover) == 16 + W);
-    assert!(offset_of!(zext_transfer_sender_options_t, reserved) == 17 + W);
+    assert!(offset_of!(zext_transfer_sender_options_t, stream) == W);
+    assert!(offset_of!(zext_transfer_sender_options_t, first_transfer) == 2 * W);
+    assert!(offset_of!(zext_transfer_sender_options_t, rollover) == 8 + 2 * W);
+    assert!(offset_of!(zext_transfer_sender_options_t, reserved) == 9 + 2 * W);
     assert!(size_of::<zext_transfer_sender_options_t>() == 16 + 2 * W);
 };
 
@@ -93,21 +91,17 @@ impl Default for zext_transfer_sender_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             first_transfer: 0,
             stream: 0,
             rollover: ZEXT_TRANSFER_ROLLOVER_REFUSE,
-            reserved: [0; core::mem::size_of::<usize>() - 1],
+            reserved: [0; 7],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (the first
 // number 0 on stream 0, refusing), which the door reads as it reads a program's.
-crate::sized_in::sized_in!(unsafe zext_transfer_sender_options_t, reserved: [
-    reserved_size,
-    reserved,
-]);
+crate::sized_in::sized_in!(unsafe zext_transfer_sender_options_t, reserved: [reserved]);
 
 /// How far one put or split went.
 #[repr(C)]
@@ -284,12 +278,7 @@ unsafe fn sender_options(
     } else {
         crate::sized_in::read_in(options)?
     };
-    if options
-        .reserved_size
-        .iter()
-        .chain(&options.reserved)
-        .any(|byte| *byte != 0)
-    {
+    if options.reserved != [0; 7] {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     Ok(options)

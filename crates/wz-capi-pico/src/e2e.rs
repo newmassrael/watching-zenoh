@@ -326,7 +326,7 @@ mod tests {
             entity_link_restriction: false,
             publisher_admission_retry: false,
             link_peer_carried: false,
-            reserved_tail: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         }
     }
 

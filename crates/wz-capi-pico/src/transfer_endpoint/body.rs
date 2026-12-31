@@ -399,7 +399,7 @@ pub struct zext_transfer_put_t {
     pub to: zext_transfer_to_t,
     /// Whether it is for one node, `node`.
     pub has_node: bool,
-    pub reserved: [u8; 5],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 3],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
@@ -413,7 +413,7 @@ const _: () = {
     assert!(offset_of!(zext_transfer_put_t, kind) == 4 * W + 16);
     assert!(offset_of!(zext_transfer_put_t, has_node) == 4 * W + 18);
     assert!(offset_of!(zext_transfer_put_t, reserved) == 4 * W + 19);
-    assert!(size_of::<zext_transfer_put_t>() == 4 * W + 24);
+    assert!(size_of::<zext_transfer_put_t>() == 5 * W + 16);
 };
 
 impl Default for zext_transfer_put_t {
@@ -428,7 +428,7 @@ impl Default for zext_transfer_put_t {
             kind: ZEXT_TRANSFER_CLASS_OFFER,
             to: ZEXT_TRANSFER_TO_KEY,
             has_node: false,
-            reserved: [0; 5],
+            reserved: [0; core::mem::size_of::<usize>() - 3],
         }
     }
 }
