@@ -28,11 +28,14 @@ fn over(gets: &[Heard; 2]) -> [bool; 2] {
 /// that heard them is over, and the next never heard them. The CONTROLs are the same life's next JOIN,
 /// behind which they are owed still, and the gets asked of the next life. Turned red by a get left to the
 /// lease of the address the life before had, or to its own time.
+///
+/// A node that says no life and is met at another address may have gone there in the one it was in, so its
+/// gets are owed still. Turned red by a life that is only doubted read as over.
 #[test]
 fn a_get_is_owed_nothing_by_a_life_that_is_over() {
     let mut wrong = Vec::new();
-    for at in [OLD_AT, NEW_AT] {
-        let (mut world, mut node) = settled_one(true);
+    for (at, named) in [(OLD_AT, true), (NEW_AT, true), (NEW_AT, false)] {
+        let (mut world, mut node) = settled_one(named);
         node.deaf = true;
         let before = gets(&world);
         world.passes(SOON_MS);
@@ -45,13 +48,13 @@ fn a_get_is_owed_nothing_by_a_life_that_is_over() {
         let after = gets(&world);
         world.passes(SOON_MS);
         assert_eq!(over(&after), [false; 2], "CONTROL: {at}: of its life now");
-        if over(&before) != [true; 2] {
-            wrong.push((at, over(&before)));
+        if over(&before) != [named; 2] {
+            wrong.push((at, named, over(&before)));
         }
         SessionDrive::close(&*world.session);
     }
     assert!(
         wrong.is_empty(),
-        "a get, and one of the tokens, over: {wrong:?}"
+        "where, whether it says its life, a get and one of the tokens over: {wrong:?}"
     );
 }
