@@ -2308,7 +2308,7 @@ impl<W: MemberRow> PeerSlot<W> {
         let behind = ahead.wrapping_neg() & ring;
         let away = match (ahead <= near, behind <= near) {
             (true, _) => ahead as i32,
-            (_, true) => -(behind as i32),
+            (_, true) => (behind as i32).wrapping_neg(),
             _ => return None,
         };
         (self.rx.remembered_at() == source_hash(src)).then_some(away)
@@ -2844,6 +2844,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> Drop
             unsafe { self.table.get_mut().assume_init_drop() };
         }
     }
+}
+
+/// What the table remembers of a member met again ([`MulticastDispatcher::takes_back`]).
+#[derive(Default)]
+struct Back {
+    /// The free row it was let go of in, of one that goes on in the life it had there, and whether
+    /// something it said is not held there.
+    own: Option<(usize, bool)>,
+    /// What it showed there of what it reads, of one that counts as it did.
+    shown: Option<u8>,
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
@@ -4448,7 +4458,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     None
                 };
                 let returned = back.is_some();
-                let (own, shown) = back.unwrap_or_default();
+                let Back { own, shown } = back.unwrap_or_default();
                 let (own, lost) = own.unzip();
                 let stood = self.stood_before(now_ms);
                 let asks = self.owes_join.next.asked.load(Ordering::Relaxed) != 0;
@@ -4743,34 +4753,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether the node `zid`, about to be admitted, is a member let go of while it may have
     /// stood: one a row remembers, which remembers it no more, or, of those no row remembers any
-    /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The
-    /// row it was let go of in, of one that `resumes` the life it had there, where that row is free,
-    /// and whether something it said is not held there: a number of it was not heard
-    /// ([`PeerSlot::resumes`]), or it stood at more addresses than that as this session left them all.
-    /// Beside it, what the member showed there of what it reads, where the JOIN from `src` that states
-    /// `sent` next on the ring of `sn_res` is of one that counts as it did ([`PeerSlot::away`]).
+    /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The JOIN
+    /// from `src` that states `sent` next on the ring of `sn_res` says whether it goes on in the life it
+    /// had there ([`PeerSlot::resumes`]), and whether it counts as it did ([`PeerSlot::away`]).
+    /// Something it said is not held there where a number of it was not heard, or where it stood at more
+    /// addresses than that as this session left them all.
     fn takes_back(
         &mut self,
         zid: &SessionZid,
         (src, sn_res, sent): (SocketAddr, u8, sn::Sn),
-    ) -> Option<(Option<(usize, bool)>, Option<u8>)> {
-        let mut back: Option<(Option<(usize, bool)>, Option<u8>)> = None;
+    ) -> Option<Back> {
+        let mut back: Option<Back> = None;
         for (at, row) in self.peers.iter_mut().enumerate() {
             if row.stands() || row.rx.zid() != Some(zid) {
                 continue;
             }
             let beside = back.is_some();
-            let (own, shown) = back.unwrap_or_default();
+            let Back { own, shown } = back.unwrap_or_default();
             let here = row.resumes(src, sn_res, sent).filter(|_| row.is_free());
             let own = own.or(here.map(|lost| (at, lost)));
             let near = row.away(src, sn_res, sent).is_some();
             let shown = shown.or(near.then(|| row.standing.shown()));
-            back = Some((own.map(|(at, lost)| (at, lost || beside)), shown));
+            let own = own.map(|(at, lost)| (at, lost || beside));
+            back = Some(Back { own, shown });
             row.rx.clear();
         }
         if back.is_none() && self.forgotten != 0 {
             self.forgotten = self.forgotten.saturating_sub(1);
-            back = Some((None, None));
+            back = Some(Back::default());
         }
         back
     }
@@ -5422,7 +5432,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn free_row(&mut self, now_ms: u64, room: impl FnOnce() -> bool) -> Option<usize> {
         let keeps = |row: &PeerSlot<W>| match row.rx.zid() {
             None => 0,
-            Some(_) => 1 + u8::from(row.rx.is_kept(now_ms)),
+            Some(_) if !row.rx.is_kept(now_ms) => 1,
+            Some(_) => 2,
         };
         let rows = self.peers.iter().enumerate();
         let free = rows
