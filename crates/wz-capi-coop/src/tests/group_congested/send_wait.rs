@@ -9,7 +9,6 @@ use super::*;
 
 /// The time each wait is given.
 const GIVEN_MS: u32 = 500;
-const GIVEN_US: u64 = GIVEN_MS as u64 * 1_000;
 
 /// The wait of `member`, stepped by it as a program steps its session.
 fn waited(member: &MemberEngine, given_ms: u32) -> Option<usize> {
@@ -69,6 +68,7 @@ fn a_wait_ends_as_the_group_is_told_what_was_declared() {
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_wait_ends_as_the_groups_socket_took_what_it_was_handed() {
+    const GIVEN_US: u64 = GIVEN_MS as u64 * 1_000;
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
         sim.spend_idle_waits();
