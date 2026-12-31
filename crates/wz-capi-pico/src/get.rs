@@ -1448,14 +1448,30 @@ unsafe fn adopted(callback: *mut z_moved_closure_reply_t) -> Result<CReplyClosur
 /// What a query's options moved in of its value, taken once, first, so it is let go of on every
 /// path: the payload and its encoding, the attachment and the source info. The cancellation token
 /// is taken beside it ([`taken_token`]), the engine's to keep past the query it lends.
-struct Moved {
+struct Moved(core::mem::ManuallyDrop<MovedParts>);
+
+/// The parts of [`Moved`].
+struct MovedParts {
     payload: MovedBytes,
     attachment: MovedBytes,
     encoding: Option<crate::encoding::OwnedEncoding>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
 }
 
+impl Drop for Moved {
+    // Out of line: the doors of each kind of get share this one body, as they do [`Moved::taken`].
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the parts are let go of here alone, and not reached after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.0) }
+    }
+}
+
 impl Moved {
+    fn of(parts: MovedParts) -> Self {
+        Self(core::mem::ManuallyDrop::new(parts))
+    }
+
     /// Take what `at` holds: `None` where the options move no part of a value in, as zenoh-pico's
     /// door drops nothing of a null field, so a get that carries no value makes no record of one.
     ///
@@ -1480,7 +1496,7 @@ impl Moved {
     unsafe fn taken(at: MovedAt) -> Self {
         // SAFETY: the caller's.
         unsafe {
-            Self {
+            Self::of(MovedParts {
                 payload: crate::bytes::take_moved_bytes(at.payload),
                 attachment: crate::bytes::take_moved_bytes(at.attachment),
                 encoding: crate::encoding::take_moved_encoding(at.encoding),
@@ -1488,7 +1504,7 @@ impl Moved {
                 source_info: crate::pubsub::source_info_hint_of(at.source_info),
                 #[cfg(not(feature = "unstable-api"))]
                 source_info: None,
-            }
+            })
         }
     }
 
@@ -1504,13 +1520,13 @@ impl Moved {
     ) -> Result<CReplyClosure, ZResult> {
         // SAFETY: the caller's.
         let closure = unsafe { adopted(callback) }?;
-        match moved {
+        match moved.as_ref().map(|moved| &*moved.0) {
             Some(
-                Self {
+                MovedParts {
                     payload: Err(no_room),
                     ..
                 }
-                | Self {
+                | MovedParts {
                     attachment: Err(no_room),
                     ..
                 },
@@ -1538,13 +1554,14 @@ impl Moved {
     // Out of line: the doors of each kind of get share this one body, as the one door did.
     #[inline(never)]
     fn lend_held<'a>(&'a self, query: &mut QueryAsk<'a>, fallback: Option<EncodingRef<'a>>) {
+        let parts = &*self.0;
         lend_value(
             query,
-            &self.payload,
-            &self.attachment,
-            &self.encoding,
+            &parts.payload,
+            &parts.attachment,
+            &parts.encoding,
             fallback,
-            self.source_info.as_ref(),
+            parts.source_info.as_ref(),
         );
     }
 }
@@ -4086,12 +4103,12 @@ mod tests {
         };
 
         let moved = |payload: MovedBytes, attachment: MovedBytes| {
-            Some(Moved {
+            Some(Moved::of(MovedParts {
                 payload,
                 attachment,
                 encoding: None,
                 source_info: None,
-            })
+            }))
         };
         // SAFETY: a null callback is refused before anything is adopted.
         let refused = unsafe { Moved::adopt(&None, core::ptr::null_mut()) };

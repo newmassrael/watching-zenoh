@@ -4414,6 +4414,31 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
     }
 }
 
+/// The listeners declared on one matching filter are one Interest, each told what it counts, and all
+/// go with it, whichever was declared first. Turned red by a filter that goes and leaves a listener
+/// of its own standing, or by a second listener that takes the first's place.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_matching_filter_takes_every_listener_on_it() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_matching_filter(Plane::Subscribers, "m", false, true)
+        .expect("room for a matching filter");
+    assert_eq!(filter.interest, Some(filter.handle), "it asks the peers");
+    for callback in [3, 4] {
+        let on = tables
+            .declare_matching(MatchingOn::Filter(filter.handle), callback, &mut None)
+            .expect("room for a listener");
+        assert_eq!(on.interest, None, "its listeners ask nothing more");
+    }
+    let mut gone = Vec::new();
+    let ended = tables.undeclare_write_filter(filter.handle, |_, taken| gone.push(taken));
+    assert!(ended.is_some_and(|ended| ended.interest_final.is_some()));
+    gone.sort();
+    assert_eq!(gone, [Some(3), Some(4)]);
+    assert!(tables.matching_listeners().iter().next().is_none());
+}
+
 /// A write filter declared to count no peer, an entity's that sends to its own session alone, is
 /// opened by nothing the peers declared and asks them nothing, on either plane, and its listener
 /// is told of none; the session's own entity opens it where the build delivers to the entities of

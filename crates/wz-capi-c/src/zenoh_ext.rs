@@ -86,6 +86,7 @@ use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_query_t, z_loaned_sample_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_closure_sample_t, z_owned_bytes_t, z_owned_closure_sample_t, Handle,
 };
+use crate::declared::{leave, Background};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
@@ -355,6 +356,21 @@ impl Drop for PubCacheState {
         };
         // SAFETY: as above, for the queryable.
         unsafe { crate::query::z_queryable_drop(&mut moved_qbl) };
+    }
+}
+
+impl Background for PubCacheState {
+    fn background(mut self) {
+        let sub = std::mem::replace(
+            &mut self.sub,
+            crate::abi::z_owned_subscriber_t::null_value(),
+        );
+        let qbl = std::mem::replace(&mut self.qbl, crate::abi::z_owned_queryable_t::null_value());
+        // SAFETY: this cache's own subscriber and queryable, each moved out once.
+        unsafe {
+            leave::<crate::sub::SubscriberState>(sub.handle);
+            leave::<crate::query::QueryableState>(qbl.handle);
+        }
     }
 }
 
@@ -789,9 +805,8 @@ unsafe fn publication_cache_params(
 /// Declare a publication cache the C side never holds (zenoh-c
 /// `ze_declare_background_publication_cache`).
 ///
-/// The same deliberate discard the background subscriber and queryable use: the
-/// handle is written into a local sink that goes out of scope without reclaiming
-/// it, so the cache lives until the session closes.
+/// Its subscriber and its queryable are left to the session, as a background subscriber and
+/// queryable are, so the cache lives until the session closes.
 ///
 /// # Safety
 /// As [`ze_declare_publication_cache`], minus the out-parameter.
@@ -801,15 +816,13 @@ pub unsafe extern "C" fn ze_declare_background_publication_cache(
     key_expr: *const z_loaned_keyexpr_t,
     options: *mut ze_publication_cache_options_t,
 ) -> ZResult {
-    let mut sink = ze_owned_publication_cache_t::null_value();
-    // SAFETY: the caller's contract, delegated.
-    let rc = unsafe { ze_declare_publication_cache(session, &mut sink, key_expr, options) };
-    // The sink simply goes out of scope. It holds a RAW handle and implements no
-    // `Drop`, so nothing reclaims the boxed state — which is exactly what
-    // "background" means here. A `mem::forget` would be a no-op that merely
-    // looked load-bearing, and clippy says so; the sibling background declares
-    // in `sub` and `query` make the same discard for the same reason.
-    rc
+    let mut owned = ze_owned_publication_cache_t::null_value();
+    // SAFETY: the caller's contract, delegated; the local is what the owned door wrote, handed on.
+    unsafe {
+        let code = ze_declare_publication_cache(session, &mut owned, key_expr, options);
+        leave::<PubCacheState>(owned.handle);
+        code
+    }
 }
 
 /// The keyexpr this cache was declared under (zenoh-c
@@ -943,6 +956,17 @@ impl Drop for QueryingSubState {
         };
         // SAFETY: this state's own live subscriber, moved out exactly once.
         unsafe { crate::sub::z_subscriber_drop(&mut moved) };
+    }
+}
+
+impl Background for QueryingSubState {
+    fn background(mut self) {
+        let sub = std::mem::replace(
+            &mut self.sub,
+            crate::abi::z_owned_subscriber_t::null_value(),
+        );
+        // SAFETY: this state's own live subscriber, moved out exactly once.
+        unsafe { leave::<crate::sub::SubscriberState>(sub.handle) };
     }
 }
 
@@ -1235,12 +1259,13 @@ pub unsafe extern "C" fn ze_declare_background_querying_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_querying_subscriber_options_t,
 ) -> ZResult {
-    let mut sink = ze_owned_querying_subscriber_t::null_value();
-    // SAFETY: the caller's contract, delegated.
-    let rc =
-        unsafe { ze_declare_querying_subscriber(session, &mut sink, key_expr, callback, options) };
-    // Discarded, not forgotten — see the publication-cache twin for why.
-    rc
+    let mut owned = ze_owned_querying_subscriber_t::null_value();
+    // SAFETY: the caller's contract, delegated; the local is what the owned door wrote, handed on.
+    unsafe {
+        let code = ze_declare_querying_subscriber(session, &mut owned, key_expr, callback, options);
+        leave::<QueryingSubState>(owned.handle);
+        code
+    }
 }
 
 /// Issue an ADDITIONAL query on `selector`, merging its replies into the

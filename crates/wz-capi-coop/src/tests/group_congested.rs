@@ -73,8 +73,24 @@ mod one_limit;
     )
 ))]
 mod owed;
+#[cfg(all(
+    feature = "link-facts",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen",
+    wz_face_places,
+    wz_peer_progress,
+    not(feature = "multicast-send-hold")
+))]
+mod own_sends;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;
+#[cfg(feature = "send-wait")]
+mod send_wait;
 #[cfg(all(
     wz_place_turns,
     not(wz_put_marks),
@@ -1145,6 +1161,20 @@ fn open_on_program_socket_under(
     holds: bool,
     select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
 ) -> OnProgramSocket {
+    open_on_program_socket_stating(sim, holds, |_| {}, select)
+}
+
+/// [`open_on_program_socket_under`], its config changed by `state` first.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_stating(
+    sim: &Sim,
+    holds: bool,
+    state: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -1194,6 +1224,7 @@ fn open_on_program_socket_under(
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
+    state(&mut config);
     let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(feature = "multicast-send-hold")]
     policy

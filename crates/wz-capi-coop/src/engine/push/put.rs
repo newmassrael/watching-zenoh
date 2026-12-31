@@ -5532,8 +5532,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         self.count_on_groups(missed);
-        if !sent {
-            self.count_given_up(missed);
+        if !sent && !self.keeps_refused(true) {
+            self.count_refused_on(missed);
         }
     }
 
