@@ -3038,10 +3038,13 @@ fn a_reply_on_a_link_a_caches_node_stands_for_waits_for_nothing() {
 /// the answer's wait too: that send wakes the read as it lets go, so no read is made at once, or a look at
 /// a time, until it does. On a stack that tells what its peer took the wait ends behind the holder, and
 /// what is owed waits for the place alone; on one that tells nothing the holder keeps the count that says
-/// whether it ended. The CONTROLS are that an answer is owed and left to the holder. Turned red by a wait
-/// that ended due at once beside a holder (`Session::debts_left`), and by one due a look later where the
-/// count could not be read (`DirectFace::mark_owed`). Where a link keeps no batch it had no room for:
-/// each step offers a kept one, which waits for the place and not for what the holder counts.
+/// whether it ended. So it is beside one that holds the place alone, the session's send lock let go of,
+/// whose link's peer reads again: the room that comes is the holder's, and ends no wait of the read's. The
+/// CONTROLS are that an answer is owed and left to the holder. Turned red by a wait that ended due at once
+/// beside a holder (`Session::debts_left`), by one due a look later where the count could not be read
+/// (`DirectFace::mark_owed`), and by a read that asks the send lock alone for the holder
+/// (`Session::waits_holder`). Where a link keeps no batch it had no room for: each step offers a kept one,
+/// which waits for the place and not for what the holder counts.
 #[cfg(all(
     wz_peer_progress,
     wz_runtime_link_owes,
@@ -3062,8 +3065,8 @@ fn an_answer_owed_behind_a_held_place_is_looked_at_as_the_holder_leaves() {
     const SLEEPS: usize = 16;
 
     each_seed(|seed| {
-        for counts in [true, false] {
-            let of = format!("the stack counts {counts}, seed {seed:#x}");
+        for (counts, alone) in [(true, false), (false, false), (true, true), (false, true)] {
+            let of = format!("the stack counts {counts}, place alone {alone}, seed {seed:#x}");
             let sim = Sim::new(seed);
             if !counts {
                 sim.count_nothing_of_peers();
@@ -3093,7 +3096,10 @@ fn an_answer_owed_behind_a_held_place_is_looked_at_as_the_holder_leaves() {
             let clock = sim.clock();
             let from_us = clock.now_us();
             let mut reads = 0;
-            engine.with_place_held(0, || {
+            if alone {
+                sim.read_full_stack_at(Some(1));
+            }
+            engine.with_place_held(0, alone, || {
                 while clock.now_us() < from_us + 2 * WAIT_US && reads <= SLEEPS {
                     let _ = SessionDrive::read(&*engine, false);
                     reads += 1;

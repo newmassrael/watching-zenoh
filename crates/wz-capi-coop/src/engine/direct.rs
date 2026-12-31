@@ -33189,7 +33189,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.site.facts().read().waits_for_place
     }
 
-    /// Run `f` while a send holds the place of the face at `at`, as another thread's does.
+    /// Run `f` while a send holds the place of the face at `at`, as another thread's does: under the
+    /// session's send lock, or, for the place `alone`, with that lock let go of, as a wait that writes
+    /// what the links owe holds it under the session's.
     #[cfg(all(
         test,
         feature = "std",
@@ -33202,12 +33204,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "push",
         feature = "tx-lend-only"
     ))]
-    pub(crate) fn with_place_held<R>(&self, at: usize, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn with_place_held<R>(&self, at: usize, alone: bool, f: impl FnOnce() -> R) -> R {
         let face = self.direct.get(at).expect("a row of the face table");
-        let _turn = self.try_place_turn().expect("no send of the session's");
+        let turn = self.try_place_turn().expect("no send of the session's");
         let Lend::Lent(_held) = hold_written(face, None) else {
             panic!("the face's place is free and holds its link");
         };
+        let _turn = (!alone).then_some(turn);
         f()
     }
 
