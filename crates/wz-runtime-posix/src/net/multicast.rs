@@ -322,7 +322,7 @@ impl PosixUdpSocket {
     /// (`IP_MULTICAST_ALL`, which Linux leaves on) and the filter of each keeps its own
     /// ([`GroupFilter::of`]). Asked to choose by the memberships instead, it may hand a datagram that
     /// is one socket's to another that shares the port by `SO_REUSEPORT`: a link hears the network of
-    /// another and not its own. A socket no filter could be given chooses by its memberships and
+    /// another and not its own, whether each is bound to the group or to every address. A socket no filter could be given chooses by its memberships and
     /// shares the port by `SO_REUSEADDR` alone, which binds beside zenoh-pico's and zenoh's sockets,
     /// each of which sets both.
     #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -460,6 +460,9 @@ fn hop_limit(cfg: &SocketConfig<'_>) -> Result<Option<u8>, PlanError> {
         .transpose()
 }
 
+/// The widest scope of an IPv6 group (RFC 4291, section 2.7) that is of one interface.
+const LINK_LOCAL_SCOPE: u8 = 2;
+
 impl<'a> Plan<'a> {
     /// Resolve `#iface=` and `#join=` against the group's family, the interface first. An
     /// `#iface=` this host cannot resolve leaves the socket on the system's interface, as a
@@ -542,6 +545,29 @@ impl<'a> Plan<'a> {
     /// The wildcard address of the group's family on `port`.
     fn wildcard(&self, port: u16) -> SocketAddr {
         SocketAddr::new(unspecified_like(self.group), port)
+    }
+
+    /// What a link's joined socket binds: on Linux and Android its group, where it joins no other,
+    /// so a datagram sent to an address of this host reaches the socket that listens there and never
+    /// the link; and the family's wildcard elsewhere, and for a link of several groups, as zenoh's
+    /// link binds to read from each (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+    /// `from multiple multicast groups.`). An IPv6 group of a link's own scope names an interface
+    /// only with its zone, so a link of none binds the wildcard too.
+    fn link_bind_addr(&self, port: u16) -> SocketAddr {
+        let binds_a_group = cfg!(any(target_os = "linux", target_os = "android"));
+        // An address that is no group is left to the join, which says so.
+        if !binds_a_group || !self.joins.is_empty() || !self.group.is_multicast() {
+            return self.wildcard(port);
+        }
+        match self.group {
+            IpAddr::V6(group) if group.octets()[1] & 0xf <= LINK_LOCAL_SCOPE => {
+                match self.iface.map_or(0, |on| on.index) {
+                    0 => self.wildcard(port),
+                    zone => SocketAddr::V6(SocketAddrV6::new(group, port, 0, zone)),
+                }
+            }
+            _ => self.peer(port),
+        }
     }
 
     /// Where a datagram is written: the group itself.
@@ -1360,7 +1386,7 @@ fn lay_link_told<S: MulticastSocket>(
     #[cfg(feature = "host-multicast")]
     let stands = stands_on(&plan, cfg);
     // A link's membership is the link, so a refused one ends it.
-    let read = joined_on::<S>(&plan, plan.wildcard(port), false, cfg.loopback, told)
+    let read = joined_on::<S>(&plan, plan.link_bind_addr(port), false, cfg.loopback, told)
         .map_err(MulticastError::Socket)?;
     let port = match port {
         0 => read.socket.local().port(),
@@ -2784,8 +2810,7 @@ wz_runtime_coop::with_heap_link_seams! {
     }
 
     /// Join `first` and `second` on one port as two group links of one host are joined
-    /// ([`bind_link`]: each receiver on its family's wildcard, the port shared and the first's the
-    /// system's choice), send one datagram to each group from a third member's sender, and then a
+    /// ([`bind_link`]: the port shared and the first's the system's choice), send one datagram to each group from a third member's sender, and then a
     /// last one to each, which that group's link hears behind whatever the host handed it of the
     /// first two: what each link's reader was handed by then. `judged`: the links as a session
     /// opens them, each reader keeping its own group's datagrams by their destination; otherwise
@@ -5148,6 +5173,48 @@ mod tests {
         }
     }
 
+    /// A link of one group binds it, an IPv6 one of a link's own scope in the zone of its interface,
+    /// and one the kernel would refuse without a zone binds the wildcard, as does a link of several
+    /// groups, which hears each of them there. Turned red by a zone given to a group of a wider scope, by
+    /// one left out, or by a link of several groups bound to one of them.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_link_binds_its_group_where_it_joins_no_other() {
+        let v6 = |second| Ipv6Addr::new(second, 0, 0, 0, 0, 0, 0, 0x4321);
+        let on = |index| {
+            Some(MulticastInterface {
+                index,
+                address: IpAddr::V6(Ipv6Addr::LOCALHOST),
+            })
+        };
+        let zoned = |group, zone| SocketAddr::V6(SocketAddrV6::new(group, 7446, 0, zone));
+        let bound = |group: IpAddr, joins: &[IpAddr], iface| {
+            let plan = Plan {
+                joins,
+                iface,
+                ..Plan::unpinned(group)
+            };
+            plan.link_bind_addr(7446)
+        };
+        let any_v4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7446));
+        let any_v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 7446));
+        let group = IpAddr::V4(GROUP);
+        assert_eq!(bound(group, &[], None), SocketAddr::new(group, 7446));
+        assert_eq!(bound(group, &[IpAddr::from([224, 0, 0, 9])], None), any_v4);
+        for own in [0xff01, 0xff02, 0xff12] {
+            assert_eq!(bound(v6(own).into(), &[], on(3)), zoned(v6(own), 3));
+            assert_eq!(bound(v6(own).into(), &[], on(0)), any_v6);
+            assert_eq!(bound(v6(own).into(), &[], None), any_v6);
+        }
+        for wider in [0xff05, 0xff0e] {
+            assert_eq!(bound(v6(wider).into(), &[], on(3)), zoned(v6(wider), 0));
+        }
+        assert_eq!(
+            bound(v6(0xff02).into(), &[v6(0xff05).into()], on(3)),
+            any_v6
+        );
+    }
+
     /// An IPv6 link pinned by the name of an interface joins its group on that interface, by its
     /// index, and sends out of it with the hop limit it states. The membership is read by asking
     /// for it again, which the kernel refuses of a socket that holds it on that interface. Turned
@@ -5900,9 +5967,9 @@ mod tests {
 
         /// The CONTROL of [`two_group_links_on_one_port_read_their_own_groups_alone`]: the same links
         /// as they were before destinations were read. Reports, as one line, whether this host hands a
-        /// link the other group's datagram (Linux does, `IP_MULTICAST_ALL`), and asserts only that each
-        /// link reads its own, so it passes on either answer: a host that does not cross here does not
-        /// have the defect, which says nothing of the check.
+        /// link the other group's datagram, and asserts only that each link reads its own, so it passes on
+        /// either answer: a host that does not cross here, as Linux does not where a link binds its
+        /// group (`Plan::link_bind_addr`), does not have the defect, which says nothing of the check.
         #[cfg(feature = "group-destinations")]
         #[test]
         #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
