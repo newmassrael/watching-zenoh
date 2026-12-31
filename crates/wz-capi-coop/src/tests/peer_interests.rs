@@ -331,9 +331,10 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
 /// client. It runs where the
 /// session listens, joins groups or its core answers, which another crate of the graph turns on:
 /// there the link's read passes the Interest where the core answers (`lent_interest`) and has no
-/// answer where it does not. Over datagrams the read hands it, as one may ask for a key whose
-/// declaration was lost, and it is answered no more than over a stream. The absence is read once the world rests with the session, the
-/// Interest sent before the declaration. Turned red by an answer reaching a link that answers none
+/// answer where it does not. Over datagrams the read of a build that asks for what a link lost
+/// (`lost-declarations-asked`) hands it, as one may ask for a key whose declaration was lost, and it
+/// is answered no more than over a stream. The absence is read once the world rests with the session,
+/// the Interest sent before the declaration. Turned red by an answer reaching a link that answers none
 /// (the policy not read, `DirectSink::passes_interests`).
 /// Run under each seed of `SEEDS`.
 #[cfg(wz_initial_final)]
@@ -344,7 +345,10 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
 
     const INTEREST: u64 = 41;
     each_seed(|seed| {
-        for (stream, counts) in [(true, super::PASSED_AND_HANDED), (false, (0, 1))] {
+        for (stream, counts) in [
+            (true, super::PASSED_AND_HANDED),
+            (false, super::PASSED_AND_HANDED_LOSSY),
+        ] {
             let sim = Sim::new(seed);
             let (at, role) = (STAND_IN_AT, WhatAmI::Client);
             let (peer, config) = if stream {
