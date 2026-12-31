@@ -1277,7 +1277,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     feature = "query",
     feature = "queryable",
     feature = "threads",
-    wz_group_beside
+    wz_group_beside,
+    any(
+        all(
+            feature = "app-transport",
+            feature = "interest-answer",
+            feature = "liveliness"
+        ),
+        all(
+            feature = "link-facts",
+            feature = "listen",
+            feature = "udp-listen",
+            wz_face_places,
+            wz_peer_progress,
+            not(feature = "multicast-send-hold")
+        )
+    )
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
