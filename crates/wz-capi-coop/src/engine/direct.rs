@@ -121,6 +121,7 @@ use wz_runtime_coop::faces::SitePlacing;
     wz_face_writes,
     feature = "group",
     wz_owes_answers,
+    not(wz_one_lock),
     not(any(feature = "listen", wz_send_lock))
 ))]
 use wz_runtime_coop::faces::SiteSend;
