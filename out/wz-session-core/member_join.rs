@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 9ab5d5e894489ba8f8fbd542c424b80fa92df4c5d5ceecae3f67769f5c3b2117
+// source-hash: d640c8ad9aea71e07432901415b11d24e2feb8bf34f1fa52c800559dd3d9d701
 // source: member_join.scxml
-// SCE-MAP: member_join.scxml:33 :: _forge_body
+// SCE-MAP: member_join.scxml:34 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: none
@@ -17,7 +17,7 @@ use super::member_life;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x9ab5d5e894489ba8;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xd640c8ad9aea71e0;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
