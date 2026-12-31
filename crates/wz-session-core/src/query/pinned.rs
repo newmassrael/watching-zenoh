@@ -89,7 +89,8 @@ pub struct PinnedQuery<'q> {
 /// owned Request or the session's own get has ([`PinnedQuery`]). Read off the entries the Query's
 /// view keeps of its chain, each the last of its identity, the bytes stay in the frame: it borrows
 /// the frame and nothing of the view, so it outlives it.
-#[derive(Clone)]
+#[cfg_attr(feature = "pubsub-ts-stack", derive(Clone))]
+#[cfg_attr(not(feature = "pubsub-ts-stack"), derive(Clone, Copy))]
 pub struct AskedQuery<'f> {
     pub(super) parameters: Option<&'f [u8]>,
     pub(super) attachment: Option<&'f [u8]>,
