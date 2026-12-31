@@ -1687,11 +1687,19 @@ mod at_addresses {
         world
     }
 
-    /// What a node said in a life that is over, with nothing of it missed, is gone as the answer of the next
-    /// ends without it (`docs/group-token-knowledge.md`, row 7): the node joined at one address, at another,
-    /// said it there, and is back at the first by a JOIN that states what the one before did, which is why
-    /// it is asked. Not a word was lost, so what it said is sure as the ask goes out. The CONTROLs are what
-    /// was declared, told once, and the same node that holds it still, of which nothing more is told.
+    /// A node that is asked for what was lost, and said an entity behind that: what it said is sure as the
+    /// ask goes out.
+    fn asked_while_sure(world: &Hears, kind: Kind, holds: bool) -> Node {
+        let mut node = met(world, NEW_AT, holds.then_some((3, OLD)));
+        node.next += 1;
+        sends(world, &mut node, |sn| says(sn, kind, (3, OLD), None));
+        node
+    }
+
+    /// What a node said in a life that is over, with nothing of it missed since, is gone as the answer of the
+    /// next ends without it (`docs/group-token-knowledge.md`, row 7), where the numbers of the next go on
+    /// from those of the one before. The CONTROLs are what was declared, told once, and the same node that
+    /// holds it still, of which nothing more is told.
     /// Turned red by an ask that leaves what is sure out of what its answer ends
     /// (`asked_lines` of `RemoteDeclPeer`'s view, `Takes::takes`).
     fn is_gone_where_an_answer_leaves_it_out(kind: Kind) {
@@ -1699,9 +1707,7 @@ mod at_addresses {
         for (cuts, holds) in [(0, true), (0, false), (2, true), (2, false)] {
             let case = format!("{kind:?}, link cut {cuts} times, still held {holds}");
             let mut world = opens(kind);
-            met(&world, OLD_AT, None);
-            let mut node = met(&world, NEW_AT, None);
-            sends(&world, &mut node, |sn| says(sn, kind, (3, OLD), None));
+            let mut node = asked_while_sure(&world, kind, holds);
             let told = world.takes_told();
             assert!(
                 matches!(&told[..], [(_, Put, key)] if key == OLD),
@@ -1711,12 +1717,10 @@ mod at_addresses {
                 let joined = world.network.joins_of(1);
                 world.network.cut(1);
                 while world.network.joins_of(1) == joined {
-                    world.passes_heard(10);
+                    world.passes(10);
                 }
             }
-            world.read = world.network.datagrams.lock().unwrap().len();
-            let mut back = met(&world, OLD_AT, holds.then_some((3, OLD)));
-            let asked = stands(&mut world, &mut back, kind, 3 * BEAT_MS);
+            let asked = stands(&mut world, &mut node, kind, 4 * BEAT_MS);
             let told = world.takes_told();
             let right = if holds {
                 told.is_empty()
@@ -1758,12 +1762,8 @@ mod at_addresses {
     fn a_sure_token_is_read_by_a_history_as_its_ask_is_out() {
         for holds in [true, false] {
             let mut world = opens(Kind::Token);
-            met(&world, OLD_AT, None);
-            let mut node = met(&world, NEW_AT, None);
-            sends(&world, &mut node, |sn| token(sn, (3, OLD), None));
+            let mut node = asked_while_sure(&world, Kind::Token, holds);
             assert_eq!(world.takes_told().len(), 1, "CONTROL: told as it came");
-            world.read = world.network.datagrams.lock().unwrap().len();
-            let mut back = met(&world, OLD_AT, holds.then_some((3, OLD)));
             let mut out = Vec::new();
             for _ in 0..BEAT_MS {
                 world.passes_heard(1);
@@ -1781,12 +1781,12 @@ mod at_addresses {
                 "still held {holds}: {told:?}"
             );
             for ask in out {
-                if let Some(held) = back.holds.filter(|_| ask.tokens) {
-                    sends(&world, &mut back, |sn| token(sn, held, ask.named()));
+                if let Some(held) = node.holds.filter(|_| ask.tokens) {
+                    sends(&world, &mut node, |sn| token(sn, held, ask.named()));
                 }
-                sends(&world, &mut back, |sn| ends(sn, ask.id));
+                sends(&world, &mut node, |sn| ends(sn, ask.id));
             }
-            stands(&mut world, &mut back, Kind::Token, BEAT_MS);
+            stands(&mut world, &mut node, Kind::Token, BEAT_MS);
             let told = world.takes_told();
             let gone = told.iter().filter(|(_, kind, _)| *kind == Delete).count();
             let right = if holds { 0 } else { 2 };
