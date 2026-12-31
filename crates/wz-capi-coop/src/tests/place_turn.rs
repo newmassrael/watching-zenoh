@@ -264,8 +264,8 @@ mod searches {
     /// `every-face`. Its holder waits until the put answered, so a put that waited for that room would
     /// spend its whole wait, which here no run of the search is long enough for.
     /// CONTROL: a schedule in which the put found the place held, and one in which it was dropped.
-    /// Turned red by a turn taken without a second look at the link's line (`LinkRooms::behind` in
-    /// `Session::place_in_turn`). Where the faces share a send lock the put's passes read each line
+    /// Turned red by a turn taken without a look at the link's line (`LinkRooms::behind` in
+    /// `Session::leg_place_of`). Where the faces share a send lock the put's passes read each line
     /// under it, as those of a put that found it free do.
     #[cfg(wz_face_places)]
     #[test]
@@ -421,6 +421,47 @@ mod searches {
                 missed.load(Ordering::SeqCst) > 0,
                 !held_drop.waits(),
                 "CONTROL: {held_drop:?}: an order in which the put was dropped"
+            );
+        }
+    }
+
+    /// A droppable put whose link's place a thread holds that runs no more until the put answered is
+    /// taken, and heard once that thread lets go: whoever holds a place keeps no other thread's put
+    /// out by not running. So is one behind a put that may not be dropped, in the order they were made
+    /// on each link. CONTROL: a schedule in which the put found the place held. Turned red by a put
+    /// that a held place drops at the end of its wait (`Session::place_in_turn`).
+    #[cfg(all(feature = "link-facts", wz_face_places))]
+    #[test]
+    fn a_droppable_put_whose_holder_runs_no_more_is_heard_once_it_lets_go() {
+        for drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+            let (held, seen) = counted();
+            drawn_schedules(move |sim| {
+                let world = Linked::up(sim, 2, drop, Some(1_000));
+                let listener: &IpEngine = &world.listener;
+                let (taken, answered) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        holding(listener, || {
+                            taken.unpark();
+                            answered.park();
+                        });
+                    });
+                    taken.park();
+                    let own = put(listener, CongestionControl::Drop);
+                    answered.unpark();
+                    holder.join();
+                    assert!(
+                        own.is_ok(),
+                        "{drop:?}: behind a thread that stands: {own:?}"
+                    );
+                });
+                seen.fetch_add(found_held(listener), Ordering::SeqCst);
+                assert_eq!(world.heard(sim), [1, 1], "{drop:?}: heard once on each");
+                assert_eq!(lost(listener), 0, "{drop:?}");
+            });
+            assert!(
+                held.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule in which the put found the place held"
             );
         }
     }
