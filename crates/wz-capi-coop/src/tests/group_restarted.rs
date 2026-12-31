@@ -1943,8 +1943,8 @@ struct HeardOf {
 impl HeardOf {
     fn hears(&mut self, network: &Network) {
         use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
-        let said = network.datagrams.lock().unwrap();
-        for (_, datagram) in &said[self.read..] {
+        let said = network.datagrams.lock().unwrap()[self.read..].to_vec();
+        for (_, datagram) in &said {
             let mut rest = &datagram[..];
             if let Some((join, len)) = wz_session_core::join_decode::read_join(rest) {
                 let says = wz_session_core::multicast_join::join_life(&join);
@@ -1972,7 +1972,7 @@ impl HeardOf {
                 _ => {}
             });
         }
-        self.read = said.len();
+        self.read += said.len();
     }
 }
 
@@ -2045,8 +2045,8 @@ fn a_session_is_one_life_whichever_of_its_joins_says_it() {
     SessionDrive::close(&*session);
 
     let lived = heard.life;
-    let session = turns.open(&network, 1, config()).expect("it joins again");
     let read = network.datagrams.lock().unwrap().len();
+    let session = turns.open(&network, 1, config()).expect("it joins again");
     let mut heard = HeardOf {
         read,
         ..HeardOf::default()
