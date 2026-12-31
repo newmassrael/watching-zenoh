@@ -115,8 +115,8 @@ pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFact
 pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(token_order);
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
-/// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
-/// none). Answers the row, which its owner retracts on the session's engine.
+/// that made the key of its own and keeps the token's row itself, on the links of `links` (the
+/// composite's set, `Any` for none). Answers the row, which its owner retracts on the session's engine.
 #[cfg(any(
     feature = "advanced",
     all(test, feature = "peer", feature = "link-tcp")
@@ -128,7 +128,10 @@ pub(crate) fn declare_token(
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
     crate::door::declare_part(
         &TOKEN_FACTS,
-        session.parts(),
+        crate::door::PartsOf {
+            derived: true,
+            ..session.parts()
+        },
         keyexpr,
         None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
@@ -468,6 +471,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
             engine,
             keys,
             role: None,
+            derived: false,
         },
         keyexpr,
         None,

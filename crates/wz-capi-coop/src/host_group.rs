@@ -39,7 +39,6 @@ use wz_runtime_posix::multicast::{
 #[cfg(feature = "group-interface-auto")]
 use wz_session_core::group_locator::IFACE_AUTO;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
-use wz_session_core::link::HeapRefused;
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
@@ -208,21 +207,12 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
     #[cfg(feature = "group-port-kept")]
     let bound = link.group.port();
-    let mut halves = HostGroupTransport::halves(
-        link.read,
-        link.write,
-        link.group,
-        rx,
-        slots,
-        link.destinations,
-    )
-    .map_err(|HeapRefused| LinkOpenError::NoMemory)?;
+    let halves = HostGroupTransport::laid(link, rx, slots)?;
     // Nothing refuses the join from here.
     #[cfg(feature = "group-port-kept")]
     if let Some(joined) = keeps {
         joined.keep(bound);
     }
-    halves.receive.stand_on(link.stands);
     Ok(halves)
 }
 
@@ -245,10 +235,11 @@ fn refused<S: MulticastSocket>(group: &UdpGroup, e: MulticastError<S::Error>) ->
             format_args!("{e}"),
         );
     }
-    if matches!(&e, MulticastError::Plan(why) if why.lasts()) {
-        return LinkOpenError::Unsupported;
+    match e {
+        MulticastError::Plan(why) if why.lasts() => LinkOpenError::Unsupported,
+        MulticastError::NoMemory => LinkOpenError::NoMemory,
+        _ => LinkOpenError::Refused,
     }
-    LinkOpenError::Refused
 }
 
 /// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one
@@ -399,7 +390,11 @@ mod tests {
     /// Why no host makes a socket by an `#iface=` that is an address of the other family: for good
     /// where an interface may be named by an address, and as a name no interface has yet otherwise.
     fn no_socket() -> LinkOpenError {
-        if cfg!(feature = "multicast-locator-keys") {
+        // Each brings the runtime's `interface-by-address`.
+        if cfg!(any(
+            feature = "multicast-locator-keys",
+            feature = "scout-survey"
+        )) {
             LinkOpenError::Unsupported
         } else {
             LinkOpenError::Refused
@@ -496,10 +491,10 @@ mod tests {
     }
 
     /// A `reth/` group reaches the raw packet sockets and a `udp/` group the host's UDP sockets.
-    /// The `reth/` interface is a name the request holds and no host has, so the kernel refuses
-    /// its open with `CAP_NET_RAW` or without, where the UDP joiner would answer `Unsupported`;
-    /// the `udp/` group's keys make no socket, a refusal only the host's UDP joiner gives, where
-    /// a composition that wraps no host groups would answer `Unsupported`.
+    /// Each names an interface the request holds and no host has, which either's sockets refuse as one
+    /// that may come: the kernel the `reth/` open, with `CAP_NET_RAW` or without, where the UDP
+    /// joiner would answer `Unsupported`, and the host's lookup the `udp/` group, where a composition
+    /// that wraps no host groups would answer `Unsupported`.
     #[cfg(all(feature = "raweth", target_os = "linux"))]
     #[test]
     fn a_reth_group_reaches_the_raw_sockets_and_a_udp_group_the_hosts() {
@@ -515,7 +510,7 @@ mod tests {
         ));
         assert!(matches!(
             joiner.join(
-                &read("udp/239.255.77.12:0#iface=::1"),
+                &read("udp/239.255.77.12:0#iface=wzabsentif0"),
                 GroupOptions::default(),
                 UNSIZED,
                 &JoinedGroup::read(None, &core::cell::Cell::new(None), [])

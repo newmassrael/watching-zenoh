@@ -1,0 +1,14 @@
+summary = '''
+`zext_session_send_wait`, in the capability `send-wait`, off by default: a program waits, for a time it
+states, until what it had its session send got as far as it asks at every receiver. The owner approved
+this function on 2026-12-31. With it, and by the judgment of the owner's delegate of 2026-12-31, come
+`zext_send_wait_options_t` and `zext_send_wait_report_t`, sized by the program, of 32 bytes on every
+target; `zext_send_wait_level_t` with `ZEXT_SEND_WAIT_WRITTEN` (each link's socket took it) and
+`ZEXT_SEND_WAIT_TAKEN` (the receiver's program took it); `zext_send_wait_not_told_t` with
+`ZEXT_SEND_WAIT_NOT_TOLD_REFUSE` and `ZEXT_SEND_WAIT_NOT_TOLD_WRITTEN`; and the errors
+`ZEXT_ERR_SEND_NOT_TOLD` (-14), `ZEXT_ERR_SEND_LOST` (-15) and `ZEXT_ERR_SEND_NOT_YET` (-16). A
+receiver that does not tell what its program took is said so and never counted as having taken it; what
+was lost is told once. A program that never calls it is served as before.
+'''
+change = "addition"
+adds = ["send-wait"]

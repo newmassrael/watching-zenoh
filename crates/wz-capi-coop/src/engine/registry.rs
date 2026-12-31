@@ -1078,6 +1078,22 @@ pub(super) trait FaceGroups {
             .filter(|held| held == node)
             .map(|_| 0)
     }
+
+    /// The tag past `after` of another address the node that says a record of the face at place `at` of
+    /// `faces` under the tag `sender` stands at there.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn tag_beside(
+        faces: &FaceTable<Self>,
+        at: usize,
+        sender: u64,
+        after: Option<u64>,
+    ) -> Option<u64>
+    where
+        Self: RowParts + Sized,
+    {
+        let _ = (faces, at, sender, after);
+        None
+    }
 }
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
@@ -1335,6 +1351,11 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         })
     }
 
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64> {
+        Rec::tag_beside(self, at, sender, after)
+    }
+
     // Out of line: asked of a token whose key another row of the session holds, which few are.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     #[inline(never)]
@@ -1466,6 +1487,10 @@ pub(super) trait FaceSets {
     /// there ([`FaceGroups::tag_at`]). None at the token's own place.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn token_beside(&self, token: (usize, u64), at: usize) -> Option<u64>;
+
+    /// [`FaceGroups::tag_beside`] of the face at place `at`.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64>;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -2155,8 +2180,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     return;
                 }
             }
-            came =
-                app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            came = tell_planes(app, delivery, set, asks, declare, &others, taken);
             if let Answers::Interest(interest, kind, id) = answers {
                 core::hint::cold_path();
                 let link = super::link_sets::face_link(set);
@@ -2324,9 +2348,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     ) -> bool {
         wz_session_core::session_tables::get_of_request(rid).is_some_and(|get| {
             #[cfg(feature = "group")]
-            if tag != 0 {
-                self.app.tables.end_member(get, face.at(), tag);
-            }
+            self.member_said(get, face, tag);
             // A get already ended or retired has no leg left to end: nothing to say. A get that
             // takes one member's answers alone is ended by that member's Final alone.
             #[cfg(wz_group_senders)]
@@ -2351,15 +2373,29 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         #[cfg(feature = "group")] tag: u64,
         interest_id: wz_session_core::wire_id::InterestId,
     ) {
-        let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-        if let Some(get) = tables.snapshot_get(interest_id) {
+        if let Some(get) = self.app.tables.snapshot_get(interest_id) {
             #[cfg(feature = "group")]
-            if tag != 0 {
-                tables.end_member(get, face.at(), tag);
-            }
+            self.member_said(get, face, tag);
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
-            let _ = tables.answer_leg(get, face.at());
+            let _ = self.app.tables.answer_leg(get, face.at());
+        }
+    }
+
+    /// The member of the group at `face` tagged `tag`, 0 for a link's peer, said its Final of the get
+    /// `handle` names: its node owes no other, at whichever of its addresses.
+    #[cfg(all(feature = "group", feature = "query"))]
+    #[inline]
+    fn member_said(&mut self, handle: PendingGetHandle, face: HeldFace, tag: u64) {
+        if tag == 0 {
+            return;
+        }
+        let at = face.at();
+        self.app.tables.end_member(handle, at, tag);
+        let mut after = None;
+        while let Some(other) = self.faces.tag_beside(at, tag, after) {
+            self.app.tables.end_member(handle, at, other);
+            after = Some(other);
         }
     }
 
@@ -2526,6 +2562,24 @@ fn answer_of<Abi: EngineCallbacks>(
         return Answers::Nothing;
     }
     Answers::Interest(interest, kind, id)
+}
+
+/// Hand `declare`, of the peer of the face `set` is of, to the declaration planes
+/// (`SlotObserverOf::dispatch_declare_record`). A body of its own: written into the one place that
+/// calls it, the compiler lays it out once for a declaration that answers an Interest and once more for
+/// one that does not.
+#[cfg(feature = "declare")]
+#[inline(never)]
+fn tell_planes<Abi: EngineCallbacks>(
+    app: &mut App<Abi>,
+    delivery: &mut DispatchDelivery<Abi>,
+    set: &mut FaceRow,
+    asks: &mut FaceAsks,
+    declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    others: &OtherFaces<'_>,
+    taken: TakenAhead,
+) -> wz_session_core::declare::remote::DeclareCame {
+    app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, others, taken)
 }
 
 /// What the peer of the face `set` is of, one that tells a declaration only where an Interest of the
@@ -4622,7 +4676,8 @@ fn next_beside(
 
 #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
 std::thread_local! {
-    /// How many rows of tokens this thread read to find who says a key ([`tokens_on`]).
+    /// How many rows of tokens this thread read: to find who says a key ([`tokens_on`]), and of the
+    /// session's own to find those a key meets (`next_own_token`).
     pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
 }
@@ -4755,10 +4810,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
 /// on, that meets `pattern` and whose id is none past `given`, `row` moved past it. The ids are
 /// handed out in order, so a token declared since the reader took the id after `given` is not read,
 /// whichever row it took.
-// Out of line: the walk of a history and of a snapshot reads by it, and so does the look for a key
-// the session's own answered (`own_token_stood`).
 #[cfg(feature = "liveliness-to-self")]
-#[inline(never)]
 fn next_own_token<'a, Abi: EngineCallbacks>(
     app: &'a App<Abi>,
     pattern: &AskedKey<'_>,
@@ -4766,6 +4818,8 @@ fn next_own_token<'a, Abi: EngineCallbacks>(
     row: &mut usize,
 ) -> Option<(u64, &'a str)> {
     while let Some(token) = app.tables.tokens().next_from(row) {
+        #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
+        TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1);
         let key = token.key().as_str();
         if token.id() <= given && pattern.meets(key) {
             return Some((u64::from(token.id()), key));
@@ -4807,12 +4861,7 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         TokenRow::Own(place) => {
             // The walk's place in the session's own is past the row it read.
             let read = !own || place.saturating_add(1) < at.place & !OWN_TOKENS;
-            let mut row = place;
-            known.own
-                && read
-                && (app.tables.tokens().next_from(&mut row)).is_some_and(|token| {
-                    row == place.saturating_add(1) && token.id() <= known.given
-                })
+            known.own && read && own_token_at(app, place, known.given)
         }
         TokenRow::Peer { face, id, .. } => {
             !own && (face, Some(id)) < (at.place, at.after)
@@ -4823,21 +4872,36 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     })
 }
 
-/// Whether a token of the session's own declared before the entity `asked` was, by the ids handed
-/// out in order, stands on `key` in `app`'s tables.
+/// Whether the row `place` of the session's own tokens stands in `app`'s tables under an id none
+/// past `given`: the ids are handed out in order, so one declared since the reader took the id after
+/// `given` is not read, whichever row it took.
+#[cfg(wz_own_snapshot)]
+fn own_token_at<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    place: usize,
+    given: wz_session_core::wire_id::EntityId,
+) -> bool {
+    let mut row = place;
+    let token = app.tables.tokens().next_from(&mut row);
+    token.is_some_and(|token| row == place.saturating_add(1) && token.id() <= given)
+}
+
+/// Whether a token of the session's own declared before the entity `asked` was stands on `key` in
+/// `app`'s tables, whose keys `keys` makes: read off the rows on the key alone ([`tokens_on`]).
 #[cfg(wz_own_snapshot)]
 pub(super) fn own_token_stood<Abi: EngineCallbacks>(
     app: &App<Abi>,
+    keys: &LentKeys,
     asked: wz_session_core::wire_id::EntityId,
     key: &str,
 ) -> bool {
-    let mut row = 0;
-    while let Some((_, own)) = next_own_token(app, &AskedKey::new(key), asked, &mut row) {
-        if own == key {
-            return true;
-        }
-    }
-    false
+    use wz_session_core::peer_tables::TokenRow;
+    // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
+    let mut on_key = unsafe { tokens_on(keys, key) };
+    on_key.any(|token| match token {
+        TokenRow::Own(place) => own_token_at(app, place, asked),
+        TokenRow::Peer { .. } => false,
+    })
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -5328,6 +5392,11 @@ pub(super) mod test_faces {
         /// The sets a test lays out name no node.
         #[cfg(all(feature = "liveliness", wz_counts_others))]
         fn token_beside(&self, _: (usize, u64), _: usize) -> Option<u64> {
+            None
+        }
+
+        #[cfg(all(feature = "group", feature = "query"))]
+        fn tag_beside(&self, _: usize, _: u64, _: Option<u64>) -> Option<u64> {
             None
         }
 
@@ -6035,9 +6104,9 @@ mod tests {
                 "demo/6/3",
             ]
         );
-        // One of the session's own alone on its key; and two rows for each of four tokens, on the two
-        // keys that two rows say.
-        assert_eq!(TOKEN_ROWS_READ.get() - before, 9);
+        // Each of the session's own once by the walk; one of them alone on its key; and two rows for
+        // each of four tokens, on the two keys that two rows say.
+        assert_eq!(TOKEN_ROWS_READ.get() - before, 2 + 9);
 
         let gone =
             held.state
@@ -6054,8 +6123,8 @@ mod tests {
         assert_eq!(read, 8, "its key is said by the peer alone");
         assert_eq!(
             TOKEN_ROWS_READ.get() - before,
-            5,
-            "the own one left, and one key of two rows"
+            1 + 5,
+            "the own one left, by the walk and on its key, and one key of two rows"
         );
     }
 

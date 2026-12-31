@@ -2178,7 +2178,7 @@ mod tests {
             "tls/0.0.0.0:7449#listen_certificate_base64=U0VTU0lPTg==;listen_private_key_base64=T1dO";
         let mut cfg = config(&[]);
         let listens = [first, second].map(|listen| (Z_CONFIG_LISTEN_KEY, listen));
-        assert_eq!(cfg.entries.insert_each(listens.into_iter()), Z_OK);
+        assert_eq!(cfg.entries.insert_each(&listens.into_iter()), Z_OK);
         let tls = session_tls(&cfg).expect("each address's own keys");
         let own = material_in_row(&tls, TlsRole::Listen, 0, first).expect("the first in row 0");
         assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));

@@ -463,11 +463,29 @@ impl Owners {
         self.owed.load(Ordering::Acquire) != 0
     }
 
-    /// Take every call noted (`Self::owe`), for the calling thread to make. A job's bit taken
-    /// before a later reading is noted leaves that reading to the next taker, which finds no job
-    /// due by it where this one ran them.
+    /// The reading the periodic jobs handed on are due by, 0 for none: no job due by it bounds a wait
+    /// of the seat's until a thread runs them or a stop takes them back (`Self::take_jobs`). Noted
+    /// and taken under the session's lock, where what the session's due is read off changes.
+    #[cfg(feature = "ticker")]
+    pub(super) fn jobs_handed_ms(&self) -> u64 {
+        if self.owed.load(Ordering::Acquire) & OWED_JOBS == 0 {
+            return 0;
+        }
+        self.jobs_due_ms.load(Ordering::Acquire)
+    }
+
+    /// Take the periodic jobs handed on back, under the session's lock: the calling thread runs
+    /// them, or a stop leaves them due again. Whether any were handed on.
+    #[cfg(feature = "ticker")]
+    pub(super) fn take_jobs(&self) -> bool {
+        self.owed.fetch_and(!OWED_JOBS, Ordering::AcqRel) & OWED_JOBS != 0
+    }
+
+    /// Take every call noted (`Self::owe`), for the calling thread to make. The periodic jobs stay
+    /// noted until it runs them (`Self::take_jobs`): the calls it makes before may last, and
+    /// another thread finds the jobs by the note meanwhile.
     pub(super) fn take_owed(&self) -> SeatCalls {
-        let bits = self.owed.swap(0, Ordering::AcqRel);
+        let bits = self.owed.fetch_and(OWED_JOBS, Ordering::AcqRel);
         SeatCalls {
             #[cfg(feature = "liveliness")]
             lost_tokens: bits & OWED_TOKENS != 0,
@@ -480,8 +498,7 @@ impl Owners {
             } else {
                 (bits & OWED_NO_ROOM != 0).then_some(true)
             },
-            jobs_due_ms: (bits & OWED_JOBS != 0)
-                .then(|| self.jobs_due_ms.swap(0, Ordering::AcqRel)),
+            jobs_due_ms: (bits & OWED_JOBS != 0).then(|| self.jobs_due_ms.load(Ordering::Acquire)),
         }
     }
 
@@ -738,12 +755,6 @@ impl Owned {
             self.let_go(now, set);
         }
         (self.on, self.owed) = (None, true);
-    }
-
-    /// Hold the link no more: the socket the set held was closed and another has its number.
-    #[cfg(feature = "group")]
-    pub(crate) fn forget(&mut self) {
-        self.on = None;
     }
 
     /// The entry the owner's `set` holds the face's link by, that of generation `link`, the set
@@ -2124,8 +2135,7 @@ impl OwnerPool {
         let Some(mut state) = self.lock() else {
             return false;
         };
-        let member = (0..self.places().len())
-            .find(|&member| self.alive(member) && !self.blocked(member) && !self.in_turn(member));
+        let member = self.idle();
         if member.is_none() && !(0..self.places().len()).any(|member| self.alive(member)) {
             return false;
         }
@@ -2150,15 +2160,42 @@ impl OwnerPool {
         true
     }
 
+    /// An owner that runs and is in no turn, where there is one.
+    fn idle(&self) -> Option<usize> {
+        (0..self.places().len())
+            .find(|&member| self.alive(member) && !self.blocked(member) && !self.in_turn(member))
+    }
+
     /// The first session in the list, past the `past` first of it, owed a call (`Self::owe`) that no
-    /// owner took, taken by the owner `me`, with a hold of it; `past` counts it too.
-    fn take_owed(&'static self, me: usize, past: &mut usize) -> Option<(usize, Reach)> {
+    /// owner took, taken by the owner `me`, with a hold of it; `past` counts it too. The owner's turn
+    /// begins here, under the lock an owe finds an owner by: that of the call taken, or with none,
+    /// that of its `faces`, where it has any. Begun after the lock, an owe between the two woke this
+    /// owner alone, and its call waited for whatever callback the turn went into. One owed again
+    /// among the `past` first, its wake spent on this owner, goes to another that is free.
+    fn take_owed(
+        &'static self,
+        me: usize,
+        past: &mut usize,
+        faces: bool,
+    ) -> Option<(usize, Reach)> {
         let mut state = self.lock()?;
-        let (at, session, reach) = seated(&state)
+        let found = seated(&state)
             .enumerate()
             .skip(*past)
             .find(|(_, (_, seat))| seat.owed)
-            .map(|(at, (reach, seat))| (at, seat.session, reach.clone()))?;
+            .map(|(at, (reach, seat))| (at, seat.session, reach.clone()));
+        let Some((at, session, reach)) = found else {
+            if faces {
+                self.turn_begins(me);
+                let left = seated(&state).any(|(_, seat)| seat.owed);
+                drop(state);
+                if let Some(other) = self.idle().filter(|_| left) {
+                    self.wake(other);
+                }
+            }
+            return None;
+        };
+        self.turn_begins(me);
         *past = at.saturating_add(1);
         let seat = reach.owners().seat_mut(&mut state);
         seat.owed = false;
@@ -2436,8 +2473,8 @@ impl OwnerPool {
         // sees stuck as it sees a face's. Each session's once: what its calls leave owed again, as
         // they may many times (`Session::hand_what_waited`), waits for a turn of the faces.
         let mut past = 0;
-        while let Some((session, reach)) = self.take_owed(me, &mut past) {
-            self.turn_begins(me);
+        let faces = !owner.entries.is_empty();
+        while let Some((session, reach)) = self.take_owed(me, &mut past, faces) {
             if let Some(turning) = self.place(me).map(|place| &place.turning) {
                 turning.store(session, Ordering::Release);
             }
@@ -2456,8 +2493,7 @@ impl OwnerPool {
             return None;
         }
         let mut ms = u32::MAX;
-        if !owner.entries.is_empty() {
-            self.turn_begins(me);
+        if faces {
             let came = owner.keys.get(..owner.found).unwrap_or_default();
             for entry in owner.entries.iter_mut() {
                 if let Some(turning) = self.place(me).map(|place| &place.turning) {
@@ -5188,6 +5224,30 @@ mod tests {
         assert_eq!(owners.take_owed().get_room, Some(false), "both owed");
     }
 
+    /// The periodic jobs noted stay noted as a thread takes the calls, each taker told of them, until
+    /// one takes them to run, and the other calls are taken once. CONTROL: none is handed on before.
+    /// Turned red by a take of the calls that takes the jobs' note (`Owners::take_owed`), at which the
+    /// seat would find them due again while the taker makes the calls before them.
+    #[cfg(feature = "ticker")]
+    #[test]
+    fn the_jobs_noted_stay_noted_until_a_thread_runs_them() {
+        let owners = Owners::new(LaterMarks::for_a_test());
+        assert_eq!(owners.jobs_handed_ms(), 0, "CONTROL");
+        owners.owe(super::SeatCalls {
+            matching: true,
+            jobs_due_ms: Some(7),
+            ..Default::default()
+        });
+        let first = owners.take_owed();
+        assert_eq!((first.matching, first.jobs_due_ms), (true, Some(7)));
+        assert_eq!(owners.jobs_handed_ms(), 7, "handed on until they run");
+        let second = owners.take_owed();
+        assert_eq!((second.matching, second.jobs_due_ms), (false, Some(7)));
+        assert!(owners.take_jobs());
+        assert_eq!(owners.jobs_handed_ms(), 0);
+        assert!(!owners.take_jobs() && !owners.owes(), "taken once");
+    }
+
     /// A row is its owner's of the run it was given in alone: released and moved only by that
     /// owner's mark, so a run that is over is told from a later one, and a row moved to another
     /// owner is not released by the first. CONTROL: a row given is its owner's. Turned red by a
@@ -5516,6 +5576,10 @@ mod tests {
             slots: [AtomicBool; ROWS],
             stopped: AtomicBool,
             back: [AtomicUsize; ROWS],
+            /// The turns the calls owed were made in.
+            made: AtomicUsize,
+            /// What a turn of the slow row waits in, as a callback that lasts does.
+            lasts: Option<fn(&Searched)>,
         }
 
         impl Searched {
@@ -5572,7 +5636,10 @@ mod tests {
                                     "a row its owner turns is held by the owner's set"
                                 );
                                 if at == SLOW {
-                                    drop(self.pool.block_here());
+                                    match self.lasts {
+                                        Some(lasts) => lasts(self),
+                                        None => drop(self.pool.block_here()),
+                                    }
                                 }
                             }
                             None => gone.lend(at),
@@ -5610,7 +5677,9 @@ mod tests {
                 }
             }
 
-            fn hand_owed(&self) {}
+            fn hand_owed(&self) {
+                self.made.fetch_add(1, Ordering::AcqRel);
+            }
 
             // The searches mark an owner blocked, which is stuck whatever the clock reads.
             fn now_us(&self) -> u64 {
@@ -5649,6 +5718,14 @@ mod tests {
         fn owners_made(
             running: usize,
         ) -> (&'static OwnerPool, [&'static ModelSet; 2], Shared<Searched>) {
+            owners_whose_slow_row(running, None)
+        }
+
+        /// [`owners_made`] over a session whose slow row's turn waits in `lasts`, where one is given.
+        fn owners_whose_slow_row(
+            running: usize,
+            lasts: Option<fn(&Searched)>,
+        ) -> (&'static OwnerPool, [&'static ModelSet; 2], Shared<Searched>) {
             let pool: &'static OwnerPool = Box::leak(Box::new(OwnerPool::new()));
             pool.name(NonZeroUsize::new(2))
                 .expect("the build holds that many owners");
@@ -5674,6 +5751,8 @@ mod tests {
                 slots: [const { AtomicBool::new(false) }; ROWS],
                 stopped: AtomicBool::new(false),
                 back: [const { AtomicUsize::new(0) }; ROWS],
+                made: AtomicUsize::new(0),
+                lasts,
             })
             .unwrap_or_else(|_| panic!("the heap holds the session"));
             (pool, sets, session)
@@ -5877,6 +5956,70 @@ mod tests {
                 assert_eq!(answers.iter().filter(|&answer| marked(answer)).count(), 1);
                 assert_eq!(answers.iter().filter(|&answer| refused(answer)).count(), 1);
             });
+        }
+
+        /// A call owed as an owner begins a turn whose callback lasts until that call is made is made
+        /// in every schedule, by that owner before its faces' turn or by the other one, woken for it.
+        /// CONTROL: the slow row's turn waited for the call in some schedule. Turned red by an owner
+        /// whose turn begins once it let the pool's lock go (`OwnerPool::take_owed`): an owe between
+        /// the two wakes that owner alone, and the search ends on a callback nothing ends.
+        #[test]
+        fn a_call_owed_as_an_owner_goes_into_a_long_turn_is_made_beside_it() {
+            static WAITED: Counted = Counted::new(0);
+
+            check_with(search(), || {
+                let (pool, sets, session) = owners_whose_slow_row(
+                    2,
+                    Some(|session| {
+                        if session.made.load(Ordering::Acquire) == 0 {
+                            WAITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        while session.made.load(Ordering::Acquire) == 0 {
+                            wz_host_sync::yield_now();
+                        }
+                    }),
+                );
+                assert!(give(pool, &session, SLOW), "an owner runs for the row");
+                let mut owners = [OwnerLoop::new(0), OwnerLoop::new(1)];
+                // The first turn takes the row in, with the call it would wait for made.
+                session.made.store(1, Ordering::Release);
+                turn(pool, &mut owners[0]);
+                assert!(holds(&owners[0], SLOW), "CONTROL: the slow row is held");
+                session.made.store(0, Ordering::Release);
+                for set in sets {
+                    set.woken.store(false, Ordering::Release);
+                }
+                let [slow, free] = &mut owners;
+                scope(|threads| {
+                    let turned = threads.spawn(|| turn(pool, slow));
+                    assert!(
+                        pool.owe(super::super::SessionReach {
+                            session: session.at(),
+                            owners: &session.owners,
+                            reach: super::super::HoldSession::new(&|| {
+                                Some(super::super::Reach::of(session.clone()))
+                            }),
+                            made: super::super::MakeSet::new(&|| Ok(None)),
+                        }),
+                        "owed to an owner"
+                    );
+                    if sets[1].woken.swap(false, Ordering::AcqRel) {
+                        turn(pool, free);
+                    }
+                    turned.join();
+                });
+                // Woken for a call owed past its look, the slow owner makes it at its next turn.
+                if session.made.load(Ordering::Acquire) == 0 {
+                    assert!(
+                        sets[0].woken.load(Ordering::Acquire),
+                        "an owner is woken for the call"
+                    );
+                }
+            });
+            assert!(
+                WAITED.load(std::sync::atomic::Ordering::Relaxed) > 0,
+                "CONTROL: the slow turn waited in some schedule"
+            );
         }
 
         /// A stop of the run beside its owner's leave of it, as the owner's turn leaves a run it

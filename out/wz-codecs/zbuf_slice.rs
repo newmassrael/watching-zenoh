@@ -353,6 +353,14 @@ impl<S: ZbufSliceStorage> ZbufSliceIn<S> {
         Self::read_into(cursor, _out);
     }
 
+    /// [`Self::read_into_inline`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `ZbufSlice` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with_inline<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: ZbufSliceFrom<'f> {
+        Self::read_into_inline(cursor, _out);
+    }
+
 
     /// Encode `self` into the caller-owned sink. Every value has a frame
     /// (docs/adr/0065), so the only error is the sink's own:
@@ -636,7 +644,7 @@ pub trait ZbufSliceHook<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -666,7 +674,7 @@ impl<'f, H: ?Sized + ZbufSliceHook<'f>> ::sce_forge_runtime::table::TableHook<'f
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -695,6 +703,11 @@ impl<'f, H: ZbufSliceHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0
     fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
         ZbufSliceView::read_into_with(_r, _out, _h);
     }
+
+    #[inline(always)]
+    fn read_into_in_place(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ZbufSliceView::read_into_with_inline(_r, _out, _h);
+    }
 }
 
 /// How a chain of `ZbufSlice` whose loop a body on the build's hot path holds in
@@ -721,7 +734,7 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ZbufSliceHeldWalk {
 impl<'f, H: ZbufSliceHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ZbufSliceHeldWalk {
     #[inline(always)]
     fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
-        *_out = ZbufSliceView::read_with_inline(_r, _h);
+        ZbufSliceView::read_into_with_inline(_r, _out, _h);
     }
 }
 

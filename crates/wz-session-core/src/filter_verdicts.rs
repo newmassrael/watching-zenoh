@@ -350,7 +350,18 @@ impl<F: FarPlaces> RowWords<F> {
         let Some(was) = self.set(on) else {
             return false;
         };
-        let mut gone = set_mark_word(was, now) & !now;
+        let gone = set_mark_word(was, now) & !now;
+        if gone != 0 {
+            self.let_go(on, gone);
+        }
+        HAS_FAR && on >= NEAR_SET && now != 0
+    }
+
+    /// Clear the words at the places `gone` names, one bit at least, in word `on` of them.
+    // Out of line: each walk settles a word of the places where it leaves one and at its end.
+    #[cold]
+    #[inline(never)]
+    fn let_go(&self, on: usize, mut gone: u32) {
         while gone != 0 {
             let at = on
                 .wrapping_mul(32)
@@ -361,7 +372,6 @@ impl<F: FarPlaces> RowWords<F> {
                 word.store(0, Ordering::Release);
             }
         }
-        HAS_FAR && on >= NEAR_SET && now != 0
     }
 
     /// Clear every word written, with nothing stored where none was.
@@ -395,6 +405,13 @@ impl<F: FarPlaces> RowWords<F> {
     fn of(&self, filter: WriteFilterHandle, kept: u32) -> Option<u32> {
         let word = self.word(filter.place())?.load(Ordering::Acquire);
         (word & kept != 0 && word & GENERATION == generation_of(filter)).then_some(word)
+    }
+
+    /// [`Self::of`] for every reader but a put's own ([`FilterVerdicts::way`]), which keeps it in
+    /// line: one body for them.
+    #[inline(never)]
+    fn of_apart(&self, filter: WriteFilterHandle, kept: u32) -> Option<u32> {
+        self.of(filter, kept)
     }
 }
 
@@ -452,7 +469,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
         asked
             || !HAS_FAR
             || filter.place() < NEAR_ROWS
-            || (names_past(&self.0.past) && self.0.of(filter, PUBLISHED).is_some())
+            || (names_past(&self.0.past) && self.0.of_apart(filter, PUBLISHED).is_some())
     }
 
     /// Write the word of every row of `rows` this writes (`asked`, [`Self::writes`]), the filters'
@@ -474,7 +491,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
             if !self.writes(filter, asked) {
                 return 0;
             }
-            let before = self.0.of(filter, PUBLISHED).map(verdict_of);
+            let before = self.0.of_apart(filter, PUBLISHED).map(verdict_of);
             let verdict = read(row, before);
             let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
             if verdict.holds_back {
@@ -510,7 +527,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
     /// where nothing was written for that row.
     pub fn holds_back(&self, filter: WriteFilterHandle) -> Option<bool> {
         self.0
-            .of(filter, PUBLISHED)
+            .of_apart(filter, PUBLISHED)
             .map(|word| word & HOLDS_BACK != 0)
     }
 

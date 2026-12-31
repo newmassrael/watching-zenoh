@@ -134,11 +134,23 @@ impl Route {
         )
     }
 
-    /// The code of a reply its link did not take, told as that link ended or for want of its room, or
-    /// as the session's state where the reply was made inside its own transport's send.
+    /// The code of `answer`, refused as `why`, its cause told beside it where the code does not say it.
+    // Out of line: a reply that is sent goes through none of it.
     #[cfg(feature = "call-cause")]
     #[cold]
     #[inline(never)]
+    fn refused(&self, why: ReplyError, answer: &QueryAnswer<'_>) -> ZResult {
+        match why {
+            ReplyError::NoRoom => self.unsent(),
+            ReplyError::PayloadTooLarge => too_long(),
+            ReplyError::Unwritable if past_a_message(answer) => too_long(),
+            why => reply_code(Err(why)),
+        }
+    }
+
+    /// The code of a reply its link did not take, told as that link ended or for want of its room, or
+    /// as the session's state where the reply was made inside its own transport's send.
+    #[cfg(feature = "call-cause")]
     fn unsent(&self) -> ZResult {
         if let Some(engine) = self.session.upgrade() {
             if engine.is_in_program_call() {
@@ -163,6 +175,12 @@ impl Route {
     fn session_closed(&self) -> bool {
         <crate::session::EngineHold as wz_capi_port::EngineHolder>::handle_closed(&self.session)
     }
+}
+
+/// The parts of a door's one answer ([`door_answer`]), of either kind in the one place.
+enum DoorAnswer<'a> {
+    Sample(AnswerParts<'a>),
+    Err(ErrParts<'a>),
 }
 
 /// The one reply a door of `kind` was moved, handed to `hand` as the answer the engine writes
@@ -190,8 +208,7 @@ fn door_answer<'a, R>(
     ),
     hand: impl FnOnce(&QueryAnswer<'_>) -> R,
 ) -> R {
-    let (error, mut answer);
-    let answer = if kind == ReplyKind::Err {
+    let mut made = if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
         // `ErrParts::new` takes the content-type prefix and packs it itself, so the packed word
         // would be shifted twice and put a different content type on the wire. The zenoh-c ABI's
@@ -200,22 +217,29 @@ fn door_answer<'a, R>(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        error = ErrParts::new(id, schema, payload);
-        QueryAnswer::Err(&error)
+        DoorAnswer::Err(ErrParts::new(id, schema, payload))
+    } else if kind == ReplyKind::Put {
+        DoorAnswer::Sample(AnswerParts::keyed_encoded(
+            keyexpr,
+            payload,
+            parts.encoding(),
+        ))
     } else {
-        // A Del's body declares no encoding. The fields are laid over the answer where it lies, so
-        // a Put and a Del are made by one write of each.
-        answer = if kind == ReplyKind::Put {
-            AnswerParts::keyed_encoded(keyexpr, payload, parts.encoding())
-        } else {
-            AnswerParts::keyed_del(keyexpr)
-        };
-        answer.auto_stamp = true;
-        answer.timestamp = timestamp;
-        answer.source_info = source_info;
-        answer.attachment = attachment.map(ReplyRun::of);
-        answer.qos = Some(query_qos.with_express(parts.is_express()));
-        QueryAnswer::Sample(&answer)
+        // A Del's body declares no encoding.
+        DoorAnswer::Sample(AnswerParts::keyed_del(keyexpr))
+    };
+    // The fields are laid over the answer where it lies, so a Put and a Del are made by one write
+    // of each.
+    let answer = match &mut made {
+        DoorAnswer::Err(error) => QueryAnswer::Err(error),
+        DoorAnswer::Sample(answer) => {
+            answer.auto_stamp = true;
+            answer.timestamp = timestamp;
+            answer.source_info = source_info;
+            answer.attachment = attachment.map(ReplyRun::of);
+            answer.qos = Some(query_qos.with_express(parts.is_express()));
+            QueryAnswer::Sample(answer)
+        }
     };
     // Called once for either, so its one caller holds it once.
     hand(&answer)
@@ -715,14 +739,8 @@ impl QueryMarshal {
         };
         let told = route.reply(self.key_text(), answer);
         #[cfg(feature = "call-cause")]
-        {
-            use wz_session_core::query_sink::ReplyError;
-            match told {
-                Err(ReplyError::NoRoom) => return route.unsent(),
-                Err(ReplyError::PayloadTooLarge) => return too_long(),
-                Err(ReplyError::Unwritable) if past_a_message(answer) => return too_long(),
-                _ => {}
-            }
+        if let Err(why) = told {
+            return route.refused(why, answer);
         }
         reply_code(told)
     }
@@ -1426,7 +1444,7 @@ impl PlainQueryable {
     }
 
     /// Declare an incomplete queryable on `keyexpr` answered by `sink` on the links of `links`, a
-    /// history cache's with `history`.
+    /// history cache's with `history`, whose key its publisher made of its own.
     fn declare_as(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
@@ -1438,7 +1456,10 @@ impl PlainQueryable {
         // the default origin.
         let (row, _) = crate::door::declare_part(
             &QUERYABLE_FACTS,
-            session.parts(),
+            crate::door::PartsOf {
+                derived: history,
+                ..session.parts()
+            },
             keyexpr,
             None,
             crate::session::RowAsk::Listener(&mut Some(crate::session::Order::queryable(

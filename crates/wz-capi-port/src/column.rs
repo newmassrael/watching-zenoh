@@ -65,6 +65,8 @@ pub enum Entry<'a> {
         tag: u64,
         /// How it ended.
         end: crate::GetOutcome,
+        /// The legs it ended with.
+        left: crate::LegsLeft<'a>,
     },
     /// Word of a row for a get, after the engine refused the machine one for want of it
     /// ([`crate::Refusal::TableFull`]), from an engine that tells of it
@@ -369,6 +371,7 @@ mod tests {
                 Entry::GetEnd {
                     tag: 7,
                     end: crate::GetOutcome::Answered,
+                    left: crate::LegsLeft::none(),
                 },
                 9,
             );

@@ -48,6 +48,7 @@ use crate::abi::{
     z_owned_query_t, z_owned_queryable_t, z_view_string_t, Handle,
 };
 use crate::bytes::{BytesState, LentBytes, Outbound, Payload};
+use crate::declared::{leave, Background, Declared};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
@@ -998,11 +999,9 @@ pub(crate) unsafe fn queryable_declare_params(
 
 /// Behind a `z_owned_queryable_t` handle: the C queryable's row in its session's engine.
 /// Dropping it retracts the declaration on every live face.
-struct QueryableState {
-    /// The engine the queryable is declared on: the registry's or a node's.
-    engine: EngineHold,
-    /// Its row there.
-    row: EntityRow,
+pub(crate) struct QueryableState {
+    /// Its row on the engine it is declared on.
+    holder: Declared<EntityRow>,
     /// The identity of the session, which `z_queryable_id` answers.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     zid: [u8; 16],
@@ -1015,9 +1014,9 @@ struct QueryableState {
     keyexpr: z_loaned_keyexpr_t,
 }
 
-impl Drop for QueryableState {
-    fn drop(&mut self) {
-        self.engine.undeclare_entity(self.row);
+impl Background for QueryableState {
+    fn background(self) {
+        self.holder.background();
     }
 }
 
@@ -1129,8 +1128,10 @@ pub(crate) unsafe fn declare_queryable_on(
             ))
         };
         let state = QueryableState {
-            engine,
-            row: declared,
+            holder: Declared {
+                engine,
+                row: declared,
+            },
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             zid: held.zid(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -1152,10 +1153,8 @@ pub(crate) unsafe fn declare_queryable_on(
 /// link error for any program using upstream's background form on the query
 /// side.
 ///
-/// Implemented by declaring into a LOCAL owned handle and DISCARDING it, exactly
-/// as [`crate::sub::z_declare_background_subscriber`] does — see that function
-/// for the full argument, including why the discard is a deliberate leak and why
-/// `mem::forget` here would be a no-op that merely looked load-bearing.
+/// Implemented by declaring into a LOCAL owned handle and leaving what it holds to the session,
+/// as [`crate::sub::z_declare_background_subscriber`] does.
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be a valid loaned
@@ -1168,11 +1167,13 @@ pub unsafe extern "C" fn z_declare_background_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *mut z_queryable_options_t,
 ) -> ZResult {
-    let mut sink = z_owned_queryable_t::null_value();
-    // SAFETY: the caller's contract, delegated — the local sink absorbs the
-    // handle the owned form would have written out, and then goes out of scope
-    // without reclaiming it.
-    unsafe { z_declare_queryable(session, &mut sink, key_expr, callback, options) }
+    let mut owned = z_owned_queryable_t::null_value();
+    // SAFETY: the caller's contract, delegated; the local is what the owned door wrote, handed on.
+    unsafe {
+        let code = z_declare_queryable(session, &mut owned, key_expr, callback, options);
+        leave::<QueryableState>(owned.handle);
+        code
+    }
 }
 
 /// This queryable's GLOBAL ENTITY ID (zenoh-c `z_queryable_id`).
@@ -1236,7 +1237,8 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
         let state = unsafe { &*(handle as *const QueryableState) };
         crate::keyexpr::lent_key_at(
             &state.keyexpr,
-            wz_capi_port::SessionApi::entity_key_loan(&*state.engine, state.row).is_some(),
+            wz_capi_port::SessionApi::entity_key_loan(&*state.holder.engine, state.holder.row)
+                .is_some(),
         )
     })
 }

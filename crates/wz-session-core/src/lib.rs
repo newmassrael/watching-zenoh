@@ -659,6 +659,9 @@ pub mod selector_params;
 // no character searcher of `str` and no panic for a cut off a character's boundary.
 pub mod ascii_split;
 
+// The `@adv` chunks of an advanced entity's own keys, and the key such a key is made of.
+pub mod advanced_key;
+
 // The grammar of the `_time` selector parameter, its resolution against "now" and its
 // membership test: the one reading wz-zenoh-util's upstream-shaped `TimeRange` and
 // wz-ext-pubsub's cache filter both go through. No clock here; the caller names its instant type.
@@ -1656,6 +1659,10 @@ pub mod due_word;
     target_has_atomic = "ptr"
 ))]
 pub mod promise_word;
+
+// What is left of a session's close, lent to the links whose sends wait in their calls. no_alloc.
+#[cfg(all(target_has_atomic = "32", target_has_atomic = "ptr"))]
+pub mod close_time;
 
 // The read half of a face's row: when the face is next due, and the marks a walk of many rows
 // reads, each a word written by its fact's one holder and read with no lock. Unconditional,

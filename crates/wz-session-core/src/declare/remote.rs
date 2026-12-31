@@ -628,7 +628,7 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     initial_final: bool,
     /// The place of the peer's face among its session's, which each row on a key's list names it by
     /// ([`Self::set_place`]).
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     place: u16,
     /// Names the policy where no field above does. Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -657,7 +657,7 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             aliases: ByTabled::from_fn(crate::id_map::DeclaredAliases::default),
             #[cfg(feature = "storage-profile")]
             initial_final: false,
-            #[cfg(feature = "peer-row-pools")]
+            #[cfg(wz_token_lists)]
             place: 0,
             _policy: core::marker::PhantomData,
         }
@@ -699,7 +699,7 @@ impl RemoteDeclPeer<Static> {
             },
             #[cfg(feature = "storage-profile")]
             initial_final: false,
-            #[cfg(feature = "peer-row-pools")]
+            #[cfg(wz_token_lists)]
             place: 0,
             _policy: core::marker::PhantomData,
         }
@@ -1213,7 +1213,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         let kept = rows.bind(id, row).is_ok();
         debug_assert!(kept, "the row it left is free");
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         if let Some(row) = rows.find_mut(id) {
             list_token(self.place, kind, row);
         }
@@ -1298,6 +1298,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
         )
     }
 
+    /// Whether one declaration of `kind`, and no more, is on a key that meets `keyexpr`, with none the
+    /// rows miss.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn meets_one(&self, keys: &P::Keys, kind: DeclKind, keyexpr: &str) -> bool {
+        let mut met = Self::declared_ref(&self.declared, keys, kind)
+            .into_entries()
+            .filter(|(_, held)| {
+                crate::keyexpr_match::keyexpr_intersects(held.keyexpr.as_ref(), keyexpr)
+            });
+        !self.misses(kind) && met.next().is_some() && met.next().is_none()
+    }
+
     /// Drop everything the peer declared of `kind`, in place; the refusal count is kept. Returns
     /// how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
@@ -1375,7 +1387,7 @@ pub(super) type DeclaredRows<'a, P> = PairedIds<'a, PeerDeclarations<P>, <P as S
 /// List `row`, a row of `kind` just bound of the peer whose face is at `place`, among the tokens on its
 /// key, where the policy's keys keep such a list (`crate::key_arena::postings`): what finds the rows
 /// that say a key with no other row read.
-#[cfg(all(feature = "peer-row-pools", feature = "codec-declare"))]
+#[cfg(all(wz_token_lists, feature = "codec-declare"))]
 #[inline]
 fn list_token<P: Storage>(place: u16, kind: DeclKind, row: &PeerDeclaration<P>) {
     use crate::key_arena::postings::{Posting, PostingKind};
@@ -1423,7 +1435,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         id: u64,
     ) -> Option<PeerDeclaration<P>> {
         // A listed row leaves its key's list where it lies.
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         if matches!(kind, DeclKind::Token) {
             let row = self.rows(keys, kind).find(id);
             if let Some(key) = row.and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)) {
@@ -1437,7 +1449,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Say at which place of its session's table the peer's face lies.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) fn set_place(&mut self, at: usize) {
         debug_assert!(
             at < crate::key_arena::MOST_FACES,
@@ -1638,7 +1650,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             )
         }
         .ok()?;
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         if let Some(row) = bound.row.filter(|_| !bound.held) {
             list_token(self.place, kind, row);
         }

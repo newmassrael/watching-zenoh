@@ -156,7 +156,7 @@ impl<S: ExtEnvelopeStated> ExtEnvelopeIn<S> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header_flags), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<ExtEnvelopeExtensionsField>>::LIST }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<ExtEnvelopeExtensionsField>>::LIST }),
     ];
 }
 
@@ -512,7 +512,7 @@ impl<'a> ExtEnvelopeParts<'a> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header_flags), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
     ];
 }
 
@@ -585,7 +585,7 @@ pub trait ExtEnvelopeHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -615,7 +615,7 @@ impl<'f, H: ?Sized + ExtEnvelopeHook<'f>> ::sce_forge_runtime::table::TableHook<
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -665,9 +665,10 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ExtEnvelopeView<'a> {
 // frames `ExtEnvelope::decode` refuses, with the same error: the entries
 // are decoded once to check them, and a walk afterwards cannot fail.
 /// The site the entries of the chain `extensions` are shown to a hook at
-/// (docs/adr/0130), which a hook that tells its chains apart names rather
-/// than spells (docs/adr/0199, D6).
-pub const EXT_ENVELOPE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "ext_envelope", field: "extensions" };
+/// (docs/adr/0130), a number of its set, which a hook that tells its chains
+/// apart names rather than spells (docs/adr/0199, D6; docs/adr/0225, D7,
+/// sixteenth amendment).
+pub const EXT_ENVELOPE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite::new(0x5f9685df);
 
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
@@ -679,7 +680,7 @@ pub type ExtEnvelopeExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const EXT_ENVELOPE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsEvery<super::shared_bodies::SetChains>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&EXT_ENVELOPE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsEvery::new());
+const EXT_ENVELOPE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsEvery<super::shared_bodies::SetChains>> = ::sce_forge_runtime::codec::ChainSiteRule::new(EXT_ENVELOPE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsEvery::new());
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -843,7 +844,7 @@ impl<'a> ExtEnvelopeView<'a> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header_flags), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: EXT_ENVELOPE_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }),
     ];
 }
 

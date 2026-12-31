@@ -508,6 +508,18 @@ mod advanced_refusals;
     feature = "time-base"
 ))]
 mod vacated_entities;
+// What ends a declaration made in the background, on the sessions of the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod background_entities;
 // The history doors: an advanced publisher's cache in bytes the program lends
 // (`advanced-lent-storage`), and a clock one session's history stamps are read from (`zext.h`).
 #[cfg(feature = "advanced")]
@@ -793,6 +805,10 @@ pub mod link_facts;
 // unstable surface.
 #[cfg(feature = "session-counts")]
 pub mod session_counts;
+// A wait for what a session was given to send, and what was lost of it: a wz door (`zext.h`) of the
+// unstable surface.
+#[cfg(feature = "send-wait")]
+pub mod send_wait;
 // Where a session is in its life, read with no callback: a wz door (`zext.h`) of the unstable
 // surface.
 #[cfg(feature = "session-state")]

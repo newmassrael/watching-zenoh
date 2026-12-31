@@ -422,6 +422,9 @@ macro_rules! diag_debug {
     };
 }
 
+/// Whether the build writes records at all: what a caller asks before it looks for what one would say.
+pub const WRITES: bool = cfg!(feature = "log");
+
 /// A count of what a bound turned out too small for, told to the log at the first and at each
 /// doubling, so a program that goes on past the bound does not fill the log. All zeroes count
 /// nothing, and a build without the `log` feature keeps no count.
@@ -433,7 +436,7 @@ pub struct Doublings {
 
 impl Doublings {
     /// Whether the build's log is told of any.
-    pub const TELLS: bool = cfg!(feature = "log");
+    pub const TELLS: bool = WRITES;
 
     /// Nothing counted.
     pub const fn new() -> Self {

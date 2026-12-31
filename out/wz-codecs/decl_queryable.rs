@@ -602,7 +602,7 @@ impl DeclQueryableWire {
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -613,7 +613,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: true,
     bodies: &[],
 };
@@ -657,7 +657,7 @@ pub trait DeclQueryableHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -688,7 +688,7 @@ impl<'f, H: ?Sized + DeclQueryableHook<'f>> ::sce_forge_runtime::table::TableHoo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -741,9 +741,10 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for DeclQueryableView<'a> {
 // frames `DeclQueryable::decode` refuses, with the same error: the entries
 // are decoded once to check them, and a walk afterwards cannot fail.
 /// The site the entries of the chain `extensions` are shown to a hook at
-/// (docs/adr/0130), which a hook that tells its chains apart names rather
-/// than spells (docs/adr/0199, D6).
-pub const DECL_QUERYABLE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "decl_queryable", field: "extensions" };
+/// (docs/adr/0130), a number of its set, which a hook that tells its chains
+/// apart names rather than spells (docs/adr/0199, D6; docs/adr/0225, D7,
+/// sixteenth amendment).
+pub const DECL_QUERYABLE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite::new(0x86a9aaf0);
 
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
@@ -755,7 +756,7 @@ pub type DeclQueryableExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const DECL_QUERYABLE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&DECL_QUERYABLE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_16D9A443E592C75F));
+const DECL_QUERYABLE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(DECL_QUERYABLE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_16D9A443E592C75F));
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -803,11 +804,10 @@ impl<'a> DeclQueryableView<'a> {
     }
 
     /// Read the frame through `cursor`, the frame's reader, as a view: the
-    /// view's default read into by [`Self::read_into`], the one body of a view
-    /// that holds a body, an arm of its variant or an embedded body, read where
-    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
-    /// each refusal is recorded in the reader and the first of them is the
-    /// frame's verdict.
+    /// view's default read into by [`Self::read_into`], which hands the one body
+    /// of the views read alike with it the place of each field (docs/adr/0225,
+    /// D4, amendment of 2026-12-28). Every read is total, each refusal is
+    /// recorded in the reader and the first of them is the frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
         Self::read_with(cursor, &mut ())
     }
@@ -815,9 +815,9 @@ impl<'a> DeclQueryableView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The view's default is read into by [`Self::read_into_with`], the one
-    /// body of a view that holds a body (docs/adr/0227, amendment of
-    /// 2026-12-13), so no second copy of the body is printed here.
+    /// The view's default is read into by [`Self::read_into_with`], which hands
+    /// the one body of the views read alike with it the place of each field
+    /// (docs/adr/0225, D4, amendment of 2026-12-28).
     pub fn read_with<H: DeclQueryableHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
         let mut _out = Self::default();
         Self::read_into_with(cursor, &mut _out, _hook);
@@ -831,52 +831,15 @@ impl<'a> DeclQueryableView<'a> {
     }
 
     /// [`Self::read_with`] into `_out`, the place the caller names
-    /// (docs/adr/0227): each field is written there once and each body the
-    /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`. A body whose view is read by its value read is
-    /// stored there by that read, an arm made of it once whatever `_out` held
-    /// and a gated body made present holding it, with no default of it made
-    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
-    /// place where `_out` holds that arm or a present body already, as a
-    /// destination read into frame after frame does, and is otherwise first
-    /// made holding its body's default. So each body is read by one call, and
-    /// this is the one body of the view (docs/adr/0227, amendment of
-    /// 2026-12-13).
+    /// (docs/adr/0227): the read is the one body of the views of its set read
+    /// alike with it, in the set's module of shared bodies (docs/adr/0225, D4
+    /// and D6), handed this view's sites and the place of each field of
+    /// `_out`, where it stores the field once and reads each body the view
+    /// embeds (docs/adr/0225, D4, amendment of 2026-12-28).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: DeclQueryableHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        // Streaming decode (SSOT selection: `needs_streaming`).
-        // The positional `raw[byte_off]` path is valid only when every
-        // field's absolute offset is fixed at codegen time; this branch
-        // handles every codec where it is not — present-if-gated fields
-        // (runtime presence), VLE / repeat / TLV-chain / embed fields
-        // (runtime width), string fields (UTF-8 decode), and a fixed field
-        // after a variable-length payload (offset depends on the payload
-        // length). Each field reads its own bytes from the reader and
-        // consumes exactly what it read. Per-field `is_repeat` /
-        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
-        // every other field flows through `present_if_decode_stmt`, whose
-        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        let header = {
-            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
-            raw[0]
-        };
-        let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
-        WireexprView::read_into_with(cursor, &mut _out.keyexpr, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
-        #[allow(clippy::needless_late_init)]
-        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
-        if (header & 0x80u8) != 0 {
-            let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
-            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, DECL_QUERYABLE_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
-        } else {
-            extensions = None;
-        }
-        _out.header = header;
-        _out.id = id;
-        _out.extensions = extensions.into();
-
+        super::shared_bodies::ShapedView6D89A8982ADBC3D7::read_into_with(cursor, DECL_QUERYABLE_EXTENSIONS_SITE_RULE, &mut _out.header, &mut _out.id, ::sce_forge_runtime::codec::HandedInput::flag(6, 1), &mut _out.keyexpr, &mut _out.extensions, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

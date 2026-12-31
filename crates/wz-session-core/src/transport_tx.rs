@@ -1285,7 +1285,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// Count one frame more that this link did not write ([`Self::lost_frames`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(all(feature = "link-loss-count", any(wz_emits_bytes, wz_ring_place)))]
     pub(crate) fn count_lost_frame(&self) {
         crate::runtime_cell::WordCell::fetch_add(
             &self.lost,
@@ -4805,6 +4805,25 @@ impl Drop for PacedWake {
     }
 }
 
+/// The numbers the next frames of a group's link take, each channel of each conduit's: what a join of
+/// the group goes on from where the one before it left off, so no member that kept its row hears a
+/// number again. zenoh reads no number off a known member's JOIN
+/// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer(`) and drops each frame
+/// behind the last it heard (`io/zenoh-transport/src/multicast/rx.rs` @ `fn verify_sn(`);
+/// zenoh-pico takes those the JOIN states (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+/// `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`).
+#[cfg(feature = "session-multicast")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NextNumbers([[crate::sn::Sn; 2]; TX_CONDUITS]);
+
+#[cfg(feature = "session-multicast")]
+impl NextNumbers {
+    /// Those of a link that sent nothing, whose first frame on every channel is numbered `initial_sn`.
+    pub fn from_origin(initial_sn: u64) -> Self {
+        Self([[crate::sn::from_wire(initial_sn); 2]; TX_CONDUITS])
+    }
+}
+
 /// R2920 — the session's TX conduits: one [`BatchTx`] behind its own lock
 /// per priority (one in all, without `transport-qos`), and the batching
 /// windows they share.
@@ -5212,7 +5231,11 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// `Self::conduit_index`, used by the drain to route each flushed frame by
     /// its OWN conduit (y217 #3: splitting one conduit across links would trip
     /// the peer's per-conduit RX SN gate).
-    #[cfg(any(feature = "transport-batching", wz_step_offers))]
+    #[cfg(any(
+        feature = "transport-batching",
+        feature = "session-multicast",
+        wz_step_offers
+    ))]
     pub(crate) const fn conduit_priority(idx: usize) -> Priority {
         #[cfg(feature = "transport-qos")]
         {
@@ -5586,6 +5609,28 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
         self.control_taken();
+    }
+
+    /// The numbers the next frames take, each conduit's read under its lock.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn next_numbers(&self) -> NextNumbers {
+        NextNumbers(core::array::from_fn(|idx| {
+            let priority = Self::conduit_priority(idx);
+            self.with_conduit(priority, |batch| {
+                [false, true].map(|reliable| batch.numbers().count(priority, reliable))
+            })
+        }))
+    }
+
+    /// Number the next frames as `numbers` says, each conduit's under its lock.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn go_on_from(&self, numbers: &NextNumbers) {
+        for (idx, counts) in numbers.0.iter().enumerate() {
+            let priority = Self::conduit_priority(idx);
+            self.with_conduit(priority, |batch| {
+                batch.numbers_mut().go_on_from(priority, *counts);
+            });
+        }
     }
 
     /// Every conduit and channel's next frame numbered `initial_sn`, each under its lock.

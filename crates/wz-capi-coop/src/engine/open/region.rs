@@ -94,6 +94,12 @@ pub(in crate::engine) struct OpenReserved<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
+    /// The session's wake as its ports hold it (`EngineHalf::port_wake`), let go of before the wake.
+    #[cfg(all(
+        feature = "threads",
+        any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    ))]
+    port_wake: Option<PortWakeOwner>,
     /// The session's one wake (`EngineHalf::wake`), made of the waits its rooms hold.
     #[cfg(any(feature = "time-base", feature = "threads"))]
     wake: Option<<L::Waits as LinkWaits>::Wake>,
@@ -138,6 +144,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asks: KeepAsks<'_>,
     ) -> (SharedClaim<Session<L, C, Abi>>, OwnPlaces<Abi>) {
         let Self {
+            #[cfg(all(
+                feature = "threads",
+                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            ))]
+            port_wake,
             #[cfg(any(feature = "time-base", feature = "threads"))]
             wake,
             rooms,
@@ -155,7 +166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
             policy,
             #[cfg(feature = "group")]
-            member_keys,
+            groups_drawn,
             #[cfg(all(feature = "group", feature = "link-settings"))]
             statements,
         } = asks;
@@ -171,6 +182,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe {
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*core).engine.wake).write(wake);
+            #[cfg(all(
+                feature = "threads",
+                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            ))]
+            addr_of_mut!((*core).engine.port_wake).write(port_wake);
             addr_of_mut!((*core).engine.rooms).write(rooms);
             // The faces' rows are lent their Routers, or their links their own buffers, over the
             // session's chain buffers, which the engine keeps apart from its state.
@@ -189,8 +205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             endpoints.write(plan.transport().endpoints_from(&laid));
             let Ok(()) = texts.write_into(&mut *endpoints);
             // The table of the session's groups over the rows the plan laid out, each made where it
-            // lies with its group's endpoint read into it, their member tables hashing under the
-            // keys drawn for them.
+            // lies with its group's endpoint read into it and what the open drew for them.
             #[cfg(feature = "group")]
             addr_of_mut!((*core).engine.groups).write(group::GroupRows::over(
                 group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::laid_rows(
@@ -204,7 +219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     statements,
                 ),
                 &*addr_of_mut!((*core).engine.face_chains),
-                member_keys,
+                groups_drawn,
             ));
             addr_of_mut!((*core).keys).write(keys);
             addr_of_mut!((*core).holds._state).write(state);
@@ -427,6 +442,17 @@ pub(in crate::engine) fn reserve_session<
         true => rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?,
         false => None,
     };
+    // The cell the ports wake it through, a count of the heap's.
+    #[cfg(all(
+        feature = "threads",
+        any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    ))]
+    let port_wake = match wake.as_ref() {
+        // SAFETY: the owner is declared after `wake` here and before it in all that holds the two
+        // (`OpenReserved`, `EngineHalf::port_wake`), so it goes first.
+        Some(wake) => Some(unsafe { PortWakeOwner::of(wake) }.ok_or(OpenError::HeapRefused)?),
+        None => None,
+    };
     #[cfg(feature = "app-transport")]
     links.count_rows(plan.links(), crate::arena::ports_of(config));
     // The ports go to the links last: their book is the heap's, the open's last refusal.
@@ -435,6 +461,11 @@ pub(in crate::engine) fn reserve_session<
         links.lend_ports(ports).map_err(heap_refused)?;
     }
     Ok(OpenReserved {
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        ))]
+        port_wake,
         #[cfg(any(feature = "time-base", feature = "threads"))]
         wake,
         rooms,

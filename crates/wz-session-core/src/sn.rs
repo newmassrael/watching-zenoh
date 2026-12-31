@@ -488,6 +488,16 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         }
     }
 
+    /// The next counts of `priority`'s two channels, best effort and reliable, `counts` from now on.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn go_on_from(&mut self, priority: crate::qos::Priority, counts: [Sn; 2]) {
+        let rows = self.counts.as_mut();
+        let row = Self::row(rows.len(), priority);
+        if let Some(row) = rows.get_mut(row) {
+            *row = counts;
+        }
+    }
+
     /// The bit of `(priority, reliable)`'s channel in a set of a place's channels: one of two for
     /// a place that sends on one conduit, and two a conduit, at most eight, for one that sends on
     /// each.
@@ -1483,6 +1493,35 @@ mod tests {
         assert_eq!(every.channel(Priority::RealTime, false), 1 << 2);
         assert_eq!(every.channel(Priority::Data, true), 1 << 11);
         assert_eq!(every.channel(Priority::Background, true), 1 << 15);
+    }
+
+    /// A frame numbered on any channel moves what a place numbered in all by one, over the wrap of a
+    /// channel's count and of the sum. Turned red by a sum that stands still, or by one that leaves a
+    /// conduit or a channel of it out.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    #[test]
+    fn what_a_place_numbered_moves_with_every_channel() {
+        use crate::qos::Priority;
+        let mut every = PlaceSn::<[[Sn; 2]; Priority::NUM]>::new(0, 0x7F);
+        assert_eq!(every.numbered(), 0);
+        for (numbered, priority, reliable) in [
+            (1, Priority::Control, false),
+            (2, Priority::RealTime, true),
+            (3, Priority::Data, true),
+            (4, Priority::Data, false),
+            (5, Priority::Data, true),
+            (6, Priority::Background, false),
+        ] {
+            every.mint_on(priority, reliable, 0x7F);
+            assert_eq!(every.numbered(), numbered, "{priority:?}, {reliable}");
+        }
+
+        let mut one = ConduitSn::new(Sn::MAX, 0x7F);
+        assert_eq!(one.numbered(), Sn::MAX - 1, "the sum wraps");
+        one.mint_on(Priority::DEFAULT, false, 0x7F);
+        assert_eq!(one.numbered(), Sn::MAX, "a count wraps");
+        one.mint_on(Priority::DEFAULT, true, 0x7F);
+        assert_eq!(one.numbered(), 0, "both wrapped");
     }
 
     /// A peer has as many channels as a place that sends on every conduit the build carries, and a

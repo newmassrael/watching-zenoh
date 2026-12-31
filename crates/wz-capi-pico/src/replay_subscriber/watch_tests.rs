@@ -62,6 +62,7 @@ unsafe extern "C" fn hear_query(query: *const z_loaned_query_t, context: *mut c_
 unsafe extern "C" fn no_sample(_: *const crate::closures::zext_replay_sample_t, _: *mut c_void) {}
 
 /// The samples a subscriber handed on, in their order.
+#[cfg(feature = "config-policy")]
 type Heard = Mutex<Vec<Vec<u8>>>;
 
 /// Keep the frame of a sample, taken from the heap whatever the test refuses the subscriber.

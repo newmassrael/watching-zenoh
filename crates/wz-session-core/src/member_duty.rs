@@ -48,6 +48,9 @@ duties! {
     /// The same, but that it may have stood before the session: only a subscriber that asks for the tokens
     /// that stand is told.
     StandOld,
+    /// The same, but that the life before may have said it: the line is sure no more than it was, and ends
+    /// as the lines of that life do.
+    StandFormer,
     /// The line of the token taken back is over.
     EndLine,
     /// Each line of a token the ask covered and no word confirmed is over.

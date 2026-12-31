@@ -1380,7 +1380,7 @@ impl DeclareWire {
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -1391,7 +1391,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: true,
     bodies: &[],
 };
@@ -1459,7 +1459,7 @@ pub trait DeclareHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -1498,7 +1498,7 @@ impl<'f, H: ?Sized + DeclareHook<'f>> ::sce_forge_runtime::table::TableHook<'f> 
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -1575,9 +1575,10 @@ impl<'a> Default for DeclareViewVariant<'a> {
 }
 
 /// The site the entries of the chain `extensions` are shown to a hook at
-/// (docs/adr/0130), which a hook that tells its chains apart names rather
-/// than spells (docs/adr/0199, D6).
-pub const DECLARE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "declare", field: "extensions" };
+/// (docs/adr/0130), a number of its set, which a hook that tells its chains
+/// apart names rather than spells (docs/adr/0199, D6; docs/adr/0225, D7,
+/// sixteenth amendment).
+pub const DECLARE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite::new(0x84c68a2e);
 
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
@@ -1589,7 +1590,7 @@ pub type DeclareExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const DECLARE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&DECLARE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_159E8B5BA50DC0EC));
+const DECLARE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(DECLARE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_159E8B5BA50DC0EC));
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -1729,7 +1730,14 @@ impl<'a> DeclareView<'a> {
                     DeclKexprView::read_into_with(cursor, _b, _hook);
                 }
             }
-            1u8 => _out.body = DeclareViewVariant::CodecZenohUndeclKexpr(UndeclKexprView::read_with(cursor, _hook)),
+            1u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclKexpr(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclKexpr(UndeclKexprView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclKexpr(_b) = &mut _out.body {
+                    UndeclKexprView::read_into_with(cursor, _b, _hook);
+                }
+            }
             2u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclSubscriber(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView::default());
@@ -1778,11 +1786,27 @@ impl<'a> DeclareView<'a> {
                     UndeclTokenView::read_into_with(cursor, _b, _hook);
                 }
             }
-            26u8 => _out.body = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::read_with(cursor, _hook)),
-            other => _out.body = DeclareViewVariant::Default {
-                tag: DeclareUnknownTag(other),
-                body: DeclFinalView::read_with(cursor, _hook),
-            },
+            26u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclFinal(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::default());
+                }
+                if let DeclareViewVariant::CodecZenohDeclFinal(_b) = &mut _out.body {
+                    DeclFinalView::read_into_with(cursor, _b, _hook);
+                }
+            }
+            other => {
+                if let DeclareViewVariant::Default { tag: _t, .. } = &mut _out.body {
+                    *_t = DeclareUnknownTag(other);
+                } else {
+                    _out.body = DeclareViewVariant::Default {
+                        tag: DeclareUnknownTag(other),
+                        body: DeclFinalView::default(),
+                    };
+                }
+                if let DeclareViewVariant::Default { body: _b, .. } = &mut _out.body {
+                    DeclFinalView::read_into_with(cursor, _b, _hook);
+                }
+            }
         }
         _out.header = header;
         _out.interest_id = interest_id.into();

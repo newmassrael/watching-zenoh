@@ -25,6 +25,8 @@ use super::group_stack::{member_config, Network, Turns, GROUP};
 use super::group_wire::{beacon, hand_in};
 use super::group_wire::{hand_in_from, params, walk_datagram, Ask};
 
+mod life;
+
 const OLD: &str = "demo/alive/old";
 const NEW: &str = "demo/alive/new";
 /// The key of the session's liveliness subscriber.
@@ -317,22 +319,20 @@ fn judges_one(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
     };
     let (gone, there) = (of(Delete, OLD), of(Put, NEW));
     // A life begun again at its address whose JOIN states what the last one of the life before did is
-    // told from a JOIN come late by its answer for its tokens alone, however long that takes: the old
-    // one of a node that gives none stands on till its id says another.
+    // told from a JOIN come late by the number of the first it says, a token or an answer, which was heard
+    // of the node before: the old one of a node that says nothing stands on.
     let doubted = run.new_at == OLD_AT
         && run.stated == 0
         && run.id != Some(1)
         && run.past_ms <= run.lease_ms + STEPLESS_MS;
-    // It shows that by its answer to either ask: to the one for the tokens said again by its end, to the
-    // one for those that stand by a token of it.
-    let answers = run.asked != Asked::Silent && (run.reads || run.id.is_some());
+    let shows = run.id.is_some() || run.asked != Asked::Silent;
     let gone_ms = if doubted {
         run.past_ms + run.lease_ms
     } else {
         gone_ms
     };
-    let right = if doubted && !answers {
-        told.len() == usize::from(run.id.is_some()) && there.is_some() == run.id.is_some()
+    let right = if doubted && !shows {
+        told.is_empty()
     } else {
         told.len() == 1 + usize::from(run.id.is_some())
             && gone.is_some_and(|at| at <= gone_ms)
@@ -353,8 +353,10 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// a token or none, and whichever of the JOIN, that end and the new token the session reads in one
 /// step, and in which order: the clock its steps read is the test's, so each order is one run. The
 /// old one is told gone by the end of its lease, and ahead of the new one of its id: the one of a life no
-/// JOIN tells from the next by the node's answer for its tokens, where it gives one. Turned red by a token of the address that ended held at the new one
-/// (`MulticastDispatcher::moved_to`), by a life
+/// JOIN tells from the next as the first the node says does
+/// (`docs/group-token-knowledge.md`, rows 3 and 11). Turned red by a token of the address that ended held at the new one
+/// (`MulticastDispatcher::moved_to`), by a number said again that shows nothing
+/// (`MulticastDispatcher::note_number_again`), by a life
 /// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
 /// old one's id said on another key read as the old one said again (`registry::name_entity`).
 #[test]
@@ -551,31 +553,38 @@ struct Node {
 
 impl Hears {
     fn opens(lease_ms: u64) -> Self {
-        let world = Self::opens_deaf(lease_ms);
-        let (into, at) = (Arc::clone(&world.told), Arc::clone(&world.now));
+        Self::opens_deaf(lease_ms).watches(true)
+    }
+
+    /// With a subscriber that asks for what stands as it is declared (`history`) or not.
+    fn watches(self, history: bool) -> Self {
+        let (into, at) = (Arc::clone(&self.told), Arc::clone(&self.now));
         let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
             let at = *at.lock().unwrap();
             into.lock()
                 .unwrap()
                 .push((at, sample.kind, sample.keyexpr.to_owned()));
         });
-        world
-            .session
+        self.session
             .declare_entity_on_wire(
                 WATCHED,
                 WireKey::literal(),
                 None,
-                ListenerAsk::liveliness_subscriber(true, sink),
+                ListenerAsk::liveliness_subscriber(history, sink),
             )
             .expect("the engine has liveliness");
-        world
+        self
     }
 
     /// Of a session that hears no tokens.
     fn opens_deaf(lease_ms: u64) -> Self {
+        Self::joins(member_config(1, GROUP), lease_ms)
+    }
+
+    /// Of a session of `config`, whose lease is `lease_ms`.
+    fn joins(mut config: crate::tests::Stated, lease_ms: u64) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = lease_ms;
         config.groups[0].profile.join_interval_ms = JOIN_MS;
         let session = turns.open(&network, 1, config).expect("the member joins");
@@ -755,9 +764,12 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
     const BEAT_MS: u64 = LEASE_MS / 8;
     const ASKER: u8 = 12;
     const HELD: [(u64, &str); 2] = [(1, OLD), (2, NEW)];
+    /// The number the asker names every key by.
+    const EVERY: wz_session_core::wire_id::ExprId = 7;
     let ask = u64::from(group_ask_id(&params(ASKER).zid, 6));
     let mut wrong = Vec::new();
-    // Whether another's ask is for all that is owed: of the tokens by the one ahead of it.
+    // Whether another's ask is for all that is owed: of the tokens by the two ahead of it
+    // (`docs/group-token-knowledge.md`, rules 3 and 5).
     for (kind, of_all) in [
         (Kind::Token, true),
         (Kind::Token, false),
@@ -831,14 +843,22 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 
                 let mut asks = Vec::new();
                 if kind == Kind::Token && of_all {
-                    asks.push((ask - 1, InterestKinds::TOKENS, false));
+                    asks.push((ask - 2, InterestKinds::TOKENS, true, Some((EVERY, None))));
+                    asks.push((ask - 1, InterestKinds::TOKENS, false, None));
                 }
                 let all = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
-                asks.push((ask, all, true));
+                asks.push((ask, all, true, None));
                 let hears_asks = |world: &Hears, next: &mut u64| {
-                    for &(id, kinds, stands) in &asks {
+                    if asks.iter().any(|(.., key)| key.is_some()) {
+                        let every = fx::decl_kexpr(EVERY.into(), "**");
+                        let named = fx::stamped(fx::declare_envelope_decl_kexpr(every));
                         asker(world, next, &|sn| {
-                            let asked = build_interest_exact(id, kinds, stands, !stands, None);
+                            encode_frame_with_declare(sn, named.clone(), true)
+                        });
+                    }
+                    for &(id, kinds, stands, key) in &asks {
+                        asker(world, next, &|sn| {
+                            let asked = build_interest_exact(id, kinds, stands, !stands, key);
                             encode_frame_with_interest(sn, asked.expect("an Interest"), true)
                         });
                     }
@@ -897,15 +917,16 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 /// chance of its steps: what a lease told gone is told there again as its member comes back in the life
 /// that said it, as nothing but that life's own word, a whole answer or its end takes it back, and a
 /// member that ends no whole answer would else hide a token that stands (`PutAgain` of
-/// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). The CONTROL is its going, told as its lease
-/// ends. Turned red by a member asked at its JOINs
+/// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). It is so of one that said the token in answer
+/// to an ask before, which nothing says it hears the next of. The CONTROLs are its going, told as its
+/// lease ends, and that answer. Turned red by a member asked at its JOINs
 /// (`MulticastDispatcher::note_joined`), by one asked a number of times alone (`AskAgain::APART`), or
 /// by a loss that lets go of the rows (`TokenNews::keeps`).
 #[test]
 fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
     let mut wrong = Vec::new();
     for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
-        for deaf in DEAF {
+        for (deaf, shows) in DEAF.iter().flat_map(|deaf| [(*deaf, false), (*deaf, true)]) {
             for holds in [true, false] {
                 let mut world = Hears::opens(lease_ms);
                 world.passes(1_500);
@@ -919,6 +940,14 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                 node.next = 1;
                 world.goes_on(&mut node, lease_ms, 1_000, Deaf::For(0));
                 assert_eq!(world.takes_told().len(), 1, "CONTROL: its token");
+                if shows {
+                    // A datagram of it is lost, so its tokens are asked for.
+                    node.next += 1;
+                    let next = node.next;
+                    world.goes_on(&mut node, lease_ms, 2 * JOIN_MS, Deaf::For(0));
+                    assert!(node.next > next + 1, "CONTROL: it said its token in answer");
+                    assert_eq!(world.takes_told(), [], "CONTROL: which was there");
+                }
                 world.passes(lease_ms * 3 / 2);
                 let gone = world.takes_told();
                 assert!(
@@ -942,7 +971,7 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                     };
                 if !right {
                     wrong.push(format!(
-                        "{lease_ms} {deaf:?} {holds}: by {answered}: {told:?}"
+                        "{lease_ms} {deaf:?} {shows} {holds}: by {answered}: {told:?}"
                     ));
                 }
                 SessionDrive::close(&*world.session);
@@ -1018,6 +1047,162 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
         assert_eq!(over, [true; 2], "{met}: each said its end");
         SessionDrive::close(&*world.session);
     }
+}
+
+/// A node a session met first of all, which said something by then that was not heard, came behind the
+/// session where that stood in its group for a lease: a node that stood before it says a JOIN within one
+/// or is let go of. So it is asked for its tokens, and what it said as it came is told to a subscriber
+/// that asked for no history. One met within the lease may have stood before, and what it holds is told to
+/// none that asked for none. Turned red by a lease counted from the first node met
+/// (`MulticastDispatcher::stood_before`).
+#[test]
+fn a_token_lost_of_a_node_that_comes_to_a_session_long_alone_is_told() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for (alone_ms, told_soon) in [(lease_ms / 2, false), (3 * lease_ms, true)] {
+            let mut world = Hears::opens_deaf(lease_ms).watches(false);
+            world.passes(alone_ms);
+            let mut node = Node {
+                at: OLD_AT,
+                next: 1,
+                holds: Some((1, OLD)),
+            };
+            assert_eq!(world.takes_told(), [], "CONTROL: alone");
+            world.goes_on(&mut node, lease_ms, 2 * lease_ms, Deaf::For(0));
+            assert!(node.next > 1, "CONTROL: it is asked for what it declared");
+            let told = world.takes_told();
+            let right = match &told[..] {
+                [(at, Put, _)] => told_soon && *at <= SOON_MS,
+                told => told.is_empty() && !told_soon,
+            };
+            if !right {
+                wrong.push(format!("{lease_ms}, alone for {alone_ms}: {told:?}"));
+            }
+            SessionDrive::close(&*world.session);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A token a node declares while the session's own link is down, or brings nothing in, is told soon
+/// after the link is back, beside the one it held before, told gone meanwhile and there again. No word
+/// of the node's own names it from then on, so the group is asked for the tokens that stand
+/// (`docs/group-token-knowledge.md`, row 2). Beside it stands a node that puts nothing, holds no token
+/// and names its keys by a list, which hears each of those asks and goes on
+/// (`super::group_wire::harms`). The CONTROLs are the token held before, told and told gone, and an ask
+/// for the tokens. Turned red by an ask to say them again alone (`GroupFace::asks_tokens`), which neither
+/// reads, or by one in a form the second node leaves the group for (`group_ask::TokenAsk`).
+#[cfg(feature = "multicast-beside-unicast")]
+#[test]
+fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
+    const LIST: u8 = 13;
+    const LIST_AT: &str = "udp/198.51.100.9:40009";
+    /// Past every lease.
+    const CUT_MS: u64 = 12_000;
+    /// Both go on for `ms`, and answer what they are asked, the first with the tokens it `holds`: how
+    /// many asks were for tokens.
+    fn go_on(
+        world: &mut Hears,
+        (node, holds): (&mut Node, &[(u64, &str)]),
+        list: &mut Node,
+        lease_ms: u64,
+        ms: u64,
+    ) -> usize {
+        let mut asked = 0;
+        for ms in 0..ms {
+            if ms % JOIN_MS == 0 {
+                world.hears(list, &join_of(LIST, lease_ms, list.next));
+                world.hears(node, &join(lease_ms, node.next));
+            } else if ms % 100 == 0 {
+                for at in [&*list, &*node] {
+                    world.hears(at, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+                }
+            }
+            world.passes_heard(1);
+            for ask in world.takes_asked().into_iter().filter(|ask| !ask.again) {
+                asked += usize::from(ask.tokens);
+                world.hears(list, &ends(list.next, ask.id));
+                list.next += 1;
+                for &held in holds.iter().filter(|_| ask.tokens) {
+                    world.hears(node, &token(node.next, held, ask.named()));
+                    node.next += 1;
+                }
+                world.hears(node, &ends(node.next, ask.id));
+                node.next += 1;
+            }
+        }
+        asked
+    }
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for (history, down) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{lease_ms}, history {history}, down {down}");
+            let joins = member_config(1, GROUP).under(crate::tests::rejoined_after(1_000));
+            let mut world = Hears::joins(joins, lease_ms).watches(history);
+            world.passes(1_500);
+            let opens = |at| Node {
+                at,
+                next: 0,
+                holds: None,
+            };
+            let (mut node, mut list) = (opens(OLD_AT), opens(LIST_AT));
+            world.hears(&list, &join_of(LIST, lease_ms, 0));
+            world.hears(&node, &join(lease_ms, 0));
+            world.hears(&node, &token(0, (1, OLD), None));
+            node.next = 1;
+            let holds = [(1, OLD), (2, NEW)];
+            let ms = 2 * JOIN_MS;
+            go_on(
+                &mut world,
+                (&mut node, &holds[..1]),
+                &mut list,
+                lease_ms,
+                ms,
+            );
+            let one = |told: &Told, kind| {
+                let [(_, of, key)] = &told[..] else {
+                    return false;
+                };
+                *of == kind && key == OLD
+            };
+            let told = world.takes_told();
+            assert!(one(&told, Put), "CONTROL: {case}: {told:?}");
+
+            let joins = world.network.joins_of(1);
+            if down {
+                world.network.cut_off.lock().unwrap().push(1);
+                world.network.cut(1);
+            }
+            world.passes(CUT_MS);
+            world.network.cut_off.lock().unwrap().clear();
+            let mut waits = 0..30_000;
+            while down && world.network.joins_of(1) == joins {
+                assert!(waits.next().is_some(), "CONTROL: {case}: joined again");
+                world.passes(1);
+            }
+            let told = world.takes_told();
+            assert!(one(&told, Delete), "CONTROL: {case}: {told:?}");
+            // The declaration of its second token, unheard.
+            node.next += 1;
+            let said = world.read;
+            let ms = 4 * lease_ms.max(JOIN_MS);
+            let asked = go_on(&mut world, (&mut node, &holds), &mut list, lease_ms, ms);
+            assert_ne!(asked, 0, "CONTROL: {case}: asked for the tokens");
+            let harmed = (world.network.datagrams.lock().unwrap()[said..].iter())
+                .find_map(|(_, datagram)| super::group_wire::harms(datagram));
+            assert_eq!(harmed, None, "{case}: the node of a list goes on");
+            let told = world.takes_told();
+            let soon = |key: &str| {
+                let of: Vec<_> = told.iter().filter(|(.., of)| of == key).collect();
+                matches!(of[..], [(at, Put, _)] if *at <= SOON_MS)
+            };
+            if !soon(OLD) || !soon(NEW) {
+                wrong.push(format!("{case}: {told:?}"));
+            }
+            SessionDrive::close(&*world.session);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
 /// How a node that declared a token by its own word answers an ask for the tokens it holds. None
@@ -1737,70 +1922,82 @@ mod at_addresses {
     }
 }
 
-/// Each JOIN of a session says the life its join of the group is, and how many of its declarations
-/// the group was told in it: those that made one or took it back, as whoever hears its frames counts
-/// them, and none it said to answer an ask. A join after the group was lost is another life, whose
-/// numbers may begin again and which says all it holds over, so its count begins again too. Turned
-/// red by a count that takes in the answers or leaves out what is taken back, by one a join leaves to
-/// the next, or by one number for both joins.
+/// What a member that hears all of a session's datagrams knows of it by them: each JOIN says one life,
+/// numbers that go on from the last frame's, and how often the session declared something or took it
+/// back but to answer an ask, whether that was said or found no link.
+#[derive(Default)]
+struct HeardOf {
+    read: usize,
+    life: Option<u32>,
+    /// How many declarations and retractions that named no Interest were heard.
+    changes: u32,
+    /// How many more the last JOIN counted.
+    unsaid: u32,
+    /// How many declarations answered an ask.
+    answers: usize,
+    /// The number of the last frame of the best-effort channel and the reliable one.
+    last: [Option<u64>; 2],
+    joins: usize,
+}
+
+impl HeardOf {
+    fn hears(&mut self, network: &Network) {
+        use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+        let said = network.datagrams.lock().unwrap();
+        for (_, datagram) in &said[self.read..] {
+            let mut rest = &datagram[..];
+            if let Some((join, len)) = wz_session_core::join_decode::read_join(rest) {
+                let says = wz_session_core::multicast_join::join_life(&join);
+                let says = says.expect("a JOIN that says its life");
+                assert_eq!(*self.life.get_or_insert(says.life), says.life, "one life");
+                self.unsaid = (says.changes.checked_sub(self.changes)).expect("no count goes back");
+                let next = [join.body.next_sn_best_effort, join.body.next_sn_reliable];
+                for (last, next) in self.last.into_iter().zip(next) {
+                    assert_eq!(next, last.map_or(0, |last| last + 1), "the numbers go on");
+                }
+                self.joins += 1;
+                rest = &rest[len..];
+            }
+            if let Ok((InboundFrame::Frame { reliable, sn, .. }, _)) = parse_inbound_consuming(rest)
+            {
+                let last = &mut self.last[usize::from(reliable)];
+                assert_eq!(sn, last.map_or(0, |last| last + 1), "each number once");
+                *last = Some(sn);
+            }
+            walk_datagram(rest, |message| match message {
+                Some(NetworkMessage::Declare(declare)) if declare.interest_id.is_some() => {
+                    self.answers += 1;
+                }
+                Some(NetworkMessage::Declare(_)) => self.changes += 1,
+                _ => {}
+            });
+        }
+        self.read = said.len();
+    }
+}
+
+/// A session is one life in its group from its open to its close, whichever joins of the group it is
+/// told in: a join after its link was lost says the life, the numbers and the count of the one before,
+/// so no member that kept its row drops what it says. What it declared or took back while it had no link
+/// is counted though it was said to none, and an answer to an ask is not. A session opened after it is
+/// another life, which counts from the start. Turned red by a life drawn for each join, by numbers or a
+/// count a join begins again, by an answer counted, or by a declaration made without a link left out.
 #[test]
-fn each_join_of_a_session_says_its_life_and_what_it_declared_in_it() {
+fn a_session_is_one_life_whichever_of_its_joins_says_it() {
     use wz_session_core::frame_encode::encode_frame_with_interest;
     use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
-    use wz_session_core::join_decode::read_join;
-    use wz_session_core::multicast_join::join_life;
-    use wz_session_core::wire_const::T_MID_JOIN;
     const ASKED: u64 = 77;
-
-    /// What a member that hears all of the session's datagrams knows of its lives.
-    #[derive(Default)]
-    struct Heard {
-        read: usize,
-        /// The number of each life, and what it was heard to declare in it.
-        lives: Vec<(u32, u32)>,
-        /// How many declarations answered an ask.
-        answers: usize,
-        /// How many JOINs told of a life that declared something.
-        told: usize,
-    }
-    impl Heard {
-        fn hears(&mut self, network: &Network) {
-            let said = network.datagrams.lock().unwrap();
-            for (_, datagram) in &said[self.read..] {
-                if datagram
-                    .first()
-                    .is_some_and(|head| head & 0x1f == T_MID_JOIN)
-                {
-                    let (join, _) = read_join(datagram).expect("a JOIN");
-                    let says = join_life(&join).expect("a JOIN that says its life");
-                    if self.lives.last().is_none_or(|(life, _)| *life != says.life) {
-                        self.lives.push((says.life, 0));
-                    }
-                    let (_, heard) = self.lives.last().expect("one");
-                    assert_eq!(says.changes, *heard, "life {:#x}", says.life);
-                    self.told += usize::from(says.changes != 0);
-                }
-                walk_datagram(datagram, |message| {
-                    let Some(NetworkMessage::Declare(declare)) = message else {
-                        return;
-                    };
-                    if declare.interest_id.is_some() {
-                        self.answers += 1;
-                    } else {
-                        self.lives.last_mut().expect("behind its JOIN").1 += 1;
-                    }
-                });
-            }
-            self.read = said.len();
-        }
-    }
+    const MADE_DOWN: [&str; 2] = ["demo/alive/down", "demo/alive/later"];
 
     let turns = Turns::new(1);
     let network = Arc::new(Network::default());
-    let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
-    config.groups[0].profile.join_interval_ms = 50;
-    let session = turns.open(&network, 1, config).expect("the member joins");
-    let mut heard = Heard::default();
+    let config = || {
+        let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+        config.groups[0].profile.join_interval_ms = 50;
+        config
+    };
+    let session = turns.open(&network, 1, config()).expect("the member joins");
+    let mut heard = HeardOf::default();
     let declares = |key: &str| {
         let ask = ListenerAsk::token(());
         let declared = session.declare_entity_on_wire(key, WireKey::literal(), None, ask);
@@ -1813,33 +2010,87 @@ fn each_join_of_a_session_says_its_life_and_what_it_declared_in_it() {
     let _ = session.undeclare_entity(old);
     turns.for_ms(120);
     heard.hears(&network);
-    assert!(
-        matches!(heard.lives[..], [(life, 3..)] if life != 0),
-        "CONTROL: two declared and one taken back: {:x?}",
-        heard.lives
-    );
-    let before = heard.lives[0].1;
+    assert_eq!(heard.unsaid, 0, "all of it was heard");
+    assert!(heard.changes >= 3, "CONTROL: {}", heard.changes);
+    assert!(heard.life.is_some_and(|life| life != 0), "0 says no life");
 
     // A member asks for the tokens that stand.
     hand_in_from(&network, 1, OLD_AT, &join(PICO_LEASE_MS, 0));
     let asks = build_interest_exact(ASKED, InterestKinds::TOKENS, true, false, None);
     let asks = encode_frame_with_interest(0, asks.expect("an Interest"), true);
+    let before = heard.changes;
     hand_in_from(&network, 1, OLD_AT, &asks);
     turns.for_ms(120);
     heard.hears(&network);
     assert!(heard.answers >= 2, "CONTROL: a token and the end");
-    assert_eq!(heard.lives[0].1, before, "CONTROL: nothing else was said");
+    assert_eq!((heard.changes, heard.unsaid), (before, 0));
 
+    // The first ahead of the step that reads the link lost, the rest behind it.
     network.cut(1);
+    let made = declares(MADE_DOWN[0]);
+    turns.for_ms(5);
+    declares(MADE_DOWN[1]);
+    let _ = session.undeclare_entity(made);
+    assert_eq!(network.joins_of(1), 1, "CONTROL: it is not back yet");
+    heard.hears(&network);
+    let (joins, before) = (heard.joins, heard.changes);
     turns.until("the group to be joined again", || network.joins_of(1) > 1);
     turns.for_ms(200);
     heard.hears(&network);
-    let [(first, _), (second, declared)] = heard.lives[..] else {
-        panic!("a life for each join: {:x?}", heard.lives);
+    assert!(heard.joins > joins, "CONTROL: it is back");
+    assert_eq!(heard.unsaid, 3, "two made and one taken back with no link");
+    assert!(heard.changes > before, "CONTROL: it says its tokens again");
+    SessionDrive::close(&*session);
+
+    let lived = heard.life;
+    let session = turns.open(&network, 1, config()).expect("it joins again");
+    let read = network.datagrams.lock().unwrap().len();
+    let mut heard = HeardOf {
+        read,
+        ..HeardOf::default()
     };
-    assert_ne!(first, second);
-    assert_ne!(second, 0, "0 says none");
-    assert!((1..before).contains(&declared), "CONTROL: {declared}");
-    assert!(heard.told >= 4, "CONTROL: {}", heard.told);
+    turns.for_ms(120);
+    heard.hears(&network);
+    assert!(heard.joins > 0, "CONTROL: it said a JOIN");
+    assert_ne!(heard.life, lived, "a session opened again is another life");
+    assert_eq!(heard.unsaid, 0, "it counts from the start");
+    SessionDrive::close(&*session);
+}
+
+/// The bytes a join after the link was lost is told by: the JOIN's next numbers and the number of the
+/// frame behind it are the ones the join before would have sent next. Turned red by either numbered from
+/// the group's origin again.
+#[test]
+fn the_frames_of_a_join_after_the_link_was_lost_are_numbered_on() {
+    /// A Frame of the reliable channel, with no extension.
+    const RELIABLE: u8 = 0x25;
+    let turns = Turns::new(1);
+    let network = Arc::new(Network::default());
+    let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+    config.groups[0].profile.join_interval_ms = 50;
+    let session = turns.open(&network, 1, config).expect("the member joins");
+    let ask = ListenerAsk::token(());
+    let declared = session.declare_entity_on_wire(OLD, WireKey::literal(), None, ask);
+    declared.expect("a token");
+    turns.for_ms(120);
+    let said = |from: usize| {
+        let said = network.datagrams.lock().unwrap();
+        let said = said[from..].iter().map(|(_, datagram)| datagram.clone());
+        said.collect::<Vec<_>>()
+    };
+    let numbers = |said: &[Vec<u8>]| {
+        let frames = said.iter().filter(|datagram| datagram[0] == RELIABLE);
+        frames.map(|datagram| datagram[1]).collect::<Vec<_>>()
+    };
+    let before = said(0);
+    let last = *numbers(&before).last().expect("CONTROL: the token's frame");
+    network.cut(1);
+    turns.until("the group to be joined again", || network.joins_of(1) > 1);
+    turns.for_ms(60);
+    let after = said(before.len());
+    let join = after.first().expect("a datagram of the join");
+    assert_eq!(numbers(&after).first(), Some(&(last + 1)), "{after:x?}");
+    let (read, _) = wz_session_core::join_decode::read_join(join).expect("a JOIN first");
+    assert_eq!(read.body.next_sn_reliable, u64::from(last) + 1);
     SessionDrive::close(&*session);
 }

@@ -594,7 +594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return Some(rest);
                     }
                 }
-                return self.hand_named(repeats, run, (rest, frame), (fan, None));
+                return self.hand_named(repeats, run, (rest, frame), (&mut fan, None));
             }
         }
         let mut live = self.live()?;
@@ -639,7 +639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Some(rest);
             }
         }
-        self.hand_named(repeats, run, (rest, frame), (fan, Some(live)))
+        self.hand_named(repeats, run, (rest, frame), (&mut fan, Some(live)))
     }
 
     /// The call begun on the one row `fan` reaches among the rows the tables told, read with nothing of
@@ -704,7 +704,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         repeats: &PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
         (rest, frame): Unread<'f>,
-        (mut fan, held): (PinnedFanOut<'_>, Option<LiveCore<'_, L, C, Abi>>),
+        (fan, held): (&mut PinnedFanOut<'_>, Option<LiveCore<'_, L, C, Abi>>),
     ) -> Option<&'f [u8]> {
         let push = &repeats.push;
         let mut sample = push.sample();
@@ -716,10 +716,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let whole = match held {
             Some(mut held) => {
                 let rows = tables_mut(&mut held.0.app);
-                rows.pin(PinReach::Fan(&mut fan), &mut calls, |row| row.begin())
+                rows.pin(PinReach::Fan(fan), &mut calls, |row| row.begin())
             }
             #[cfg(wz_pushes_apart)]
-            None => self.pin_told(&mut fan, &mut calls),
+            None => self.pin_told(fan, &mut calls),
             #[cfg(not(wz_pushes_apart))]
             None => return None,
         };
@@ -747,7 +747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reached = self.call_pinned(
             &mut calls,
             FirstPin::Made(whole),
-            &mut Walk::Sample(&sample, &mut fan),
+            &mut Walk::Sample(&sample, fan),
             false,
         );
         #[cfg(test)]

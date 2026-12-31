@@ -734,7 +734,7 @@ pub trait WireexprHook<'f>: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> +
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -765,7 +765,7 @@ impl<'f, H: ?Sized + WireexprHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -856,42 +856,15 @@ impl<'a> WireexprView<'a> {
         Self::read(cursor, n, tag)
     }
 
-    /// [`Self::read_with`] held in place where it is called: the same body,
-    /// which each site on the build's hot path holds, reading each body it
-    /// holds by its form held in place (docs/adr/0140).
+    /// [`Self::read_with`] held in place where it is called: the view's default
+    /// read into by [`Self::read_into_with_inline`], the one body of the form
+    /// held in place of a view that holds a body (docs/adr/0227, D4 as amended
+    /// 2026-12-26), so no second copy of it is printed here.
     #[inline(always)]
     pub fn read_with_inline<H: WireexprHook<'a>>(cursor: &mut SceReader<'a>, n: u8, tag: u8, _hook: &mut H) -> Self {
-        // Declared-but-unconsumed flag inputs: defensive suppress per declared
-        // `<sce:flag-input>` so codecs that haven't (yet) consumed an
-        // input via `present-if` compile cleanly. The validator enforces
-        // declaration; consumption is a per-codec design choice.
-        let _ = n;
-        // Parent-tag dispatch: `tag` is the dispatch value the
-        // caller (parent codec) extracted from its own flag carrier
-        // and passed in. The type is fixed at u8 — matches the parent's
-        // `<sce:flag>` width upper bound.
-        // Dispatch on the tag field; each arm reads its body's view as a value
-        // from the reader and is made of it once, so no arm is installed
-        // holding a default body before its body is read (docs/adr/0128). The
-        // default arm (when declared) carries the runtime tag value so encode
-        // can round-trip it back onto the wire.
-        let body = match tag {
-            0u8 => WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView::read_with_inline(cursor, n, _hook)),
-            1u8 => WireexprViewVariant::WireexprLocal(WireexprLocalView::read_with_inline(cursor, n, _hook)),
-            // Build-time `codec/variant-arm-unreachable` proves the
-            // arm set covers the tag domain without a default, so no tag
-            // read from its bits reaches here; a tag outside the arms is a
-            // value the tag's set does not hold, recorded as that refusal,
-            // and the view is the arm the reader's verdict discards.
-            _ => {
-                cursor.fail(CodecError::UndeclaredEnumValue);
-                WireexprViewVariant::default()
-            }
-        };
-        Self {
-            body,
-        }
-
+        let mut _out = Self::default();
+        Self::read_into_with_inline(cursor, &mut _out, n, tag, _hook);
+        _out
     }
 
     /// [`Self::read`] into `_out`, the place the caller names
@@ -971,6 +944,64 @@ impl<'a> WireexprView<'a> {
     #[inline(always)]
     pub fn read_into_with<H: WireexprHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, n: u8, tag: u8, _hook: &mut H) {
         Self::read_into(cursor, _out, n, tag);
+    }
+
+    /// [`Self::read_into_with`] held in place where it is called: the same
+    /// body, which each site on the build's hot path holds, reading each body
+    /// the view holds where it stands in `_out` by its form held in place, and
+    /// its ZInts held in place (docs/adr/0140; docs/adr/0227, D4 as amended
+    /// 2026-12-26). [`Self::decode_with`] calls the entry point; a consumer
+    /// whose own read is on its hot path reads the frame by this one:
+    /// `cursor.read_frame(|reader| Self::read_into_with_inline(reader, ..))`.
+    #[inline(always)]
+    pub fn read_into_with_inline<H: WireexprHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, n: u8, tag: u8, _hook: &mut H) {
+        // Declared-but-unconsumed flag inputs: defensive suppress per declared
+        // `<sce:flag-input>` so codecs that haven't (yet) consumed an
+        // input via `present-if` compile cleanly. The validator enforces
+        // declaration; consumption is a per-codec design choice.
+        let _ = n;
+        // Parent-tag dispatch: `tag` is the dispatch value the
+        // caller (parent codec) extracted from its own flag carrier
+        // and passed in. The type is fixed at u8 — matches the parent's
+        // `<sce:flag>` width upper bound.
+        // Dispatch on the tag field; each arm makes `_out.body` hold its body's
+        // view by one call (docs/adr/0227). A body whose view is read by its
+        // value read, which its read into place stores whole, is read so and
+        // made the arm once where `_out.body` stands, whatever arm it held: no
+        // default of the body is made first (docs/adr/0227, amendment of
+        // 2026-12-18). A body whose view is read where it stands is read in
+        // place where `_out.body` holds its arm, as a destination read into
+        // frame after frame does; where it holds another, the arm is first made
+        // holding the body's default, the one payload safe Rust makes an enum
+        // hold before a body is read into it, so no value read of the body is
+        // reached from here (docs/adr/0227, amendment of 2026-12-13). The
+        // default arm (when declared) carries the runtime tag value so encode
+        // can round-trip it back onto the wire.
+        match tag {
+            0u8 => {
+                if !matches!(_out.body, WireexprViewVariant::WireexprNonlocal(_)) {
+                    _out.body = WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView::default());
+                }
+                if let WireexprViewVariant::WireexprNonlocal(_b) = &mut _out.body {
+                    WireexprNonlocalView::read_into_with_inline(cursor, _b, n, _hook);
+                }
+            }
+            1u8 => {
+                if !matches!(_out.body, WireexprViewVariant::WireexprLocal(_)) {
+                    _out.body = WireexprViewVariant::WireexprLocal(WireexprLocalView::default());
+                }
+                if let WireexprViewVariant::WireexprLocal(_b) = &mut _out.body {
+                    WireexprLocalView::read_into_with_inline(cursor, _b, n, _hook);
+                }
+            }
+            // Build-time `codec/variant-arm-unreachable` proves the
+            // arm set covers the tag domain without a default, so no tag
+            // read from its bits reaches here; a tag outside the arms is a
+            // value the tag's set does not hold, recorded as that refusal,
+            // and `_out` is not to be read.
+            _ => cursor.fail(CodecError::UndeclaredEnumValue),
+        }
+
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
