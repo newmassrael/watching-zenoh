@@ -1094,6 +1094,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// first would cost every datagram a call of the stack's. One whose socket refused a datagram
     /// and has no room since says so to a sender that may not wait, whose message then takes no
     /// number.
+    // Out of line: a stream's send, which asks its link by the same entry, holds none of what the
+    // pacing answers by.
+    #[inline(never)]
     pub(super) fn datagram_room(&self, peer: &DatagramPeer, wait: RoomWait) -> RoomAnswer {
         #[cfg(feature = "fragment-pacing")]
         if let Some(answer) = self.wait_paced(peer, wait) {
