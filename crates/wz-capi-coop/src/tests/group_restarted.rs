@@ -908,15 +908,16 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 /// chance of its steps: what a lease told gone is told there again as its member comes back in the life
 /// that said it, as nothing but that life's own word, a whole answer or its end takes it back, and a
 /// member that ends no whole answer would else hide a token that stands (`PutAgain` of
-/// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). The CONTROL is its going, told as its lease
-/// ends. Turned red by a member asked at its JOINs
+/// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). It is so of one that said the token in answer
+/// to an ask before, which nothing says it hears the next of. The CONTROLs are its going, told as its
+/// lease ends, and that answer. Turned red by a member asked at its JOINs
 /// (`MulticastDispatcher::note_joined`), by one asked a number of times alone (`AskAgain::APART`), or
 /// by a loss that lets go of the rows (`TokenNews::keeps`).
 #[test]
 fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
     let mut wrong = Vec::new();
     for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
-        for deaf in DEAF {
+        for (deaf, shows) in DEAF.iter().flat_map(|deaf| [(*deaf, false), (*deaf, true)]) {
             for holds in [true, false] {
                 let mut world = Hears::opens(lease_ms);
                 world.passes(1_500);
@@ -930,6 +931,14 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                 node.next = 1;
                 world.goes_on(&mut node, lease_ms, 1_000, Deaf::For(0));
                 assert_eq!(world.takes_told().len(), 1, "CONTROL: its token");
+                if shows {
+                    // A datagram of it is lost, so its tokens are asked for.
+                    node.next += 1;
+                    let next = node.next;
+                    world.goes_on(&mut node, lease_ms, 2 * JOIN_MS, Deaf::For(0));
+                    assert!(node.next > next + 1, "CONTROL: it said its token in answer");
+                    assert_eq!(world.takes_told(), [], "CONTROL: which was there");
+                }
                 world.passes(lease_ms * 3 / 2);
                 let gone = world.takes_told();
                 assert!(
@@ -953,7 +962,7 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                     };
                 if !right {
                     wrong.push(format!(
-                        "{lease_ms} {deaf:?} {holds}: by {answered}: {told:?}"
+                        "{lease_ms} {deaf:?} {shows} {holds}: by {answered}: {told:?}"
                     ));
                 }
                 SessionDrive::close(&*world.session);

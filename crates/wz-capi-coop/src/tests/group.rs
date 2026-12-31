@@ -6895,7 +6895,7 @@ mod alive {
     /// (rule 6). The one it takes back right behind that JOIN is
     /// told gone again. The CONTROLs are the token told alive, then gone. Turned red by a loss's tokens
     /// told again of another life (`DirectSink::name_as_beside`), by ones told again only as the member
-    /// answers (`DirectSink::tell_held_back`), or by a member asked for them as it begins
+    /// answers (`DirectSink::name_as_beside`), or by a member asked for them as it begins
     /// (`MulticastDispatcher::asks_tokens_that_stand`). Run under each seed of `SEEDS`.
     #[test]
     fn a_member_back_from_its_loss_has_its_tokens_told_by_what_it_sent_meanwhile() {

@@ -1842,7 +1842,7 @@ fn a_member_met_again_is_asked_for_its_tokens_where_it_may_have_said_some() {
 /// JOIN, as it stands until that life takes it back (row 2). The CONTROLs are the ask for the rest at
 /// each return, and the token told gone at the lease. Turned red by an ask that waits for what a member
 /// shows (`GroupFace::asks_tokens`), by one that names the key by its text (`group_ask::TokenAsk`), or by
-/// a token that waits for the answer (`DirectSink::tell_held_back`). Run under each seed of `SEEDS`.
+/// a token that waits for the answer (`DirectSink::name_as_beside`). Run under each seed of `SEEDS`.
 #[test]
 fn a_return_beside_a_node_that_listens_is_asked_for_in_the_form_that_ends_none() {
     use super::group_wire::hand_in_from;
