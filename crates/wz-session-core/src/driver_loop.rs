@@ -3334,6 +3334,19 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         numbered_key_in(self.declare)
     }
 
+    /// The number it declares a key under or takes one back of ([`Self::numbered_key`]), and that key
+    /// where it declares it whole.
+    #[cfg(feature = "group-key-form")]
+    pub fn numbered_text(self) -> Option<(crate::wire_id::ExprId, Option<&'f str>)> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let (number, _) = self.numbered_key()?;
+        let V::CodecZenohDeclKexpr(decl) = &self.declare.body else {
+            return Some((number, None));
+        };
+        let parts = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
+        Some((number, parts.suffix.filter(|_| parts.id == 0)))
+    }
+
     /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
     /// any other declaration.
     pub fn declared_parts(self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {

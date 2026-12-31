@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a JOIN of a node says to group_member.scxml.
+
+    life   what it says of the life held (../../algorithms/member_join.scxml)
+    was    the same, asked with the numbers held before the last JOIN read as unknown, and unknown
+           where none was or a word went on from that JOIN
+    far    the node stood at more than one address
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       name="member_join_schema"
+       sce:kind="event-schema"
+       sce:event-name="node.join">
+  <sce:import kind="enum" src="../../algorithms/member_life_verdict.scxml" as="Verdict"/>
+  <datamodel>
+    <data id="life" sce:type="enum:Verdict" sce:direction="in"/>
+    <data id="was" sce:type="enum:Verdict" sce:direction="in"/>
+    <data id="far" sce:type="bool" sce:direction="in"/>
+  </datamodel>
+</scxml>

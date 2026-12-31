@@ -667,6 +667,12 @@ pub enum Rides {
     /// ([`LostMessages::all`]).
     #[cfg(feature = "link-loss-count")]
     Pair = 2 << 1,
+    /// A body that lays out three: a group's ask for the tokens on a key (`group_ask::TokenAsk`).
+    #[cfg(feature = "link-loss-count")]
+    Three = 3 << 1,
+    /// One of four: that ask with the one for tokens said again beside it.
+    #[cfg(feature = "link-loss-count")]
+    Four = 4 << 1,
 }
 
 impl Rides {
@@ -8098,8 +8104,8 @@ mod tests {
         assert_eq!(socket.lost.get(), 3, "and none is counted again");
     }
 
-    /// A held reply is one message, and the only one its link's read holds; a pair is two and none
-    /// of a hold. Turned red by a ride read as another (`Rides::is_held`, `Rides::messages`).
+    /// A held reply is one message, and the only one its link's read holds; a pair is two, a
+    /// group's ask for tokens three or four, and none of those of a hold. Turned red by a ride read as another (`Rides::is_held`, `Rides::messages`).
     #[test]
     fn a_ride_says_how_many_messages_it_lays_out_and_whether_it_is_held() {
         assert_eq!(Rides::Alone.messages(), 1);
@@ -8111,9 +8117,11 @@ mod tests {
         }
         #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         {
-            assert_eq!(Rides::Pair.messages(), 2);
-            #[cfg(feature = "transport-batching")]
-            assert!(!Rides::Pair.is_held());
+            for (rides, messages) in [(Rides::Pair, 2), (Rides::Three, 3), (Rides::Four, 4)] {
+                assert_eq!(rides.messages(), messages);
+                #[cfg(feature = "transport-batching")]
+                assert!(!rides.is_held());
+            }
         }
     }
 

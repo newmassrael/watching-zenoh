@@ -21,6 +21,6 @@ use wz_test_panics as _;
 mod change;
 pub mod owed;
 
-#[cfg(feature = "group")]
-pub use change::{Asked, FilterAsk, GroupGone};
 pub use change::{Change, Interest, Texts, Wire};
+#[cfg(feature = "group")]
+pub use change::{FilterAsk, GroupGone};

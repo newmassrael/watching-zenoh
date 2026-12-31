@@ -4,11 +4,14 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  What a number a group's member states says of the life it is in (member_life.scxml): the life
-  heard of it last goes on with nothing of it missed (same), goes on with a number before this one
-  not heard (same_missed), or cannot be told from another life (unknown). There is no variant for
-  another life: the wire carries no number of a life, so that a number does not follow is all that
-  is known.
+  What a JOIN or a frame of a group's member says of the life it is in. Of numbers alone
+  (member_life.scxml) the life heard of it last goes on with nothing of it missed (same), goes on
+  with a number before this one not heard (same_missed), or cannot be told from another life
+  (unknown). A JOIN that says the number of its life (member_join.scxml) says three things more: a
+  number was not heard and no declaration was among those (same_skipped), the node is in another
+  life (other), and the JOIN is of the life before the one held, and came late (before). It also
+  tells apart two of the unknown: behind a JOIN that no frame went on from (unknown_again), and where
+  it is the first to say the number of a life (unknown_named).
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -21,6 +24,11 @@
       <sce:variant name="same" value="0"/>
       <sce:variant name="same_missed" value="1"/>
       <sce:variant name="unknown" value="2"/>
+      <sce:variant name="same_skipped" value="3"/>
+      <sce:variant name="other" value="4"/>
+      <sce:variant name="before" value="5"/>
+      <sce:variant name="unknown_again" value="6"/>
+      <sce:variant name="unknown_named" value="7"/>
     </data>
   </datamodel>
 </scxml>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A token a node says, to group_member.scxml.
+
+    ours   it stands in an answer to the last ask this session made, by that ask's id
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       name="member_token_schema"
+       sce:kind="event-schema"
+       sce:event-name="word.token">
+  <datamodel>
+    <data id="ours" sce:type="bool" sce:direction="in"/>
+  </datamodel>
+</scxml>

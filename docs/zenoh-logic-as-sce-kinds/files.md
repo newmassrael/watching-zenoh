@@ -1642,6 +1642,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/listen_shares.rs` | S1 | |
 | `crates/wz-session-core/src/message_name.rs` | S2 | |
 | `crates/wz-session-core/src/peer_list.rs` | S1 | |
+| `crates/wz-session-core/src/group_ask.rs` | S1 | |
 | `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |
@@ -1733,6 +1734,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/match_set.rs` | S2 | |
 | `crates/wz-session-core/src/member_row.rs` | S1 | |
 | `crates/wz-session-core/src/metadata.rs` | S3 | |
+| `crates/wz-session-core/src/member_life.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |

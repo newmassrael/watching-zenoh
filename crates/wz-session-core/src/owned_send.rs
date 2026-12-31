@@ -73,6 +73,8 @@ impl Written {
             },
             count: self.count,
             told: LossAnswer::Untold,
+            #[cfg(feature = "routing-namespace")]
+            under_namespace: false,
             body: crate::tx_buf::WireWriter::new(&body),
         })
     }

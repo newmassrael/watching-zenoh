@@ -21,25 +21,6 @@
 ))]
 use crate::qos::Priority;
 
-/// `f` handed `interest`, an interest written in place ([`crate::lent_control`]), as a
-/// message lent for the call: framed as the owned `Interest` is.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
-pub fn multicast_tx_interest<R>(
-    interest: &crate::lent_control::LentInterest<'_>,
-    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> R {
-    let interest_of = crate::lent_control::InterestOf(interest);
-    let write = |out: &mut crate::tx_buf::Layout<'_>| interest_of.write_wire(out);
-    let body = crate::tx_buf::WireWriter::new(&write);
-    f(&crate::transport_tx::OutboundMessage::interest(
-        // An interest written in place carries no `ext_qos` (`lent_control::interest_exact`).
-        crate::sample::QosLevel::DEFAULT,
-        true,
-        crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(body)),
-        body,
-    ))
-}
-
 /// `f` handed `declaration`, written in `form` by the one writer of the declarations a link and a
 /// group send ([`crate::lent_control::LentDeclaration`]), as a message lent for the call: framed and
 /// counted as its owned `Declare` is, on the band its own `ext_qos` names. One its writer refuses (a
@@ -1555,8 +1536,8 @@ mod group_declarations_written_from_parts {
         let undeclared = LentDeclaration::UndeclareKeyexpr { mapping_id: 7 };
         assert_eq!(counted(&undeclared), declare);
 
-        let interest = crate::lent_control::interest_final(9);
-        let tally = multicast_tx_interest(&interest, |m| m.count);
+        let end = crate::group_ask::GroupAsk::End { id: 9 };
+        let tally = crate::group_ask::multicast_tx_ask(&end, |m| m.count);
         assert_eq!(
             *tally.class(),
             NetworkStatsClass::control(MessageLabel::Interest)

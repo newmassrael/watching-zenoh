@@ -338,7 +338,7 @@ fn a_retraction_is_named_and_an_unnamed_entity_is_the_links_alone() {
         #[cfg(feature = "group")]
         links: true,
         #[cfg(feature = "group")]
-        groups: None,
+        groups: false,
     }
     .is_retraction());
     assert!(!Sent::Unnamed.is_retraction());
@@ -378,7 +378,7 @@ fn a_retraction_names_the_declaration_it_ends() {
         #[cfg(feature = "group")]
         links: true,
         #[cfg(feature = "group")]
-        groups: None,
+        groups: false,
     };
     assert!(gone(5).retracts(&entity(5)), "CONTROL");
     assert!(!gone(6).retracts(&entity(5)), "another entity");
