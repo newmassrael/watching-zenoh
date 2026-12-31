@@ -13422,17 +13422,16 @@ fn tables_answer_at<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     core: &EngineState<L, C, Abi>,
     owes: impl Fn(usize) -> bool,
 ) -> registry::LinkLegs {
-    use wz_session_core::get_legs::{LegColumn, LegOwes};
     let mut places = registry::LinkLegs::NONE;
     #[cfg(wz_own_snapshot)]
     if owes(registry::LOCAL_PLACE) {
-        let _ = places.owe(registry::LOCAL_PLACE, LegOwes::Final);
+        let _ = places.insert(registry::LOCAL_PLACE);
     }
     for (at, face) in core.faces.placed() {
         if owes(at)
             && FaceRec::facts(face).is_some_and(|facts| !matches!(facts.asked, PeerAsked::Tokens))
         {
-            let _ = places.owe(at, LegOwes::Final);
+            let _ = places.insert(at);
         }
     }
     places
@@ -29475,7 +29474,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_leaves_answers)]
         {
-            use wz_session_core::get_legs::LegColumn;
             let mut taken = None;
             let handed = self.hand_tokens_at(snapshot, places, true, &mut taken);
             if let Some(end) = replies::kept_call_ended::<Abi>(&mut taken) {
@@ -29485,7 +29483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return registry::LinkLegs::NONE;
             }
             self.live().map_or(registry::LinkLegs::NONE, |held| {
-                tables_answer_at(&held.0, |at| places.owes(at))
+                tables_answer_at(&held.0, |at| places.contains(at))
             })
         }
     }
@@ -29541,19 +29539,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
     ) -> bool {
         #[cfg(wz_own_snapshot)]
+        if places.contains(registry::LOCAL_PLACE)
+            && !self.hand_own_tokens(
+                None,
+                (interest_id, get),
+                issue,
+                #[cfg(wz_leaves_answers)]
+                taken,
+            )
         {
-            use wz_session_core::get_legs::LegColumn;
-            if places.owes(registry::LOCAL_PLACE)
-                && !self.hand_own_tokens(
-                    None,
-                    (interest_id, get),
-                    issue,
-                    #[cfg(wz_leaves_answers)]
-                    taken,
-                )
-            {
-                return false;
-            }
+            return false;
         }
         #[cfg(wz_leaves_answers)]
         if taken.is_none() {
