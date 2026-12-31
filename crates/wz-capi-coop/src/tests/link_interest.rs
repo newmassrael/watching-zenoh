@@ -3251,6 +3251,50 @@ fn hold_queryable(session: &IpEngine, key: &str) -> EntityRow {
         .id
 }
 
+/// A liveliness subscriber the session declares on `key`, named whole, with no history: its row.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+fn watch_tokens(session: &IpEngine, key: &str) -> EntityRow {
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    let sink = wz_capi_port::LivelinessSink::shared(|_sample: LivelinessSample<'_>| {});
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
+        )
+        .expect("the session declares the liveliness subscriber")
+        .id
+}
+
+/// A write filter of the session that asks for the subscribers on `key`, named whole: its row.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+fn ask_for_subscribers(session: &IpEngine, key: &str) -> wz_capi_port::FilterId {
+    session
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            Some(wz_session_core::declare_form::InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("the session declares the write filter")
+        .id
+}
+
 /// The kinds of entity the tests of the order of kinds declare, mixed, in the order declared.
 #[cfg(all(
     feature = "interest-answer",
@@ -3378,8 +3422,11 @@ fn a_current_interest_is_answered_by_the_kinds_it_asks_one_after_another_as_zeno
 /// token, then the push's `DeclareFinal`, as zenoh-pico pushes them to a new peer
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`), by the one walk an
-/// Interest's answer takes. Turned red by a push that walks the one table of entities in its slot
-/// order, the order declared (`told_pass` read by no step of `SessionTables::next_declared`).
+/// Interest's answer takes. What the session asks its peer goes before all of them, though declared
+/// last: the peer sends to a subscriber as soon as it reads it, and the tokens the session asked for
+/// before that it hears of first. Turned red by a push that walks the one table of entities in its slot
+/// order, the order declared (`told_pass` read by no step of `SessionTables::next_declared`), or by
+/// one that tells an ask after what the session offers.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
@@ -3405,6 +3452,8 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
             SessionPolicy::defaults(),
         );
         declare_mixed(&listener);
+        let _tokens = watch_tokens(&listener, "mixed/*");
+        let _filter = ask_for_subscribers(&listener, "mixed/*");
         let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
         sim.turns_until("the DeclareFinal of the push", || {
             peer.seen(|s| !s.initial_finals.is_empty())
@@ -3427,6 +3476,11 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
                 "final"
             ],
             "the kinds of the push, in the order they reached the wire"
+        );
+        assert_eq!(
+            peer.seen(|s| s.declares_before_interests.clone()),
+            [0, 0],
+            "how many declarations came before each ask"
         );
     });
 }

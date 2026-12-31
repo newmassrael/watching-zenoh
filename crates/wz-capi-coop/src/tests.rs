@@ -1144,6 +1144,9 @@ struct Seen {
         any(feature = "push", feature = "listen", wz_initial_final)
     ))]
     declaration_order: Vec<&'static str>,
+    /// How many declarations the router had been told as each Interest came.
+    #[cfg(all(feature = "liveliness", feature = "interest-answer"))]
+    declares_before_interests: Vec<usize>,
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
@@ -2331,6 +2334,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     if let Some(interest) = record.interest() {
                         seen.interests += 1;
+                        #[cfg(all(feature = "liveliness", feature = "interest-answer"))]
+                        {
+                            let declares = seen.declares;
+                            seen.declares_before_interests.push(declares);
+                        }
                         seen.interest_ids.push(interest.interest_id);
                         #[cfg(feature = "listen")]
                         seen.interest_shapes
