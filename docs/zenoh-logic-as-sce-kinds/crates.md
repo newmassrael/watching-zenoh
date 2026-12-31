@@ -32,7 +32,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-coop` | S7 | |
 | `wz-capi-dissect` | excluded: analyzer | The C ABI of the analyzer's dissection; follows `wz-capture`. |
 | `wz-capi-pico` | S7, S12 | |
-| `wz-capi-pico-ext` | excluded: binding | The doors of `wz-capi-pico`'s additional features compiled again as a library of their own over the core library's C ABI: its sources are `wz-capi-pico`'s door files, which S12 reads there, and an import declaration of the core (`src/core_view.rs`). |
+| `wz-capi-pico-ext` | excluded: binding | The doors of `wz-capi-pico`'s additional features compiled again as a library of their own over the core library's C ABI: its sources are `wz-capi-pico`'s door files, which S12 reads there, an import declaration of the core (`src/core_view.rs`) and the boundary helpers over it (`src/ffi.rs`, `src/ffi/told.rs`). |
 | `wz-capi-pico-lib` | excluded: facade | The zenoh-pico C ABI's cdylib and staticlib: it links `wz-capi-pico`'s exports and the runtime a library without `std` needs (`abi::c_library_runtime!`), no logic of its own; S7 and S12 read `wz-capi-pico`. |
 | `wz-capi-port` | S7, S12 | |
 | `wz-capi-replay` | excluded: analyzer | The C ABI of capture replay; follows `wz-replay`. |

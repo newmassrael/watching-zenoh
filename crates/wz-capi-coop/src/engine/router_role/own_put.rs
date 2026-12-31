@@ -12,10 +12,7 @@
 use super::*;
 
 use crate::engine::room_wait::{EachPass, SendWait};
-#[cfg(any(
-    feature = "link-history-gate",
-    all(feature = "replay-cache", wz_owes_answers)
-))]
+#[cfg(any(feature = "link-history-gate", wz_put_narrows))]
 use wz_router_core::router_forward::OwnPutTo;
 use wz_router_core::router_forward::{OwedMessage, OwnSends, PublishSends};
 use wz_session_core::session_actions::{EgressAsk, Probed, RoomAsk};
@@ -150,11 +147,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .answered
             .asks()
             .then(core::cell::OnceCell::<DroppedOn>::new);
+        // Those of a periodic job's put, read before the router's tables are: the jobs' rows are the
+        // session's.
+        #[cfg(wz_beats_wait)]
+        let beat = self.beat_faces(put);
         // Asked as the router picks each face.
-        #[cfg(any(
-            feature = "link-history-gate",
-            all(feature = "replay-cache", wz_owes_answers)
-        ))]
+        #[cfg(any(feature = "link-history-gate", wz_put_narrows))]
         let goes = |to: OwnPutTo| {
             let OwnPutTo::Face(face) = to else {
                 #[cfg(all(feature = "replay-cache", wz_owes_answers, feature = "group"))]
@@ -173,41 +171,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(named) = &named {
                 let named = named.get_or_init(|| {
                     let mut faces = self.linked_faces();
-                    self.goes_to(put, &mut faces);
+                    self.narrow_put(put.left_by(), &mut faces);
                     faces
                 });
                 if !named.contains(at) {
                     return false;
                 }
             }
+            #[cfg(wz_beats_wait)]
+            let beats = beat.as_ref().is_none_or(|goes| goes.contains(at));
+            #[cfg(not(wz_beats_wait))]
+            let beats = true;
             #[cfg(feature = "link-history-gate")]
             if let Some(gate) = way.gate {
-                return self.gate_admits(gate, at);
+                return beats && self.gate_admits(gate, at);
             }
-            true
+            beats
         };
-        #[cfg(any(
-            feature = "link-history-gate",
-            all(feature = "replay-cache", wz_owes_answers)
-        ))]
+        #[cfg(any(feature = "link-history-gate", wz_put_narrows))]
         let asks = false;
         #[cfg(feature = "link-history-gate")]
         let asks = asks || way.gate.is_some();
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         let asks = asks || named.is_some();
+        #[cfg(wz_beats_wait)]
+        let asks = asks || beat.is_some();
         let own = OwnSends {
             #[cfg(feature = "publish-target")]
             to: way.node.as_ref().map(SessionZid::as_slice),
             #[cfg(not(feature = "publish-target"))]
             to: None,
-            #[cfg(any(
-                feature = "link-history-gate",
-                all(feature = "replay-cache", wz_owes_answers)
-            ))]
+            #[cfg(any(feature = "link-history-gate", wz_put_narrows))]
             goes: asks.then_some(&goes as &dyn Fn(OwnPutTo) -> bool),
             #[cfg(all(
-                feature = "replay-cache",
-                not(any(feature = "link-history-gate", wz_owes_answers))
+                any(feature = "replay-cache", feature = "ticker"),
+                not(any(feature = "link-history-gate", wz_put_narrows))
             ))]
             goes: None,
             make: Some(&make),
@@ -299,6 +297,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.passes_over_owing(
                     at,
                     again,
+                    false,
                     || self.owed_first(at),
                     || keeps().unwrap_or(false),
                 ) {

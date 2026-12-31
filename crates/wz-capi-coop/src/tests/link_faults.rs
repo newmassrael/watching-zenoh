@@ -184,9 +184,8 @@ fn opened_by(stream: &[u8], kind: u8) -> Vec<bool> {
 /// face's link stays the one the client dialled, its lease is kept over three of the client's
 /// leases on the moving clock, and a put after the loss is heard. The CONTROL is the put before
 /// the loss, heard over the same link, and the port listening until it broke. Turned red by a
-/// broken port whose loss ends the session or its faces (`LinkSupervisor::accept_at` answering
-/// `Accepted::Broken`, which `accept_links` passes), or by a face whose lease is no longer
-/// kept once its port went.
+/// broken port whose loss ends the session or its faces (`LinkPlan::port_refused` of a port that broke),
+/// or by a face whose lease is no longer kept once its port went.
 #[test]
 fn an_accepted_face_outlives_the_port_it_came_in_on() {
     each_seed(|seed| {
@@ -231,12 +230,103 @@ fn an_accepted_face_outlives_the_port_it_came_in_on() {
     });
 }
 
+/// A listener's port that breaks is listened on again, whatever its open was told of a port it cannot
+/// listen on (here, to try once and to fail without it): the wait between two tries is the pace's
+/// while another socket holds the address, and once it is let go the port listens and takes a node the
+/// session did not know. The face it gave before stands all the while, a put each way heard, under the
+/// `listen-in-background` policy and without it. CONTROL: the port listens until it broke, and not while
+/// its address is held. Turned red by a broken port let go of (`LinkSupervisor::accept_at`), by one tried
+/// for as long as the open's retry lasts, or by a refusal that ends the session of the face.
+#[cfg(feature = "listen-in-background")]
+#[test]
+fn a_port_that_breaks_is_listened_on_again_and_takes_a_newcomer() {
+    use wz_runtime_coop::stream_link::StreamDial;
+    use wz_session_core::policy::ListenInBackground;
+
+    const NEWCOMER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+    for behind in [ListenInBackground::Off, ListenInBackground::On] {
+        each_seed(|seed| {
+            let at = format!("{behind:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_listen_in_background(behind)
+                .expect("a build carrying listen-in-background admits both");
+            let listener = sim.open_handed_under(SESSION_HOST, config, policy);
+            let listener_heard = hearing(&listener);
+            let client = dialling(&sim);
+            let client_heard = hearing(&client);
+            sim.turns_until("the client's link to come up", || {
+                both_up(&listener, &client)
+            });
+            sim.turns_to_rest();
+            let both_ways = |when: &str| {
+                let was = [&listener_heard, &client_heard].map(|heard| heard_of(heard).len());
+                assert_eq!(put(&listener, b"down"), Ok(()), "{at}: {when}");
+                assert_eq!(put(&client, b"up"), Ok(()), "{at}: {when}");
+                sim.turns_to_rest();
+                assert_eq!(
+                    [&listener_heard, &client_heard].map(|heard| heard_of(heard).len()),
+                    was.map(|was| was + 1),
+                    "{at}: {when}: a put each way"
+                );
+            };
+            let ports = || crate::tests::listened(&listener).len();
+            assert_eq!(ports(), 1, "CONTROL: {at}: the port listens");
+            sim.break_port_at(LISTENER_AT);
+            sim.turns_until("the listener to find its port broken", || ports() == 0);
+            let holder = super::sim::SimTcpDial::on(SESSION_HOST)
+                .listen(LISTENER_AT)
+                .unwrap_or_else(|_| panic!("the broken port let its address go"));
+            for _ in 0..3 {
+                // No wait of the pace is longer, so a try is made in each.
+                let until = now_ms(&sim) + 1_000;
+                sim.turns_with_time(100, "a wait of the port to pass", || now_ms(&sim) >= until);
+                assert_eq!(ports(), 0, "CONTROL: {at}: the address is held");
+                both_ways("the port tried again");
+            }
+            drop(holder);
+            sim.turns_with_time(100, "the port to be listened on again", || ports() == 1);
+            both_ways("the port listening again");
+            let newcomer = client_config()
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    ..asks
+                })
+                .dial(vec![format!("tcp/{LISTENER_AT}")]);
+            let newcomer = sim.open_handed(NEWCOMER_HOST, newcomer);
+            sim.turns_until("the newcomer's link to come up", || {
+                listener.faces_up() == 2 && newcomer.faces_up() == 1
+            });
+            both_ways("beside the newcomer");
+            assert_eq!(
+                sim.dialled(DIALLER_HOST, LISTENER_AT),
+                DialCount {
+                    begun: 1,
+                    made: 1,
+                    after_made: 0
+                },
+                "{at}: the first link was never dialled again"
+            );
+        });
+    }
+}
+
 /// A face a listener took on its own TCP port stands, dialled once, and a put each way over it is
 /// heard, all the while a port beside its own, held by another socket at the open, is refused, waited
 /// for and tried again, and once it is listened on; the port listened on then takes a client of its
-/// own. A port that takes connections listens, and one that listened and breaks is never listened on
-/// again ([`an_accepted_face_outlives_the_port_it_came_in_on`]), so no face stands on a port being
-/// listened on again. CONTROL: the port beside is listened on only once its holder went. Turned red by
+/// own. A port that breaks under its faces is
+/// [`a_port_that_breaks_is_listened_on_again_and_takes_a_newcomer`]'s. CONTROL: the port beside is listened on only once its holder went. Turned red by
 /// a refused port that ends the session it is to be listened on again for
 /// (`LinkPlan::port_refused`), or by a listen again that lets the session's faces go.
 #[cfg(feature = "listen-in-background")]
@@ -390,6 +480,109 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
         sim.turns_until("the client to hear the put after the bad batch", || {
             heard_of(&heard).len() == 2
         });
+    });
+}
+
+/// A reliable `Frame` of a put, a record whose id is of neither space (0x08 to 0x18) and a put ends the
+/// link of the client that reads it: the first put is heard and the last is not, the link ends with no
+/// Close, told as the peer's breach of the protocol and counted, and is dialled again. Both originals
+/// end the link there: zenoh-pico's read of the frame fails at the record
+/// (`src/protocol/codec/network.c` @
+/// `_Z_INFO("Unknown message type received: %d", _Z_MID(*header));`), its dialled client alone with a
+/// Close, and zenoh hands the first, ends the frame there and fails to read the id as a transport
+/// message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `.map_err(|_| zerror!("{}: decoding error", link.link))?;`), with nothing on the wire. The CONTROL is
+/// the same frame without the record, both puts heard and the link kept; and one with a record that is
+/// cut short, which ends the link for the same cause and is dialled again as soon, with a Close. Turned
+/// red by a record passed over with the rest of its frame (`network_message::pull::lend_next`), or by a
+/// Close written for it (`drive::end_by`).
+#[test]
+fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::push_build::build_push_literal;
+    let framed = |value: &[u8]| {
+        let push = build_push_literal(KEY, value).expect("a put");
+        encode_frame_with_push(0, push, true)
+    };
+    // The records of a frame follow its header and its number of one byte.
+    let last = framed(b"last").split_off(2);
+    each_seed(|seed| {
+        // A Push of a key longer than the frame.
+        const CUT: &[u8] = &[0x3D, 0x00, 0xFF, 0x7F];
+        for (record, ends, closes) in [
+            (&[][..], false, false),
+            (CUT, true, true),
+            (&[0x08, 0x01], true, false),
+            (&[0x17], true, false),
+            (&[0x18, 0x01], true, false),
+        ] {
+            let what = format!("seed {seed:#x}: {record:02x?}");
+            let sim = Sim::new(seed);
+            sim.record_writes_from(DIALLER_HOST);
+            let _peer =
+                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xa1, WhatAmI::Peer, CatchAll::None);
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            let client = sim.open_handed(DIALLER_HOST, config);
+            let heard = hearing(&client);
+            #[cfg(feature = "connectivity")]
+            let departures = super::sim::departure_causes(&client);
+            sim.turns_until("the client's link to come up", || client.faces_up() == 1);
+            sim.turns_to_rest();
+            let at = sim
+                .dialled_from(DIALLER_HOST, STAND_IN_AT)
+                .expect("the client dialled the peer");
+            let batch = [&framed(b"first")[..], record, &last].concat();
+            let unit = [&[batch.len() as u8, 0][..], &batch].concat();
+            sim.write_into(at, &unit);
+            sim.turns_to_rest();
+            // The link is dialled again once its departure was told.
+            sim.advance_ms(1);
+            sim.turns_to_rest();
+            let both = [b"first".to_vec(), b"last".to_vec()];
+            assert_eq!(
+                heard_of(&heard),
+                both[..2 - usize::from(ends)],
+                "{what}: the puts heard"
+            );
+            assert_eq!(
+                sim.dialled(DIALLER_HOST, STAND_IN_AT).begun,
+                1 + usize::from(ends),
+                "{what}: dialled again for a link that ended"
+            );
+            assert_eq!(
+                closes_in(&sim.recorded_writes()[0]),
+                (usize::from(closes), closes),
+                "{what}: the Close written"
+            );
+            #[cfg(feature = "connectivity")]
+            {
+                use wz_session_core::link::LinkCauseKind;
+                let told = if cfg!(feature = "call-cause") {
+                    LinkCauseKind::Protocol
+                } else {
+                    LinkCauseKind::Other
+                };
+                let kinds: Vec<_> = departures.lock().unwrap().iter().map(|c| c.kind).collect();
+                assert_eq!(kinds, [told][..usize::from(ends)], "{what}: the cause told");
+            }
+            #[cfg(feature = "session-counts")]
+            assert_eq!(
+                wz_capi_port::SessionApi::session_counts(&*client)
+                    .expect("an open session")
+                    .links_lost,
+                u64::from(ends),
+                "{what}: the links lost"
+            );
+        }
     });
 }
 

@@ -8,7 +8,7 @@
 //! have. The token does not depend on the arm.
 
 use core::ffi::c_void;
-#[cfg(feature = "object-pool")]
+#[cfg(any(feature = "object-pool", feature = "replay-cache"))]
 use core::ptr::NonNull;
 
 use wz_capi_port::lodge::Strong;
@@ -182,6 +182,48 @@ fn new_token() -> Option<Strong<CancellationToken>> {
     CancellationToken::new().ok()
 }
 
+/// The token of a library object that asks gets of its own, which it ends together: in a box of its own
+/// whatever the build, so it takes none of the tokens a program states for itself. `None` where the
+/// heap has no room for it.
+#[cfg(feature = "replay-cache")]
+fn own_token() -> Option<Strong<CancellationToken>> {
+    let make = |at: NonNull<CancellationToken>| {
+        // SAFETY: the place is the box's, valid for one token, holding none, never moved.
+        unsafe { CancellationToken::init_in(at) }
+    };
+    // SAFETY: `make` makes the whole token in the place it is handed.
+    unsafe { Strong::try_boxed_in(make) }.ok()
+}
+
+/// Write [`own_token`]'s token to `token`, for `zext_interface_cancellation_token_new`.
+///
+/// # Safety
+/// `token` must be null or valid and writable.
+#[cfg(feature = "replay-cache")]
+pub(crate) unsafe fn own_into(token: *mut z_owned_cancellation_token_t) -> ZResult {
+    made_into(token, own_token)
+}
+
+/// Write what `make` makes to `token`: `Z_ERR_NULL` for no place, with nothing made, and
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` with the handle left null where `make` has no room.
+///
+/// # Safety
+/// `token` must be null or valid and writable.
+unsafe fn made_into(
+    token: *mut z_owned_cancellation_token_t,
+    make: impl FnOnce() -> Option<Strong<CancellationToken>>,
+) -> ZResult {
+    if token.is_null() {
+        return Z_ERR_NULL;
+    }
+    *token = z_owned_cancellation_token_t::null_value();
+    let Some(made) = make() else {
+        return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
+    (*token).handle = Strong::into_raw(made);
+    Z_OK
+}
+
 /// Build a fresh, uncancelled token (pico `z_cancellation_token_new`): in the process pools in
 /// a build with `object-pool` (zenoh-pico allocates each on its heap), `Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// with the handle left null when the pool has no free slot.
@@ -192,24 +234,7 @@ fn new_token() -> Option<Strong<CancellationToken>> {
 pub unsafe extern "C" fn z_cancellation_token_new(
     token: *mut z_owned_cancellation_token_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if token.is_null() {
-            return Z_ERR_NULL;
-        }
-        match new_token() {
-            Some(shared) => {
-                *token = z_owned_cancellation_token_t {
-                    handle: Strong::into_raw(shared),
-                    _cnt: core::ptr::null_mut(),
-                };
-                Z_OK
-            }
-            None => {
-                *token = z_owned_cancellation_token_t::null_value();
-                Z_ERR_SYSTEM_OUT_OF_MEMORY
-            }
-        }
-    })
+    crate::ffi::guarded(|| made_into(token, new_token))
 }
 
 /// Cancel a token (pico `z_cancellation_token_cancel`).

@@ -130,7 +130,7 @@ fn every_long_put_of_a_run_amid_the_declarations_goes() {
 /// A put made as the end left, before the link had room for those kept, does not overtake them: the
 /// link's room is given back a write at a time, and each put, those made meanwhile too, is heard in
 /// the order it was made. Turned red by a put sent past what the store still holds
-/// (`Session::send_kept_puts`).
+/// (`Session::send_laid`).
 #[test]
 fn a_put_made_after_the_end_goes_behind_the_puts_still_kept() {
     each_seed(|seed| {

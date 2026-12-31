@@ -54,8 +54,7 @@ fn roots_of(
 /// `roots` lent for the program.
 fn lent(roots: Roots) -> Result<&'static Roots, Refused> {
     let kept = Block::try_new(roots).map_err(|_| Refused::NoMemory)?;
-    // SAFETY: a block nothing gives back.
-    Ok(unsafe { Block::into_raw(kept).as_ref() })
+    Ok(Block::leak(kept))
 }
 
 impl HostChannel for RustlsTls {

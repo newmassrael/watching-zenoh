@@ -102,9 +102,9 @@
 //! # The directories of the build in the C a library compiles
 //!
 //! [`target_c_path_map_flags`] are the C compiler's maps of the directories the library's Rust is
-//! remapped from, so the C's debug information names them as the Rust's does. MSVC's compiler maps
-//! none of what it records, so the libraries it wrote are named again
-//! ([`target_c_names_by_token`]), and one that names a directory of the build still stops the build.
+//! remapped from, so the C's debug information names them as the Rust's does. MSVC's librarian maps
+//! none, so the members of the libraries it wrote are named after it ([`target_c_names_by_token`]),
+//! and a library that names a directory of the build still stops the build.
 //!
 //! # A link that names no directory of the build
 //!
@@ -130,7 +130,7 @@ mod visibility;
 
 pub use archive::archive_defines;
 pub use bind::{c_no_plt, rust_binds_now, target_c_no_plt, NO_PLT_C_FLAG};
-pub use c_names::names_by_token;
+pub use c_names::{msvc_path_map_flags, names_by_token};
 pub use c_paths::{
     c_path_map_flags, cmake_flags_word, rust_path_remaps, target_c_names_by_token,
     target_c_path_map_flags,

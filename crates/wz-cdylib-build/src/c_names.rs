@@ -1,53 +1,102 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The directories of the build in the objects MSVC writes, named by their tokens.
+//! The directories of the build in the libraries MSVC compiles, named by their tokens or refused.
 //!
-//! `cl` records in every object, debug information asked for or not, the object's own path
-//! (`S_OBJNAME`), and with it the path of each source and header (the string table of the
-//! `.debug$S` section, the `LF_STRING_ID` records of `.debug$T`), and `lib` names a member by the
-//! path it was given. The linker copies them into the PDB, whose digest is the DLL's identity, so a
-//! library built in another directory was another DLL. Its option that maps a path (`/pathmap`)
-//! changed none of them, so they are renamed here, in the library the compiler wrote, and a
-//! library that names a directory still is refused.
+//! The linker copies into the PDB the path of each object, source and header the C's debug information
+//! names and the path of each member of a library, and the PDB's digest is the DLL's identity, so a
+//! library that names a directory of the build is another DLL in another directory.
 //!
-//! The library keeps its length. A string of a table keeps its place there and ends sooner, since
-//! what refers to it holds its offset and the linker copies the string. A record is written again as long as
-//! its new name makes it, since the linker copies the record with its length: what follows it in
-//! its section moves up, and with it the places its relocations name.
+//! What `cl` writes it maps itself ([`msvc_path_map_flags`]). `lib` maps nothing: it names a member by the
+//! path it was given, so those names are named again here, in the library it wrote, which keeps its
+//! length. The rest of the library is held to name no directory of the build ([`names_by_token`]).
+//!
+//! A `cl` that knows neither option says so (warning D9002) and compiles, and its objects name the
+//! build's directories, so its library is refused and the build stops: a DLL that depends on where it
+//! was built is not made in silence. So is one whose debug information is kept apart in a program
+//! database (`/Zi`): its objects name the database by the mapped path, where the linker finds none.
 
 use std::ops::Range;
 
 use crate::archive::{HEADER, MAGIC};
 use crate::stable_link::Host;
 
-/// The sizes of a COFF object's header, of a section's and of a relocation.
+/// The sizes of a COFF object's header and of a section's.
 const OBJECT_HEADER: usize = 20;
 const SECTION_HEADER: usize = 40;
-const RELOCATION: usize = 10;
-/// The section flag of more relocations than its header counts, the first of which holds the count.
-const MANY_RELOCATIONS: u32 = 0x0100_0000;
-/// The first four bytes of a `.debug$S` and a `.debug$T` section.
-const CODEVIEW: u32 = 4;
-/// The parts of a `.debug$S` section that hold symbols and strings, and the two records of a name.
-const SYMBOLS: u32 = 0xF1;
-const STRINGS: u32 = 0xF3;
-const S_OBJNAME: u16 = 0x1101;
-const LF_STRING_ID: u16 = 0x1605;
+/// The record a `.debug$T` section starts with, after its signature, where the types are in a program
+/// database.
+const LF_TYPESERVER2: usize = 0x1515;
 
-/// Names every directory of `maps` (FROM, TO) the static library `archive` of an MSVC build holds by
-/// its TO, the last map of a path deciding as rustc's does. One that is no archive, whose objects
-/// cannot be read, or that names one of the directories after it, is refused.
+/// The absolute directories of `maps` (FROM, TO), as `cl` is given a path, less a drive's root, which is
+/// no directory of a build.
+fn directories(maps: &[(String, String)]) -> Vec<(&str, &str)> {
+    maps.iter()
+        .filter_map(|(from, to)| {
+            let from = from.strip_prefix(r"\\?\").unwrap_or(from);
+            let from = from.trim_end_matches(['/', '\\']);
+            (Host::Windows.is_absolute(from) && from.len() > 3).then_some((from, to.as_str()))
+        })
+        .collect()
+}
+
+/// What `inner` adds to `outer`, when it lies under it: from the separator on.
+fn under<'a>(inner: &'a str, outer: &str) -> Option<&'a str> {
+    Host::Windows
+        .under(inner, outer)
+        .filter(|rest| !rest.is_empty())
+}
+
+/// The options that have MSVC's `cl` name each directory of `maps` (FROM, TO) by its TO in all it records:
+/// `/pathmap:FROM=TO` for each, and `/experimental:deterministic` before them, without which `cl` takes none
+/// of them (warning D9007). None where there is no directory to map.
+///
+/// Which map `cl` takes for a path two of them hold is written nowhere, so a directory inside another
+/// is given on both sides of it: the innermost is the first that holds the path and the last.
+pub fn msvc_path_map_flags(maps: &[(String, String)]) -> Vec<String> {
+    let mut directories = directories(maps);
+    if directories.is_empty() {
+        return Vec::new();
+    }
+    directories.sort_by_key(|(from, _)| core::cmp::Reverse(from.len()));
+    let inner = |from: &str| {
+        directories
+            .iter()
+            .any(|(outer, _)| under(from, outer).is_some())
+    };
+    let again = directories.iter().rev().filter(|(from, _)| inner(from));
+    core::iter::once("/experimental:deterministic".to_string())
+        .chain(
+            directories
+                .iter()
+                .chain(again)
+                .map(|(from, to)| format!("/pathmap:{from}={to}")),
+        )
+        .collect()
+}
+
+/// Names every directory of `maps` (FROM, TO) the names of the members of the static library `archive` of
+/// an MSVC build hold by its TO, the last map of a path deciding as rustc's does. A library that is no
+/// archive, one that names one of the directories anywhere else, by itself or as what the token of a
+/// directory around it leaves of it, and one whose debug information is kept apart are refused.
 pub fn names_by_token(archive: &mut [u8], maps: &[(String, String)]) -> Result<(), String> {
     let maps = Maps::of(maps);
     for (names, place) in members(archive)? {
         if names {
             strings_by_token(&mut archive[place], &maps)?;
-        } else {
-            object_by_token(&mut archive[place], &maps)?;
+        } else if debug_information_apart(&archive[place])? {
+            return Err(
+                "its debug information is in a program database, which its objects name by a \
+                 mapped path the linker finds no file at: compile it into the objects (/Z7)"
+                    .into(),
+            );
         }
     }
-    match (0..archive.len()).find(|at| maps.at(&archive[*at..]).is_some()) {
+    let named = |at: &usize| {
+        maps.at(&archive[*at..]).is_some()
+            || maps.left.iter().any(|left| starts(&archive[*at..], left))
+    };
+    match (0..archive.len()).find(named) {
         Some(at) => {
             let end = archive[at..]
                 .iter()
@@ -55,7 +104,8 @@ pub fn names_by_token(archive: &mut [u8], maps: &[(String, String)]) -> Result<(
                 .take_while(|b| **b >= b' ')
                 .count();
             Err(format!(
-                "it names a directory of the build still: {}",
+                "it names a directory of the build still, so its compiler did not take \
+                 /experimental:deterministic and /pathmap for each of them: {}",
                 String::from_utf8_lossy(&archive[at..at + end])
             ))
         }
@@ -63,38 +113,53 @@ pub fn names_by_token(archive: &mut [u8], maps: &[(String, String)]) -> Result<(
     }
 }
 
-/// The directories to name, the one that decides first.
-struct Maps<'a>(Vec<(&'a [u8], &'a [u8])>);
+/// Whether `text` starts with the directory `from`, in any case and by either separator, whole.
+fn starts(text: &[u8], from: &[u8]) -> bool {
+    let same = |a: u8, b: u8| {
+        a.eq_ignore_ascii_case(&b) || (matches!(a, b'/' | b'\\') && matches!(b, b'/' | b'\\'))
+    };
+    let ends = matches!(
+        text.get(from.len()),
+        None | Some(0..=0x1F | b'/' | b'\\' | b'"')
+    );
+    ends && text
+        .get(..from.len())
+        .is_some_and(|head| head.iter().zip(from).all(|(a, b)| same(*a, *b)))
+}
+
+struct Maps<'a> {
+    /// The directories to name and their tokens, the one that decides first.
+    tokens: Vec<(&'a [u8], &'a [u8])>,
+    /// What a directory inside another reads as where the outer's token was taken for it, which still
+    /// names it.
+    left: Vec<Vec<u8>>,
+}
 
 impl<'a> Maps<'a> {
-    /// The maps of absolute directories, less a drive's root, which is no directory of a build.
     fn of(maps: &'a [(String, String)]) -> Self {
-        let directory = |from: &'a str| {
-            let from = from.strip_prefix(r"\\?\").unwrap_or(from);
-            let from = from.trim_end_matches(['/', '\\']);
-            (Host::Windows.is_absolute(from) && from.len() > 3).then_some(from.as_bytes())
-        };
-        Maps(
-            maps.iter()
+        let directories = directories(maps);
+        let left = directories.iter().flat_map(|(outer, token)| {
+            directories
+                .iter()
+                .filter_map(move |(inner, _)| under(inner, outer))
+                .map(move |rest| format!("{token}{rest}").into_bytes())
+        });
+        Maps {
+            left: left.collect(),
+            tokens: directories
+                .iter()
                 .rev()
-                .filter_map(|(from, to)| Some((directory(from)?, to.as_bytes())))
+                .map(|(from, to)| (from.as_bytes(), to.as_bytes()))
                 .collect(),
-        )
+        }
     }
 
-    /// The length of the directory `text` starts with, component by component, and its token.
+    /// The length of the directory `text` starts with, and its token.
     fn at(&self, text: &[u8]) -> Option<(usize, &'a [u8])> {
-        let same = |a: u8, b: u8| {
-            a.eq_ignore_ascii_case(&b) || (matches!(a, b'/' | b'\\') && matches!(b, b'/' | b'\\'))
-        };
-        self.0.iter().find_map(|&(from, to)| {
-            let head = text.get(..from.len())?;
-            let ends = matches!(
-                text.get(from.len()),
-                None | Some(0..=0x1F | b'/' | b'\\' | b'"')
-            );
-            (ends && head.iter().zip(from).all(|(a, b)| same(*a, *b))).then_some((from.len(), to))
-        })
+        self.tokens
+            .iter()
+            .find(|(from, _)| starts(text, from))
+            .map(|(from, to)| (from.len(), *to))
     }
 
     /// `text` with each directory in it named by its token; None where it names none.
@@ -119,25 +184,9 @@ fn u16_at(data: &[u8], at: usize) -> Result<usize, String> {
     Ok(usize::from(u16::from_le_bytes([bytes[0], bytes[1]])))
 }
 
-fn u32_at(data: &[u8], at: usize) -> Result<u32, String> {
+fn u32_at(data: &[u8], at: usize) -> Result<usize, String> {
     let bytes = data.get(at..at + 4).ok_or("it is cut short")?;
-    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-fn place_at(data: &[u8], at: usize) -> Result<usize, String> {
-    usize::try_from(u32_at(data, at)?).map_err(|err| err.to_string())
-}
-
-fn word(value: usize) -> Result<[u8; 4], String> {
-    u32::try_from(value)
-        .map(u32::to_le_bytes)
-        .map_err(|err| err.to_string())
-}
-
-/// The length of a record's header holds: of what follows it.
-fn record_length(following: usize) -> Result<[u8; 2], String> {
-    u16::try_from(following)
-        .map(u16::to_le_bytes)
+    usize::try_from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
         .map_err(|err| err.to_string())
 }
 
@@ -169,7 +218,8 @@ fn members(archive: &[u8]) -> Result<Vec<(bool, Range<usize>)>, String> {
     Ok(out)
 }
 
-/// The strings of `table`, each ended by a zero, named by their tokens where they stand.
+/// The strings of `table`, each ended by a zero, named by their tokens where they stand: what refers to
+/// one holds its offset.
 fn strings_by_token(table: &mut [u8], maps: &Maps<'_>) -> Result<(), String> {
     for text in table.split_mut(|byte| *byte == 0) {
         if let Some(named) = maps.named(text) {
@@ -183,238 +233,60 @@ fn strings_by_token(table: &mut [u8], maps: &Maps<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Where the parts of a section that was written again went: (from, to) of each start of a run.
-struct Moved(Vec<(usize, usize)>);
-
-impl Moved {
-    fn start(&mut self, from: usize, to: usize) {
-        self.0.push((from, to));
-    }
-
-    fn now(&self, at: usize) -> usize {
-        let run = self.0.partition_point(|(from, _)| *from <= at);
-        run.checked_sub(1)
-            .map_or(at, |run| at - self.0[run].0 + self.0[run].1)
-    }
-}
-
-fn object_by_token(object: &mut [u8], maps: &Maps<'_>) -> Result<(), String> {
-    // An import's stub, and an object of a form without COFF's plain header, whose names the reader
-    // after this finds.
+/// Whether the types of the object `object` are in a program database it names. An import's stub, and an
+/// object of a form without COFF's plain header, has no such section to read.
+fn debug_information_apart(object: &[u8]) -> Result<bool, String> {
     if u32_at(object, 0)? == 0xFFFF_0000 {
-        return Ok(());
+        return Ok(false);
     }
     let sections = OBJECT_HEADER + u16_at(object, 16)?;
     for section in 0..u16_at(object, 2)? {
         let header = sections + section * SECTION_HEADER;
         let name = object.get(header..header + 8).ok_or("it is cut short")?;
-        let again = match name {
-            b".debug$S" => symbols_by_token,
-            b".debug$T" => types_by_token,
-            _ => continue,
-        };
-        let (size, at) = (
-            place_at(object, header + 16)?,
-            place_at(object, header + 20)?,
-        );
-        let raw = object.get(at..at + size).ok_or("a section is cut short")?;
-        if size == 0 {
-            continue;
-        }
-        if u32_at(raw, 0)? != CODEVIEW {
-            return Err("its debug information is of a form this cannot read".into());
-        }
-        let (written, moved) = again(raw, maps)?;
-        if written.len() > size {
-            return Err("a token is longer than the directory it stands for".into());
-        }
-        object[header + 16..header + 20].copy_from_slice(&word(written.len())?);
-        object[at..at + size].fill(0);
-        object[at..at + written.len()].copy_from_slice(&written);
-        let first = place_at(object, header + 24)?;
-        let mut relocations = 0..u16_at(object, header + 32)?;
-        if relocations.end == 0xFFFF && u32_at(object, header + 36)? & MANY_RELOCATIONS != 0 {
-            relocations = 1..place_at(object, first)?;
-        }
-        for relocation in relocations {
-            let place = first + relocation * RELOCATION;
-            let now = word(moved.now(place_at(object, place)?))?;
-            object[place..place + 4].copy_from_slice(&now);
+        if name == b".debug$T" && u32_at(object, header + 16)? > 0 {
+            // The signature, then the first record: its length and what it is.
+            let first = u32_at(object, header + 20)? + 4;
+            if u16_at(object, first + 2)? == LF_TYPESERVER2 {
+                return Ok(true);
+            }
         }
     }
-    Ok(())
-}
-
-/// The `.debug$S` section `raw` with its object's path and its strings named by token.
-fn symbols_by_token(raw: &[u8], maps: &Maps<'_>) -> Result<(Vec<u8>, Moved), String> {
-    let (mut out, mut moved, mut at) = (raw[..4].to_vec(), Moved(Vec::new()), 4);
-    while at < raw.len() {
-        let (kind, size) = (u32_at(raw, at)?, place_at(raw, at + 4)?);
-        let body = raw
-            .get(at + 8..at + 8 + size)
-            .ok_or("a part is cut short")?;
-        moved.start(at, out.len());
-        out.extend_from_slice(&raw[at..at + 8]);
-        let start = out.len();
-        match kind {
-            SYMBOLS => {
-                let mut record = 0;
-                while record < body.len() {
-                    let end = record + 2 + u16_at(body, record)?;
-                    let whole = body.get(record..end).ok_or("a symbol is cut short")?;
-                    moved.start(at + 8 + record, out.len());
-                    if u16_at(whole, 2)? == usize::from(S_OBJNAME) {
-                        // The signature, then the path, ended by a zero.
-                        let path = whole.get(8..).ok_or("an object's name is cut short")?;
-                        let path = path.split(|byte| *byte == 0).next().unwrap_or(path);
-                        let path = maps.named(path).unwrap_or_else(|| path.to_vec());
-                        out.extend_from_slice(&record_length(2 + 4 + path.len() + 1)?);
-                        out.extend_from_slice(&whole[2..8]);
-                        out.extend_from_slice(&path);
-                        out.push(0);
-                    } else {
-                        out.extend_from_slice(whole);
-                    }
-                    record = end;
-                }
-            }
-            STRINGS => {
-                out.extend_from_slice(body);
-                strings_by_token(&mut out[start..], maps)?;
-            }
-            _ => out.extend_from_slice(body),
-        }
-        let written = word(out.len() - start)?;
-        out[start - 4..start].copy_from_slice(&written);
-        // Each part starts on a multiple of four, from the section's start.
-        at += 8 + size;
-        if at < raw.len() {
-            at = at.next_multiple_of(4);
-            out.resize(out.len().next_multiple_of(4), 0);
-        }
-    }
-    Ok((out, moved))
-}
-
-/// The `.debug$T` section `raw` with the strings among its records named by token.
-fn types_by_token(raw: &[u8], maps: &Maps<'_>) -> Result<(Vec<u8>, Moved), String> {
-    let (mut out, mut moved, mut at) = (raw[..4].to_vec(), Moved(Vec::new()), 4);
-    while at < raw.len() {
-        let end = at + 2 + u16_at(raw, at)?;
-        let whole = raw.get(at..end).ok_or("a type is cut short")?;
-        moved.start(at, out.len());
-        let string = (u16_at(whole, 2)? == usize::from(LF_STRING_ID))
-            .then(|| whole.get(8..))
-            .flatten()
-            .and_then(|text| text.split(|byte| *byte == 0).next())
-            .and_then(|text| maps.named(text));
-        match string {
-            Some(string) => {
-                // A record is a multiple of four long, each byte of its end the count to it.
-                let used = 8 + string.len() + 1;
-                let whole_length = used.next_multiple_of(4);
-                out.extend_from_slice(&record_length(whole_length - 2)?);
-                out.extend_from_slice(&whole[2..8]);
-                out.extend_from_slice(&string);
-                out.push(0);
-                out.extend((used..whole_length).map(|at| match whole_length - at {
-                    3 => 0xF3,
-                    2 => 0xF2,
-                    _ => 0xF1,
-                }));
-            }
-            None => out.extend_from_slice(whole),
-        }
-        at = end;
-    }
-    Ok((out, moved))
+    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const TOKENS: [&str; 2] = ["_checkout", "_target"];
-
     fn maps(checkout: &str) -> Vec<(String, String)> {
-        vec![
-            (checkout.to_string(), TOKENS[0].to_string()),
-            (format!("{checkout}\\target"), TOKENS[1].to_string()),
-            ("C:\\".to_string(), "_drive".to_string()),
-            ("src".to_string(), "_relative".to_string()),
+        [
+            (checkout.to_string(), "_checkout"),
+            (format!("{checkout}\\target"), "_target"),
+            (r"\\?\D:\cargo\".to_string(), "_cargo-home"),
+            ("C:\\".to_string(), "_drive"),
+            ("src".to_string(), "_relative"),
         ]
+        .map(|(from, to)| (from, to.to_string()))
+        .to_vec()
     }
 
-    fn number(value: usize) -> [u8; 4] {
-        word(value).expect("a small number")
-    }
-
-    fn record(kind: u16, body: &[u8]) -> Vec<u8> {
-        let mut out = record_length(2 + body.len())
-            .expect("a small record")
-            .to_vec();
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(body);
-        out
-    }
-
-    fn part(kind: u32, body: &[u8]) -> Vec<u8> {
-        let mut out = kind.to_le_bytes().to_vec();
-        out.extend_from_slice(&number(body.len()));
-        out.extend_from_slice(body);
-        out.resize(out.len().next_multiple_of(4), 0);
-        out
-    }
-
-    /// The object `cl` writes of `checkout`\csrc\a.c in the directory `checkout`\target\out: its path, a
-    /// function's record with a relocation in it, a checksum's part with one more, the two files'
-    /// names, and the types' strings.
-    fn object(checkout: &str) -> Vec<u8> {
-        let name = format!("\0\0\0\0{checkout}\\target\\out\\a.obj\0");
-        let mut first = record(S_OBJNAME, name.as_bytes());
-        let function = first.len();
-        first.extend(record(0x1110, b"the function: PLCE"));
-        let mut symbols = CODEVIEW.to_le_bytes().to_vec();
-        let in_symbols = symbols.len() + 8 + function + 4 + 14;
-        symbols.extend(part(SYMBOLS, &first));
-        let in_lines = symbols.len() + 8;
-        symbols.extend(part(0xF2, b"LINE"));
-        let files = format!(
-            "\0{checkout}\\csrc\\a.c\0{}/TARGET/include/a.h\0",
-            checkout.to_lowercase()
-        );
-        symbols.extend(part(STRINGS, files.as_bytes()));
-        let mut types = CODEVIEW.to_le_bytes().to_vec();
-        types.extend(record(0x1201, b"\x01\0\0\0\x03\0\0\0"));
-        let mut source = format!("\0\0\0\0{checkout}\\csrc\\a.c\0").into_bytes();
-        while (source.len() + 4) % 4 != 0 {
-            source.push(0xF1);
-        }
-        types.extend(record(LF_STRING_ID, &source));
-        types.extend(record(0x1201, b"last"));
-
-        let relocations = [in_symbols, in_lines];
-        let data = OBJECT_HEADER + 2 * SECTION_HEADER;
-        let mut out = vec![0x64, 0x86, 2, 0];
+    /// An object of one section of types whose first record is `kind`, and `text` in another part of it.
+    fn object(kind: usize, text: &str) -> Vec<u8> {
+        let number = |value: usize| u32::try_from(value).expect("small").to_le_bytes();
+        let mut types = number(4).to_vec();
+        types.extend_from_slice(&[6, 0]);
+        types.extend_from_slice(&number(kind)[..2]);
+        types.extend_from_slice(b"type");
+        let mut out = vec![0x64, 0x86, 1, 0];
         out.resize(OBJECT_HEADER, 0);
-        let relocated = data + symbols.len() + types.len();
-        for (name, at, size, count) in [
-            (b".debug$S", data, symbols.len(), relocations.len()),
-            (b".debug$T", data + symbols.len(), types.len(), 0),
-        ] {
-            let mut header = name.to_vec();
-            header.resize(16, 0);
-            for value in [size, at, relocated, 0, count, 0] {
-                header.extend_from_slice(&number(value));
-            }
-            out.extend(header);
-        }
-        out.extend(symbols);
+        out.extend_from_slice(b".debug$T");
+        out.resize(OBJECT_HEADER + 16, 0);
+        out.extend_from_slice(&number(types.len()));
+        out.extend_from_slice(&number(OBJECT_HEADER + SECTION_HEADER));
+        out.resize(OBJECT_HEADER + SECTION_HEADER, 0);
         out.extend(types);
-        for place in relocations {
-            out.extend_from_slice(&number(place));
-            out.extend_from_slice(&[0; 6]);
-        }
+        out.extend_from_slice(text.as_bytes());
+        out.push(0);
         out
     }
 
@@ -428,85 +300,51 @@ mod tests {
         out
     }
 
-    /// The library `lib` makes of that object, given by its path, beside an import's stub.
+    /// The library `lib` makes of an object whose compiler mapped its paths, given by its path in
+    /// `checkout`\target\out, beside an import's stub.
     fn library(checkout: &str) -> Vec<u8> {
         let long = format!("{checkout}\\target\\out\\a.obj\0kept.obj\0");
         archive(&[
             ("/", b"\0\0\0\x01an index of odd length".to_vec()),
             ("//", long.into_bytes()),
-            ("/0", object(checkout)),
+            ("/0", object(0x1201, r"_target\out\a.obj")),
             ("some.dll/", b"\0\0\xFF\xFF\0\0a stub".to_vec()),
         ])
     }
 
-    /// What a linker copies of the library: the first long name, the two sections as their headers
-    /// bound them with the strings of the table apart, and what stands at each relocation.
-    fn copied(library: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
-        let found = members(library).expect("an archive");
-        let word_of = |data: &[u8], at: usize| place_at(data, at).expect("in the object");
-        let name = library[found[0].1.clone()]
-            .split(|b| *b == 0)
-            .next()
-            .expect("one")
-            .to_vec();
-        let object = &library[found[1].1.clone()];
-        let section = |n: usize| {
-            let header = OBJECT_HEADER + n * SECTION_HEADER;
-            let at = word_of(object, header + 20);
-            &object[at..at + word_of(object, header + 16)]
-        };
-        let symbols = section(0);
-        let table = symbols
-            .windows(4)
-            .position(|kind| kind == STRINGS.to_le_bytes())
-            .expect("a table of strings");
-        let strings = symbols[table + 8..]
-            .split(|b| *b == 0)
-            .filter(|text| !text.is_empty())
-            .map(<[u8]>::to_vec);
-        let relocated = word_of(object, OBJECT_HEADER + 24);
-        let at_relocations = (0..2)
-            .map(|n| word_of(object, relocated + n * RELOCATION))
-            .map(|at| symbols[at..at + 4].to_vec());
-        let mut parts = vec![symbols[..table].to_vec(), section(1).to_vec()];
-        parts.extend(strings);
-        (name, parts, at_relocations.collect())
-    }
-
-    /// Two places of names of other lengths give one library to the linker, its relocations where
-    /// they were. Turned red by a record that keeps its length, a relocation that keeps its
-    /// place, the first map that holds a path deciding, or a name compared by case or separator.
+    /// Turned red by maps without the option that has the compiler read them, by a directory inside
+    /// another given on one side of it alone, and by a map of what is no directory of the build.
     #[test]
-    fn a_library_of_another_place_is_the_same_to_the_linker() {
-        let places = [
-            r"C:\wz\tree",
-            r"C:\Users\some one\checkouts\0",
-            r"D:\a\bc\def",
-        ];
-        let read = places.map(|place| {
-            let mut library = library(place);
-            let length = library.len();
-            names_by_token(&mut library, &maps(place)).expect("named");
-            assert_eq!(library.len(), length, "{place}");
-            copied(&library)
-        });
-        let (name, parts, at_relocations) = &read[1];
-        assert_eq!(name, br"_target\out\a.obj");
-        assert!(parts[0]
-            .windows(18)
-            .any(|at| at == b"_target\\out\\a.obj\0"));
-        assert!(parts[1].windows(18).any(|at| at == b"_checkout\\csrc\\a.c"));
-        assert!(parts[1].ends_with(b"last"));
+    fn the_compiler_maps_each_directory_and_an_inner_one_on_both_sides() {
         assert_eq!(
-            parts[2..],
+            msvc_path_map_flags(&maps(r"C:\wz")),
             [
-                br"_checkout\csrc\a.c".to_vec(),
-                b"_target/include/a.h".to_vec()
+                "/experimental:deterministic",
+                r"/pathmap:C:\wz\target=_target",
+                r"/pathmap:D:\cargo=_cargo-home",
+                r"/pathmap:C:\wz=_checkout",
+                r"/pathmap:C:\wz\target=_target",
             ]
         );
-        assert_eq!(at_relocations, &[b"PLCE".to_vec(), b"LINE".to_vec()]);
-        assert_eq!(read[0], read[1]);
-        assert_eq!(read[2], read[1]);
+        assert!(msvc_path_map_flags(&maps(r"C:\wz")[3..]).is_empty());
+    }
+
+    /// Two places of names of other lengths give the linker one name of a member, and the rest of the
+    /// library as the compiler wrote it. Turned red by a string that moves, or by the first map that
+    /// holds a path deciding.
+    #[test]
+    fn a_member_is_named_by_token_where_its_name_stands() {
+        for place in [r"C:\wz\tree", r"D:\a\bc\def"] {
+            let written = library(place);
+            let mut named = written.clone();
+            names_by_token(&mut named, &maps(place)).expect("named");
+            let table = members(&written).expect("an archive")[0].1.clone();
+            let first = named[table.clone()].split(|b| *b == 0).next();
+            assert_eq!(first, Some(&br"_target\out\a.obj"[..]), "{place}");
+            assert!(named[table.clone()].ends_with(b"\0kept.obj\0"));
+            assert_eq!(named[..table.start], written[..table.start]);
+            assert_eq!(named[table.end..], written[table.end..]);
+        }
     }
 
     /// A library of no mapped directory is the one the compiler wrote, a neighbour whose name starts
@@ -521,28 +359,33 @@ mod tests {
         }
     }
 
-    /// Turned red by a library let through with a directory in a place this renames nothing of.
+    /// Turned red by a library let through whose compiler mapped nothing, compared a path by its case or
+    /// its separator, or took the outer directory's map for an inner one, which leaves the inner's name.
     #[test]
-    fn a_library_that_names_a_directory_still_is_refused() {
-        let mut stub = archive(&[("a.dll/", b"\0\0\xFF\xFF C:/W/target/x.c\0".to_vec())]);
-        let refused = names_by_token(&mut stub, &maps(r"C:\w")).expect_err("named still");
-        assert!(refused.ends_with("C:/W/target/x.c"), "{refused}");
+    fn an_object_that_names_a_directory_still_is_refused() {
+        for left in [
+            r"C:\w\csrc\a.c",
+            "c:/W/target/include/a.h",
+            r"_checkout\target\out\a.obj",
+        ] {
+            let mut library = archive(&[("a.obj/", object(0x1201, left))]);
+            let refused = names_by_token(&mut library, &maps(r"C:\w")).expect_err("named still");
+            assert!(refused.ends_with(left), "{refused}");
+            assert!(refused.contains("/pathmap"), "{refused}");
+        }
+        let mut library = archive(&[("a.obj/", object(0x1201, r"_checkout\targets\a.c"))]);
+        assert_eq!(names_by_token(&mut library, &maps(r"C:\w")), Ok(()));
     }
 
     /// Turned red by one of these taken for a library with nothing to name.
     #[test]
-    fn what_cannot_be_read_is_refused() {
+    fn what_cannot_be_read_or_is_kept_apart_is_refused() {
         let whole = library(r"C:\w");
-        let mut unknown = whole.clone();
-        let at = unknown
-            .windows(5)
-            .position(|b| b == b"\x04\0\0\0\xF1")
-            .expect("its debug form");
-        unknown[at] = 5;
+        let apart = archive(&[("a.obj/", object(LF_TYPESERVER2, r"_target\a.pdb"))]);
         for (mut bytes, why) in [
             (b"\x7fELF".to_vec(), "no archive"),
             (whole[..whole.len() - 20].to_vec(), "cut short"),
-            (unknown, "of a form this cannot read"),
+            (apart, "/Z7"),
         ] {
             let refused = names_by_token(&mut bytes, &maps(r"C:\w")).expect_err("refused");
             assert!(refused.contains(why), "{refused}");

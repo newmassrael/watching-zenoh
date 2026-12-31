@@ -1,0 +1,10 @@
+family = "capi-pico"
+summary = '''
+`zp_batch_start` on a session whose batch window is open already answers `_Z_ERR_GENERIC` (-128) and
+leaves the window as it is, with what it holds, as zenoh-pico does. Before, it answered `Z_OK`. A
+flush leaves the window open, so `zp_batch_stop` alone lets the next start open one: a program that
+started the window every cycle starts it once.
+'''
+change = "meaning"
+reason = '''decided under the owner's standing instruction of 2026-12-31: the call answers what it did, as zenoh-pico's does.'''
+approved_by = "the owner's delegate, 2026-12-31"

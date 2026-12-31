@@ -288,7 +288,9 @@ mod held {
     /// and in their order, where the group has room again within the close's own wait for it: the close
     /// waits for that room as for a link's. Where none comes, it waits its whole wait and no longer, and
     /// they are lost. The CONTROL is that none was sent before. Turned red by a close that writes what
-    /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end.
+    /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end,
+    /// and, where the session's read stepped between, by one that leaves what waits for the room to that
+    /// read, which steps no more (`GroupNotes::waits_for_room`).
     #[test]
     fn a_close_waits_for_the_room_of_a_full_group_owed_declarations() {
         use super::super::FULL_FOR;
@@ -304,7 +306,11 @@ mod held {
         ];
         /// The close's one bound (`Session::close_wait_us`).
         const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
-        for (full_us, left) in [(FULL_FOR, TOLD.len()), (2 * LINGER_US, 0)] {
+        let cases = [(FULL_FOR, TOLD.len()), (2 * LINGER_US, 0)];
+        for (stepped, (full_us, left)) in [false, true]
+            .into_iter()
+            .flat_map(|s| cases.map(|c| (s, c)))
+        {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let member = hold_member_of(&sim);
@@ -318,6 +324,9 @@ mod held {
                 sim.fill_group_for(GROUP_AT, full_us);
                 let sent = sim.sent_to_group(GROUP_AT);
                 TOLD.iter().for_each(|key| token(&member, key));
+                for _ in 0..usize::from(stepped) * 8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
                 assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL");
 
                 let began_us = sim.clock().now_us();
@@ -334,7 +343,7 @@ mod held {
                 assert_eq!(
                     named,
                     (0..left).collect::<Vec<_>>(),
-                    "full for {full_us} us, closed in {took_us} us"
+                    "full for {full_us} us, closed in {took_us} us, stepped: {stepped}"
                 );
                 if left == 0 {
                     assert!(
@@ -492,22 +501,25 @@ fn a_close_says_what_its_group_was_never_told() {
 
 /// A token a session that no step of the program's drives declared while the program's stack was full
 /// leaves once, as the session closes, where the program makes room while the close waits; where it
-/// makes none the close ends all the same. The CONTROLs are the token told with room, and nothing taken
-/// while the stack is full. Turned red by a close that waits for the room of its links and not of
-/// its groups (`Session::write_rows_left`).
+/// makes none the close ends all the same, and so of one whose session stepped between. No wait of it
+/// is bounded at a look, as the program says when it has room. The CONTROLs are the token told with
+/// room, and nothing taken while the stack is full. Turned red by a close that waits for the room of
+/// its links and not of its groups (`Session::write_rows_left`), and by one that names no room of a
+/// program's link (`Session::rest_for_groups`).
 #[cfg(feature = "app-transport")]
 #[test]
 fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
     use std::sync::atomic::Ordering::SeqCst;
     use std::sync::Arc;
     use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::session_drive::LOOK_US;
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
 
     use super::{each_seed, Sim};
 
     const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
-    for makes_room in [true, false] {
+    for (makes_room, stepped) in [(true, false), (false, false), (true, true), (false, true)] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (socket, transport, member) = super::open_on_program_socket(&sim, false);
@@ -536,6 +548,9 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
             assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
             socket.full.store(true, SeqCst);
             declare(KEYS[1]);
+            if stepped {
+                step();
+            }
             assert_eq!(told(), [1, 0], "CONTROL: the full stack takes nothing");
             sim.spend_idle_waits();
             if makes_room {
@@ -550,26 +565,39 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
                 );
             }
             let began_us = sim.clock().now_us();
+            let _ = sim.take_waits();
             SessionDrive::close(&*member);
-            assert_eq!(told(), [1, usize::from(makes_room)], "room: {makes_room}");
+            assert_eq!(
+                told(),
+                [1, usize::from(makes_room)],
+                "room: {makes_room}, stepped: {stepped}"
+            );
+            let waits = sim.take_waits();
+            assert!(
+                !waits.contains(&LOOK_US),
+                "room: {makes_room}, stepped: {stepped}: {waits:?}"
+            );
             assert!(sim.clock().now_us() > began_us, "CONTROL: the close waited");
         });
     }
 }
 
-/// The end of what a session asked its group, a liveliness subscriber's Interest, which its full
-/// socket refuses and keeps none of, is told within the row's tick of the socket's room, once. The
+/// The end of what a session asked its group, a publisher's Interest, which its full socket refuses
+/// and keeps none of, is told within the row's tick of the socket's room, once. The
 /// CONTROLs are the same end told at once while the socket has room, and nothing taken while it has
-/// none. Turned red by an end the socket refused taken as told (the `InterestEnds` arm of
-/// `tell_group`), or by a row whose due leaves it out (`GroupFace::owe_ends`).
-#[cfg(all(feature = "app-transport", not(wz_told_at_once)))]
+/// none. A liveliness subscriber's ask has none (`docs/group-token-knowledge.md`, rule 4). Turned red by
+/// an end the socket refused taken as told (the `InterestEnds` arm of `tell_group`), or by a row whose
+/// due leaves it out (`GroupFace::owe_ends`).
+#[cfg(all(feature = "app-transport", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     use std::sync::atomic::Ordering::SeqCst;
-    use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
-    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::declare_form::InterestAsk;
+    use wz_session_core::locality::Locality;
 
     use super::{each_seed, Sim};
 
@@ -577,36 +605,44 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
     const STEP_MS: u64 = 10;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+        // The members are asked what a publisher's filter counts in this dialect alone.
+        let mut config =
+            super::super::group_stack::member_config(1, super::super::group_stack::GROUP);
+        config.groups[0].declarations = GroupDeclarations::Mapped;
+        let (socket, transport, member) =
+            super::open_on_program_socket_of(&sim, false, config, |_, _| {});
         let step = || {
             for _ in 0..8 {
                 SessionDrive::step_once(&*member, 0).expect("the session steps");
             }
         };
         let took = || socket.took.lock().unwrap().len();
-        let subscribe = || {
+        let publisher_on = |key: &str| {
             member
-                .declare_entity_on_wire(
-                    "demo/untold/**",
-                    WireKey::literal(),
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(key),
+                        aggregate: false,
+                    }),
+                    Locality::Remote,
                     None,
-                    ListenerAsk::liveliness_subscriber(
-                        false,
-                        LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                    ),
                 )
-                .expect("the subscriber is declared")
+                .expect("the publisher's filter is declared")
                 .id
         };
-        let first = subscribe();
-        let second = subscribe();
+        let first = publisher_on("demo/untold/1");
+        let second = publisher_on("demo/untold/2");
         step();
         let asked = took();
-        member.undeclare_entity(first);
+        member.undeclare_write_filter(first);
         step();
         assert_eq!(took(), asked + 1, "CONTROL: an end told with room");
         socket.full.store(true, SeqCst);
-        member.undeclare_entity(second);
+        member.undeclare_write_filter(second);
         step();
         assert_eq!(took(), asked + 1, "CONTROL: the full socket takes nothing");
         socket.full.store(false, SeqCst);

@@ -42,7 +42,6 @@ use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
 use crate::engine::EngineHold;
 
-/// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
     feature = "declare",
     feature = "interest-answer",
@@ -139,6 +138,157 @@ fn put(engine: &IpEngine) {
         b"beside",
         &PublishOptions::put().with_locality(Locality::Remote),
     );
+}
+
+/// Where a close of a session a test tells it to panic does.
+#[derive(Clone, Copy, Debug)]
+enum Falls {
+    /// As it lets go of a get's callback, whose drop panics, before it released the session.
+    #[cfg(feature = "query")]
+    AtACallbacksDrop,
+    /// Once it released the session.
+    PastItsRelease,
+}
+
+impl Falls {
+    /// Have the one close of `engine` that releases it panic here.
+    fn arm(self, engine: &IpEngine) {
+        match self {
+            #[cfg(feature = "query")]
+            Self::AtACallbacksDrop => {
+                use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+                use wz_session_core::query_parts::QueryAsk;
+                struct Panics;
+                impl Drop for Panics {
+                    fn drop(&mut self) {
+                        panic!("the drop of a get's callback");
+                    }
+                }
+                let kept = Panics;
+                let wire = WireKey::literal();
+                let order = GetOrder::plain("demo/close", &wire, GetOf::Query(QueryAsk::PLAIN));
+                engine
+                    .issue_get(
+                        &order,
+                        None,
+                        ReplyCallback::shared(move |_| {
+                            let _ = &kept;
+                        }),
+                    )
+                    .expect("a get the link carries");
+            }
+            Self::PastItsRelease => {
+                let falls = Box::new(|_: &dyn core::any::Any| panic!("past the release"));
+                engine.takes.close_window.set(falls);
+            }
+        }
+    }
+}
+
+/// Two closes of a session on two threads, the one that released it unwound by a panic of its
+/// program's, end both, in every order of the two: the other finds the first ended, and lets go of
+/// the link it left. The panicked one is the CONTROL, one of the two in every run. Turned red by an
+/// end of the first said on its last line alone (`EndsForTheOthers`), which the other waits for for
+/// good.
+#[test]
+fn a_close_beside_one_that_panicked_ends() {
+    let places = [
+        #[cfg(feature = "query")]
+        Falls::AtACallbacksDrop,
+        Falls::PastItsRelease,
+    ];
+    for falls in places {
+        every_schedule(move |sim| {
+            let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            sim.rest(&engine);
+            falls.arm(&engine);
+            let fell = || {
+                let closes = std::panic::AssertUnwindSafe(|| SessionDrive::close(&*engine));
+                let fell = std::panic::catch_unwind(closes).is_err();
+                assert!(
+                    engine.close_ended(),
+                    "{falls:?}: a close returned, unwound {fell}, that told no other of its end"
+                );
+                fell
+            };
+            let (one, other) = scope(|threads| {
+                let other = threads.spawn(fell);
+                (fell(), other.join())
+            });
+            assert!(one ^ other, "CONTROL: {falls:?}: {one}, {other}");
+            assert_eq!(engine.links_held(), 0, "{falls:?}: a link left");
+        });
+    }
+}
+
+/// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside a
+/// put of another thread: the read that hears the answer reads nothing a send moves, so the close ends
+/// at the answer, with its Close read. The peer keeps its socket past its session, as zenoh-pico's
+/// does, so no end of its stream ends the close in the answer's place. Turned red, in a build that
+/// checks what each value is taken under (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes
+/// the question whole (`SessionLinkActions::end_question`), whose number is read of the send half with
+/// no place held.
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[test]
+fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
+    use std::cell::Cell;
+    use std::net::SocketAddr;
+    use std::rc::Rc;
+    use wz_session_core::WhatAmI;
+    /// Far below the linger a close that hears no answer waits.
+    const HEARD_WITHIN_MS: u64 = 100;
+    let listens_at = SocketAddr::new(super::sim::SESSION_HOST, 7447);
+    let peer_host = std::net::IpAddr::from([10, 0, 0, 3]);
+    every_schedule(move |sim| {
+        sim.reset_takes_unread();
+        let config = super::client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: super::config_zid(0xa1),
+                ..asks
+            })
+            .listen(vec![format!("tcp/{listens_at}")]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_close_confirm(wz_session_core::policy::CloseConfirm::Query)
+            .expect("a host build allows every value");
+        let engine = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        let peer = sim
+            .dialler()
+            .tcp(peer_host, listens_at, 0xc1, WhatAmI::Peer, CatchAll::None);
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 1, "CONTROL: the peer's link");
+        assert!(!peer.read_a_close(), "CONTROL: no Close was read");
+        let at = sim.dialled_from(peer_host, listens_at);
+        sim.keeps_its_socket(at.expect("the peer's stream"));
+        let (clock, waited_ms) = (sim.clock(), Rc::new(Cell::new(0)));
+        let waited = Rc::clone(&waited_ms);
+        sim.beside_stream_waits(move || {
+            clock.advance_ms(1);
+            waited.set(waited.get() + 1);
+            super::sim::turn_beside();
+        });
+        scope(|threads| {
+            let other = threads.spawn(|| put(&engine));
+            SessionDrive::close(&*engine);
+            other.join();
+        });
+        sim.turns_to_rest();
+        assert!(peer.read_a_close(), "the peer read the session's Close");
+        let waited_ms = waited_ms.get();
+        assert!(waited_ms < HEARD_WITHIN_MS, "heard after {waited_ms} ms");
+    });
 }
 
 /// A step of the read that sends the keep-alive its link is due.

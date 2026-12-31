@@ -54,7 +54,7 @@ use crate::result::{
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
-use crate::session::{zp_batch_flush, zp_batch_start};
+use crate::session::{zp_batch_flush, zp_batch_start, zp_batch_stop};
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 use crate::{
@@ -1144,6 +1144,14 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
         let first = held("demo/first");
         world.turns_to_rest();
         assert_eq!(make(first, "demo/first"), Z_OK, "CONTROL: {call:?}");
+        if call == Sends::Flush {
+            // A flush leaves the window open, and one that stands open is started by no call.
+            // SAFETY: a session of the world's.
+            assert_eq!(
+                unsafe { zp_batch_stop(z_session_loan(client.place())) },
+                Z_OK
+            );
+        }
         let second = held("demo/second");
         world.turns_to_rest();
         world.refuse_dials();
@@ -1255,8 +1263,8 @@ fn a_flush_a_full_link_refuses_tells_the_room() {
     let (code, taken) = unsafe {
         let zs = z_session_loan(client.place());
         let mut taken = 0;
+        assert_eq!(zp_batch_start(zs), Z_OK);
         loop {
-            assert_eq!(zp_batch_start(zs), Z_OK);
             let mut payload: z_owned_bytes_t = zeroed();
             let bytes = [b'x'; 1000];
             let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());

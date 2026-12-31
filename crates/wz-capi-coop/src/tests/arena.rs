@@ -3916,10 +3916,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
 /// A group's session queues no reply while another holder has its row's send place: a reply the
 /// socket refuses is answered again by the walk that comes after (an Interest's answer owed in the
 /// row's cells, a Final in its query's row), so the arena lays out the rows of the groups and no
-/// span of replies beside them, however many groups the config names. The CONTROL is the rows of
+/// span of replies beside them, however many groups the config names. What is laid for a group whose
+/// place is held lies in a store of its place as a link's does. The CONTROL is the rows of
 /// the groups, laid out for the groups the plan counts. Turned red by a plan that lays a span of
-/// queued replies for the groups again, or a link's store of unsent replies for a group's place
-/// (`LaidPlan::reply_stores`).
+/// queued replies for the groups again, or no store for a group's place (`LaidPlan::reply_stores`).
 #[cfg(feature = "group")]
 #[test]
 fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
@@ -3973,12 +3973,12 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
             row.part()
         );
     }
-    // The stores of the replies a link takes none of are as many as with no group.
-    let stores = |plan: &crate::arena::ArenaPlan| {
+    // A store for each group's place beside those of the links'.
+    let stores = |plan: &crate::arena::ArenaPlan, beside: usize| {
         let rows = plan.rows().filter(|row| row.part() == "unsent replies");
-        rows.map(|row| row.count).collect::<Vec<_>>()
+        rows.map(|row| row.count + beside).collect::<Vec<_>>()
     };
-    assert_eq!(stores(&plan), stores(&alone), "no store of a group's");
+    assert_eq!(stores(&plan, 0), stores(&alone, groups), "one a group");
 }
 
 /// A session's plan lends the queue of its faces' changes the seats its own faces and groups may
@@ -4022,7 +4022,8 @@ fn a_session_is_lent_seats_for_its_own_faces_and_groups() {
             .joining(vec![join])
             .plan(&SessionLimits::BUILD)
             .expect("the build's limits lay an arena out");
-        let members = 2 * wz_session_core::caps::MAX_GROUP_MEMBERS;
+        // The rows the build fixes: a table that grows rows past them asks room for each itself.
+        let members = 2 * crate::arena::GROUP_MEMBERS;
         assert_eq!(
             seats(&joined),
             Some(face_seats(joined.face_sets(), 0) + members),

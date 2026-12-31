@@ -337,7 +337,9 @@ impl Held {
     /// it is a `live` one, which names none. One between the two ends of a run came ([`Self::note`]), and
     /// no other did; none past the latest handed on was. Of a name with no note, where some came with none
     /// (`unnoted`), one no later than that may have been.
+    // Out of line: a sample that waits and one that came late ask it, none of a numbered source.
     #[cfg(feature = "advanced-history")]
+    #[inline(never)]
     pub(crate) fn seen(
         &self,
         first: NonZeroU32,
@@ -409,7 +411,9 @@ impl Held {
     /// the samples held back need the rest.
     ///
     /// It is long where the share is, none where that holds but a few samples, its words those of [`NOTES_HEAD`] and each note's ([`NOTE`]).
+    // Out of line: the first block of a wait's and each one past it are taken by this one body.
     #[cfg(feature = "advanced-history")]
+    #[inline(never)]
     fn take_notes(&mut self, taken: usize) -> Option<NonZeroU32> {
         // SAFETY: the arena's bounds, which no operation writes.
         let share = unsafe { self.table.as_ref().area_bytes() };

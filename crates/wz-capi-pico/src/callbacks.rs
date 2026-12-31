@@ -883,11 +883,17 @@ impl wz_capi_port::PortReply for PicoReply {
 
     #[cfg(feature = "advanced")]
     fn tell_end(&self, left: wz_capi_port::LegsLeft<'_>) {
-        if let Self::Owned { owned, state } = self {
-            if let Some(end) = state.tell() {
-                // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
-                unsafe { (owned.end)(owned.context, owned.tag, end, left) };
+        match self {
+            Self::Owned { owned, state } => {
+                if let Some(end) = state.tell() {
+                    // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
+                    unsafe { (owned.end)(owned.context, owned.tag, end, left) };
+                }
             }
+            #[cfg(feature = "query")]
+            Self::C(_) => {}
+            #[cfg(all(feature = "query", feature = "get-options"))]
+            Self::Told { .. } => {}
         }
     }
 }

@@ -43,8 +43,17 @@ fn prepared(
     key_set: KeySet,
     held: Option<KeyCatalogue<'static>>,
 ) -> Prepared<SimLinks, SetClock> {
+    prepared_from(sim, sim.config(), key_set, held)
+}
+
+/// [`prepared`], of what `config` states.
+fn prepared_from(
+    sim: &Sim,
+    config: super::Stated,
+    key_set: KeySet,
+    held: Option<KeyCatalogue<'static>>,
+) -> Prepared<SimLinks, SetClock> {
     use crate::open_source::OpenSource;
-    let config = sim.config();
     let mut policy: SessionPolicy = crate::engine::resolve_policy(&config);
     policy
         .select_key_set(key_set)
@@ -290,4 +299,47 @@ fn a_refusal_is_one_byte_with_the_closed_key_set() {
         Refusal::from(KeyRefusal::PeerUnknown),
         Refusal::KeyRoleUndeclared
     );
+}
+
+/// The filter of a publisher on a key of the set stays closed over a peer whose declarations are all
+/// on keys outside it, however many, and opens for one on its key: a closed session keeps no row for
+/// a key outside its set, so a table of one place still has it. The CONTROL is the same peer on an
+/// open session, whose second declaration finds the place taken and is a match for want of knowing.
+/// Turned red by a peer's declaration its session's gate is not asked of.
+#[test]
+fn a_peers_declaration_outside_the_set_takes_no_place() {
+    use super::{CatchAll, Command};
+    use wz_session_core::limit_binding::Quota;
+    let mut limits = wz_session_core::limits::SessionLimits::defaults();
+    // A build whose domain is one value states no lower quota.
+    if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+        return;
+    }
+    super::sim::each_seed(|seed| {
+        for (key_set, outside_opens) in [(KeySet::Open, true), (KeySet::Closed, false)] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let mut config = sim.config();
+            config.limits = limits;
+            let engine = prepared_from(&sim, config, key_set, Some(CATALOGUE))
+                .build()
+                .engine;
+            let engine: EngineHold<SimEngine> =
+                Session::open_assembled_until(engine, OpenUntil::LinkUp).expect("it opens");
+            super::sim::opened_on(&engine, super::sim::SESSION_HOST);
+            let filter = super::plain_put::filter_named(
+                &*engine,
+                "lab/ks/pub",
+                &wz_capi_port::WireKey::literal(),
+            );
+            router.send(Command::DeclareSubscriber(1, "lab/ks/other"));
+            router.send(Command::DeclareSubscriber(2, "lab/ks/more"));
+            sim.rest(&engine);
+            let opened = !engine.write_filter_active(filter);
+            assert_eq!(opened, outside_opens, "{key_set:?}: keys outside the set");
+            router.send(Command::DeclareSubscriber(3, "lab/ks/pub"));
+            sim.rest(&engine);
+            assert!(!engine.write_filter_active(filter), "{key_set:?}: its key");
+        }
+    });
 }

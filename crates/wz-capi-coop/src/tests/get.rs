@@ -42,11 +42,14 @@ pub(super) struct Leg {
     open: usize,
 }
 
+/// What a get's callbacks saw, as they write it and its test reads it.
+pub(super) type AskedLeg = Arc<Mutex<Leg>>;
+
 /// Owned by the get's callback: the get is marked ended when the callback is dropped.
-struct Ends(Arc<Mutex<Leg>>);
+struct Ends(AskedLeg);
 
 impl Ends {
-    fn mint(leg: &Arc<Mutex<Leg>>) -> Self {
+    fn mint(leg: &AskedLeg) -> Self {
         let mut seen = leg.lock().unwrap();
         seen.minted += 1;
         seen.open += 1;
@@ -153,7 +156,7 @@ pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     keyexpr: &str,
     opts: &QueryOptionsOf<'_>,
     token: Option<TokenRef>,
-) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+) -> (Result<usize, Refusal>, AskedLeg) {
     ask_running(engine, keyexpr, opts, token, None)
 }
 
@@ -170,7 +173,7 @@ pub(super) fn ask_stepping<L: CoopLinks + 'static, C: ClockSource + Clone + 'sta
     keyexpr: &str,
     opts: &QueryOptions,
     step: EngineHold<Session<L, C>>,
-) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>)
+) -> (Result<usize, Refusal>, AskedLeg)
 where
     EngineHold<Session<L, C>>: Send + Sync,
 {
@@ -187,7 +190,7 @@ pub(super) fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'stat
     opts: &QueryOptionsOf<'_>,
     token: Option<TokenRef>,
     inside: Option<Inside>,
-) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+) -> (Result<usize, Refusal>, AskedLeg) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let ends = Ends::mint(&leg);
     let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -256,7 +259,7 @@ pub(super) fn errors_after(replies: &[(ReplyKind, String, Vec<u8>)]) -> (usize, 
 }
 
 /// Whether `leg` has ended.
-fn ended(leg: &Arc<Mutex<Leg>>) -> bool {
+fn ended(leg: &AskedLeg) -> bool {
     leg.lock().unwrap().ended
 }
 

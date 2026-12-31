@@ -204,8 +204,12 @@ pub mod keyexpr {
 
 /// The versioned extension interface (`crate::ext_interface`).
 pub mod ext_interface {
-    // The version these doors are built against, which the core's file states for both libraries.
-    pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
+    // The version these doors are built against and the roles they have the core run a call in,
+    // which the core's file states for both libraries.
+    pub use crate::interface_version::{
+        ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+        ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+    };
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -349,6 +353,14 @@ pub mod ext_interface {
                 body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
                 context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
+            #[cfg(feature = "call-cause")]
+            pub fn zext_interface_call(
+                role: u8,
+                body: Option<
+                    unsafe extern "C" fn(context: *mut core::ffi::c_void) -> crate::result::ZResult,
+                >,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
             #[cfg(feature = "time-base")]
             pub fn zext_interface_time_base_hold(
                 time_base: *const super::time_base::zext_loaned_time_base_t,
@@ -363,6 +375,10 @@ pub mod ext_interface {
             pub fn zext_interface_time_base_now_ms64(
                 time_base: *const super::time_base::zext_loaned_time_base_t,
                 out: *mut u64,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_cancellation_token_new(
+                token: *mut super::cancellation::z_owned_cancellation_token_t,
             ) -> crate::result::ZResult;
             #[cfg(feature = "replay-cache")]
             pub fn zext_interface_declare_history_queryable(
@@ -952,6 +968,47 @@ pub mod query {
     }
 }
 
+/// The token the replay subscriber asks its gets under (`crate::cancellation`).
+#[cfg(feature = "replay-cache")]
+pub mod cancellation {
+    /// An owned cancellation token (pico `z_owned_cancellation_token_t`), two words of the core's.
+    #[repr(C)]
+    pub struct z_owned_cancellation_token_t {
+        _opaque: [*mut core::ffi::c_void; 2],
+    }
+
+    /// A loaned cancellation token (pico `z_loaned_cancellation_token_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_loaned_cancellation_token_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved cancellation token (pico `z_moved_cancellation_token_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_moved_cancellation_token_t {
+        _opaque: [u8; 0],
+    }
+
+    core_imports! {
+        extern "C" {
+            pub fn z_cancellation_token_clone(
+                dst: *mut z_owned_cancellation_token_t,
+                src: *const z_loaned_cancellation_token_t,
+            ) -> crate::result::ZResult;
+            pub fn z_cancellation_token_cancel(
+                token: *mut z_loaned_cancellation_token_t,
+            ) -> crate::result::ZResult;
+            pub fn z_cancellation_token_loan(
+                token: *const z_owned_cancellation_token_t,
+            ) -> *const z_loaned_cancellation_token_t;
+            pub fn z_cancellation_token_move(
+                token: *mut z_owned_cancellation_token_t,
+            ) -> *mut z_moved_cancellation_token_t;
+            pub fn z_cancellation_token_drop(token: *mut z_moved_cancellation_token_t);
+        }
+    }
+}
+
 /// The get the replay subscriber asks (`crate::get`).
 #[cfg(feature = "replay-cache")]
 pub mod get {
@@ -991,13 +1048,6 @@ pub mod get {
         _opaque: [u8; 0],
     }
 
-    /// A moved cancellation token (pico `z_moved_cancellation_token_t`), only pointed at.
-    #[cfg(feature = "unstable-api")]
-    #[repr(C)]
-    pub struct z_moved_cancellation_token_t {
-        _opaque: [u8; 0],
-    }
-
     /// The consolidation of a get (pico `z_query_consolidation_t`).
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1024,7 +1074,7 @@ pub mod get {
         #[cfg(feature = "unstable-api")]
         pub source_info: *mut z_source_info_t,
         #[cfg(feature = "unstable-api")]
-        pub cancellation_token: *mut z_moved_cancellation_token_t,
+        pub cancellation_token: *mut super::cancellation::z_moved_cancellation_token_t,
         pub accept_replies: core::ffi::c_int,
     }
 
@@ -1055,8 +1105,12 @@ pub mod get {
 pub mod get_end {
     /// How a get ended (`zext_get_end_t`).
     pub type zext_get_end_t = u8;
+    /// Every queryable it reached answered.
+    pub const ZEXT_GET_ANSWERED: zext_get_end_t = 0;
     /// Its deadline passed first.
     pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
+    /// The call refused it.
+    pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
     /// A set of the session's links (pico-side `zext_link_set_t`).
     #[repr(C)]

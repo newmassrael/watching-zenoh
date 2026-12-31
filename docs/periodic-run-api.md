@@ -52,10 +52,12 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
    channel, or empty it, before undeclaring its subscriber. A callback subscriber is the other
    choice: its callback then runs on the read task in the multi-threaded arm, and inside the
    program's step in the single-threaded arm.
+   A program that sends each cycle's puts together then opens the batch window, once:
+   `zp_batch_start`. It stays open until `zp_batch_stop`.
 4. **Each cycle.**
-   1. *Send.* `zp_batch_start`, the cycle's puts, `zp_batch_flush`: the puts are gathered into
-      the session's batches and leave together at the flush, and the window stays open for the
-      next cycle. A batch also leaves when it is full, when a message must leave at once, and
+   1. *Send.* The cycle's puts, `zp_batch_flush`: the puts are gathered into the session's
+      batches and leave together at the flush, and the window stays open for the next cycle. A
+      batch also leaves when it is full, when a message must leave at once, and
       when the session sends a keep-alive.
    2. *Step* (single-threaded arm, or a session opened without its read task). `zext_session_step`,
       whose bound says how long it may wait for input (0: only what is ready), or, in the
@@ -85,8 +87,9 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 | `zext_session_step` | one step on the caller's thread, waiting for input no longer than its bound (not at all in a session the application drives), and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs (multi-threaded); `_Z_ERR_SESSION_CLOSED` once the session is closed |
 | `zext_config_set_drive` (multi-threaded) | the session the config opens is driven by the application on the opening thread |
 | `zp_batch_start`, `_flush`, `_stop` | opens, flushes or closes the window on the session's link |
+| `zp_batch_start` on an open window | `_Z_ERR_GENERIC` (-128), and the window stays as it is; a flush leaves it open, so only `zp_batch_stop` lets a start open one again |
 | `zp_read`, `zp_send_keep_alive`, `zp_send_join` on a closed or NULL session | `_Z_ERR_SESSION_CLOSED` |
-| the batch calls on a NULL session | `_Z_ERR_SESSION_CLOSED` |
+| the batch calls on a NULL session | `_Z_ERR_NULL` |
 | the batch calls on a session with no transport | `_Z_ERR_TRANSPORT_NOT_AVAILABLE` |
 
 ## 4. What a program with its own scheduler should know

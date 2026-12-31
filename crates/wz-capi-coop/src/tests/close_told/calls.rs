@@ -41,10 +41,8 @@ use super::super::{put_by_door, CatchAll, Command, Seen, Stated, ROUTER_ZID};
 use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, Session};
 
-/// The orders of a call and a close that are named one by one, over each form a session is run in.
 #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 mod orders;
-/// The same calls over the links of the program's own transport.
 #[cfg(feature = "app-transport")]
 mod program;
 
@@ -413,11 +411,19 @@ enum Over {
     /// Datagrams of the program's transport, stepped so.
     #[cfg(feature = "app-transport")]
     ProgramDatagrams,
+    /// Datagrams of the program's transport, of a session the library drives: each thread writes what
+    /// it sends in the program's own call.
+    #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
+    ProgramDatagramsSent,
 }
 
 impl Over {
     /// Whether the link is of the program's own transport.
     fn is_the_programs(self) -> bool {
+        #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
+        if matches!(self, Self::ProgramDatagramsSent) {
+            return true;
+        }
         #[cfg(feature = "app-transport")]
         return matches!(self, Self::Program | Self::ProgramDatagrams);
         #[cfg(not(feature = "app-transport"))]
@@ -589,7 +595,7 @@ fn of_one_link(sim: &Sim) -> Stated {
 /// `act` on the scene of a session over `over`.
 fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
     #[cfg(feature = "app-transport")]
-    if matches!(over, Over::Program | Over::ProgramDatagrams) {
+    if over.is_the_programs() {
         return program::on_scene(sim, over, act);
     }
     let config = of_one_link(sim);

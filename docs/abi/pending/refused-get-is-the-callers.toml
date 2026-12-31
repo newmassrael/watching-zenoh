@@ -9,5 +9,5 @@ get, and such a put, whatever its caller was told, and a get asked where the cal
 counted once for each time its link was asked for room.
 '''
 change = "meaning"
-reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a message refused its caller is lost on no link, whichever call made it, is the judgment of the owner's delegate, not of the owner.'''
-approved_by = "the owner's delegate, 2026-12-31"
+reason = '''the owner approved this change on 2026-12-31. A message refused its caller is lost on no link, whichever call made it.'''
+approved_by = "the owner, 2026-12-31"

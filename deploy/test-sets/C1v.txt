@@ -5,6 +5,8 @@
 
 "C1v locator :: wz-session-core|src/lib.rs|endpoint::tests::an_endpoint_is_cut_into_its_locator_and_config_as_two_cuts_read_it" = ""
 "C1v locator :: wz-session-core|src/lib.rs|face::tests::a_row_holds_the_ends_its_driver_lent_and_reads_as_their_locators" = ""
+"C1v locator :: wz-session-core|src/lib.rs|group_locator::tests::a_chosen_interface_is_named_where_the_endpoint_left_it_open" = ""
+"C1v locator :: wz-session-core|src/lib.rs|group_locator::tests::a_chosen_interface_past_the_bound_of_the_text_is_not_named" = ""
 "C1v locator :: wz-session-core|src/lib.rs|group_locator::tests::a_key_no_socket_is_opened_with_is_refused_by_name" = ""
 "C1v locator :: wz-session-core|src/lib.rs|group_locator::tests::a_repeated_key_keeps_the_value_its_rule_takes" = ""
 "C1v locator :: wz-session-core|src/lib.rs|group_locator::tests::a_scout_locator_is_read_by_the_one_udp_reader" = ""
@@ -170,6 +172,7 @@
 "C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_names_of_the_keys_are_cut_from_one_text_in_the_order_of_the_table" = ""
 "C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals" = ""
 "C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_table_of_keys_holds_the_rows_the_build_reads" = ""
+"C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_text_of_an_endpoint_shows_the_value_of_each_key_known_to_hold_no_secret" = ""
 "C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_unixpipe_reader_takes_the_path_mask_and_metadata_apart" = ""
 "C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::what_is_not_a_serial_locator_is_refused_with_its_reason" = ""
 "C1v locator :: wz-session-core|src/lib.rs|locator_grammar::tests::what_is_not_a_unixpipe_locator_is_refused_with_its_reason" = ""

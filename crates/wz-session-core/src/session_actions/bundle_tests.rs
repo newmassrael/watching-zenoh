@@ -1511,6 +1511,45 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// A message whose link answers its question of room that it is gone is the link's loss, once, and no
+/// frame is: none is built for it, and the link is closed to the next message, which is lost as it is.
+/// Turned red by a push so answered that is counted sent (`SessionLinkActions::answer_push`).
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[test]
+fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
+    struct Gone;
+    impl BoxedLinkDriver for Gone {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            panic!("no frame is built for a link that is gone")
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {}
+
+        fn wait_for_room_for(
+            &self,
+            _class: Reliability,
+            _priority: crate::qos::Priority,
+            _wait: crate::link::RoomWait,
+        ) -> crate::link::RoomAnswer {
+            crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone)
+        }
+    }
+
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Gone);
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            .expect("the heap has room");
+    actions.enter_established();
+    for lost in [1, 2] {
+        assert!(actions.send_push_literal("a/b", b"x", true).is_err());
+        assert!(!actions.link.tx.transport_available.is_open());
+        assert_eq!(actions.link_messages_lost_at(0), Some(lost));
+        assert_eq!(actions.link_lost_frames_at(0), Some(0));
+    }
+}
+
 /// A link that dropped a write because its writer is gone is closed to the session's data sends, as
 /// every later write would be dropped alike, and one that dropped it for any other cause stays
 /// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
@@ -3039,7 +3078,13 @@ fn a_question_is_asked_of_no_other_peer() {
     use crate::link::LinkKind::{Tcp, Udp};
     let asks = |params, kind, role, accepted| {
         let (actions, _link) = bundle_beside(params, kind, role, accepted);
-        actions.end_question().is_some()
+        let asked = actions.end_question().is_some();
+        assert_eq!(
+            actions.answer_awaited().is_some(),
+            asked,
+            "heard as it is asked"
+        );
+        asked
     };
     assert!(asks(params_asking(), Tcp, WhatAmI::Peer, true), "CONTROL");
     assert!(!asks(params(), Tcp, WhatAmI::Peer, true), "a wait alone");
@@ -3904,6 +3949,45 @@ mod egress_gate {
                 "send {index}: asked once of the admitted one"
             );
         }
+    }
+
+    /// An ask for all a peer declares that the gate refuses for its tokens is not written, and the same
+    /// ask without them is, for the subscribers and the queryables alone; a link with no gate asks for
+    /// all three. Turned red by an ask for tokens written past the gate, by one without them that names
+    /// them all the same, or by a gate that is asked of the second as of one for tokens.
+    #[test]
+    fn an_ask_refused_for_its_tokens_is_written_without_them() {
+        /// The kinds an Interest names, in its last byte where it names no key.
+        fn kinds_of_last(link: &CountingLink) -> Option<u8> {
+            let frames = link
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            frames.last()?.last().map(|kinds| kinds & 0x0f)
+        }
+        let refuses_tokens: EgressGate<PlainRuntime, StillClock> =
+            Box::new(|facts: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| {
+                if matches!(facts.kind(), JudgedKind::Interest { tokens: true, .. }) {
+                    EgressVerdict::Refuse
+                } else {
+                    EgressVerdict::Admit
+                }
+            });
+        let (actions, link) = established_bundle();
+        assert!(actions.may_ask_tokens(), "no gate");
+        assert_eq!(actions.ask_declarations(7, false, true), Ok(()));
+        assert_eq!(kinds_of_last(&link), Some(0x0e), "all three kinds");
+
+        let (actions, link) = established_bundle();
+        actions.set_egress_gate(Some(refuses_tokens));
+        assert!(!actions.may_ask_tokens());
+        assert_eq!(
+            actions.ask_declarations(7, false, true),
+            Err(SendWireError::EgressRefused)
+        );
+        assert_eq!(written(&link), 0, "the refused ask is not written");
+        assert_eq!(actions.ask_declarations(7, false, false), Ok(()));
+        assert_eq!(kinds_of_last(&link), Some(0x06), "no tokens");
     }
 
     /// A link-state list sent from its bytes (`SessionLinkActions::send_linkstate_list`) is asked
@@ -6173,7 +6257,7 @@ mod lent_frame_refusal {
     /// frame a put of the key's whole text makes, with every field a body carries and with none, and
     /// is not written into less room than it is told it needs. Turned red by a key left named by its
     /// id, or by a field of the header or of how it rides dropped on the way
-    /// (`SessionLinkActions::write_kept_put`, `crate::lent_push::name_whole`).
+    /// (`write_kept_put`, `crate::lent_push::name_whole`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_ahead_leaves_as_the_literal_put() {
@@ -6214,8 +6298,9 @@ mod lent_frame_refusal {
                 let by_parts = one_frame(&|actions| {
                     let mut room = [0u8; 300];
                     let written =
-                        actions.write_put(key, parts(), send, |len| room.get_mut(..len))?;
-                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                        super::super::write_put(key, parts(), send, |len| room.get_mut(..len))?;
+                    let ask = EgressAsk::Admission;
+                    Some(actions.send_written_put(&written, room.get(..written.len)?, ask))
                 });
                 assert_eq!(
                     by_parts,
@@ -6229,13 +6314,11 @@ mod lent_frame_refusal {
                 let put = KeptPut::of(kept_key, &put, &None, send, ());
                 let by_head = one_frame(&|actions| {
                     let mut room = [0u8; 300];
-                    let written = actions.write_kept_put(text, &put, |len| room.get_mut(..len))?;
-                    assert_eq!(
-                        actions.write_kept_put(text, &put, |_| None),
-                        None,
-                        "no room for it"
-                    );
-                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                    let write_kept_put = super::super::write_kept_put;
+                    let written = write_kept_put(text, &put, |len| room.get_mut(..len))?;
+                    assert_eq!(write_kept_put(text, &put, |_| None), None, "no room for it");
+                    let ask = EgressAsk::Admission;
+                    Some(actions.send_written_put(&written, room.get(..written.len)?, ask))
                 });
                 assert_eq!(by_head, want, "head, qos {raw:#04x}, {} bytes", value.len());
             }
@@ -10338,7 +10421,7 @@ mod facts_lock {
     /// admitted, from the level the facts hold then, in the admission's one hold: none before,
     /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
     /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
-    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    /// (`take_peer_open`), or a reopen that leaves it standing (`reset_for_reopen`).
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
@@ -18657,6 +18740,58 @@ mod room_ask {
             );
             assert_eq!(link.sent().len(), usize::from(!lets_go));
             assert!(actions.session_send_available(), "the link takes sends");
+        }
+    }
+
+    /// A frame of a burst its link let go for want of room as a later send of the burst sent it, to make
+    /// room for its message or with it, is told lost to who opened the burst, and that send is refused
+    /// for want of room, its message its sender's to send again. CONTROL: the same burst its link
+    /// took, and the burst after one that lost a frame. Turned red by a later send answered for the
+    /// messages ahead of its own, or by a frame let go so that the burst's end does not tell.
+    #[cfg(all(wz_unicast_lets_go, feature = "transport-batching"))]
+    #[test]
+    fn a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end() {
+        use crate::response_sink::ResponseSink;
+        let express = super::super::SendAs {
+            express: true,
+            ..SEND
+        };
+        let asks = crate::sample::QosLevel::DEFAULT.with_express(true);
+        // Only a build of one conduit whose puts say they are express sends one with the frame it joins.
+        let joins = cfg!(all(feature = "pubsub-qos", not(feature = "transport-qos")));
+        for past_the_batch in [false, true].into_iter().skip(usize::from(!joins)) {
+            for lets_go in [true, false] {
+                let link = RoomLink::new(true);
+                let actions = session(&link);
+                actions.set_room_ask(RoomAsk::Tries);
+                assert!(actions.begin_burst(), "CONTROL: this call opened it");
+                let half = actions.negotiated_batch_mtu() / 2;
+                assert_eq!(put(&actions, half), Some(Ok(())), "it waits in the burst");
+                assert!(link.sent().is_empty(), "CONTROL: nothing left");
+                link.untaken.store(lets_go, Ordering::SeqCst);
+                let later = if past_the_batch {
+                    put(&actions, half)
+                } else {
+                    actions.send_plain_put_qos(key(), &[0x5a; 8], Some(asks), express)
+                };
+                let told = if lets_go {
+                    Err(SendWireError::NoRoom)
+                } else {
+                    Ok(())
+                };
+                let case = (past_the_batch, lets_go);
+                assert_eq!(later, Some(told), "{case:?}");
+                assert_eq!(actions.take_room_refused(), lets_go, "{case:?}");
+                assert_eq!(link.let_go.load(Ordering::SeqCst), usize::from(lets_go));
+                link.untaken.store(false, Ordering::SeqCst);
+                assert_eq!(actions.close_burst(true), lets_go, "{case:?}");
+                assert!(actions.begin_burst());
+                assert_eq!(put(&actions, 8), Some(Ok(())));
+                assert!(
+                    !actions.close_burst(true),
+                    "CONTROL: the next burst is whole"
+                );
+            }
         }
     }
 

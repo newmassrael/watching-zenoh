@@ -628,7 +628,7 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
 /// once, in a session of the one link it dialled too: that node is a client, whose tokens the session
 /// answers from its tables. The session holds no token of its own. The CONTROL is a session told none of
 /// its own, which is handed each. Turned red by a session that hands each key once only where it holds a
-/// token (`registry::KnownWalk::step_peers`), and by a build whose snapshot reads a key's rows from a
+/// token (`registry::KnownWalk::step_snapshot`), and by a build whose snapshot reads a key's rows from a
 /// list its engine lent no rows of the peers' for (`wz_peer_pools` of `build.rs`): each token is then the
 /// first on its key.
 #[cfg(feature = "liveliness-to-self")]
@@ -1972,6 +1972,79 @@ fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
     });
 }
 
+/// Of a token that answers a snapshot the node that says it is read once, and beside it that of each
+/// other link the snapshot still waits on: none of a link whose answer ended, and none at all once its
+/// own link alone is waited on. Turned red by a walk that reads the token's node again at each link
+/// (`FaceSets::token_beside`), and by one of every link that is up (`Dispatch::said_beside`).
+#[cfg(all(feature = "listen", feature = "std", feature = "push"))]
+#[test]
+fn a_token_that_answers_a_snapshot_reads_the_nodes_of_the_links_still_waited_on() {
+    use crate::engine::NODES_READ;
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    const LINKS: usize = 4;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = sim.open_ip_on(
+            super::sim::SESSION_HOST,
+            super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    max_faces: 5,
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]),
+        );
+        let endpoint = super::listened(&listener).pop().expect("one port is bound");
+        let _turned = sim.beside(&listener);
+        let at: SocketAddr = endpoint
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("the endpoint names its port");
+        let links: [_; LINKS] = core::array::from_fn(|n| {
+            let n = u8::try_from(n).expect("a few links");
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n));
+            let link =
+                sim.tcp_stand_in_dialling(host, at, 0xc1 + n, wz_session_core::WhatAmI::Peer);
+            link.send(Command::MuteInterests);
+            link
+        });
+        sim.turns_until("a face for each link", || listener.faces_up() == LINKS);
+        sim.turns_to_rest();
+        let (issued, leg) = ask(&listener, "demo/snap/**", 60_000, None);
+        assert_eq!(issued, Ok(LINKS), "seed {seed:#x}: every link is asked");
+        sim.turns_to_rest();
+        let asked = links
+            .each_ref()
+            .map(|link| link.seen(|s| *s.interest_ids.last().expect("the link was asked")));
+        let mut id = 20;
+        let mut reads = || {
+            id += 1;
+            links[0].send(Command::AnswerTokenOf(asked[0], id, "demo/snap/one"));
+            let before = NODES_READ.get();
+            sim.turns_to_rest();
+            assert_eq!(leg.lock().replies.drain(..).count(), 1, "token {id}");
+            NODES_READ.get() - before
+        };
+        assert_eq!(reads(), LINKS, "seed {seed:#x}: its own and three others");
+        for (link, asked) in links.iter().zip(asked).take(3).skip(1) {
+            link.send(Command::EndAnswer(asked));
+        }
+        sim.turns_to_rest();
+        assert_eq!(reads(), 2, "seed {seed:#x}: its own and the last other");
+        links[3].send(Command::EndAnswer(asked[3]));
+        sim.turns_to_rest();
+        assert_eq!(reads(), 0, "seed {seed:#x}: none but its own is waited on");
+        links[0].send(Command::EndAnswer(asked[0]));
+        sim.turns_to_rest();
+        assert!(leg.lock().ended, "seed {seed:#x}: every Final arrived");
+    });
+}
+
 /// What the checker searches of a snapshot the session's own tokens answer beside a peer's
 /// (`wz_host_sync::model`), every schedule of the thread that asks it and of the one that reads the
 /// link the peer answers on.
@@ -2111,7 +2184,7 @@ mod searches {
     /// peer's is handed while some of its own are ahead (`own_answered`). CONTROL: in some schedule an answer of the peer's found no room and was left where its
     /// link holds it, to be read on. Turned red by one admitted with no place taken for it
     /// (`DirectSink::leaves_behind` answering no), which the session lets go of, or by an own token let
-    /// go of where it finds no room (`Session::hand_own_tokens`), its walk moved past it.
+    /// go of where it finds no room (`Session::hand_tokens`), its walk moved past it.
     #[test]
     fn a_snapshot_with_room_for_one_waiting_reply_loses_none() {
         let left = Arc::<AtomicUsize>::default();
@@ -2240,7 +2313,7 @@ mod searches {
     /// session is told each token or each key. The call stands
     /// from before the issue hands the first of them till the issue returned, so of the three it is left
     /// all but one find the one place taken. CONTROL: a call stood so. Turned red by a walk moved past a token its get did not take, by tokens left to nobody
-    /// (`Session::hand_own_tokens`), by the leg they are owed on ended by the issue
+    /// (`Session::hand_tokens`), by the leg they are owed on ended by the issue
     /// (`Session::hand_known_tokens`), or by a row that keeps no key to read them on
     /// (`ReplyAcceptance::Unjudged`).
     fn own_tokens_beside_a_standing_call(told: crate::LivelinessToSelf) {

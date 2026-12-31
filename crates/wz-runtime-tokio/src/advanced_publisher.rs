@@ -160,16 +160,18 @@ where
         })
     }
 
-    /// Send one beacon on `session`, with the options of its arm. A failure is not fatal: the next
-    /// period sends it again.
+    /// Send one beacon on `session`, with the options of its arm: whether it was taken. A failure is not
+    /// fatal: the next period sends it again.
     #[cfg(feature = "ext-pubsub-sample-miss-detection")]
     fn send_beacon(
         session: &Session<R, T, Unicast>,
         keyexpr: &str,
         payload: &[u8],
         sporadic: bool,
-    ) {
-        let _ = session.publish(keyexpr, payload, heartbeat_publish_options(sporadic));
+    ) -> bool {
+        session
+            .publish(keyexpr, payload, heartbeat_publish_options(sporadic))
+            .is_ok()
     }
 
     /// Publish `payload` with no value metadata: [`Self::put_with`] under the default options.
@@ -243,7 +245,7 @@ where
     pub fn emit_heartbeat_once(&self) -> bool {
         self.block
             .emit_heartbeat_once(|keyexpr, payload, sporadic| {
-                Self::send_beacon(&self.session, keyexpr, payload, sporadic)
+                Self::send_beacon(&self.session, keyexpr, payload, sporadic);
             })
     }
 

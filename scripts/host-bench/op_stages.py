@@ -106,10 +106,12 @@ class Refused(Exception):
 class Profile:
     """One callgrind file: the exclusive Ir of each function (by name, every node of the name merged),
     the Ir of each call arc (caller name to callee name, inclusive) and its calls, how many times each
-    function was called (every caller's calls= summed), and the file's total."""
+    function was called (every caller's calls= summed), and the file's total. `lines` is the exclusive Ir
+    again by function, source file and line, a line of an inlined body under the file it was written in."""
 
     def __init__(self) -> None:
         self.exclusive: dict[str, int] = {}
+        self.lines: dict[tuple[str, str, int], int] = {}
         self.arcs: dict[str, dict[str, int]] = {}
         self.arc_calls: dict[str, dict[str, int]] = {}
         self.calls: dict[str, int] = {}
@@ -119,10 +121,15 @@ class Profile:
 
 def parse_callgrind(text: str, where: str) -> Profile:
     """The format of callgrind 3.x (valgrind's docs, "Callgrind Format Specification"): name
-    compression "(id) name" then "(id)", functions shared by fn= and cfn=; a cost line after calls= is
-    that call's inclusive cost, every other cost line the current function's own."""
+    compression "(id) name" then "(id)", functions shared by fn= and cfn=, files by fl=, fi=, fe= and
+    cfi= (or cfl=); a cost line after calls= is that call's inclusive cost, every other cost line the current
+    function's own, at a line written whole or by its distance from the last cost line's."""
     prof = Profile()
     names: dict[str, str] = {}
+    files: dict[str, str] = {}
+    file = "???"
+    at_line = 0
+    line_index: int | None = 0
     positions = 1
     ir_index: int | None = None
     current: str | None = None
@@ -139,6 +146,9 @@ def parse_callgrind(text: str, where: str) -> Profile:
             fields = line.split()
             values = fields[positions:]
             ir = int(values[ir_index]) if ir_index < len(values) else 0
+            said = "*" if line_index is None else fields[line_index]
+            if said != "*":
+                at_line = at_line + int(said) if said[0] in "+-" else int(said)
             if call_cost_next:
                 if current is None or callee is None:
                     raise Refused(f"{where}:{number}: a call's cost outside a function")
@@ -149,6 +159,8 @@ def parse_callgrind(text: str, where: str) -> Profile:
                 if current is None:
                     raise Refused(f"{where}:{number}: a cost line outside a function")
                 prof.exclusive[current] = prof.exclusive.get(current, 0) + ir
+                place = (current, file, at_line)
+                prof.lines[place] = prof.lines.get(place, 0) + ir
                 prof.total += ir
             continue
         spec = re.match(r"^([A-Za-z_]+)\s*([=:])\s*(.*)$", line)
@@ -157,7 +169,9 @@ def parse_callgrind(text: str, where: str) -> Profile:
         key, sep, value = spec.group(1), spec.group(2), spec.group(3).strip()
         if sep == ":":
             if key == "positions":
-                positions = len(value.split())
+                kinds = value.split()
+                positions = len(kinds)
+                line_index = kinds.index("line") if "line" in kinds else None
             elif key == "events":
                 events = value.split()
                 if "Ir" not in events:
@@ -180,6 +194,12 @@ def parse_callgrind(text: str, where: str) -> Profile:
                 current = name
             else:
                 callee = name
+        elif key in ("fl", "fi", "fe", "cfi", "cfl"):
+            match = re.match(r"^\((\d+)\)(?:\s+(.*))?$", value)
+            if match and match.group(2) is not None:
+                files[match.group(1)] = match.group(2)
+            if key in ("fl", "fi", "fe"):
+                file = files.get(match.group(1), "???") if match else value
         elif key == "calls":
             if callee is not None:
                 times = int(value.split()[0])
@@ -291,6 +311,8 @@ def merged(profiles: list[Profile]) -> Profile:
     for prof in profiles:
         for name, cost in prof.exclusive.items():
             whole.exclusive[name] = whole.exclusive.get(name, 0) + cost
+        for place, cost in prof.lines.items():
+            whole.lines[place] = whole.lines.get(place, 0) + cost
         for caller, callees in prof.arcs.items():
             into = whole.arcs.setdefault(caller, {})
             for callee, cost in callees.items():
@@ -757,6 +779,12 @@ def cmd_selftest() -> int:
     refused("no Ir among the events", lambda: parse_callgrind("events: Dr\nfn=(1) a\n0 1\n", "s"))
     two = parse_callgrind("positions: instr line\nevents: Dr Ir\nfn=(1) a\n0x10 3 1 7\n+2 4 1 9\n+1 5 3\n", "s")
     expect("two positions, Ir the second event, an event left off a line is 0", two.exclusive.get("a"), 16)
+    # Red when a line is read against the target of the call above it, or in the file of a body inlined before.
+    placed = parse_callgrind("events: Ir\nfl=(1) a.rs\nfn=(1) a\n10 5\nfi=(2) b.rs\n+4 3\n* 2\nfe=(1)\n-2 1\n"
+                             "cfi=(3) c.rs\ncfn=(2) c\ncalls=1 90\n13 40\n+1 6\nfl=(3)\nfn=(2)\n90 40\n", "s")
+    expect("each line's own, in the file it was written in", placed.lines,
+           {("a", "a.rs", 10): 5, ("a", "b.rs", 14): 5, ("a", "a.rs", 12): 1, ("a", "a.rs", 14): 6, ("c", "c.rs", 90): 40})
+    expect("the threads' lines add up", merged([placed, placed]).lines[("a", "b.rs", 14)], 10)
 
     w = Classifier(rules, "get", "W")
     p = Classifier(rules, "get", "P")

@@ -4945,10 +4945,10 @@ pub enum LegSettle<'m> {
     /// The face at `at` lost its link: what it owed is taken, standing or ended, and a standing get
     /// it owed is cut short ([`GetFate::Lost`]).
     Lost { at: usize },
-    /// A member of the group at `at` left it owing its Final, which is taken: a standing get goes on
-    /// without it, cut short as by [`Self::Lost`].
-    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-    Left { at: usize },
+    /// The members the group at `at` has left owe `most` Finals: a standing get it owed more goes on
+    /// without the rest, cut short as by [`Self::Lost`].
+    #[cfg(feature = "session-multicast")]
+    Left { at: usize, most: u16 },
     /// What the face at `at` owed is asked of another in its place: taken as a loss takes it, the
     /// get as whole as it was.
     Moved { at: usize },
@@ -4989,9 +4989,11 @@ pub enum ReplyAdmitted<C> {
     Passed(Option<C>),
     /// Held back: by the get's consolidation for its end, or for the end of the call of it that runs.
     Held,
-    /// Not handed on: no standing get of the handle, a key its gate does not take, or a reply
-    /// older than what its key holds.
+    /// Not handed on: no standing get of the handle, or a reply older than what its key holds.
     Dropped,
+    /// Not handed on: the get stands and waits for the face, and does not ask for the reply's key, or
+    /// that is a text no key matches.
+    Refused,
     /// Not handed on, though its get stands and takes it: no room to wait for the call of the get
     /// that runs. The get is told at its end ([`GetFate::Short`]).
     Lost,
@@ -5003,7 +5005,7 @@ impl<C> ReplyAdmitted<C> {
     pub fn call(self) -> Option<C> {
         match self {
             Self::Passed(call) => call,
-            Self::Held | Self::Dropped | Self::Lost => None,
+            Self::Held | Self::Dropped | Self::Refused | Self::Lost => None,
         }
     }
 }
@@ -5166,8 +5168,6 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             fate: get_row::FateCell::standing(),
             replies: get_row::RepliesSaid::new(expose),
             beside: self.narrow,
-            #[cfg(feature = "session-multicast")]
-            members_over: get_row::MembersOver::NONE,
             asked: self.asked,
             heard: 0,
             #[cfg(feature = "liveliness-get")]
@@ -5215,21 +5215,30 @@ trait KeyIdRule<F: RowCallbacks, P: Storage> {
 /// of the dictionary the dictionary's own id for it, which names that key in this session's space
 /// too, and any other key none of the dictionary's. So an id alone says whether a declaration was of
 /// a key of the dictionary, which is what a link of the `shared` form sends no retraction by
-/// (`LinkKeys::withholds_retraction`).
+/// (`LinkKeys::withholds_retraction`). In a build of groups none takes the number the session asks its
+/// groups for tokens by (`SessionTables::group_ask_number`), which each ask declares and takes back.
 struct OwnIds;
 
 impl<F: RowCallbacks, P: Storage> KeyIdRule<F, P> for OwnIds {
-    #[cfg(feature = "shared-key-ids")]
     fn next_from(&self, tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
-        match tables.shared_key_ids() {
-            Some(ids) => ids.next_free_id(from),
-            None => Some(from),
+        #[cfg(feature = "shared-key-ids")]
+        let next = match tables.shared_key_ids() {
+            Some(ids) => ids.next_free_id(from)?,
+            None => from,
+        };
+        #[cfg(not(feature = "shared-key-ids"))]
+        let next = from;
+        // Every number past that one is of a list.
+        #[cfg(feature = "session-multicast")]
+        if tables
+            .group_ask_number()
+            .is_some_and(|asks| next >= asks.get())
+        {
+            return None;
         }
-    }
-
-    #[cfg(not(feature = "shared-key-ids"))]
-    fn next_from(&self, _tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
-        Some(from)
+        #[cfg(not(any(feature = "shared-key-ids", feature = "session-multicast")))]
+        let _ = tables;
+        Some(next)
     }
 
     #[cfg(feature = "shared-key-ids")]
@@ -5385,7 +5394,7 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     abandoned: abandoned::Abandoned,
     /// The links that had no room for a get that waits for some ([`Self::wait_for_room`]), a bit each.
     #[cfg(feature = "reply-loss-marks")]
-    unasked: F::GetLegs,
+    unasked: <F::GetLegs as crate::get_legs::LegColumn>::Links,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -6290,6 +6299,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "shared-key-ids")]
     pub fn shared_key_ids(&self) -> Option<&crate::shared_key_ids::KeyIds> {
         self.shared_key_ids.as_ref()
+    }
+
+    /// The number the session asks its groups for tokens by ([`crate::group_ask::ask_number`]), which no
+    /// key it declares takes.
+    #[cfg(feature = "session-multicast")]
+    pub fn group_ask_number(&self) -> Option<core::num::NonZero<ExprId>> {
+        #[cfg(feature = "shared-key-ids")]
+        let reserves = |id| self.shared_key_ids().is_some_and(|ids| ids.reserves(id));
+        #[cfg(not(feature = "shared-key-ids"))]
+        let reserves = |_| false;
+        crate::group_ask::ask_number(reserves)
     }
 
     /// Hold whether every peer that stands holds the shared key ids as well, so a declaration of a
@@ -9401,10 +9421,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.is_of(answers)
             || row.fate() != GetFate::Standing
             || !row.owed.owes(at)
-            || !row.admits(reply)
             || !row.answered_by(member)
         {
             return ReplyAdmitted::Dropped;
+        }
+        if !row.admits(reply) {
+            return ReplyAdmitted::Refused;
         }
         row.answered();
         if F::PATIENCE_TICKS != 0 {
@@ -9560,7 +9582,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`IterationEvent::AnswersMissed`](crate::driver_loop::IterationEvent)): every standing get
     /// that peer still owes an answer is told at its end that its answer may be cut
     /// ([`GetFate::Holed`]). One whose Final the peer said (`Self::end_member`), or that was asked
-    /// before it came (`Self::member_came`), is told nothing.
+    /// before it came (`Self::owe_members`), is told nothing.
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
@@ -9724,7 +9746,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let stands = row.fate() == GetFate::Standing;
         let cut = match settle {
             LegSettle::Lost { .. } => Some(GetFate::Lost),
-            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            #[cfg(feature = "session-multicast")]
             LegSettle::Left { .. } => Some(GetFate::Lost),
             LegSettle::TakeBack { cut, .. } => cut,
             _ => None,
@@ -9746,11 +9768,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ if !stands => return None,
             LegSettle::Owe { at, leg } => {
                 row.owed.owe(at, leg)?;
-                // The bits of a group counted there before are of its members.
-                #[cfg(feature = "session-multicast")]
-                if row.owed.is_first_group(at) {
-                    row.members_over = get_row::MembersOver::NONE;
-                }
                 return Some(LegEnded::Owed);
             }
             LegSettle::OweLinks { links } => {
@@ -9762,8 +9779,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 (None, true)
             }
             LegSettle::Final { at, member } if row.answered_by(member) => (Some(at), false),
-            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-            LegSettle::Left { at } => (Some(at), false),
+            #[cfg(feature = "session-multicast")]
+            LegSettle::Left { at, most } => {
+                if !row.owed.at_most(at, most) {
+                    return None;
+                }
+                (None, true)
+            }
             LegSettle::Final { .. } => return None,
         };
         if at.is_some_and(|at| !row.owed.end(at, whole)) || !stands {
@@ -9806,6 +9828,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_some()
     }
 
+    /// [`Self::owe_leg`] of the group at place `at`, whose `members` that stand, by the tags their
+    /// records are handed under, owe the get `finals` Finals between them. One that comes later was
+    /// asked nothing and owes nothing.
+    #[cfg(feature = "session-multicast")]
+    pub fn owe_members(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        finals: u16,
+        members: impl Iterator<Item = u64>,
+    ) -> bool {
+        use crate::get_legs::{LegColumn, LegOwes};
+        let owed = self.owe_leg(handle, at, LegOwes::Members(finals));
+        if let Some(row) = self.kept_pending_get_mut(handle).filter(|_| owed) {
+            for sender in members {
+                let _ = row.owed.set_member(at, sender, true);
+            }
+        }
+        owed
+    }
+
     /// The legs of the standing get `handle` names asked of every face whose bit `links` sets,
     /// one Final each, in one write: what its issue owes once the hold that begins it knows the
     /// faces it asks, before anything the hold sends can be answered. Whether the get stood.
@@ -9837,7 +9880,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
-    pub fn unasked_links(&mut self) -> F::GetLegs {
+    pub fn unasked_links(&mut self) -> <F::GetLegs as crate::get_legs::LegColumn>::Links {
         use crate::get_legs::LegColumn;
         let mut gone = self.unasked;
         let mut cursor = 0;
@@ -9967,6 +10010,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Take, for the snapshot `handle` names, only the tokens on a key `key` meets: one asked of a group
+    /// on a wider key than its own (`crate::group_ask::widened`). Whether it stood to be narrowed, and
+    /// there was room for the key.
+    #[cfg(all(feature = "liveliness-get", feature = "session-multicast"))]
+    #[cold]
+    pub fn admit_answers_only_on(&mut self, handle: PendingGetHandle, key: &str) -> bool {
+        let Ok(kept) = KeyMaker::key(&self.keys, key) else {
+            return false;
+        };
+        match self.kept_pending_get_mut(handle) {
+            Some(row) if row.fate() == GetFate::Standing => {
+                row.gate = Some(kept);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The session's own tokens answer the snapshot `handle` names beside its peers', as they do not
     /// one addressed to another node, and are to be handed from the row `from` of the table of
     /// entities on: from the first as the snapshot is asked, from past the last one handed at each
@@ -10084,48 +10145,70 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The member of the group at place `at` whose records are handed under the tag `sender` said its
     /// Final of the get `handle` names: what is lost of that member from now on is none of the get's
-    /// ([`Self::miss_replies`]). Said beside the end of its leg ([`Self::answer_leg`]).
+    /// ([`Self::miss_replies`]). Said ahead of the end of its leg ([`Self::answer_leg`]), which is not to
+    /// be ended where this answers `false`: that member owed the get none, so its Final, one said twice
+    /// or of a member that came after the get was asked, is stray and no other's.
     #[cfg(feature = "session-multicast")]
-    pub fn end_member(&mut self, handle: PendingGetHandle, at: usize, sender: u64) {
+    pub fn end_member(&mut self, handle: PendingGetHandle, at: usize, sender: u64) -> bool {
         use crate::get_legs::LegColumn;
         let get = match self.kept_pending_get(handle) {
             Some(_) => Some(handle),
             None => self.narrow_get_of(handle),
         };
-        if let Some(row) = get.and_then(|get| self.kept_pending_get_mut(get)) {
-            if row.owed.is_first_group(at) {
-                row.members_over.note(sender);
+        get.and_then(|get| self.kept_pending_get_mut(get))
+            .is_none_or(|row| row.owed.set_member(at, sender, false) != Some(false))
+    }
+
+    /// The node of the member `from` of the group at place `at` stands at the address of the member
+    /// `to` too, both by the tags their records are handed under: it says one Final, from either, so it
+    /// owes at `to` what it owes at `from`.
+    #[cfg(feature = "session-multicast")]
+    pub fn member_goes_on(&mut self, at: usize, from: u64, to: u64) {
+        use crate::get_legs::LegColumn;
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                if row.owed.member_owes(at, from) != Some(false) {
+                    let _ = row.owed.set_member(at, to, true);
+                }
             }
         }
     }
 
-    /// A member came to the group at place `at`, its records handed under the tag `sender`: no get
-    /// asked before it came was asked of it, whatever the member before it in its row owed.
+    /// The member of the group at place `at` whose records were handed under the tag `sender` left it,
+    /// and says no Final there: whoever is met in its row next owes none of the gets asked before.
+    /// What the group owes them without it is [`Self::end_left`]'s.
     #[cfg(feature = "session-multicast")]
-    pub fn member_came(&mut self, at: usize, sender: u64) {
+    pub fn member_left(&mut self, at: usize, sender: u64) {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            self.end_member(handle, at, sender);
+            let _ = self.end_member(handle, at, sender);
         }
     }
 
-    /// The member `node` of the group at place `at`, whose records were handed under the tag `sender`,
-    /// left it: each standing get of a subscriber's column goes on without the Final it owed, cut short
-    /// as by a link lost ([`Self::lose_face_legs`]). Any other waits to its deadline, as zenoh-pico's
-    /// does.
-    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-    pub fn lose_member(&mut self, at: usize, sender: u64, node: &[u8]) {
+    /// A member of the group at place `at` left it: each standing get goes on without what it owed, cut
+    /// short as by a link lost ([`Self::lose_face_legs`]). `owing` counts the nodes that stand in the
+    /// group and owe a get, handed whether the node of an id owes it nothing at the row of a tag, and a
+    /// get is owed no more Finals than that. The bound is read off who stands, so it is the same
+    /// however many left since the last, in whichever order, and one that said its Final takes no
+    /// other's with it.
+    ///
+    /// A member of a row past those a get tells apart (`crate::get_legs::LegColumn::member_owes`) counts as
+    /// owing while it stands, so one that left there, others there having answered, may be waited for
+    /// until the get's deadline.
+    #[cfg(feature = "session-multicast")]
+    #[cold]
+    #[inline(never)]
+    pub fn end_left(&mut self, at: usize, owing: impl Fn(&dyn Fn(u64, &[u8]) -> bool) -> usize) {
         use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            let asks = row.is_query() && row.owner.is_some_and(GetsOwner::asks_again);
-            let owes = asks
-                && row.owed.is_first_group(at)
-                && row.members_asked().owes(sender, node) == Some(true);
-            if owes {
-                self.end_member(handle, at, sender);
-                let _ = self.settle_leg(handle, LegSettle::Left { at });
+            if row.fate() != GetFate::Standing || !row.owed.owes(at) {
+                continue;
             }
+            let most = owing(&|sender, node| row.owes_member(at, sender, node) == Some(false));
+            let most = u16::try_from(most).unwrap_or(u16::MAX);
+            let _ = self.settle_leg(handle, LegSettle::Left { at, most });
         }
     }
 
@@ -11836,6 +11919,10 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         self.shared_key_ids()
     }
 
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static> {
+        self.key_gate.declared_keys()
+    }
+
     fn epoch(&self) -> u64 {
         self.subscriber_epoch
     }
@@ -12493,6 +12580,19 @@ impl<'k> PinnedFanOut<'k> {
         }
         #[cfg(not(feature = "link-sets"))]
         self
+    }
+
+    /// Whether it is the first walk of a peer's message: not of one the session itself published, of a
+    /// token, nor of the second copy of a message told by another way.
+    pub fn is_a_peers_first_copy(&self) -> bool {
+        matches!(
+            self.reach,
+            FanReach::Samples {
+                remote: true,
+                #[cfg(feature = "group-link-once")]
+                told: None,
+            }
+        )
     }
 
     /// This walk, of a message or a token that came over the face of `face`: a row whose links

@@ -133,8 +133,8 @@ pub(in crate::engine) struct Lent<
     /// own.
     #[cfg(wz_rows_handed)]
     pub(in crate::engine) engine_rows: table_rows::EngineTableRows,
-    /// The stores of the replies the links have no room for, one for each place a link may take, written
-    /// by nothing yet.
+    /// The stores of what the links have no room for, one for each place of the faces, written by nothing
+    /// yet.
     #[cfg(wz_replies_by_link)]
     pub(in crate::engine) reply_stores: owed::LinkStores,
     /// The room of the waits the session's read makes at once, which its reader holds for the
@@ -207,8 +207,8 @@ pub(in crate::engine) fn session_rooms<L: CoopLinks>(
     Ok(rooms)
 }
 
-/// Let go of the session's state at `core`, each part once and where it lies, in the order the
-/// state declares its parts: the engine's half, the faces, the application's tables and what the
+/// Let go of the session's state at `core`, each part once and where it lies, in an order of its
+/// own, not the one the state lays its parts in: the engine's half, the faces, the application's tables and what the
 /// faces that went owe, the watches and the delivery, the keys after every table that keeps one
 /// there, the planes, and the held parts last, the arena last of them: the state's cell drops none
 /// of it. The session's hold of its time base goes after every part but the arena.

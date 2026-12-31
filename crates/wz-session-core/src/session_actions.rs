@@ -3266,9 +3266,9 @@ impl PutAsk {
 /// What the heads of a frame and of the two messages it holds
 /// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
-/// a queryable or an interest says past them).
+/// a queryable or an interest says past them). Those of a group's ask for tokens take no more.
 #[cfg(wz_data_send)]
-const BESIDE_HEADS: usize = 128;
+pub(crate) const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
 /// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
@@ -3510,9 +3510,9 @@ impl PushWire<'_> {
     }
 }
 
-/// A publication written for a later send on one link ([`SessionLinkActions::write_put`],
-/// [`SessionLinkActions::write_kept_put`]): how many bytes it is and how it rides, which that send reads
-/// as the publication's own would have ([`SessionLinkActions::send_written_put`]).
+/// A publication written for a later send on one link ([`write_put`], [`write_kept_put`]): how many
+/// bytes it is and how it rides, which that send reads as the publication's own would have
+/// ([`SessionLinkActions::send_written_put`]).
 #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrittenPut {
@@ -3522,8 +3522,78 @@ pub struct WrittenPut {
     pub send: SendAs,
     /// The QoS the message carries.
     pub qos: crate::sample::QosLevel,
-    /// What the link's statistics count it as.
-    pub class: crate::stats::NetworkStatsClass,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+impl WrittenPut {
+    /// Hand `send` the message its `bytes` are, as the publication's own send would hand it.
+    pub fn with_message<R>(
+        &self,
+        bytes: &[u8],
+        send: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+    ) -> R {
+        let body = crate::tx_buf::kept_body(bytes);
+        send(&crate::transport_tx::OutboundMessage::publication(
+            self.send.priority,
+            self.send.reliable,
+            self.qos,
+            crate::transport_tx::size_hint(|| bytes.len()),
+            crate::stats::NetworkStatsClass::unread(),
+            crate::tx_buf::WireWriter::new(&body),
+        ))
+    }
+}
+
+/// The publication of `parts` written into the room `room` hands for as many bytes as it is told, as the
+/// network message a link would be handed for it, for a sender that has no link in hand or whose link
+/// may not take it yet, and which sends it then ([`SessionLinkActions::send_written_put`]). Its key is
+/// named by its whole text: an id of the session's may be told gone before then, or not told yet. `None`
+/// where there is no such room. Nothing is dispatched, judged or counted.
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+pub fn write_put<'o>(
+    key: crate::named_key::NamedKey<'_>,
+    parts: PushParts<'_>,
+    send: SendAs,
+    room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
+) -> Option<WrittenPut> {
+    let write = PushWire {
+        named: (0, Some(key.text())),
+        value: &parts.value,
+        qos: push_qos(parts.meta.qos),
+        form: parts.form()?,
+    };
+    let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
+    let out = room(crate::tx_buf::encoded_len(encode))?;
+    let len = crate::tx_buf::over_slice(out, |out| write.write_wire(out)).ok()?;
+    Some(WrittenPut {
+        len,
+        send,
+        qos: write.qos,
+    })
+}
+
+/// [`write_put`] of a Put a take kept, whose key's whole text is `text`.
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+pub fn write_kept_put<'o, B>(
+    text: &str,
+    put: &KeptPut<'_, B>,
+    room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
+) -> Option<WrittenPut> {
+    let body = put.message.body;
+    let most =
+        crate::tx_buf::encoded_len(body).saturating_add(crate::lent_push::whole_name_len(text));
+    let out = room(most)?;
+    let by_id = crate::tx_buf::write_body_into(body, out)?;
+    let conduit = put.message.outbound.conduit;
+    Some(WrittenPut {
+        len: crate::lent_push::name_whole(out, by_id, text)?,
+        send: SendAs {
+            reliable: conduit.reliable,
+            express: put.express,
+            priority: conduit.priority,
+        },
+        qos: put.message.outbound.qos,
+    })
 }
 
 /// A Put a take kept, as every link it goes to is sent it ([`SessionLinkActions::send_kept`]): the
@@ -3684,6 +3754,12 @@ impl<'a, B> KeptPut<'a, B> {
     #[inline(always)]
     pub fn block_first(&self) -> bool {
         self.message.outbound.qos.congestion() == crate::qos::CongestionControl::BlockFirst
+    }
+
+    /// The priority the Put rides at.
+    #[cfg(feature = "storage-profile")]
+    pub fn priority(&self) -> crate::qos::Priority {
+        self.message.outbound.conduit.priority
     }
 
     /// The Put `put` on `key`, or the write `whole` says of it where there is one, sent as `send`
@@ -4215,7 +4291,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         if self.tx.conduits.is_active() && !paced_alone {
             return false;
         }
-        self.tx.conduits.set_active(true);
+        self.tx.conduits.begin_burst();
         true
     }
 
@@ -6486,6 +6562,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: crate::transport_tx::LossAnswer::Untold,
+                #[cfg(feature = "routing-namespace")]
+                under_namespace: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -7076,19 +7154,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
-    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
-    /// all it was sent (`close-confirm`): `None` where it asks nothing. It asks a peer that dialled
+    /// Whether this session asks the peer of this link, ahead of its Close, whether it read all it was
+    /// sent (`close-confirm`), read alike by whoever writes the link and by its reader. It asks a peer that dialled
     /// it over a stream, whose program may keep its socket past its session, and so never end the
     /// stream, as zenoh-pico's does (`vendor/zenoh-pico/src/transport/peer.c` @
     /// `if (src->_owns_socket) {`); not a router or a client, whose link is its session's, nor one
     /// whose ids or batches are of another size or form than the question's.
-    ///
-    /// Made of what the session holds, alike however often it is asked for once the link was told
-    /// its end ([`Self::tell_link_end`]): the link that kept the question for want of room, and the
-    /// read that hears its answer, are handed the same.
     #[cfg(wz_close_asks)]
     #[inline(never)]
-    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+    fn asks_at_end(&self) -> bool {
         use crate::policy::CloseConfirm;
         /// A peer's role as its INIT says it ([`Self::peer_whatami_wire`]).
         const PEER: u8 = 1;
@@ -7102,20 +7176,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let asks = asks && !self.is_lowlatency();
         #[cfg(feature = "transport-compression")]
         let asks = asks && !self.is_compression();
-        if !asks {
-            return None;
-        }
+        asks
+    }
+
+    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
+    /// all it was sent: `None` where it asks nothing (`Self::asks_at_end`).
+    ///
+    /// For a caller that holds the link's send place, whose count its number is read of: alike
+    /// however often it is asked for once the link was told its end ([`Self::tell_link_end`]), so a
+    /// link that kept the question for want of room is handed the same. Whoever holds no place hears
+    /// the answer by [`Self::answer_awaited`].
+    #[cfg(wz_close_asks)]
+    #[inline(never)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        let answer = self.answer_awaited()?;
         let mask = self.negotiated_sn_mask();
         let sn = self
             .tx
             .next_number(crate::qos::Priority::DEFAULT, true, mask);
-        crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
+        Some(crate::close_confirm::CloseQuestion::of(answer, sn))
     }
 
     /// [`Self::end_question`] of a build that asks none.
     #[cfg(not(wz_close_asks))]
     #[inline(always)]
     pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        None
+    }
+
+    /// What the peer of this link answers what this session asked it by ([`Self::end_question`]):
+    /// made of nothing a send on the link moves, so the link's reader asks for it with no send place
+    /// held.
+    #[cfg(wz_close_asks)]
+    pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
+        if !self.asks_at_end() {
+            return None;
+        }
+        crate::close_confirm::CloseAnswer::of(&self.params.zid)
+    }
+
+    /// [`Self::answer_awaited`] of a build that asks none.
+    #[cfg(not(wz_close_asks))]
+    #[inline(always)]
+    pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
         None
     }
 
@@ -10221,7 +10324,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(
             feature = "codec-init-body",
             feature = "session-reconnect",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "session-unicast-accept",
+                feature = "accept-cookie",
+                feature = "codec-open-body"
+            )
         )
     ))]
     fn settle_qos_link(&self, outcome: crate::extqos::QosLinkState) {
@@ -10274,7 +10381,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(
             feature = "codec-init-body",
             feature = "session-reconnect",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "session-unicast-accept",
+                feature = "accept-cookie",
+                feature = "codec-open-body"
+            )
         ),
         feature = "transport-multilink"
     ))]
@@ -10295,7 +10406,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(
             feature = "codec-init-body",
             feature = "session-reconnect",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "session-unicast-accept",
+                feature = "accept-cookie",
+                feature = "codec-open-body"
+            )
         ),
         not(feature = "transport-multilink")
     ))]
@@ -11146,7 +11261,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.handle_inbound_consuming(bytes).map(|(frame, _)| frame)
     }
 
-    /// R311ke — seed the RX SN gate baselines of `peer` from the peer's announced
+    /// R311ke — take what the admitted Open of `peer` says: seed the RX SN gate baselines from its announced
     /// `initial_sn` (peer.c:212-214: both channels one before, so the first
     /// frame at `initial_sn` passes), on the ring the capabilities in `facts` give, set on the
     /// gates here, before any frame of the link is judged.
@@ -11157,6 +11272,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The rule the peer's fragments are staged under is written with the seed, from the patch
     /// level the Init exchange settled in `facts`, so a fragment reads it off the receive state.
+    ///
+    /// The peer is held for `lease`, the one its Open says, on the side that dialled and on the side
+    /// that accepted alike. A shorter lease than this end's own brings both deadlines earlier, so
+    /// the link's due is read anew.
     // Under the condition of `admit_open_ack`, which holds wherever `admit_open_syn`'s does.
     #[cfg(all(
         feature = "codec-open-body",
@@ -11165,11 +11284,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    fn seed_rx_sn(
+    // Out of line, the one body of both admissions.
+    #[inline(never)]
+    fn take_peer_open(
         &self,
         peer: &crate::peer_row::PeerCommon<R::Word>,
         facts: &mut SessionFacts,
         initial_sn: u64,
+        lease: u64,
     ) {
         let gates = peer.gates();
         gates.set_ring(self.sn_mask_for(facts.handshake.inbound_peer_init_caps));
@@ -11181,19 +11303,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .negotiated_patch
                 .unwrap_or(crate::extpatch::NO_PATCH),
         );
-    }
-
-    /// Hold the peer for `lease`, the one its admitted Open says, on the side that dialled and on
-    /// the side that accepted alike. A shorter lease than this end's own brings both deadlines
-    /// earlier, so the link's due is read anew.
-    #[cfg(all(
-        feature = "codec-open-body",
-        any(
-            wz_frame_admission,
-            all(test, feature = "alloc", not(feature = "session-slot"))
-        )
-    ))]
-    fn take_peer_lease(&self, lease: u64) {
         self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
         self.link.rearm();
     }
@@ -11241,8 +11350,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.cookie_nonce = None;
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
-            self.seed_rx_sn(peer, f, initial_sn);
-            self.take_peer_lease(lease);
+            self.take_peer_open(peer, f, initial_sn, lease);
         });
         // A peer that knows the tag said it on the OpenSyn this end just took.
         #[cfg(feature = "datagram-close-tag")]
@@ -11319,7 +11427,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::is_init_repeated`]).
     #[cfg(feature = "codec-frame")]
     pub(crate) fn note_init(&self, init: &[u8]) {
-        let hash = crate::text_hash::hash(0, init);
+        let hash = crate::text_hash::hash_apart(0, init);
         self.with_facts(|f| f.handshake.peer_said = PeerSaid::Init { hash, again: false });
     }
 
@@ -11327,7 +11435,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a link that may bring a message twice. Its peer said nothing new by it.
     #[cfg(feature = "codec-frame")]
     pub(crate) fn is_init_repeated(&self, init: &[u8]) -> bool {
-        let hash = crate::text_hash::hash(0, init);
+        let hash = crate::text_hash::hash_apart(0, init);
         !self.link.brings_each_once()
             && self.with_facts(|f| matches!(f.handshake.peer_said, PeerSaid::Init { hash: took, .. } if took == hash))
     }
@@ -11502,8 +11610,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.peer_remote_bound = bound;
             // R311ke — pico captures `_initial_sn_rx` from either Open body
             // (transport.c:196/270).
-            self.seed_rx_sn(peer, f, initial_sn);
-            self.take_peer_lease(lease);
+            self.take_peer_open(peer, f, initial_sn, lease);
             true
         })
     }
@@ -13361,29 +13468,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             open
         };
         if !open {
-            // R2825 — no link can take it: upstream's `no-link` drop.
-            #[cfg(feature = "transport-stats")]
-            self.drop_for_no_link(priority, count.class());
-            #[cfg(feature = "link-loss-count")]
-            if self.link.tx.goes_nowhere() {
-                let bytes = crate::tx_buf::encoded_len(message.body);
-                self.link
-                    .tx
-                    .count_never_left(conduit.rides.messages(), bytes as u64);
-                return Ok(Dispatched::Sent);
-            }
-            // A link whose writer ended under its session, or whose session ended under the sender:
-            // the message is the link's loss, whatever its sender is told.
-            #[cfg(feature = "link-loss-count")]
-            if self.handshake_completed() {
-                self.count_lost(
-                    u64::from(conduit.rides.messages()),
-                    &self.route(),
-                    wire_reliability,
-                    priority,
-                );
-            }
-            return Err(SendWireError::TransportUnavailable);
+            return self.answer_unlinked(message, &self.route(), priority);
         }
         // The link the message leaves by is chosen once (`TxRoute::select_link`), here: its frame
         // is written on it, and the message is counted, dropped or lost on it.
@@ -13825,6 +13910,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = (stage, route, conduit, priority, count);
     }
 
+    /// Answer `message`, of `priority`'s conduit, which no link of `route` can take: the one it goes by
+    /// writes nothing more, or its session ended under the sender. The message is the link's loss,
+    /// whatever its sender is told, and no frame carried it.
+    #[cfg(wz_data_send)]
+    #[cold]
+    #[inline(never)]
+    fn answer_unlinked(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        route: &crate::transport_tx::TxRoute<'_, R>,
+        priority: Priority,
+    ) -> Result<Dispatched, SendWireError> {
+        // R2825 — no link can take it: upstream's `no-link` drop.
+        #[cfg(feature = "transport-stats")]
+        self.drop_for_no_link(priority, message.count.class());
+        #[cfg(feature = "link-loss-count")]
+        {
+            let conduit = message.outbound.conduit;
+            if self.link.tx.goes_nowhere() {
+                let bytes = crate::tx_buf::encoded_len(message.body);
+                self.link
+                    .tx
+                    .count_never_left(conduit.rides.messages(), bytes as u64);
+                return Ok(Dispatched::Sent);
+            }
+            if self.handshake_completed() {
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    route,
+                    crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
+                    priority,
+                );
+            }
+        }
+        #[cfg(not(feature = "link-loss-count"))]
+        let _ = (message, route, priority);
+        Err(SendWireError::TransportUnavailable)
+    }
+
     /// Answer a push of `message` made at `stage` by `route` on `priority`'s conduit, `droppable` for
     /// want of room or not, telling the link's writer of it and counting it.
     #[cfg(wz_data_send)]
@@ -13939,6 +14063,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if self.lost_for_room() && self.settle_lost() == TxExpiry::Kept =>
             {
                 Err(self.kept_expiry())
+            }
+            // Its link was found gone as the message asked it for room: no frame of it was built.
+            Pushed::Written(Err(SendWireError::TransportUnavailable)) => {
+                self.answer_unlinked(message, route, priority)
             }
             // Counted as pushed: a loss as the link's own counts take it, and a typed refusal past
             // the room check (the message's body), as only a congestion drop leaves the count.
@@ -14086,19 +14214,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::batch_stop`] / an overflow / an express message drains it.
     ///
     /// Idempotent: re-starting an already-active window is a no-op that
-    /// keeps the open frame. (pico returns an error there, but only because
-    /// `_z_transport_start_batching` HOLDS the TX mutex for the whole
-    /// window — re-entry would self-deadlock. wz locks per operation, so
-    /// double-start has no hazard to guard.)
+    /// keeps the open frame. A caller that answers for a second start, as
+    /// zenoh-pico's `zp_batch_start` does, reads
+    /// [`Self::open_batch_window`].
     ///
     /// R311g signature-stability — the method exists across feature
     /// states; minus `transport-batching` it rejects with
     /// [`SendWireError::FeatureDisabled`].
     pub fn batch_start(&self) -> Result<(), SendWireError> {
+        self.open_batch_window().map(|_| ())
+    }
+
+    /// [`Self::batch_start`], and whether this call opened the window: of two
+    /// that start it at once, one did.
+    pub fn open_batch_window(&self) -> Result<bool, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            self.tx.conduits.set_active(true);
-            Ok(())
+            Ok(self.tx.conduits.set_active(true))
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
@@ -14196,6 +14328,59 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.join_group(params, list)
     }
 
+    /// End the member the group may hold at this node's address, ahead of the first JOIN of a session:
+    /// a Close, at once and in a datagram of its own, as this crate's walk reads a datagram to its Close
+    /// alone. Whether the link took it. A zenoh node knows a member by its address and numbers it on
+    /// from the last frame it took of it, whatever its JOINs state
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer`), so it drops what a node
+    /// that starts again there sends, as many frames as the life before sent. A node's Close from an
+    /// address no member is at is read as nothing.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-close",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    pub fn send_close_before_join(
+        &self,
+        params: &crate::multicast_params::MulticastParams,
+    ) -> bool {
+        self.settle_group(params);
+        self.route().send_unframed(
+            &crate::handshake_encode::multicast_close_of_former(),
+            crate::transport_tx::Unframed::KeepAlive(crate::reliability::Reliability::Reliable),
+        )
+    }
+
+    /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
+    /// handshake offers a group's compression or its conduits, and its members read every datagram of
+    /// the link as the parameters say, the first among them.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    #[inline(always)]
+    fn settle_group(&self, params: &crate::multicast_params::MulticastParams) {
+        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
+        if !self.is_established() {
+            #[cfg(feature = "transport-compression")]
+            {
+                self.fact_is_compression(|compresses| *compresses = params.compression);
+                self.link.tx.settle_compression(params.compression);
+            }
+            #[cfg(feature = "transport-qos")]
+            self.fact_is_qos(|conduits| *conduits = params.is_qos);
+        }
+        #[cfg(not(any(feature = "transport-compression", feature = "transport-qos")))]
+        let _ = params;
+    }
+
     /// Both doors' one body ([`Self::send_join`], `Self::send_join_of_list`).
     #[cfg(all(
         feature = "session-multicast",
@@ -14210,19 +14395,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: &crate::multicast_params::MulticastParams,
         #[cfg(feature = "group-key-form")] list: Option<u64>,
     ) -> bool {
-        // No handshake offers a group's compression or its conduits: its members read every
-        // datagram of the link as the group's parameters say, the JOIN that establishes it among
-        // them.
-        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
-        if !self.is_established() {
-            #[cfg(feature = "transport-compression")]
-            {
-                self.fact_is_compression(|compresses| *compresses = params.compression);
-                self.link.tx.settle_compression(params.compression);
-            }
-            #[cfg(feature = "transport-qos")]
-            self.fact_is_qos(|conduits| *conduits = params.is_qos);
-        }
+        self.settle_group(params);
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);
@@ -14312,6 +14485,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What [`Self::send_message`] answers a message something owed the group goes ahead of, which the
+    /// group's link had no room for: the link is offered nothing of it, and it is settled as a message
+    /// the link had none for, the rest of a window told as one with it.
+    #[cfg(all(wz_data_send, feature = "alloc", feature = "session-multicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn refuse_message(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        ask: RoomAsk,
+    ) -> crate::tx_deadline::PushOutcome {
+        #[cfg(feature = "transport-stats")]
+        if ask != RoomAsk::Tries {
+            let conduit = message.outbound.conduit;
+            let priority = self.conduit_priority(conduit.priority);
+            let class = message.count.class();
+            self.observe_payload(crate::stats_registry::StatsDirection::Tx, priority, class);
+            self.count_congestion_drop(
+                &self.route(),
+                crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
+                priority,
+                class,
+            );
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = (message, ask);
+        #[cfg(wz_told_window)]
+        self.tx.conduits.refuse_told();
+        crate::tx_deadline::PushOutcome::Congested
+    }
+
     /// What a send answers where its link failed what it wrote (`lost`): the link that is not
     /// there ([`SendWireError::TransportUnavailable`]), in a session that answers a write its link
     /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one
@@ -14371,8 +14575,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
-    /// gathered: whether the link failed a frame of it, whose messages the sends that joined them
-    /// answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
+    /// gathered: whether the link failed a frame of it or let one go for want of room, now or as a
+    /// later send of it was made, whose messages the sends that joined them answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
     /// the session answers a lost write.
     #[cfg(all(feature = "transport-batching", wz_data_send))]
     pub fn close_burst(&self, opened: bool) -> bool {
@@ -14383,6 +14587,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
                     lost = self.flush_open_batch();
                 });
+            lost |= self.tx.conduits.end_burst();
         }
         lost
     }
@@ -16530,9 +16735,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_key_beside)]
         {
             #[cfg(feature = "key-wire-forms")]
-            if self
-                .with_facts(|facts| facts.link_keys.form() != crate::policy::KeyWireForm::Declared)
-            {
+            if self.with_facts(|facts| {
+                facts.link_keys.naming() != crate::shared_key_ids::KeyNaming::Declared
+            }) {
                 return false;
             }
             self.frame_holds(text)
@@ -16548,10 +16753,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// together.
     #[cfg(wz_data_send)]
     pub fn frame_holds(&self, text: usize) -> bool {
+        self.frame_room().is_some_and(|room| text <= room)
+    }
+
+    /// The bytes of texts one reliable frame of the link holds beside the heads of the messages that
+    /// carry them: two messages', or those of a group's ask for tokens
+    /// (`crate::group_ask::TokenAsk`). `None` where it holds no such heads.
+    #[cfg(wz_data_send)]
+    pub fn frame_room(&self) -> Option<usize> {
         let class = crate::transport_tx::FrameClass::Reliable;
         let (budget, _) = self.link.tx.limits.frame(class);
-        text.checked_add(BESIDE_HEADS)
-            .is_some_and(|both| both <= budget)
+        budget.checked_sub(BESIDE_HEADS)
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d
@@ -17541,95 +17753,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The publication of `parts` written into the room `room` hands for as many bytes as it is
-    /// told, as the network message this link would be handed for it, for a sender that holds it
-    /// until the link may take it and sends it then ([`Self::send_written_put`]). Its key is named by
-    /// its whole text: an id of the session's may be told gone before then, or not told yet. `None`
-    /// where there is no such room, and where this link judges what it sends or rewrites it, which
-    /// is done as it is sent. Nothing is dispatched, and nothing is counted as sent.
-    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
-    pub fn write_put<'o>(
-        &self,
-        key: crate::named_key::NamedKey<'_>,
-        parts: PushParts<'_>,
-        send: SendAs,
-        room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
-    ) -> Option<WrittenPut> {
-        if self.settles_as_it_sends() {
-            return None;
-        }
-        #[cfg(feature = "group-link-once")]
-        let sent = self.numbered_meta(
-            (0, Some(key.text())),
-            parts.kind,
-            &parts.value,
-            parts.meta,
-            send.reliable,
-        );
-        #[cfg(not(feature = "group-link-once"))]
-        let sent = parts.meta.into();
-        let write = PushWire {
-            named: (0, Some(key.text())),
-            value: &parts.value,
-            qos: push_qos(parts.meta.qos),
-            form: PushForm::of(parts.kind, sent)?,
-        };
-        let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
-        let out = room(crate::tx_buf::encoded_len(encode))?;
-        let len = crate::tx_buf::over_slice(out, |out| write.write_wire(out)).ok()?;
-        Some(WrittenPut {
-            len,
-            send,
-            qos: write.qos,
-            class: self.push_class(key, parts.kind, parts.value.len(), parts.meta),
-        })
-    }
-
-    /// [`Self::write_put`] of a Put a take kept, whose key's whole text is `text`.
-    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
-    pub fn write_kept_put<'o, B>(
-        &self,
-        text: &str,
-        put: &KeptPut<'_, B>,
-        room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
-    ) -> Option<WrittenPut> {
-        if self.settles_as_it_sends() {
-            return None;
-        }
-        let body = put.message.body;
-        let most =
-            crate::tx_buf::encoded_len(body).saturating_add(crate::lent_push::whole_name_len(text));
-        let out = room(most)?;
-        let by_id = crate::tx_buf::write_body_into(body, out)?;
-        #[cfg(feature = "transport-stats")]
-        let class = {
-            let (kind, meta) = put.parts.read(None);
-            self.push_class(put.parts.key, kind, put.parts.put.value.len(), &meta)
-        };
-        #[cfg(not(feature = "transport-stats"))]
-        let class = crate::stats::NetworkStatsClass::unread();
-        let conduit = put.message.outbound.conduit;
-        Some(WrittenPut {
-            len: crate::lent_push::name_whole(out, by_id, text)?,
-            send: SendAs {
-                reliable: conduit.reliable,
-                express: put.express,
-                priority: conduit.priority,
-            },
-            qos: put.message.outbound.qos,
-            class,
-        })
-    }
-
-    /// Whether a publication is judged by this link's egress gate or rewritten as it is sent, so one
-    /// written before that is not what leaves.
-    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    /// Whether a publication is judged by this link's egress gate, rewritten or counted by its key as it
+    /// is sent, so one written before that is read back first.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "storage-profile",
+        any(
+            wz_egress_gate,
+            feature = "routing-namespace",
+            feature = "transport-stats"
+        )
+    ))]
     fn settles_as_it_sends(&self) -> bool {
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
             return true;
         }
-        self.rewrites_originated_keys()
+        cfg!(feature = "transport-stats") || self.rewrites_originated_keys()
+    }
+
+    /// Send the publication of `bytes` as the message it says, for a link that settles one as it sends it
+    /// ([`Self::settles_as_it_sends`]), the gate asked as `ask` says.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "storage-profile",
+        any(
+            wz_egress_gate,
+            feature = "routing-namespace",
+            feature = "transport-stats"
+        )
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn send_read_back(
+        &self,
+        written: &WrittenPut,
+        bytes: &[u8],
+        ask: EgressAsk,
+    ) -> Result<(), SendWireError> {
+        for message in crate::network_message::parse_frame_payload(bytes)? {
+            #[cfg(feature = "routing-namespace")]
+            let message = {
+                let mut message = message;
+                self.namespace_egress(&mut message)?;
+                message
+            };
+            let SendAs {
+                reliable,
+                express,
+                priority,
+            } = written.send;
+            self.send_network_message_asked(message, reliable, express, priority, ask)?;
+        }
+        Ok(())
     }
 
     /// Whether the publication `written` leaves on this link in more than one frame, one that fits
@@ -17649,31 +17827,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send `bytes`, a publication written as `written` says, as its own send would have sent it,
     /// under the way the caller asks for room (`Self::set_room_ask`): refused as
-    /// [`SendWireError::NoRoom`] where the link had none. A chain kept of it is told by its bytes, as
+    /// [`SendWireError::NoRoom`] where the link had none. The link's egress gate is asked as `ask` says,
+    /// [`EgressAsk::Qos`] once it was offered the publication. A chain kept of it is told by its bytes, as
     /// one of a reply held is ([`Self::send_written_reply`]).
     #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
     pub fn send_written_put(
         &self,
         written: &WrittenPut,
         bytes: &[u8],
+        ask: EgressAsk,
     ) -> Result<(), SendWireError> {
-        let body = crate::tx_buf::kept_body(bytes);
-        let message = crate::transport_tx::OutboundMessage::publication(
-            written.send.priority,
-            written.send.reliable,
-            written.qos,
-            crate::transport_tx::size_hint(|| bytes.len()),
-            written.class,
-            crate::tx_buf::WireWriter::new(&body),
-        );
         #[cfg(feature = "tx-kept-chain")]
         let named =
             self.set_chain_sender(crate::tx_deadline::of_many_messages(self.chain_sender()));
-        let ask = PutAsk::Asked(PushAsk::Send(EgressAsk::Qos));
-        let sent = self.send_push_message(&message, written.send.express, ask);
+        let sent = self.written_put_sent(written, bytes, ask);
         #[cfg(feature = "tx-kept-chain")]
         self.set_chain_sender(named);
-        sent.map(|_| ())
+        sent
+    }
+
+    /// [`Self::send_written_put`] under the name its chain is kept by.
+    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    fn written_put_sent(
+        &self,
+        written: &WrittenPut,
+        bytes: &[u8],
+        ask: EgressAsk,
+    ) -> Result<(), SendWireError> {
+        #[cfg(any(
+            wz_egress_gate,
+            feature = "routing-namespace",
+            feature = "transport-stats"
+        ))]
+        if self.settles_as_it_sends() {
+            return self.send_read_back(written, bytes, ask);
+        }
+        let ask = PutAsk::Asked(PushAsk::Send(ask));
+        written.with_message(bytes, |message| {
+            self.send_push_message(message, written.send.express, ask)
+                .map(|_| ())
+        })
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
@@ -20998,18 +21191,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// FUTURE together, as zenoh drops one that asks for the current entities alone
     /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `"Current interests may only refer to tokens (illegal)"`). An ask the link's egress gate
-    /// refuses is not sent.
+    /// refuses is not sent: where that is for its tokens ([`Self::may_ask_tokens`]) the rest is asked
+    /// for without `tokens`.
     #[cold]
     #[inline(never)]
-    pub fn ask_declarations(&self, interest_id: u64, ends: bool) -> Result<(), SendWireError> {
+    pub fn ask_declarations(
+        &self,
+        interest_id: u64,
+        ends: bool,
+        tokens: bool,
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-interest", feature = "alloc"))]
         {
             #[cfg(wz_egress_gate)]
-            if !ends && self.interest_refused(true, true, true, 0, None) {
+            if !ends && self.interest_refused(true, true, tokens, 0, None) {
                 return Err(SendWireError::EgressRefused);
             }
-            let kinds =
-                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+            let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+            let kinds = match tokens {
+                true => entities | InterestKinds::TOKENS,
+                false => entities,
+            };
             #[cfg(feature = "tx-lend-only")]
             {
                 use crate::lent_control::{interest_exact, interest_final};
@@ -21031,8 +21233,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
         {
-            let _ = (interest_id, ends);
+            let _ = (interest_id, ends, tokens);
             Err(SendWireError::FeatureDisabled)
+        }
+    }
+
+    /// Whether the link's egress gate lets it ask its peer for the tokens on every key. Rules of
+    /// keys let no link: they refuse an ask for tokens that names no key to judge, and judge no ask for
+    /// the other kinds. `true` where no gate is built.
+    #[inline(always)]
+    pub fn may_ask_tokens(&self) -> bool {
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        {
+            !self.interest_refused(true, true, true, 0, None)
+        }
+        #[cfg(not(all(wz_egress_gate, feature = "declare-interest")))]
+        {
+            true
         }
     }
 

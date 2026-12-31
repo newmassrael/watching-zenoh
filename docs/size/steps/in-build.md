@@ -156,7 +156,7 @@ Where each value comes from, and what the step did (branch `ib4-1218`):
 
 | row | value from | read |
 | --- | --- | --- |
-| `shared_key_ids.rs` (8 functions) | the session's form off the snapshot; a link's own form, held to the domain where it is stated (`form_in_domain` at the door, the document's `zext/key-ids/links`) | `.in_build()`, and `LinkKeys::form`, `LinkKeyForms::session` read so |
+| `shared_key_ids.rs` (8 functions) | the session's form off the snapshot; a link's own form, held to the domain where it is stated (`form_in_domain` at the door, the document's `zext/key-ids/links`) | `.in_build()`, and `LinkKeyForms::session` read so; what a link falls back to is no stated form (`KeyNaming`) |
 | `shared_key_ids.rs::check_open`, `::form_in_domain` | a form a program or a document stated | kept: they judge the stated form, the domain check itself |
 | `declare_ext_qos.rs` (3), `lent_control.rs::envelope` | `DeclareForm` off the snapshot | `in_build`, which `written_form` was; the envelope's QoS now agrees with its header |
 | `extbound.rs` (5) | `PeerAsks::of` and `initial_push_interest_id()` off the snapshot; `BESIDE_PEER` indexes every pair, the build reads the one it holds | `in_build` |

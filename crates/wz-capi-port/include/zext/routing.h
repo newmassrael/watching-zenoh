@@ -293,7 +293,11 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * under the encoding zenoh/string:
  *   "Timeout"    its deadline passed, as zenoh tells it;
  *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
- *                by a failure or by the peer's close;
+ *                by a failure or by the peer's close, or a member of a group
+ *                it was asked of left it, unanswered. Of a group of more members
+ *                than a get tells apart, 480 at the default limits in a session
+ *                of one group and fewer in each of several, one past those that
+ *                leaves may be waited for to the deadline;
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
@@ -649,10 +653,21 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * cells in the kind order of the ZEXT_ENTITY_* values, into the members, each
  * an entity's row; and the entity rows, ascending by kind and then key, each
  * declared once. A session whose key-set policy resolves closed takes a
- * peer's message, a key a peer declares, a reply and a local declaration only
- * as the set admits them: a declaration on a key outside the set answers
+ * peer's message, a peer's declaration, a reply and a local declaration only
+ * as the set admits them: a local declaration on a key outside the set answers
  * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
  * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
+ * A peer's subscriber, queryable or token is taken where its key expression
+ * meets a key of the set, or a key made of one as below. One that meets none
+ * could reach nothing of the session: it takes no room, reaches no publisher
+ * or querier, and is told to no listener.
+ * An advanced publisher or subscriber is admitted by the row of its own key
+ * alone: what the library declares beside it, a cache's queryable, a token or
+ * what a heartbeat is sent and heard on, stands on a key made of that one,
+ * <key>/@adv/..., which holds ids no set can state ahead, and is not asked of
+ * the set. A peer's message on such a key, an advanced publisher's heartbeat,
+ * is taken where <key> is a key of the set, and reaches the subscribers whose
+ * keys match it. A set that states such a key as well means the same.
  * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
  * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
@@ -867,6 +882,27 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * id may be what was lost: the id is read there only where the deployment says
  * that the peer holds the dictionary, by shared for its endpoint or among
  * zext/key-ids/holders, below.
+ *
+ * In a group, in a build with group-key-form, the first JOIN the session hears
+ * of such a member decides, by the number it says the member's next reliable
+ * message has:
+ *   0          nothing of the member went unheard, and its ids are read from its
+ *              first message on, but where one was lost before it named a key so;
+ *   any other  the member may have declared the id before, whether it stood
+ *              before the session or came after it: its ids are not read yet.
+ * An id not read is read once the member ended an answer to the session's ask
+ * for the keys it numbers. A best-effort message is read so only behind a
+ * reliable one that was, and one of a member that numbers each priority apart
+ * never is. Until then each message that names its key by such an id, be it a
+ * value, a query or a declaration, is let go of: it is counted in
+ * unread_key_dropped (zext_session_counts_t, links.h), and the log says so once
+ * for the member, with its address and its zid. A node made to a fixed list of
+ * ids often begins at any number and declares no key: one that ends an answer
+ * is read from there on, what it sent before being counted, and one that ends
+ * none is never read. State such a node among zext/key-ids/holders, by which
+ * its ids are read from its first message on, whatever number it begins at. So
+ * are those of every such member of a group whose policy group-key-form is
+ * shared, or whose endpoint's key-wire form is.
  *
  * Under shared such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other

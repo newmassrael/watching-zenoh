@@ -32,6 +32,8 @@ impl DeferredSend {
             },
             count: self.count,
             told: crate::transport_tx::LossAnswer::Untold,
+            #[cfg(feature = "routing-namespace")]
+            under_namespace: false,
             body,
         }
     }

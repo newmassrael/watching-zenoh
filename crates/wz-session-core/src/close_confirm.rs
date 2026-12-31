@@ -5,9 +5,10 @@
 //! (`close-confirm`): a query on a key no program is handed, whose Final the peer sends once it read
 //! the query, and so all that went before it on the stream.
 //!
-//! The question is made of what the session holds, wherever it is written or its answer is read, so
-//! no link keeps any of it: its id of the session's zid, its number of the count of the link's
-//! frames, which stands once the link takes no more of them.
+//! The question is made of what the session holds, so no link keeps any of it. It has two halves, each
+//! of whoever may read what it is made of: its number is the next of the link's frames, read under the
+//! link's send place by who writes it, and the id its answer names is made of the session's zid alone,
+//! so the link's reader, which holds no place, hears the answer by that.
 
 /// The question of a session to the peer of a link it closes
 /// ([`SessionLinkActions::end_question`](crate::session_actions::SessionLinkActions::end_question)).
@@ -16,7 +17,16 @@
 pub struct CloseQuestion {
     /// The number of the frame it goes in.
     sn: crate::sn::Sn,
-    /// The id its answer names.
+    /// What it is answered by.
+    answer: CloseAnswer,
+}
+
+/// The answer a session waits for once it asked
+/// ([`SessionLinkActions::answer_awaited`](crate::session_actions::SessionLinkActions::answer_awaited)).
+#[cfg(wz_close_asks)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseAnswer {
+    /// The id it names.
     id: crate::wire_id::RequestId,
 }
 
@@ -24,6 +34,22 @@ pub struct CloseQuestion {
 #[cfg(not(wz_close_asks))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseQuestion {}
+
+/// The answer to no question: there is no value of it.
+#[cfg(not(wz_close_asks))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAnswer {}
+
+/// Whose turn of a link's close it is, where its session asks the peer.
+#[derive(Clone, Copy, Debug)]
+pub enum CloseAsks<'q> {
+    /// Its writer's, who holds the link's send place: it writes the question where the link kept it
+    /// for want of room.
+    Writes(&'q CloseQuestion),
+    /// Its reader's, who holds none: it hears the answer, and leaves a question the link still keeps,
+    /// and the Close behind it, to the writer.
+    Hears(&'q CloseAnswer),
+}
 
 #[cfg(wz_close_asks)]
 impl CloseQuestion {
@@ -36,14 +62,9 @@ impl CloseQuestion {
         len <= Self::MAX_BYTES
     }
 
-    /// The question of the session of `zid`, in the frame numbered `sn`. Its id is the session's own
-    /// among the sessions of the peer, whose Finals zenoh-pico sends to each of them
-    /// (`vendor/zenoh-pico/src/net/query.c` @ `z_result_t _z_session_send_reply_final(`), and has the
-    /// high bit, which the ids of a session's gets reach last. `None` in a build that asks none.
-    pub fn of(zid: &[u8], sn: crate::sn::Sn) -> Option<Self> {
-        const PAST_GETS: crate::wire_id::RequestId = 1 << (crate::wire_id::RequestId::BITS - 1);
-        let id = crate::wire_id::RequestNames::on_group(zid).turned(0) | PAST_GETS;
-        Some(Self { sn, id })
+    /// The question answered by `answer`, in the frame numbered `sn`.
+    pub const fn of(answer: CloseAnswer, sn: crate::sn::Sn) -> Self {
+        Self { sn, answer }
     }
 
     /// The question's bytes, a batch of its own, written at the front of `room`.
@@ -56,7 +77,7 @@ impl CloseQuestion {
             let flags = crate::frame_encode::frame_flags(true);
             crate::frame_encode::begin_frame(out, crate::sn::to_wire(self.sn), flags, None);
             let parts = GetParts {
-                rid: self.id,
+                rid: self.answer.id,
                 key,
                 query: &QueryParts::PLAIN,
             };
@@ -66,41 +87,180 @@ impl CloseQuestion {
         });
         room.get(..written.ok()?)
     }
+}
 
-    /// Whether `batch`, what the peer sent, is the answer: a frame that begins with the question's
-    /// Final, as a peer that answers what it reads sends it. One that gathers it behind other
-    /// messages is not heard, and is waited for as one that does not answer.
-    // Out of line: its reads of a frame's head and an id are the receive's own bodies.
-    #[inline(never)]
-    pub fn answered_by(&self, batch: &[u8]) -> bool {
-        let rules = crate::ext_admit::ChainRules::BUILD;
-        let Some(Ok((_, at))) = crate::inbound::parse_frame_in_place(rules, batch) else {
-            return false;
-        };
-        let Some((header, rest)) = batch.get(at..).and_then(<[u8]>::split_first) else {
-            return false;
-        };
-        header & 0x1F == wz_codecs::wire_const::N_MID_RESPONSE_FINAL
-            && crate::vle::read_vle_u64(rest).is_some_and(|(id, _)| id == u64::from(self.id))
+#[cfg(wz_close_asks)]
+impl CloseAnswer {
+    /// What the session of `zid` is answered by. Its id is the session's own among the sessions of
+    /// the peer, whose Finals zenoh-pico sends to each of them
+    /// (`vendor/zenoh-pico/src/net/query.c` @ `z_result_t _z_session_send_reply_final(`), and has the
+    /// high bit, which the ids of a session's gets reach last. `None` in a build that asks none.
+    pub fn of(zid: &[u8]) -> Option<Self> {
+        const PAST_GETS: crate::wire_id::RequestId = 1 << (crate::wire_id::RequestId::BITS - 1);
+        let id = crate::wire_id::RequestNames::on_group(zid).turned(0) | PAST_GETS;
+        Some(Self { id })
+    }
+
+    /// Byte `place` of the id as the answer names it: seven bits of it from the lowest on, with the high
+    /// bit in each but the last. An id has its high bit (`Self::of`), so it takes `ID_BYTES`.
+    fn id_byte(&self, place: u8) -> u8 {
+        let bits = (self.id.wrapping_shr(u32::from(place).wrapping_mul(7)) & 0x7f) as u8;
+        match place.wrapping_add(1) < ID_BYTES {
+            true => bits | 0x80,
+            false => bits,
+        }
     }
 
     /// The answer a peer sends, a frame of its own that holds the Final alone
-    /// ([`Self::answered_by`]), for the tests of the links that read one.
+    /// ([`AnswerScan::reads`]), for the tests of the links that read one.
     #[cfg(any(test, feature = "test-doors"))]
-    pub fn answer(&self) -> [u8; 8] {
+    pub fn bytes(&self) -> [u8; 8] {
         use wz_codecs::wire_const::{FLAG_T_FRAME_R, N_MID_RESPONSE_FINAL, T_MID_FRAME};
-        // The id has its high bit (`Self::of`), so it takes five bytes.
-        let part = |from: u32| (self.id.wrapping_shr(from) & 0x7f) as u8;
-        [
-            T_MID_FRAME | FLAG_T_FRAME_R,
-            1,
-            N_MID_RESPONSE_FINAL,
-            part(0) | 0x80,
-            part(7) | 0x80,
-            part(14) | 0x80,
-            part(21) | 0x80,
-            part(28),
-        ]
+        let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|place| self.id_byte(place));
+        let head = T_MID_FRAME | FLAG_T_FRAME_R;
+        [head, 1, N_MID_RESPONSE_FINAL, a, b, c, d, e]
+    }
+}
+
+/// How many bytes the id of an answer takes on the wire (`CloseAnswer::of`).
+#[cfg(wz_close_asks)]
+const ID_BYTES: u8 = 5;
+
+/// Where a close stands in what its peer sends on a stream, batches each behind their length of two
+/// bytes, as it looks for the answer: a finite automaton over the bytes, whose state is one word. So the
+/// close needs no room for a batch, however long one is and wherever its reads cut it.
+///
+/// A batch is the answer where it is a frame that begins with the question's Final, as a peer that
+/// answers what it reads sends it. One that gathers it behind other messages is not heard, and is
+/// waited for as one that does not answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnswerScan {
+    /// The bytes of the batch yet to come, or the first byte of its length (`Self::HIGH`).
+    left: u16,
+    /// What the next byte is.
+    at: u8,
+}
+
+impl AnswerScan {
+    /// Between two batches: the next byte is the low one of a length.
+    pub const START: Self = Self {
+        left: 0,
+        at: Self::LOW,
+    };
+    const LOW: u8 = 0;
+
+    /// Where a scan stands that said so as this word ([`Self::word`]).
+    pub const fn at(word: usize) -> Self {
+        Self {
+            left: (word >> 8) as u16,
+            at: word as u8,
+        }
+    }
+
+    /// Where the scan stands, in a word.
+    pub const fn word(self) -> usize {
+        (self.left as usize) << 8 | self.at as usize
+    }
+}
+
+#[cfg(wz_close_asks)]
+impl AnswerScan {
+    /// The high byte of the length.
+    const HIGH: u8 = 1;
+    /// The batch's first byte.
+    const HEAD: u8 = 2;
+    /// A byte of the frame's number, of a frame with no extension and of one with some.
+    const NUMBER: u8 = 3;
+    const NUMBER_CHAINED: u8 = 4;
+    /// The header of an extension.
+    const CHAIN: u8 = 5;
+    /// A byte of an extension's number, the last extension's and another's.
+    const VALUE: u8 = 6;
+    const VALUE_CHAINED: u8 = 7;
+    /// The header of the frame's first message.
+    const FINAL: u8 = 8;
+    /// Nothing the answer is made of: the batch is passed over.
+    const PAST: u8 = 9;
+    /// The first byte of the Final's id, and the others in turn after it.
+    const ID: u8 = 10;
+
+    /// Read `bytes`, what the peer sent behind what the scan read before: whether the answer ends in
+    /// them, behind which nothing is read.
+    // Out of line: a link's turn reads what its session had left of the stream, and what it reads.
+    #[inline(never)]
+    pub fn reads(&mut self, answer: &CloseAnswer, mut bytes: &[u8]) -> bool {
+        while let Some((&byte, rest)) = bytes.split_first() {
+            bytes = rest;
+            match self.at {
+                Self::LOW => {
+                    *self = Self {
+                        left: u16::from(byte),
+                        at: Self::HIGH,
+                    };
+                    continue;
+                }
+                Self::HIGH => {
+                    self.left |= u16::from(byte) << 8;
+                    self.at = Self::HEAD;
+                }
+                at => {
+                    self.left = self.left.wrapping_sub(1);
+                    self.at = Self::after(at, byte, answer);
+                    if self.at == Self::ID.wrapping_add(ID_BYTES) {
+                        *self = Self::START;
+                        return true;
+                    }
+                }
+            }
+            if self.at == Self::PAST {
+                let over = bytes.len().min(usize::from(self.left));
+                bytes = bytes.get(over..).unwrap_or_default();
+                // No more than `left`, which is a `u16`.
+                self.left = self.left.wrapping_sub(over as u16);
+            }
+            if self.left == 0 {
+                *self = Self::START;
+            }
+        }
+        false
+    }
+
+    /// What follows `byte` of a batch, which was read as `at` says.
+    fn after(at: u8, byte: u8, answer: &CloseAnswer) -> u8 {
+        use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_UNIT, EXT_ENC_Z64, EXT_FLAG_Z};
+        use wz_codecs::wire_const::{FLAG_T_Z, N_MID_RESPONSE_FINAL, T_MID_FRAME};
+        const MID: u8 = 0x1f;
+        let more = byte & 0x80 != 0;
+        match at {
+            Self::HEAD if byte & MID == T_MID_FRAME => match byte & FLAG_T_Z {
+                0 => Self::NUMBER,
+                _ => Self::NUMBER_CHAINED,
+            },
+            Self::NUMBER | Self::NUMBER_CHAINED | Self::VALUE | Self::VALUE_CHAINED if more => at,
+            Self::NUMBER | Self::VALUE => Self::FINAL,
+            Self::NUMBER_CHAINED | Self::VALUE_CHAINED => Self::CHAIN,
+            // A frame's extensions carry no bytes of a length of their own.
+            Self::CHAIN => match (byte & EXT_ENC_MASK, byte & EXT_FLAG_Z) {
+                (EXT_ENC_UNIT, 0) => Self::FINAL,
+                (EXT_ENC_UNIT, _) => Self::CHAIN,
+                (EXT_ENC_Z64, 0) => Self::VALUE,
+                (EXT_ENC_Z64, _) => Self::VALUE_CHAINED,
+                _ => Self::PAST,
+            },
+            Self::FINAL if byte & MID == N_MID_RESPONSE_FINAL => Self::ID,
+            at if at >= Self::ID && byte == answer.id_byte(at.wrapping_sub(Self::ID)) => {
+                at.wrapping_add(1)
+            }
+            _ => Self::PAST,
+        }
+    }
+}
+
+#[cfg(not(wz_close_asks))]
+impl AnswerScan {
+    /// Whether the answer to no question ends in `_bytes`.
+    pub fn reads(&mut self, answer: &CloseAnswer, _bytes: &[u8]) -> bool {
+        match *answer {}
     }
 }
 
@@ -114,31 +274,34 @@ impl CloseQuestion {
         false
     }
 
-    /// No question.
-    pub fn of(_zid: &[u8], _sn: crate::sn::Sn) -> Option<Self> {
-        None
+    /// The question of no answer.
+    pub const fn of(answer: CloseAnswer, _sn: crate::sn::Sn) -> Self {
+        match answer {}
     }
 
     /// The bytes of no question.
     pub fn write<'r>(&self, _room: &'r mut [u8; Self::MAX_BYTES]) -> Option<&'r [u8]> {
         match *self {}
     }
+}
 
-    /// Whether `_batch` answers no question.
-    pub fn answered_by(&self, _batch: &[u8]) -> bool {
-        match *self {}
+#[cfg(not(wz_close_asks))]
+impl CloseAnswer {
+    /// No answer.
+    pub fn of(_zid: &[u8]) -> Option<Self> {
+        None
     }
 
-    /// The answer to no question.
+    /// The bytes of no answer.
     #[cfg(any(test, feature = "test-doors"))]
-    pub fn answer(&self) -> [u8; 8] {
+    pub fn bytes(&self) -> [u8; 8] {
         match *self {}
     }
 }
 
 #[cfg(all(test, wz_close_asks))]
 mod tests {
-    use super::CloseQuestion;
+    use super::{AnswerScan, CloseAnswer, CloseQuestion};
     use alloc::vec;
     use alloc::vec::Vec;
     use wz_codecs::wire_const::{N_MID_RESPONSE_FINAL, T_MID_FRAME, T_MID_KEEP_ALIVE};
@@ -171,7 +334,8 @@ mod tests {
     #[test]
     fn a_question_is_one_query_on_the_close_key_and_fits_its_room() {
         for sn in [0, 5, crate::sn::Sn::MAX] {
-            let question = CloseQuestion::of(&ZID, sn).expect("the build asks");
+            let answer = CloseAnswer::of(&ZID).expect("the build asks");
+            let question = CloseQuestion::of(answer, sn);
             let mut room = [0; CloseQuestion::MAX_BYTES];
             let bytes = question.write(&mut room).expect("the room holds it");
             let key = crate::wz_root::CLOSE_KEY.as_bytes();
@@ -189,24 +353,73 @@ mod tests {
 
     /// The answer is the Final of the question's own id at the front of a frame, and nothing else a
     /// peer sends is: another id's Final, one of a session of another zid, a KeepAlive, a frame of
-    /// another message, a frame cut short. Turned red by an answer read by its kind alone
-    /// ([`CloseQuestion::answered_by`]).
+    /// another message, a frame cut short, one whose first message is another. An answer behind the
+    /// frame's extensions is heard. Each batch is read the same however its reads cut it, behind one of
+    /// another kind and ahead of the answer, which is heard past it whatever it was. Turned red by an
+    /// answer read by its kind alone (`AnswerScan::after`), or a scan that loses its place in a batch.
     #[test]
     fn a_question_is_answered_by_its_own_final_alone() {
-        let question = CloseQuestion::of(&ZID, 5).expect("the build asks");
-        let other = CloseQuestion::of(&[0xa2; 16], 5).expect("the build asks");
-        assert_ne!(question.id, other.id, "CONTROL");
-        assert_eq!(question.answer(), *frame(1, &final_of(question.id)));
-        assert!(question.answered_by(&question.answer()));
-        assert!(question.answered_by(&frame(9, &final_of(question.id))));
-        assert!(!question.answered_by(&frame(9, &final_of(other.id))));
-        assert!(!question.answered_by(&frame(9, &final_of(1))));
-        assert!(!question.answered_by(&[T_MID_KEEP_ALIVE]));
-        assert!(!question.answered_by(&frame(9, &[])));
-        assert!(!question.answered_by(&[]));
-        let whole = frame(9, &final_of(question.id));
+        let answer = CloseAnswer::of(&ZID).expect("the build asks");
+        let other = CloseAnswer::of(&[0xa2; 16]).expect("the build asks");
+        assert_ne!(answer.id, other.id, "CONTROL");
+        assert_eq!(answer.bytes(), *frame(1, &final_of(answer.id)));
+        let batch = |unit: &[u8]| {
+            let len = u16::try_from(unit.len()).expect("a short batch");
+            [&len.to_le_bytes()[..], unit].concat()
+        };
+        // Whether the answer is heard in `stream`, read `by` bytes at a time.
+        let heard = |stream: &[u8], by: usize| {
+            let mut word = AnswerScan::START.word();
+            stream.chunks(by).any(|read| {
+                let mut scan = AnswerScan::at(word);
+                let heard = scan.reads(&answer, read);
+                word = scan.word();
+                heard
+            })
+        };
+        let is_answer = |unit: &[u8]| {
+            let stream = batch(unit);
+            let behind = [&batch(&[T_MID_KEEP_ALIVE])[..], &stream].concat();
+            let ahead = [&stream[..], &batch(&answer.bytes())].concat();
+            let answered = heard(&stream, stream.len());
+            for by in 1..=ahead.len() {
+                assert_eq!(heard(&stream, by), answered, "by {by}: {unit:02x?}");
+                assert_eq!(heard(&behind, by), answered, "by {by}: {unit:02x?}");
+                assert!(heard(&ahead, by), "by {by}, past {unit:02x?}");
+            }
+            answered
+        };
+        let last = final_of(answer.id);
+        assert!(is_answer(&answer.bytes()));
+        assert!(is_answer(&frame(9, &last)));
+        assert!(is_answer(&frame(9, &[&last[..], &last].concat())));
+        assert!(!is_answer(&frame(9, &final_of(other.id))));
+        assert!(!is_answer(&frame(9, &final_of(1))));
+        assert!(!is_answer(&frame(9, &[&final_of(1)[..], &last].concat())));
+        assert!(!is_answer(&[T_MID_KEEP_ALIVE]));
+        assert!(!is_answer(&frame(9, &[])));
+        assert!(!is_answer(&[]));
+        assert!(!is_answer(&vec![T_MID_FRAME; 600]));
+        let whole = frame(9, &last);
         for len in 0..whole.len() {
-            assert!(!question.answered_by(&whole[..len]), "cut at {len}");
+            assert!(!is_answer(&whole[..len]), "cut at {len}");
         }
+
+        // A number of two bytes, behind which lie an extension of a number and one of no body.
+        use crate::ext_header::{EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
+        let head = T_MID_FRAME | wz_codecs::wire_const::FLAG_T_Z;
+        let chained = [
+            head,
+            0x81,
+            0x01,
+            EXT_FLAG_Z | EXT_ENC_Z64 | 1,
+            0x85,
+            0x01,
+            2,
+        ];
+        assert!(is_answer(&[&chained[..], &last].concat()));
+        // One of bytes, which no frame has.
+        let carries = [head, 1, EXT_ENC_ZBUF | 1, 0];
+        assert!(!is_answer(&[&carries[..], &last].concat()));
     }
 }

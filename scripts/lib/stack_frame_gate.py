@@ -209,7 +209,14 @@ IMAGES = (
         # `read_control_in_place` 176, `read_control` 528, the OAM's view 64, the walk of its chain
         # 224, `judge_entry_body` 176 and the reads beneath it. The commits that moved it were not
         # separated.
-        peak=4920,
+        #
+        # 2026-12-31 -- 4,512 bytes over 14 frames (-408), read by Layer Q at the integration tree
+        # 50d6396, 2 calls through a register on the path not followed. The same read of an OAM's
+        # extensions with a shorter way to it: `wz_task` 2,992 (2,888) calls `no_unit` 40 and
+        # `control_unit` 160 (136), and `PumpRx::take_held` 152, `StreamFlow::receive` 88 and the call
+        # of a unit 296 are off it; the chain's walk is 160 (224). The commits that moved it were not
+        # separated.
+        peak=4512,
     ),
     Image(
         key="frt2",
@@ -271,7 +278,12 @@ IMAGES = (
         # four drop glues of 16 (the group task's future, its transport and its socket, dropped
         # when the spawn does not take them), `vPortFree` 24, `xTaskResumeAll` 40 and
         # `xTaskIncrementTick` 40. The image's largest frame is `wz_link_lwip::recv_thunk` 3,112.
-        peak=6080,
+        #
+        # 2027-01-01 -- 5,944 bytes over the same 10 frames (-136), read by Layer Q at `cc2f6366fc`
+        # (rust 1.100.0), 1 call through a register on the path not followed: `wz_task` 1,720 and
+        # `TwoSessions::spawn` 1,912 give back 232, `spawn_multicast_session_seeded` takes 96 of
+        # it at 2,144, and the rest of the path is as it was. The commits were not separated.
+        peak=5944,
     ),
     # The Zephyr node on the fixed-memory profile: its main thread's stack is the overlay's
     # `CONFIG_MAIN_STACK_SIZE`, and the image is built by west into a directory Layer Qzb

@@ -29,6 +29,16 @@ for the commit is answered as it is here. The cases are the three
 images a landing is judged by (`IMAGES`) unless named. A difference is reported with its first
 offset and the sections the bytes differ in. The copy and its products are removed afterwards.
 
+`--check` asks the same of a library small enough for every run of the static lane (`SMALL`): a crate
+over another, with a C file, written whole into two directories and built in each as a packaged
+library is (the packaging rule's configuration, `build_normalization.ship_remap`; the one command,
+`capi_library_build.cargo_command`, with an argument of the library's own that names a path of the
+directory; the C by the flags `wz_cdylib_build::target_c_path_map_flags` gives), its debug information
+kept. It holds more than the library's bytes: the name of every file cargo makes for the target and
+the bytes of every Rust library (`place_findings`), since the objects in a library are named by
+cargo's name of the unit, a Windows link copies those names into the symbols, and the DLL's identity
+is a digest of the symbols.
+
 Exit: 0 every library is the same bytes; 1 one differs; 2 a copy or a build failed, or usage.
 """
 
@@ -36,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import secrets
 import shutil
@@ -45,6 +56,10 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_normalization  # noqa: E402  (the packaging rule)
+import capi_library_build  # noqa: E402  (the library's one build command)
 
 HERE = Path(__file__).resolve().parents[2]
 
@@ -216,6 +231,159 @@ def build_envs(base: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     return here, there
 
 
+#: The library `--check` builds: each file's text by its path, `@CHECKOUT@` standing for this checkout, whose
+#: build-script crate the small one uses as a library of wz does. The names of the panic's file and
+#: of the C file are what the packaging rule has to take the directory from.
+SMALL = {
+    "Cargo.toml": """[workspace]
+members = ["part"]
+
+[package]
+name = "whole"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+part = { path = "part" }
+
+[build-dependencies]
+wz-cdylib-build = { path = '@CHECKOUT@/crates/wz-cdylib-build' }
+
+[profile.release]
+debug = 2
+""",
+    "build.rs": """use std::process::Command;
+
+fn run(command: &mut Command) {
+    assert!(command.status().expect("the tool runs").success());
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=csrc/small.c");
+    println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    let out = std::env::var("OUT_DIR").expect("set by cargo");
+    let object = format!("{out}/small.o");
+    run(Command::new("cc")
+        .args(["-g", "-fPIC", "-c", "csrc/small.c", "-o", &object])
+        .args(wz_cdylib_build::target_c_path_map_flags()));
+    run(Command::new("ar").args(["rcsD", &format!("{out}/libsmall.a"), &object]));
+    println!("cargo:rustc-link-search=native={out}");
+    println!("cargo:rustc-link-lib=static=small");
+}
+""",
+    "csrc/small.c": "unsigned small_c(unsigned x) { return x + 1u; }\n",
+    "src/lib.rs": """extern "C" {
+    fn small_c(x: u32) -> u32;
+}
+
+#[no_mangle]
+pub extern "C" fn small(x: u32) -> u32 {
+    unsafe { small_c(part::halved(x)) }
+}
+""",
+    "part/Cargo.toml": """[package]
+name = "part"
+version = "0.0.0"
+edition = "2021"
+""",
+    "part/src/lib.rs": """#[inline(never)]
+pub fn halved(x: u32) -> u32 {
+    assert!(x % 2 == 0, "{x} is odd");
+    x / 2
+}
+""",
+}
+#: The files whose bytes `--check` compares: the Rust library an archive, the metadata and the DLL's like.
+#: Of any other file cargo makes (a unit's fingerprint, its dep-info) the name alone, since what is in
+#: it is cargo's own note of the directory.
+COMPARED = (".rlib", ".rmeta", ".so")
+
+
+def small_build(place: Path, env: dict[str, str]) -> tuple[dict[str, bytes | None], list[set[str]]]:
+    """`SMALL` written into `place` and built there by the packaging rule: each file cargo made for the
+    target, by its path in the target directory, with its bytes for the ones `COMPARED` names; and the
+    crates cargo compiled in a second build of the same rule and in a third of a rule one map shorter
+    (`compiled`), which cargo's names no longer tell apart. A command that fails is a RuntimeError
+    holding the end of what it said."""
+    def ran(command: list[str]) -> str:
+        done = subprocess.run(command, cwd=place, env=env, capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            tail = "\n".join((done.stdout + done.stderr).splitlines()[-20:])
+            raise RuntimeError(f"{' '.join(command[:2])} in {place} exited {done.returncode}:\n{tail}")
+        return done.stdout
+
+    for rel, text in {**SMALL, "rust-toolchain.toml": (HERE / "rust-toolchain.toml").read_text(encoding="utf-8")}.items():
+        (place / rel).parent.mkdir(parents=True, exist_ok=True)
+        (place / rel).write_text(text.replace("@CHECKOUT@", str(HERE)), encoding="utf-8")
+    manifest, target_dir = place / "Cargo.toml", place / "target"
+    host = next(line.split(": ", 1)[1] for line in ran(["rustc", "-vV"]).splitlines() if line.startswith("host: "))
+    ran(["cargo", "generate-lockfile", "--offline"])
+    config, maps, _ = build_normalization.ship_remap(manifest, "whole", host, place / "rule", env, target_dir)
+
+    def built(by: Path) -> set[str]:
+        return compiled(ran(capi_library_build.cargo_command(
+            manifest, "whole", host, [by], [], profile="release", tool="rustc", target_dir=target_dir,
+            message_format="json", rustc_args=("-C", f"link-arg=-Wl,-Map,{place / 'whole.map'}"))))
+
+    if not built(config) >= {"part", "whole"}:
+        raise RuntimeError(f"cargo compiled no library in {place}")
+    made = {path.relative_to(target_dir).as_posix(): path.read_bytes() if path.suffix in COMPARED else None
+            for path in sorted((target_dir / host).rglob("*")) if path.is_file()}
+    return made, [built(config), built(build_normalization.write_ship_config(maps[:-1], place / "rule", host))]
+
+
+def compiled(report: str) -> set[str]:
+    """The library targets cargo's JSON `report` says it compiled, not answered from what it kept."""
+    messages = [json.loads(line) for line in report.splitlines() if line.startswith("{")]
+    return {message["target"]["name"] for message in messages
+            if message.get("reason") == "compiler-artifact" and not message["fresh"]
+            and "custom-build" not in message["target"]["kind"]}
+
+
+def place_findings(a: dict[str, bytes | None], b: dict[str, bytes | None]) -> list[str]:
+    """What the files `small_build` made in one directory (`a`) and in another (`b`) hold apart: a file of
+    a name the other has not, and a file whose bytes differ."""
+    found = [f"{name}: made in {'one' if name in a else 'the other'} place only" for name in sorted(a.keys() ^ b.keys())]
+    for name in sorted(a.keys() & b.keys()):
+        x, y = a[name] or b"", b[name] or b""
+        at = first_difference(x, y)
+        if at is not None:
+            found.append(f"{name}: {len(x)} and {len(y)} bytes, first apart at offset {at:#x}")
+    return found
+
+
+def check() -> int:
+    """`--check`: 0 where the small library is the same files built in two directories and cargo compiles
+    it again for another rule and only then, 1 where not, 2 where a build failed."""
+    env, _ = build_envs({k: v for k, v in os.environ.items()
+                         if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR", "WZ_ARTIFACT_ROOT")})
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            (one, again), (other, _) = (small_build(Path(tmp).resolve() / place, env)
+                                        for place in ("one", "another-place"))
+        except (RuntimeError, OSError) as e:
+            print(f"path-independence: FAIL -- {e}", file=sys.stderr)
+            return 2
+    held = sum(1 for data in one.values() if data is not None)
+    found = place_findings(one, other)
+    for line in found[:20]:
+        print(f"  path-independence: DIFFERS  {line}", file=sys.stderr)
+    if found or not held:
+        print(f"path-independence: FAIL -- {len(found)} of the small library's files depend on the directory it "
+              f"is built in ({held} held to their bytes)", file=sys.stderr)
+        return 1
+    if again != [set(), {"part", "whole"}]:
+        print(f"path-independence: FAIL -- cargo compiled {again[0] or 'nothing'} for the rule it had built by and "
+              f"{again[1] or 'nothing'} for another, so a library kept from another rule is taken", file=sys.stderr)
+        return 1
+    print(f"  path-independence: a library with C is the same {len(one)} files built in two places, "
+          f"{held} of them held to their bytes")
+    return 0
+
+
 def run(cases: list[str], parent: Path | None, keep: bool) -> int:
     files = git_files(HERE)
     files = walked_files(HERE) if files is None else files
@@ -356,6 +524,22 @@ def selftest() -> int:
         one.write_bytes(a)
         two.write_bytes(b)
         ok, lines = compare("c", one, two, lambda _: readelf)
+        said = "\n".join(json.dumps({"reason": "compiler-artifact", "fresh": fresh,
+                                     "target": {"name": name, "kind": [kind]}})
+                         for name, kind, fresh in (("part", "lib", False), ("whole", "cdylib", True),
+                                                   ("build-script-build", "custom-build", False)))
+        # Red if a crate cargo kept is read as one it compiled, or a build script as a library.
+        expect("the crates a build compiled are the ones cargo did not answer from what it kept",
+               compiled(f'   Compiling part\n{said}\n{{"reason": "build-finished"}}') == {"part"})
+        # Red if `--check` passes over a file only one build made, or over bytes of a file of one name.
+        built = {"r/deps/libp-1.rlib": b"ab", "r/deps/p-1.d": None}
+        expect("the small library's builds of the same files are the same",
+               place_findings(built, dict(built)) == [])
+        expect("a file made in one place only is a finding on each side, and so are other bytes",
+               place_findings(built, {"r/deps/libp-2.rlib": b"ab", "r/deps/p-1.d": None})
+               == ["r/deps/libp-1.rlib: made in one place only", "r/deps/libp-2.rlib: made in the other place only"]
+               and place_findings(built, {**built, "r/deps/libp-1.rlib": b"aX"})
+               == ["r/deps/libp-1.rlib: 2 and 2 bytes, first apart at offset 0x1"])
         # Red if a difference passes, or is reported without where it is.
         expect("two libraries that differ differ, from their first offset and in the section it is in",
                not ok and "DIFFERS  c  24 and 24 bytes, first at offset 0x15, in .rodata" in lines[0], lines)
@@ -370,6 +554,8 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv == ["--check"]:
+        return check()
     parser = argparse.ArgumentParser(prog="build_path_independence.py")
     parser.add_argument("--run", action="store_true", required=True,
                         help="build each case here and in a copy elsewhere and compare the libraries")
@@ -382,7 +568,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tool_memory
 
     tool_memory.hold(__file__)

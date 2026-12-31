@@ -25,10 +25,14 @@
 ))]
 
 use std::ffi::{c_void, CStr};
+#[cfg(feature = "link-tcp")]
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use wz_capi_pico::advanced::*;
 use wz_capi_pico::query::{z_loaned_query_t, z_owned_query_t, z_query_clone};
+#[cfg(feature = "link-tcp")]
+use wz_capi_pico::sample_miss::{ze_closure_miss, ze_closure_miss_move, ze_miss_t};
 use wz_capi_pico::*;
 
 use crate::streams::Streams;
@@ -379,12 +383,12 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64, numbered: bool) ->
 /// question: none is counted. Turned red by a group's leg that names nobody
 /// (`Session::tell_legs`) as a question ends that no silence is shorter than, by questions given up for
 /// silent that name nobody, by a question that goes on past the member that left with it
-/// (`SessionTables::lose_member`), by a member that said its Final or came since named as silent, and by one
+/// (`SessionTables::end_left`), by a member that said its Final or came since named as silent, and by one
 /// counted as the node of the numbers that came.
 #[test]
 fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
-    const PAST_LEASE_MS: u64 = 3 * wz_session_core::caps::PICO_LEASE_MS as u64;
     let _program = crate::programs::admit();
+    const PAST_LEASE_MS: u64 = 3 * wz_session_core::caps::PICO_LEASE_MS as u64;
     let mut wrong = Vec::new();
     let sides = [Beside::Ends, Beside::Keeps].into_iter();
     let alone = sides
@@ -417,9 +421,9 @@ fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
 /// did not answer read as an answer that brought nothing (`State::note_ends`).
 #[test]
 fn a_member_that_never_answers_stays_counted_past_the_numbers_it_puts() {
+    let _program = crate::programs::admit();
     // Within a question's silence, and asked again in it for as long as a lease.
     const LIMITS_MS: [u64; 2] = [1_000, wz_session_core::caps::PICO_LEASE_MS as u64];
-    let _program = crate::programs::admit();
     let mut wrong = Vec::new();
     // Whether the values are numbered, the subscriber detects a late publisher, and its member was there
     // before the publisher, whose token it heard as it was declared.
@@ -471,8 +475,8 @@ fn a_member_that_never_answers_stays_counted_past_the_numbers_it_puts() {
 #[cfg(feature = "get-to-peer")]
 #[test]
 fn a_late_publishers_values_wait_for_its_own_answer_alone() {
-    const LIMIT_MS: u64 = 1_000;
     let _program = crate::programs::admit();
+    const LIMIT_MS: u64 = 1_000;
     let mut wrong = Vec::new();
     for numbered in [true, false] {
         let (told, kept) = (Told::default(), Kept::default());
@@ -535,21 +539,55 @@ const LARGE: usize = 4_000;
 #[cfg(feature = "link-tcp")]
 const SINCE: usize = 5;
 
-/// What a subscriber heard and counted of two publishers with numbers, a link to the node of each, whose
-/// history it asks for as the second's program stands and puts on: the first keeps `many` of [`LARGE`]
-/// bytes and says them at once. What was heard of each, and each count that was read in turn.
+/// How the second publisher of [`two_linked`] is not heard of to the end of its history.
 #[cfg(feature = "link-tcp")]
-fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Falls {
+    /// Its program stands before it is asked, and puts on.
+    Silent,
+    /// Its link takes this many sends more, then no other till the end, and it puts after that.
+    Full(usize),
+    /// Its link takes this many sends more, then its program stands and puts on.
+    Stands(usize),
+}
+
+/// What [`two_linked`] saw.
+#[cfg(feature = "link-tcp")]
+struct Seen {
+    /// The places of the values heard of each publisher.
+    heard: [Vec<usize>; 2],
+    /// How many values were told missed, by their numbers.
+    missed: u32,
+    /// Each count that was read in turn.
+    counts: Vec<u32>,
+    /// The places of the second's values whose put the link had no room for.
+    refused: Vec<usize>,
+}
+
+#[cfg(feature = "link-tcp")]
+unsafe extern "C" fn on_miss(miss: *const ze_miss_t, missed: *mut c_void) {
+    let missed = &*missed.cast_const().cast::<AtomicU32>();
+    missed.fetch_add((*miss).nb, Ordering::Relaxed);
+}
+
+/// What a subscriber heard and counted of two publishers with numbers, a link to the node of each, whose
+/// history it asks for as the second's program `falls` short of it: the first keeps `many` of [`LARGE`]
+/// bytes and says them at once.
+#[cfg(feature = "link-tcp")]
+fn two_linked(many: usize, falls: Falls) -> Seen {
     const LIMIT_MS: u64 = 1_000;
     const EVERY_MS: u64 = 100;
     /// How long the second's program stands.
     const STANDS_MS: u64 = 4_000;
+    /// The index of the second's transport.
+    const SECOND: usize = 2;
     let placed = Placed::default();
+    let missed = AtomicU32::new(0);
     let world = World::new();
     let streams = Streams::new();
-    streams.keep_refused(2 * many * LARGE);
+    streams.keep_refused(2 * (many + KEEPS) * LARGE);
     // SAFETY: each handle is made here and let go of once; `placed` outlives the subscriber.
-    let counts = unsafe {
+    let (counts, refused) = unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         let asks = streams.open_listening(&world, &mut cfg);
@@ -606,7 +644,8 @@ fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
             publisher
         });
         let put = |of: usize, at: usize| {
-            let mut bytes = vec![0x5a; if of == 0 { LARGE } else { BYTES }];
+            let is_long = of == 0 || falls != Falls::Silent && at < KEEPS;
+            let mut bytes = vec![0x5a; if is_long { LARGE } else { BYTES }];
             bytes[0] = of as u8;
             bytes[1..3].copy_from_slice(&(at as u16).to_le_bytes());
             let mut payload = std::mem::zeroed();
@@ -617,15 +656,18 @@ fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
                 z_bytes_move(&mut payload),
                 std::ptr::null_mut(),
             );
-            assert_eq!(put, Z_OK);
+            put == Z_OK
         };
         for (of, keeps) in [(0, many), (1, KEEPS)] {
             for at in 0..keeps {
-                put(of, at);
+                assert!(put(of, at));
                 pass(1);
             }
         }
-        world.stands(&nodes[1]);
+        match falls {
+            Falls::Silent => world.stands(&nodes[1]),
+            Falls::Full(sends) | Falls::Stands(sends) => streams.give_room(SECOND, Some(sends)),
+        }
         let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
         ze_advanced_subscriber_options_default(&mut options);
         options.history.is_enabled = true;
@@ -643,13 +685,39 @@ fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
             &mut options,
         );
         assert_eq!(declared, Z_OK);
-        let mut counts = Vec::new();
-        for step in 0..3 * STANDS_MS / EVERY_MS {
-            if step == STANDS_MS / EVERY_MS {
-                world.goes_on(&nodes[1]);
+        let mut closure = std::mem::zeroed();
+        let context = std::ptr::from_ref(&missed).cast_mut().cast();
+        let made = ze_closure_miss(&mut closure, Some(on_miss), None, context);
+        assert_eq!(made, Z_OK);
+        let declared = ze_advanced_subscriber_declare_background_sample_miss_listener(
+            ze_advanced_subscriber_loan(&subscriber),
+            ze_closure_miss_move(&mut closure),
+        );
+        assert_eq!(declared, Z_OK);
+        let (mut counts, mut refused) = (Vec::new(), Vec::new());
+        let end = STANDS_MS / EVERY_MS;
+        // A link with no room takes no value put on.
+        let puts_from = if matches!(falls, Falls::Full(_)) {
+            end + 1
+        } else {
+            1
+        };
+        for step in 0..3 * end {
+            if step == 1 && matches!(falls, Falls::Stands(_)) {
+                world.stands(&nodes[1]);
+                streams.give_room(SECOND, None);
             }
-            if step < SINCE as u64 {
-                put(1, KEEPS + step as usize);
+            if step == end {
+                match falls {
+                    Falls::Full(_) => streams.give_room(SECOND, None),
+                    Falls::Silent | Falls::Stands(_) => world.goes_on(&nodes[1]),
+                }
+            }
+            if (puts_from..puts_from + SINCE as u64).contains(&step) {
+                let at = KEEPS + (step - puts_from) as usize;
+                if !put(1, at) {
+                    refused.push(at);
+                }
             }
             pass(EVERY_MS);
             counts.push(counted(&subscriber));
@@ -666,10 +734,15 @@ fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
             .into_iter()
             .chain([asks])
             .for_each(|node| world.close(node));
-        counts
+        (counts, refused)
     };
     let heard = placed.lock().unwrap().clone();
-    (heard, counts)
+    Seen {
+        heard,
+        missed: missed.load(Ordering::Relaxed),
+        counts,
+        refused,
+    }
 }
 
 /// The history of a node that stands while it is asked is counted, one that came short, and stays so past
@@ -683,14 +756,56 @@ fn a_history_past_the_room_hides_no_other_that_never_came() {
     let mut wrong = Vec::new();
     // As many as leave room in the MiB values wait in, and past it.
     for many in [20, 240, 260, 280, 400] {
-        let ([first, second], counts) = two_linked(many);
+        let seen = two_linked(many, Falls::Silent);
+        let [first, second] = &seen.heard;
         let kept: Vec<usize> = (0..many).collect();
         let since: Vec<usize> = (KEEPS..KEEPS + SINCE).collect();
-        if (&first, &second, &counts[..]) != (&kept, &since, &[0, 1]) {
+        if (first, second, &seen.counts[..], seen.missed) != (&kept, &since, &[0, 1], 0) {
             wrong.push(format!(
-                "{many} kept: {} heard, {second:?}, counted {counts:?}",
-                first.len()
+                "{many} kept: {} heard, {second:?}, counted {:?}, missed {}",
+                first.len(),
+                seen.counts,
+                seen.missed
             ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Of a node whose history comes in part, what never came is told missed by the numbers past it, and what
+/// came before the first number heard, which none tells of, is counted, one history: neither twice, and
+/// whether another's history is more than the room values wait in or less. Turned red by a history given
+/// up that is neither counted nor told missed, or one that is both.
+#[cfg(feature = "link-tcp")]
+#[test]
+fn a_history_past_the_room_hides_no_other_that_came_in_part() {
+    let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
+    // As many as leave room in the MiB values wait in, and past it.
+    for many in [20, 400] {
+        for falls in [1, 2].map(|sends| [Falls::Full(sends), Falls::Stands(sends)]) {
+            for falls in falls {
+                let seen = two_linked(many, falls);
+                let [first, second] = &seen.heard;
+                let is_whole = first.iter().copied().eq(0..many);
+                let in_order = second.windows(2).all(|two| two[0] < two[1]);
+                let live = (KEEPS..KEEPS + SINCE).filter(|at| !seen.refused.contains(at));
+                let live_came = live.eq(second.iter().copied().filter(|&at| at >= KEEPS));
+                let unheard = KEEPS - second.iter().filter(|&&at| at < KEEPS).count();
+                let before = second.first().map_or(KEEPS, |&at| at.min(KEEPS));
+                let counts: &[u32] = if before > 0 { &[0, 1] } else { &[0] };
+                if !(is_whole && in_order && live_came && unheard > 0)
+                    || (seen.missed as usize, &seen.counts[..]) != (unheard - before, counts)
+                {
+                    wrong.push(format!(
+                        "{many} kept, {falls:?}: {} heard, {second:?}, counted {:?}, missed {}, refused {:?}",
+                        first.len(),
+                        seen.counts,
+                        seen.missed,
+                        seen.refused
+                    ));
+                }
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

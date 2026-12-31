@@ -58,7 +58,7 @@ use std::{
 };
 
 use serde_json::Value;
-use wz_admin::adminspace::{AdminPlugin, AdminPluginState, NOT_LOADED_PLUGIN_PATH};
+use wz_admin::adminspace::{AdminPlugin, PluginState, NOT_LOADED_PLUGIN_PATH};
 use wz_library_abi::Text;
 use wz_library_host::Opened;
 use wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX;
@@ -451,7 +451,7 @@ impl Libraries {
                     let record = AdminPlugin {
                         path: String::from(NOT_LOADED_PLUGIN_PATH),
                         report: serde_json::to_string(report).ok(),
-                        ..AdminPlugin::wz_static(id, name, None, AdminPluginState::Declared)
+                        ..AdminPlugin::wz_static(id, name, None, PluginState::Declared)
                     };
                     (record, None)
                 }
@@ -461,8 +461,8 @@ impl Libraries {
                     report,
                 } => {
                     let (state, report) = match running {
-                        Some(_) => (AdminPluginState::Started, None),
-                        None => (AdminPluginState::Loaded, serde_json::to_string(report).ok()),
+                        Some(_) => (PluginState::Started, None),
+                        None => (PluginState::Loaded, serde_json::to_string(report).ok()),
                     };
                     let name = stated(library, |table| table.name).unwrap_or_default();
                     let record = AdminPlugin {
@@ -485,7 +485,7 @@ pub(super) mod tests {
     use std::path::{Path, PathBuf};
 
     use serde_json::{json, Value};
-    use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
+    use wz_admin::adminspace::{AdminPlugin, PluginState};
     use wz_open_plan::plugin_search_dirs::plugin_library_file_name;
     use zenoh_util::{LibLoader, LibSearchDirs};
 
@@ -648,7 +648,7 @@ pub(super) mod tests {
         );
         let records = records_of(&libraries);
         let declared = record(&records, "absent");
-        assert_eq!(declared.state, AdminPluginState::Declared);
+        assert_eq!(declared.state, PluginState::Declared);
         assert_eq!(declared.path, NOT_LOADED_PLUGIN_PATH);
         assert_eq!(declared.version, None);
         assert_eq!(
@@ -671,7 +671,7 @@ pub(super) mod tests {
         assert!(failures.is_empty(), "{failures:?}");
         let records = records_of(&libraries);
         let declared = record(&records, "wzwit");
-        assert_eq!(declared.state, AdminPluginState::Declared);
+        assert_eq!(declared.state, PluginState::Declared);
         assert_eq!(told(declared), json!({ "level": "Info" }));
     }
 
@@ -701,7 +701,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             record(&records_of(&libraries), "wzwit").state,
-            AdminPluginState::Declared
+            PluginState::Declared
         );
     }
 
@@ -739,7 +739,7 @@ pub(super) mod tests {
         assert!(failures.is_empty(), "{failures:?}");
         let records = records_of(&libraries);
         let started = record(&records, "wz_example");
-        assert_eq!(started.state, AdminPluginState::Started);
+        assert_eq!(started.state, PluginState::Started);
         assert_eq!(started.path, canonical(&so));
         assert_eq!(started.name, "wz_example");
         assert_eq!(started.version.as_deref(), Some("0.1.0"));
@@ -763,7 +763,7 @@ pub(super) mod tests {
         assert!(dropped.is_empty(), "{dropped:?}");
         assert_eq!(
             record(&records_of(&libraries), "wz_example").state,
-            AdminPluginState::Loaded
+            PluginState::Loaded
         );
         assert_eq!(libraries.running().count(), 0);
 
@@ -772,7 +772,7 @@ pub(super) mod tests {
         assert!(named.is_empty(), "{named:?}");
         assert_eq!(
             record(&records_of(&libraries), "wz_example").state,
-            AdminPluginState::Started
+            PluginState::Started
         );
     }
 
@@ -805,7 +805,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             record(&records_of(&libraries), "wz_example").state,
-            AdminPluginState::Loaded
+            PluginState::Loaded
         );
         assert_eq!(libraries.running().count(), 0);
     }
@@ -837,7 +837,7 @@ pub(super) mod tests {
         assert_eq!(refused.len(), 1, "{refused:?}");
         let records = records_of(&libraries);
         let loaded = record(&records, "wz_example");
-        assert_eq!(loaded.state, AdminPluginState::Loaded);
+        assert_eq!(loaded.state, PluginState::Loaded);
         assert_eq!(loaded.path, canonical(&so));
         let report = told(loaded);
         assert_eq!(report["level"], "Error");
@@ -863,7 +863,7 @@ pub(super) mod tests {
         assert!(stopped.is_empty(), "{stopped:?}");
         let records = records_of(&libraries);
         let loaded = record(&records, "wz_example");
-        assert_eq!(loaded.state, AdminPluginState::Loaded);
+        assert_eq!(loaded.state, PluginState::Loaded);
         assert_eq!(told(loaded), json!({ "level": "Info" }));
     }
 
@@ -891,7 +891,7 @@ pub(super) mod tests {
         assert!(failures.is_empty(), "{failures:?}");
         let records = records_of(&libraries);
         let found = record(&records, "ex");
-        assert_eq!(found.state, AdminPluginState::Started);
+        assert_eq!(found.state, PluginState::Started);
         assert!(
             found.path.ends_with(&plugin_library_file_name("example")),
             "{found:?}"
@@ -924,7 +924,7 @@ pub(super) mod tests {
         assert!(failures.is_empty(), "{failures:?}");
         let records = records_of(&libraries);
         let restarted = record(&records, "wz_example");
-        assert_eq!(restarted.state, AdminPluginState::Started);
+        assert_eq!(restarted.state, PluginState::Started);
         assert_eq!(restarted.path, canonical(&so));
     }
 

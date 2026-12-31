@@ -5922,8 +5922,10 @@ layer_c0_test_discipline() {
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
     # A library is the same bytes built in two directories (`--run`, two builds a case, run by
-    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference.
+    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference,
+    # and a small library with C built by the packaging rule in two places.
     _runci_leg build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --selftest
+    _runci_leg build_path_independence --after build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --check
     # What a build reads, from its own records, and the digest a package is keyed by: its readers of
     # dep-info and of build scripts' declarations, and a build laid out on disk whose digest a
     # document leaves and every read file moves. Layer C1pd holds it to a real build.
@@ -29637,6 +29639,9 @@ layer_qz_zephyr_boot() {
 
     _runci_leg app.build -- _qz_west_build Qz deploy/zephyr-app mps2/an385 "$qz/app" qz-west-build.log
     _runci_leg app.boot --after app.build -- _qz_boot_sentinel deploy/zephyr-app "$qz/app" ZEPHYR-WZ 40 350
+    # The pin with the patch queue: a send that may not wait comes back at once from a stack with no
+    # packet left (deploy/zephyr-patches, 0004).
+    _runci_leg send-wait -- bash scripts/zephyr-send-wait-witness.sh "$qz/send-wait"
 
     # The secure-listener witness (decision D12 of docs/session-lifecycle-intent.md): the same
     # toolchain and the same board, a second image. A node on Zephyr's own sockets listens, drops

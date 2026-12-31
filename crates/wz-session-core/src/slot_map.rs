@@ -1502,29 +1502,36 @@ impl RowLayout for InSlot {
     }
 
     unsafe fn place_over(self, marks: MarksAt, at: usize, stride: usize) -> Option<usize> {
-        let step = marks.step.unsigned_abs() as usize;
-        let last = marks.len().checked_sub(1)?;
-        let first = marks.first.as_ptr();
-        // The lowest of the slots made: the last of slots that lie down from the first.
-        let low = if marks.step < 0 {
-            first.wrapping_sub(last.wrapping_mul(step))
-        } else {
-            first
-        };
-        let place = place_in(low, marks.len(), at, step)?;
-        // Between two slots of the table lie those of the tables beside it, where any do.
-        let past = at
-            .wrapping_sub(low as usize)
-            .wrapping_sub(place.wrapping_mul(step));
-        if past >= slot_stride(stride) {
-            return None;
-        }
-        Some(if marks.step < 0 {
-            last.wrapping_sub(place)
-        } else {
-            place
-        })
+        place_over_slots(marks, at, stride)
     }
+}
+
+/// [`RowLayout::place_over`] of the rows led by their slots' metadata. Out of line, the one body every
+/// such table finds a row by its address through: a loan read back and a last call's end are rare.
+#[inline(never)]
+fn place_over_slots(marks: MarksAt, at: usize, stride: usize) -> Option<usize> {
+    let step = marks.step.unsigned_abs() as usize;
+    let last = marks.len().checked_sub(1)?;
+    let first = marks.first.as_ptr();
+    // The lowest of the slots made: the last of slots that lie down from the first.
+    let low = if marks.step < 0 {
+        first.wrapping_sub(last.wrapping_mul(step))
+    } else {
+        first
+    };
+    let place = place_in(low, marks.len(), at, step)?;
+    // Between two slots of the table lie those of the tables beside it, where any do.
+    let past = at
+        .wrapping_sub(low as usize)
+        .wrapping_sub(place.wrapping_mul(step));
+    if past >= slot_stride(stride) {
+        return None;
+    }
+    Some(if marks.step < 0 {
+        last.wrapping_sub(place)
+    } else {
+        place
+    })
 }
 
 /// The rows of a column whose rows all follow one another from its first: a fixed column, or one of

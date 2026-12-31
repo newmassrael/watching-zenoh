@@ -20,12 +20,6 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
-#[cfg(all(
-    feature = "threads",
-    feature = "multicast-beside-unicast",
-    target_os = "linux"
-))]
-use wz_host_test_support::free_port;
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
@@ -1316,7 +1310,8 @@ fn member_of_each(member: u8, endpoints: &[String]) -> EngineHold<Engine> {
     target_os = "linux"
 ))]
 fn one_group_is_heard_on_each_of_two_interfaces(group: &str, devices: [&str; 2]) {
-    let port = free_port();
+    // The network is the test's own (`enter_network`), so is each port of it.
+    let port = 7447;
     let on = devices.map(|device| format!("udp/{group}:{port}#iface={device}"));
     let both = member_of_each(1, &on);
     let alone = [member_of_each(2, &on[..1]), member_of_each(3, &on[1..])];
@@ -1367,7 +1362,8 @@ fn one_group_is_heard_on_each_of_two_interfaces(group: &str, devices: [&str; 2])
     target_os = "linux"
 ))]
 fn groups_keep_to_their_interfaces(groups: [&str; 2], devices: [&str; 2]) {
-    let [first_port, second_port, shared] = [(); 3].map(|()| free_port());
+    // The network is the test's own (`enter_network`), so is each port of it.
+    let [first_port, second_port, shared] = [7447, 7448, 7449];
     for ports in [[first_port, second_port], [shared; 2]] {
         groups_on_ports_keep_to_their_interfaces(groups, ports, devices);
     }
@@ -1992,15 +1988,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
 /// session with no path gives the rows to the pool. Turned red by a group's row placed with no
 /// path (`PathTaskTable::place` given the group's endpoint), or a path task that takes one group of
 /// its path alone.
-#[cfg(all(
-    wz_owners,
-    target_os = "linux",
-    feature = "link-tasks",
-    feature = "multicast-beside-unicast",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable"
-))]
+#[cfg(all(wz_owners, wz_host_group_path_tests))]
 #[test]
 fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     use std::sync::atomic::Ordering::SeqCst;

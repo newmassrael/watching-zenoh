@@ -6,6 +6,7 @@ wait costs.
 
     opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --role ROLE [--tsv FILE] [--functions FILE]
     opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --parts FILE
+    opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --lines N
     opcount_waits.py --selftest
 
 FILE is what callgrind counted of the two runs of a cell (scripts/pico-compare.sh opcount), the smaller and the larger,
@@ -35,6 +36,10 @@ of any arm, waits and all: a part is what the program's thread executed inside t
 it, and `beside` is the rest of the line, the read task's thread and the loop. So a change of the close moves no figure
 of the call, and what the two threads do beside each other is told apart from both. A line `OP ARM PART ir` each is
 appended to FILE, and they add up to the operation's line in per-op.tsv.
+
+THE LINES. With --lines N the instructions of an operation are printed by source line: the N lines with the most, under
+the functions they were compiled in, in the order of what those lines come to. The functions of a wait have none. What
+one function costs more than in another build is told from it line by line, a body inlined into it under its own file.
 
 Exit status: 0; 2 a file that does not read, a run that entered no wait, whose library names it otherwise, or a part
 that was not entered once an operation.
@@ -114,6 +119,24 @@ def functions_of(lo: Profile, hi: Profile, ops: int) -> dict[str, float]:
     less, more = own_of(lo), own_of(hi)
     each = {name: (more.get(name, 0) - less.get(name, 0)) / ops for name in {*less, *more}}
     return dict(sorted(((n, ir) for n, ir in each.items() if abs(ir) >= LEAST_OWN), key=lambda of: (-of[1], of[0])))
+
+
+def lines_of(lo: Profile, hi: Profile, ops: int, most: int) -> dict[str, dict[tuple[str, int], float]]:
+    """The `most` source lines an operation executes the most instructions of outside its waits, by function."""
+    if ops <= 0:
+        raise Refused(f"{ops} operations past the smaller run")
+    each: dict[tuple[str, str, int], float] = {}
+    for prof, sign in ((lo, -1), (hi, 1)):
+        waits = waits_in(prof)
+        for (name, file, line), ir in prof.lines.items():
+            if name not in waits:
+                place = (_BUILD_HASH.sub("", name), file, line)
+                each[place] = each.get(place, 0) + sign * ir / ops
+    first = sorted(((place, ir) for place, ir in each.items() if ir >= LEAST_OWN), key=lambda of: (-of[1], of[0]))[:most]
+    out: dict[str, dict[tuple[str, int], float]] = {}
+    for (name, file, line), ir in first:
+        out.setdefault(name, {})[(file, line)] = ir
+    return dict(sorted(out.items(), key=lambda of: (-sum(of[1].values()), of[0])))
 
 
 def parts_of(lo: Profile, hi: Profile, op: str, ops: int) -> dict[str, float]:
@@ -207,6 +230,13 @@ def selftest() -> int:
     hashed = [parse_callgrind(f"events: Ir\nfn=(1) a::b::h{end * 16}\n0 {ir}\nfn=(2) c\n0 {ir + 7}\n", "a run")
               for end, ir in (("0", 100), ("f", 300))]
     expect("one function of two builds is one name, the most first", list(functions_of(*hashed, 100).items()), [("a::b", 2.0), ("c", 2.0)])
+    at = [parse_callgrind(f"events: Ir\nfl=(1) a.rs\nfn=(1) f::h{end * 16}\n7 {2 * ir}\nfi=(2) b.rs\n9 {ir}\nfn=(2) g\n3 {4 * ir}\n"
+                          f"cfn=(3) wz_runtime_posix::net::poll_on\ncalls=1 0\n4 {9 * ir}\nfn=(3)\n5 {9 * ir}\n", "a run") for end, ir in (("0", 100), ("f", 300))]
+    # Red when a wait's lines are an operation's, or a function is another in another build.
+    expect("the lines of each function, the function with the most first", lines_of(*at, 100, 9),
+           {"g": {("b.rs", 3): 8.0}, "f": {("a.rs", 7): 4.0, ("b.rs", 9): 2.0}})
+    expect("no more lines than asked", lines_of(*at, 100, 2), {"g": {("b.rs", 3): 8.0}, "f": {("a.rs", 7): 4.0}})
+    refused("the lines of no operation", lambda: lines_of(*at, 0, 9), "0 operations")
     def opens(count: int, call: int, close: int, task: int, mark: str = "") -> Profile:
         """A run of `count` opens: what one executes in its call, its close and the read task, and 7 of the loop's own."""
         return parse_callgrind(
@@ -245,11 +275,13 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--tsv", type=Path)
     parser.add_argument("--functions", type=Path)
     parser.add_argument("--parts", type=Path)
+    parser.add_argument("--lines", type=int)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
-    if None in (args.lo, args.hi, args.ops, args.op, args.arm) or (args.role is None) == (args.parts is None):
-        parser.error("a cell is --lo, --hi, --ops, --op, --arm and one of --role and --parts")
+    readings = [reading for reading in (args.role, args.parts, args.lines) if reading is not None]
+    if None in (args.lo, args.hi, args.ops, args.op, args.arm) or len(readings) != 1:
+        parser.error("a cell is --lo, --hi, --ops, --op, --arm and one of --role, --parts and --lines")
     try:
         runs = [profile_of(path) for path in (args.lo, args.hi)]
         if args.parts is not None:
@@ -257,6 +289,13 @@ def main(argv: list[str]) -> int:
             print(f"  op={args.op} arm={args.arm} role=op by part: " + ", ".join(f"{part} {ir:.1f}" for part, ir in parts.items()))
             with args.parts.open("a", encoding="utf-8") as into:
                 into.writelines(f"{args.op}\t{args.arm}\t{part}\t{ir:.1f}\n" for part, ir in parts.items())
+            return 0
+        if args.lines is not None:
+            print(f"    top {args.lines} source lines by Ir per operation outside its waits, by function:")
+            for name, lines in lines_of(*runs, args.ops, args.lines).items():
+                print(f"    {sum(lines.values()):10.3f}  {name}")
+                for (file, line), ir in sorted(lines.items()):
+                    print(f"        {ir:10.3f}  {file}:{line}")
             return 0
         lo, hi = (waited(run, str(path)) for run, path in zip(runs, (args.lo, args.hi)))
         cell = cell_of(lo, hi, args.ops)

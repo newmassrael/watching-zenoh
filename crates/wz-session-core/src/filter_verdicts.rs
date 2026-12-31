@@ -406,6 +406,13 @@ impl<F: FarPlaces> RowWords<F> {
         let word = self.word(filter.place())?.load(Ordering::Acquire);
         (word & kept != 0 && word & GENERATION == generation_of(filter)).then_some(word)
     }
+
+    /// [`Self::of`] for every reader but a put's own ([`FilterVerdicts::way`]), which keeps it in
+    /// line: one body for them.
+    #[inline(never)]
+    fn of_apart(&self, filter: WriteFilterHandle, kept: u32) -> Option<u32> {
+        self.of(filter, kept)
+    }
 }
 
 impl<F> RowWords<F> {
@@ -462,7 +469,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
         asked
             || !HAS_FAR
             || filter.place() < NEAR_ROWS
-            || (names_past(&self.0.past) && self.0.of(filter, PUBLISHED).is_some())
+            || (names_past(&self.0.past) && self.0.of_apart(filter, PUBLISHED).is_some())
     }
 
     /// Write the word of every row of `rows` this writes (`asked`, [`Self::writes`]), the filters'
@@ -484,7 +491,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
             if !self.writes(filter, asked) {
                 return 0;
             }
-            let before = self.0.of(filter, PUBLISHED).map(verdict_of);
+            let before = self.0.of_apart(filter, PUBLISHED).map(verdict_of);
             let verdict = read(row, before);
             let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
             if verdict.holds_back {
@@ -520,7 +527,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
     /// where nothing was written for that row.
     pub fn holds_back(&self, filter: WriteFilterHandle) -> Option<bool> {
         self.0
-            .of(filter, PUBLISHED)
+            .of_apart(filter, PUBLISHED)
             .map(|word| word & HOLDS_BACK != 0)
     }
 

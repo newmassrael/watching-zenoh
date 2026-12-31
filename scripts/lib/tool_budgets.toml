@@ -161,6 +161,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."build_path_independence.py --check"]
+mem_mb = 512
+where = "local"
+
 [tool."build_path_independence.py --run"]
 mem_mb = 512
 where = "bx"

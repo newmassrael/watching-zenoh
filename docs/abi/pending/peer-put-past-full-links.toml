@@ -8,5 +8,5 @@ as every peer's did before; the policy is `off` where a program states none. A c
 program drives by steps, are told of such a drop by the code whatever the policy says.
 '''
 change = "meaning"
-reason = '''the owner's ruling, of 2026-12-14, is that what a session does where its program states nothing is what zenoh-pico does, and another choice is a setting a program states; that this drop is one of them, and the name and the values of its policy, are the judgment of the owner's delegate, not of the owner.'''
-approved_by = "the owner's delegate, 2026-12-31"
+reason = '''the owner's ruling, of 2026-12-14, is that what a session does where its program states nothing is what zenoh-pico does, and another choice is a setting a program states; that this drop is one of them, and the name and the values of its policy: the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"
