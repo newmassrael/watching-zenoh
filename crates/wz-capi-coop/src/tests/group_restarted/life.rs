@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A node whose JOINs say the number of the life it is in and how many declarations and retractions it
-//! made in it unasked (`docs/group-token-knowledge.md`), beside one whose JOINs say neither. A life is a
+//! made in it that named no Interest (`docs/group-token-knowledge.md`), beside one whose JOINs say neither. A life is a
 //! session of the node's: one that joins its group again goes on in it, by its numbers and its count,
 //! and only a node that starts again is in another.
 
@@ -23,7 +23,8 @@ struct Living {
     /// Whether its JOINs say its life.
     named: bool,
     life: u32,
-    /// How many declarations and retractions it made in this life that answered no ask, heard or not.
+    /// How many declarations and retractions it made in this life that named no Interest, heard or not:
+    /// an answer to [`Ask::again`] names none, so whoever hears it takes it for one of these.
     changes: u32,
     /// The next number of its reliable channel.
     next: u64,
@@ -131,7 +132,11 @@ impl Living {
             return;
         }
         for held in self.holds.clone().into_iter().filter(|_| ask.tokens) {
-            self.says(world, true, |sn| token(sn, held, ask.named()));
+            if ask.named().is_none() {
+                self.says_again(world, held, true);
+            } else {
+                self.says(world, true, |sn| token(sn, held, ask.named()));
+            }
         }
         self.says(world, true, |sn| ends(sn, ask.id));
     }
