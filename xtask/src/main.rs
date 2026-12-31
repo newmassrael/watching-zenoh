@@ -263,7 +263,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 /// Emits the FULL superset (every feature-gated statechart/pool), one
 /// directory per consuming crate, mirroring each build.rs's emits:
 ///   wz-session-core  : reassembly_slot, scouting, session_fsm_unicast,
-///                      session_fsm_multicast, multicast_peer, group_member,
+///                      session_fsm_multicast, group_member,
 ///                      peer_connection, clock_quality, supervision,
 ///                      stream_activation, app_link, replay_round,
 ///                      replay_serving, unicast_link, transfer_peer,
@@ -319,7 +319,6 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         "scouting",
         "session_fsm_unicast",
         "session_fsm_multicast",
-        "multicast_peer",
         // Decision D5 of docs/session-lifecycle-intent.md — the per-peer
         // connection machine the lifecycle verbs drive.
         "peer_connection",

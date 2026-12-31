@@ -3846,7 +3846,7 @@ mod tests {
     /// declares so goes past every member's. A member that starts again says none of them till it says
     /// it again. Turned red by the first row on the key found whatever it says
     /// (`RemoteDeclPeer::sourced_id`), by one left sure as its member starts again
-    /// (`RemoteDeclPeer::doubt_life`), or by none given once the least of its ids is held
+    /// (`RemoteDeclPeer::mark_member`), or by none given once the least of its ids is held
     /// (`RemoteDeclPeer::free_id`).
     #[cfg(all(
         feature = "session-multicast",

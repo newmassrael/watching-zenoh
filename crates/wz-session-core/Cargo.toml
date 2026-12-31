@@ -1555,7 +1555,7 @@ transport-multilink = ["session-extauth"]
 # Round A — multicast session FSM (docs/session-fsm.md §3.1 session-level
 # lifecycle + §3.2 per-peer membership). Gates the two SCE-generated
 # engine-free statechart modules (build.rs codegens
-# sources/session/session_fsm_multicast.scxml + multicast_peer.scxml with
+# sources/session/session_fsm_multicast.scxml + proposed/group_member.scxml with
 # `--no-std` only under this feature) and the `multicast_dispatch` Router
 # that drives them. Like `session-unicast` the FSMs are engine-free —
 # every effect is a no-arg `<sce:action>` native host-trait call and there
