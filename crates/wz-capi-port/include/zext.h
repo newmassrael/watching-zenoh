@@ -105,6 +105,14 @@
  * and the program holds no lock it takes around a call that may let go last.
  * A zext_*_new_in that was refused does not call it.
  *
+ * A stream supervisor, a replay publisher, a replay subscriber, an instance
+ * keyer and a message payload keep what grows with their shape in storage of
+ * the program's too, and the rest in the library's memory. The storage may
+ * start at any address and hold anything; as many bytes as the object's
+ * zext_*_storage_size answers hold it, and fewer are refused with Z_EINVAL. It
+ * is free once the object's zext_*_drop has returned, and at once where the
+ * call that was to make the object was refused.
+ *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's
  * struct as they were, and writes nothing for a struct_size short of the
