@@ -1238,7 +1238,7 @@ fn a_columns_get_is_asked_of_clients_that_told_of_no_queryable() {
 
 /// A column's get whose peer's full link is lost ends as one that link was lost to, that peer none the
 /// session reaches any more; and one whose link has no room to the end of its time ends out of time, that
-/// peer as one whose link was lost beside. Turned red by a loss that leaves the leg the get stands on
+/// peer one that was not asked. Turned red by a loss that leaves the leg the get stands on
 /// (`SessionTables::lose_face_legs`), which ends it by its time alone, by a leg with no deadline, or by a
 /// peer never asked that nothing says of (`GetRow::short`).
 #[cfg(wz_asks_again)]
@@ -1268,7 +1268,7 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
                 world
                     .sim
                     .steps_with_time(&world.engine, 10, "the get to end", || ended(1).is_some());
-                let short = ShortOf::TIMED_OUT.with(ShortOf::CUT);
+                let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
                 assert_eq!(ended(1), Some(GetOutcome::Short(short)), "{case}");
             }
         }

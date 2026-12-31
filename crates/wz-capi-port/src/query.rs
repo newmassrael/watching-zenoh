@@ -439,8 +439,7 @@ pub enum GetOutcome {
 impl GetOutcome {
     /// Its deadline passed before its legs were over.
     pub const TIMED_OUT: Self = Self::Short(ShortOf::TIMED_OUT);
-    /// No leg of it is left, and one went without its Final: its link ended, or had no room for the
-    /// request to the get's end.
+    /// No leg of it is left, and one went without its Final: its link ended.
     pub const CUT: Self = Self::Short(ShortOf::CUT);
     /// As [`Self::CUT`], a node not having been asked: its link did not take the request. To an owner
     /// that asks again ([`crate::GetsOwner::asks_again`]) a node whose link had no room for it is

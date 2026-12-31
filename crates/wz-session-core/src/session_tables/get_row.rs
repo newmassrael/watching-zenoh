@@ -146,10 +146,10 @@ pub struct ShortOf(u8);
 impl ShortOf {
     /// Of nothing: each node it was asked of, or was to be, sent its Final and every reply.
     pub const NONE: Self = Self(0);
-    /// Of a node whose link ended, or had no room for the request to the get's end.
+    /// Of a node whose link ended.
     pub const CUT: Self = Self(0x08);
     /// Of a node that was not asked, its link still up as the get ended: the link refused the request, or
-    /// had no room for it and has some since.
+    /// had no room for it, which it has since but where the get's time passed first.
     pub const UNASKED: Self = Self(0x10);
     /// Of a reply that was lost, or of a message that may have been one.
     pub const HOLED: Self = Self(0x20);
@@ -266,16 +266,13 @@ impl RepliesSaid {
         said & mark != 0
     }
 
-    /// What the get is short of so far. A link whose room it waits for is as one that ended, as it is
-    /// where the get ends first.
+    /// What the get is short of so far, but for the links whose room it waits for.
     #[cfg(feature = "reply-loss-marks")]
     fn short(&self) -> ShortOf {
         let said = self.0.load(Ordering::Relaxed);
         let facts = ShortOf::CUT.0 | ShortOf::UNASKED.0 | ShortOf::HOLED.0;
         let short = ShortOf(said & facts);
-        if said & WAITS_ROOM != 0 {
-            short.with(ShortOf::CUT)
-        } else if short == ShortOf::HOLED && said & LOST_SINCE == 0 {
+        if short == ShortOf::HOLED && said & LOST_SINCE == 0 {
             ShortOf::HOLED_EARLIER
         } else {
             short
@@ -717,6 +714,13 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     #[cfg(feature = "reply-loss-marks")]
     pub fn waits_for_room(&self) -> bool {
         self.replies.has(WAITS_ROOM)
+    }
+
+    /// The get, over or about to be taken, was asked nothing of a link it waited for the room of, with the
+    /// session held: its answer is short of that node, whatever ended it.
+    #[cfg(feature = "reply-loss-marks")]
+    pub(super) fn leave_unasked(&self) {
+        self.replies.set(ShortOf::UNASKED.0, true);
     }
 
     /// Say whether the get does ([`Self::waits_for_room`]), with the session held.

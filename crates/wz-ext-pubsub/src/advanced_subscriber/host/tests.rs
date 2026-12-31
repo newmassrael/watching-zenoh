@@ -4294,24 +4294,27 @@ fn a_numbered_history_cut_short_is_counted_unless_a_node_comes_to_ask() {
 /// A history whose answer is short of more than one thing is asked for again for each, none hiding
 /// another: the node that was not asked is asked alone, what may have a hole or was not over in its time
 /// once more, and a node that went is counted once unless another comes to ask, whatever the others
-/// answer to that. The CONTROLs are the ends of one thing. Turned red by an end that is read for one of
+/// answer to that; one whose link had no room to the end of the time is counted at once. The CONTROLs are
+/// the ends of one thing. Turned red by an end that is read for one of
 /// them alone (`get_ended`).
 #[test]
 fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
     use wz_capi_port::ShortOf;
     let roomed = SessionZid::new(&[0x04]).unwrap();
-    // Each end, the gets asked for it, and whether one of them asks the node with room alone.
+    // Each end, the gets asked for it, whether one of them asks the node with room alone, and what is
+    // counted of it at once.
     let ends = [
-        (ShortOf::UNASKED, 1, true),
-        (ShortOf::HOLED, 1, false),
-        (ShortOf::TIMED_OUT, 1, false),
-        (ShortOf::UNASKED.with(ShortOf::HOLED), 2, true),
-        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 2, true),
-        (ShortOf::HOLED.with(ShortOf::TIMED_OUT), 1, false),
+        (ShortOf::UNASKED, 1, true, 0),
+        (ShortOf::HOLED, 1, false, 0),
+        (ShortOf::TIMED_OUT, 1, false, 0),
+        (ShortOf::UNASKED.with(ShortOf::HOLED), 2, true, 0),
+        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 2, true, 0),
+        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 1, false, 1),
+        (ShortOf::HOLED.with(ShortOf::TIMED_OUT), 1, false, 0),
     ];
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
     let mut wrong = Vec::new();
-    for (short, asked, alone) in ends {
+    for (short, asked, alone, at_once) in ends {
         for (went, comes) in [(false, false), (true, false), (true, true)] {
             let end = if went {
                 short.with(ShortOf::CUT)
@@ -4351,7 +4354,8 @@ fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
                 assert!(script.gets_over(), "{run}");
                 assert_eq!(*delivered.lock().unwrap(), [13], "{run}");
                 let said = (of.len(), is_asked, before, losses.load(Ordering::SeqCst));
-                let want = (asked, alone, 0, u64::from(went && !comes));
+                let waited = u64::from(went && !comes);
+                let want = (asked, alone, at_once, waited.max(at_once));
                 if said != want {
                     wrong.push(format!("{run}: {said:?} for {want:?}"));
                 }

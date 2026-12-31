@@ -6770,7 +6770,7 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
 
 /// A get left out of the links that had no room goes on owing them as if they were asked: a loss of one
 /// cuts those that wait for it and no other, and room on any of them ends the wait of each get that owes
-/// one, told of both. One whose time passes first is told of such a link as of one that ended. The CONTROL
+/// one, told of both. One whose time passed first is told of a node not asked beside. The CONTROL
 /// is a get that waits for none. Turned red by a loss told to a get left out of another link
 /// (`SessionTables::lose_face_legs`), or by one of the two hiding the other (`GetRow::short`).
 #[cfg(feature = "reply-loss-marks")]
@@ -6823,7 +6823,7 @@ fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
     };
     assert_eq!(short(one), ShortOf::UNASKED);
     assert_eq!(short(two), ShortOf::UNASKED.with(ShortOf::CUT));
-    assert_eq!(short(due), ShortOf::TIMED_OUT.with(ShortOf::CUT));
+    assert_eq!(short(due), ShortOf::TIMED_OUT.with(ShortOf::UNASKED));
     assert_eq!(short(none), ShortOf::CUT);
 }
 
@@ -6850,6 +6850,8 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
         };
         let taken = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
         assert!(taken.is_some());
+        let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
+        assert_eq!(ender.short, [short], "a link it was not asked of");
     };
     let get = narrow_query(&mut tables, 3).expect("the first");
     assert!(tables.owe_leg(get.handle, 5, LegOwes::Final));

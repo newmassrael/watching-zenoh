@@ -177,16 +177,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(stop) = picked.stops() {
             row.give_fate(stop);
         }
-        let (end, short) = (row.fate(), row.short());
         #[cfg(feature = "reply-loss-marks")]
         let owed = {
             use crate::get_legs::LegColumn;
             let mut owed = *row.owed();
-            if row.waits_for_room() {
+            if row.waits_for_room() && owed.owes_one_of(ender.full_links()) {
+                row.leave_unasked();
                 owed.take_links(ender.full_links());
             }
             owed
         };
+        let (end, short) = (row.fate(), row.short());
         let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
         #[cfg(feature = "storage-profile")]

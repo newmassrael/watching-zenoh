@@ -9785,22 +9785,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// One of the links whose bit `full` sets has room for what a get waited to ask it, so each get that
     /// waits for one of them ([`Self::wait_for_room`]) goes on without them all, a node not asked
     /// ([`GetFate::Unasked`]): its owner asks them again. One that ended meanwhile, not handed out yet,
-    /// owes them nothing and keeps the end it had. One whose own such links all went waits for none of
+    /// owes them nothing and keeps the end it had, a node not asked beside. One whose own such links all went waits for none of
     /// these.
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
     pub fn links_have_room(&mut self, full: &[u64]) {
-        use crate::get_legs::{first_bit_from, LegColumn};
+        use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            let next = |at: &usize| first_bit_from(full, at.saturating_add(1));
-            let mut links = core::iter::successors(first_bit_from(full, 0), next);
-            if !row.waits_for_room() || !links.any(|at| row.owed.owes(at)) {
+            if !row.waits_for_room() || !row.owed.owes_one_of(full) {
                 continue;
             }
             if row.fate() == GetFate::Standing {
                 row.wait_for_room(false);
+            } else {
+                row.leave_unasked();
             }
             let _ = self.settle_get_issue(handle, full, Some(GetFate::Unasked));
         }

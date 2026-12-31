@@ -10,7 +10,7 @@
 //! else its answer is short of, each of those nodes numbered as its link has room, apart from the count it
 //! came with, and its column asks them again, each alone (`SessionApi::node_after`, `Comers::Roomed`): one
 //! whose link has none still leaves its get waiting the same way. A get whose deadline passes first is told
-//! of such a node as of one whose link ended.
+//! of such a node beside that, and its column counts what it held.
 //!
 //! The wait is the reader's look at what it owes a link (`owed::OwedAnswers::ask_puts`), so a session
 //! its program steps and one its own threads read come to it by one way, and no thread waits.

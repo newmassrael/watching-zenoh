@@ -3256,11 +3256,15 @@ unsafe fn get_ended<E: SubscriberHost>(
     let short = end.short();
     let (mut cut, unasked) = (short.has(ShortOf::CUT), short.has(ShortOf::UNASKED));
     let timed_out = short.has(ShortOf::TIMED_OUT);
-    if left && unasked {
+    // One alone whose link had no room to the end of its time is asked no third time, and a node of every
+    // one's is waited for no longer: what it holds is counted.
+    if left && unasked && (!timed_out || matches!(finish, Finish::History)) {
         // SAFETY: the caller's.
         match unsafe { ask_unasked(shared, finish, asked, now) } {
             AskedOver::Stepped => return false,
             AskedOver::Beside => {}
+            // SAFETY: the caller's.
+            AskedOver::Gone if timed_out => unsafe { decide(shared, State::count_unheard) },
             AskedOver::Gone => cut = true,
         }
     }
