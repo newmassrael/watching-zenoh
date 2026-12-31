@@ -5956,7 +5956,7 @@ pub(crate) unsafe fn write_family(
                 wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::lent(
                     parts.encoding.as_ref().map(OwnedEncoding::view),
                     parts.sent_attachment().ok().flatten(),
-                    parts.timestamp(),
+                    parts.timestamp().as_ref(),
                 ),
             ),
         }

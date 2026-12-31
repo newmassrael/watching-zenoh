@@ -1268,7 +1268,7 @@ impl<F: CellFlag> OwnBuf<F> {
     }
 
     /// What was written in the buffer, to write it anew.
-    #[cfg(any(test, feature = "reassembly"))]
+    #[cfg(feature = "reassembly")]
     pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
         &mut self.bytes
     }

@@ -678,13 +678,62 @@ impl<'ast> Visit<'ast> for Reader<'_> {
     }
 }
 
-/// What a path means where it is written.
-#[derive(Clone, Debug, PartialEq)]
-enum Meant {
-    /// An item of a module read, or a part of a body, and what the path goes on to name of it.
+/// Marks beside the sources a path out of the modules read has: it pauses the runtime's clock, lets
+/// it go again, or hands its call's arguments to the model checker.
+const PAUSES: Sources = 1 << 9;
+const RESUMES: Sources = 1 << 10;
+const SEARCHED: Sources = 1 << 11;
+const MARKS: Sources = PAUSES | RESUMES | SEARCHED;
+
+/// What a path out of the modules read says of itself.
+fn told(path: &[String]) -> Sources {
+    let clock = |last: &str| matches!(path, [tokio, time, name] if tokio == "tokio" && time == "time" && name == last);
+    let mut set = sources_of(path);
+    if clock("pause") {
+        set |= PAUSES;
+    }
+    if clock("resume") {
+        set |= RESUMES;
+    }
+    if searches(path) {
+        set |= SEARCHED;
+    }
+    set
+}
+
+/// What a path means where it is written: what it reaches out of the modules read, and what of them
+/// it may be.
+#[derive(Clone, Default)]
+struct Meaning {
+    outside: Sources,
+    /// Each an item of a module read, or a part of a body, with what the path goes on to name of it.
+    nodes: Vec<(usize, Option<String>)>,
+}
+
+/// Where a path leads, a name at a time.
+#[derive(Clone, PartialEq)]
+enum Place {
+    /// A module of the target.
+    Room(usize),
+    /// An item, and the first name past it.
     Node(usize, Option<String>),
-    /// A path that leads out of the modules read, its first name replaced by what it is bound to.
-    Path(Vec<String>),
+    /// Out of the modules read, by this path.
+    Outside(Vec<String>),
+}
+
+/// A module of a target: one read, or one that only holds such.
+#[derive(Default)]
+struct Room {
+    path: ModPath,
+    outer: Option<usize>,
+    below: HashMap<String, usize>,
+    /// The first node of each scope that is this module.
+    roots: Vec<usize>,
+    /// The modules whose names it takes whole.
+    taken: Vec<usize>,
+    /// What else it takes the names of whole, itself or through a module of `taken`: what is there is
+    /// not read, so a name nothing answers may be of any.
+    unread: Vec<Place>,
 }
 
 /// A node of a target, where it is.
@@ -692,59 +741,136 @@ struct Spot<'c> {
     node: &'c Node,
     /// The module of the caller's it is written in.
     module: usize,
-    at: ModPath,
+    room: usize,
     /// Where the nodes of its scope start.
     base: usize,
 }
 
-/// The longest path an alias of an alias may grow to: one that names itself grows for ever.
-const LONGEST: usize = 24;
+/// What each name asked of a room on the way to one path is there. A name asked again before it is
+/// answered, by a `use` that leads back to itself, is nothing yet.
+type Asked = HashMap<(usize, String), Vec<Place>>;
 
-/// The paths asked of a module, each with whether anything there answers it.
-type Asked = HashMap<(ModPath, Vec<String>), bool>;
+fn add<T: PartialEq>(to: &mut Vec<T>, more: impl IntoIterator<Item = T>) {
+    for one in more {
+        if !to.contains(&one) {
+            to.push(one);
+        }
+    }
+}
 
 /// The modules read together, by the names they have for each other.
+///
+/// A name is looked up as the language does it: an item of the module, then what a `use` binds, then
+/// what the modules have of it whose names a `use` takes whole. Which modules those are is the least
+/// fixpoint over the target, found once before any path is read, so no path is ever led through the
+/// path of a `use` that takes names whole.
 struct Graph<'c> {
     spots: Vec<Spot<'c>>,
-    /// The first node of each scope, by its module.
-    roots: HashMap<ModPath, Vec<usize>>,
-    /// Every module that is one read or holds one.
-    known: HashSet<ModPath>,
-    meant: RefCell<HashMap<(ModPath, Vec<String>), Vec<Meant>>>,
+    /// The root of the target is the first.
+    rooms: Vec<Room>,
+    meant: RefCell<HashMap<(usize, &'c [String]), Meaning>>,
 }
 
 impl<'c> Graph<'c> {
     fn of(modules: &[(&ModPath, &'c Code)]) -> Self {
         let mut graph = Graph {
             spots: Vec::new(),
-            roots: HashMap::new(),
-            known: HashSet::new(),
+            rooms: vec![Room {
+                path: vec!["crate".to_string()],
+                ..Room::default()
+            }],
             meant: RefCell::default(),
         };
         for (module, (place, code)) in modules.iter().enumerate() {
             for (chain, scope) in &code.scopes {
-                let at: ModPath = place.iter().chain(chain).cloned().collect();
-                for n in 1..=at.len() {
-                    graph.known.insert(at[..n].to_vec());
-                }
+                let room = graph.room(place[1..].iter().chain(chain));
                 let base = graph.spots.len();
-                graph.roots.entry(at.clone()).or_default().push(base);
-                for node in &scope.nodes {
-                    let at = at.clone();
-                    graph.spots.push(Spot {
-                        node,
-                        module,
-                        at,
-                        base,
-                    });
-                }
+                graph.rooms[room].roots.push(base);
+                graph.spots.extend(scope.nodes.iter().map(|node| Spot {
+                    node,
+                    module,
+                    room,
+                    base,
+                }));
             }
         }
+        graph.settle();
         graph
     }
 
+    /// The module `names` lead to from the target's root.
+    fn room<'n>(&mut self, names: impl Iterator<Item = &'n String>) -> usize {
+        let mut at = 0;
+        for name in names {
+            at = match self.rooms[at].below.get(name) {
+                Some(below) => *below,
+                None => {
+                    let below = self.rooms.len();
+                    let mut path = self.rooms[at].path.clone();
+                    path.push(name.clone());
+                    self.rooms.push(Room {
+                        path,
+                        outer: Some(at),
+                        ..Room::default()
+                    });
+                    self.rooms[at].below.insert(name.clone(), below);
+                    below
+                }
+            };
+        }
+        at
+    }
+
+    /// Finds what each module takes the names of whole. A module found may answer the path of
+    /// another `use`, which only adds to what that one finds. What is not read is taken from the last
+    /// round alone, since an earlier one may not have had the module that is.
+    fn settle(&mut self) {
+        let mut unread: Vec<Vec<Place>> = Vec::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            unread.clear();
+            for room in 0..self.rooms.len() {
+                let mut whole = (Vec::new(), Vec::new());
+                for root in &self.rooms[room].roots {
+                    self.whole(room, &self.spots[*root].node.uses, &mut whole);
+                }
+                let had = self.rooms[room].taken.len();
+                add(&mut self.rooms[room].taken, whole.0);
+                changed |= self.rooms[room].taken.len() > had;
+                unread.push(whole.1);
+            }
+        }
+        for room in 0..self.rooms.len() {
+            let mut through = vec![room];
+            let mut at = 0;
+            while let Some(one) = through.get(at) {
+                let taken = &self.rooms[*one].taken;
+                at += 1;
+                add(&mut through, taken.iter().copied());
+            }
+            let mut all = Vec::new();
+            for one in through {
+                add(&mut all, unread[one].iter().cloned());
+            }
+            self.rooms[room].unread = all;
+        }
+    }
+
+    /// The modules whose names `uses`, written in `room`, take whole, and what else they do.
+    fn whole(&self, room: usize, uses: &Uses, (rooms, unread): &mut (Vec<usize>, Vec<Place>)) {
+        for path in &uses.globs {
+            for place in self.lead(room, path, &mut Asked::new()) {
+                match place {
+                    Place::Room(taken) => add(rooms, [taken]),
+                    place => add(unread, [place]),
+                }
+            }
+        }
+    }
+
     /// The nodes `n` is written in, itself first and its module's last.
-    fn around(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+    fn around(&self, n: usize) -> impl Iterator<Item = usize> + use<'_, 'c> {
         let base = self.spots[n].base;
         std::iter::successors(Some(n), move |at| {
             self.spots[*at].node.outer.map(|outer| base + outer)
@@ -769,162 +895,209 @@ impl<'c> Graph<'c> {
     }
 
     /// What `path` means in the node `n`.
-    fn meaning(&self, n: usize, path: &[String]) -> Vec<Meant> {
-        let Some(head) = path.first() else {
-            return Vec::new();
+    fn meaning(&self, n: usize, path: &'c [String]) -> Meaning {
+        let Some((head, rest)) = path.split_first() else {
+            return Meaning::default();
         };
-        let Spot { at, base, .. } = &self.spots[n];
-        let mut out = Vec::new();
-        for around in self.around(n).take_while(|around| around != base) {
+        let Spot { room, base, .. } = self.spots[n];
+        let mut places = Vec::new();
+        for around in self.around(n).take_while(|around| *around != base) {
             let node = self.spots[around].node;
             if let Some(locals) = node.locals.get(head) {
-                return self.nodes(*base, locals, &path[1..]);
+                let own = locals.iter().map(|local| Place::Node(base + local, None));
+                return self.meaning_of(own.collect(), rest);
             }
-            if node.params.contains(head) {
-                return Vec::new();
+            // An argument is a value: a path that goes on past the name is of a module or a type.
+            if rest.is_empty() && node.params.contains(head) {
+                return Meaning::default();
             }
-            if self.used(at, &node.uses, path, &mut Asked::new(), &mut out) {
-                return out;
+            let mut whole = (Vec::new(), Vec::new());
+            self.whole(room, &node.uses, &mut whole);
+            let (rooms, unread) = whole;
+            let found = self.used(room, &node.uses, &rooms, head, &mut Asked::new());
+            if !found.is_empty() {
+                add(&mut places, found);
+                return self.meaning_of(places, rest);
             }
+            let through = rooms.iter().flat_map(|room| &self.rooms[*room].unread);
+            let unread = unread.iter().chain(through);
+            add(&mut places, unread.map(|of| past(of.clone(), head)));
         }
-        let key = (at.clone(), path.to_vec());
-        if let Some(meant) = self.meant.borrow().get(&key) {
-            out.extend(meant.iter().cloned());
-            return out;
-        }
-        let mut meant = Vec::new();
-        self.from(at, path, &mut Asked::new(), &mut meant);
-        // A macro is named by the modules below the one that writes it down.
-        if head.ends_with('!') && !meant.iter().any(|m| matches!(m, Meant::Node(..))) {
-            for n in (1..at.len()).rev() {
-                self.from(&at[..n], path, &mut Asked::new(), &mut meant);
+        let mut meaning = self.meaning_of(places, rest);
+        let key = (room, path);
+        let known = self.meant.borrow().get(&key).cloned();
+        let of_room = known.unwrap_or_else(|| {
+            let mut places = self.lead(room, path, &mut Asked::new());
+            // A macro is named by the modules below the one that writes it down.
+            let mut outer = self.rooms[room].outer.filter(|_| head.ends_with('!'));
+            while let Some(at) = outer {
+                if places.iter().any(|place| matches!(place, Place::Node(..))) {
+                    break;
+                }
+                add(&mut places, self.named(at, head, &mut Asked::new()));
+                outer = self.rooms[at].outer;
             }
-        }
-        out.extend(meant.iter().cloned());
-        self.meant.borrow_mut().insert(key, meant);
-        out
+            let meant = self.meaning_of(places, &[]);
+            self.meant.borrow_mut().insert(key, meant.clone());
+            meant
+        });
+        meaning.outside |= of_room.outside;
+        add(&mut meaning.nodes, of_room.nodes);
+        meaning
     }
 
-    fn nodes(&self, base: usize, locals: &[usize], rest: &[String]) -> Vec<Meant> {
-        let named = rest.first();
-        locals
-            .iter()
-            .map(|local| Meant::Node(base + local, named.cloned()))
-            .collect()
+    /// What `places` are, each with the names `rest` past it.
+    fn meaning_of(&self, mut places: Vec<Place>, rest: &[String]) -> Meaning {
+        let mut asked = Asked::new();
+        for name in rest {
+            places = self.step(places, name, &mut asked);
+        }
+        let mut meaning = Meaning::default();
+        for place in places {
+            match place {
+                Place::Room(_) => {}
+                Place::Node(node, named) => meaning.nodes.push((node, named)),
+                Place::Outside(path) => meaning.outside |= told(&path),
+            }
+        }
+        meaning
     }
 
-    /// What `path` means in the module `at`: what answers it there, or the path itself, from the
-    /// target's root where it says one.
-    fn from(&self, at: &[String], path: &[String], asked: &mut Asked, out: &mut Vec<Meant>) {
-        if self.below(at, path, asked, out) {
-            return;
-        }
-        let mut base: Option<&[String]> = None;
+    /// Where `path`, written in the module `room`, leads.
+    fn lead(&self, room: usize, path: &[String], asked: &mut Asked) -> Vec<Place> {
+        let mut base = None;
         let mut rest = path;
         while let Some((head, after)) = rest.split_first() {
-            let from = base.unwrap_or(at);
+            let from = base.unwrap_or(room);
             base = Some(match head.as_str() {
-                "crate" => &at[..1],
+                "crate" => 0,
                 "self" => from,
-                "super" => &from[..from.len().saturating_sub(1)],
+                "super" => self.rooms[from].outer.unwrap_or(0),
                 _ => break,
             });
             rest = after;
         }
-        let whole = base.unwrap_or_default().iter().chain(rest);
-        out.push(Meant::Path(whole.cloned().collect()));
-    }
-
-    /// Whether anything read answers `path`, asked of the module `at`, with what it means in
-    /// `out`. What a glob may take it from out of the modules read is there too, and answers nothing.
-    fn below(
-        &self,
-        at: &[String],
-        path: &[String],
-        asked: &mut Asked,
-        out: &mut Vec<Meant>,
-    ) -> bool {
-        let Some((head, rest)) = path.split_first() else {
-            return true;
+        let mut places = match (base, rest.split_first()) {
+            (Some(base), _) => vec![Place::Room(base)],
+            (None, Some((head, after))) => {
+                rest = after;
+                self.ask(room, &[], head, asked)
+            }
+            (None, None) => Vec::new(),
         };
-        match head.as_str() {
-            "crate" => return self.below(&at[..1], rest, asked, out),
-            "self" => return self.below(at, rest, asked, out),
-            "super" => {
-                return at.len() > 1 && self.below(&at[..at.len() - 1], rest, asked, out);
-            }
-            _ => {}
+        for name in rest {
+            places = self.step(places, name, asked);
         }
-        let roots: &[usize] = self.roots.get(at).map_or(&[], Vec::as_slice);
-        let mut found = false;
-        for base in roots {
-            if let Some(locals) = self.spots[*base].node.locals.get(head) {
-                out.extend(self.nodes(*base, locals, rest));
-                found = true;
-            }
-        }
-        if found {
-            return true;
-        }
-        let mut child = at.to_vec();
-        child.push(head.clone());
-        if self.known.contains(&child) {
-            return self.below(&child, rest, asked, out);
-        }
-        // Two modules that take each other's names whole ask each other in turn.
-        let key = (at.to_vec(), path.to_vec());
-        if let Some(answered) = asked.get(&key) {
-            return *answered;
-        }
-        if path.len() > LONGEST {
-            return false;
-        }
-        asked.insert(key.clone(), false);
-        for base in roots {
-            found |= self.used(at, &self.spots[*base].node.uses, path, asked, out);
-        }
-        asked.insert(key, found);
-        found
+        places
     }
 
-    /// Whether `uses`, those of the module `at` or of a body in it, answer `path`.
+    /// Where `name` leads from each of `places`.
+    fn step(&self, places: Vec<Place>, name: &str, asked: &mut Asked) -> Vec<Place> {
+        let mut out = Vec::new();
+        for place in places {
+            match place {
+                Place::Room(room) => {
+                    let found = self.ask(room, &self.rooms[room].path, name, asked);
+                    add(&mut out, found);
+                }
+                place => add(&mut out, [past(place, name)]),
+            }
+        }
+        out
+    }
+
+    /// What `name` is in `room`, or, where nothing answers it, all it may be: `said` with it, by
+    /// which the path came here, and what each crate has of it whose names the module takes whole.
+    fn ask(&self, room: usize, said: &[String], name: &str, asked: &mut Asked) -> Vec<Place> {
+        let found = self.named(room, name, asked);
+        if !found.is_empty() {
+            return found;
+        }
+        let mut out = vec![past(Place::Outside(said.to_vec()), name)];
+        let unread = self.rooms[room].unread.iter();
+        add(&mut out, unread.map(|of| past(of.clone(), name)));
+        out
+    }
+
+    /// What answers `name` in `room`; nothing where nothing read does.
+    fn named(&self, room: usize, name: &str, asked: &mut Asked) -> Vec<Place> {
+        let Room {
+            below,
+            roots,
+            taken,
+            ..
+        } = &self.rooms[room];
+        let mut out = Vec::new();
+        for base in roots {
+            let locals = self.spots[*base].node.locals.get(name);
+            let nodes = locals.into_iter().flatten();
+            out.extend(nodes.map(|local| Place::Node(base + local, None)));
+        }
+        if !out.is_empty() {
+            return out;
+        }
+        if let Some(below) = below.get(name) {
+            return vec![Place::Room(*below)];
+        }
+        let key = (room, name.to_string());
+        if let Some(answered) = asked.get(&key) {
+            return answered.clone();
+        }
+        asked.insert(key.clone(), Vec::new());
+        for base in roots {
+            let uses = &self.spots[*base].node.uses;
+            add(&mut out, self.used(room, uses, taken, name, asked));
+        }
+        asked.insert(key, out.clone());
+        out
+    }
+
+    /// What `uses`, written in the module `room`, have of `name`: what one binds it to, or what the
+    /// modules `taken` have, whose names they take whole.
     fn used(
         &self,
-        at: &[String],
+        room: usize,
         uses: &Uses,
-        path: &[String],
+        taken: &[usize],
+        name: &str,
         asked: &mut Asked,
-        out: &mut Vec<Meant>,
-    ) -> bool {
-        let Some((head, rest)) = path.split_first() else {
-            return true;
-        };
-        if let Some(bound) = uses.names.get(head) {
-            for whole in bound {
-                let full: Vec<String> = whole.iter().chain(rest).cloned().collect();
-                // `extern crate std`, `use tokio`: the name of the crate itself.
-                if whole.len() == 1 && whole[0] == *head {
-                    out.push(Meant::Path(full));
-                } else {
-                    self.from(at, &full, asked, out);
+    ) -> Vec<Place> {
+        let mut out = Vec::new();
+        match uses.names.get(name) {
+            Some(bound) => {
+                for path in bound {
+                    // `extern crate std`, `use tokio`: the name of the crate itself.
+                    if path.len() == 1 && path[0] == *name {
+                        add(&mut out, [Place::Outside(path.clone())]);
+                    } else {
+                        add(&mut out, self.lead(room, path, asked));
+                    }
                 }
             }
-            return true;
-        }
-        let mut found = false;
-        for glob in &uses.globs {
-            let full: Vec<String> = glob.iter().chain(path).cloned().collect();
-            if self.below(at, &full, asked, out) {
-                found = true;
-            } else {
-                out.push(Meant::Path(full));
+            None => {
+                for taken in taken {
+                    add(&mut out, self.named(*taken, name, asked));
+                }
             }
         }
-        found
+        out
+    }
+}
+
+/// `name` past a place that is no module read. An item is named with the first name past it alone.
+fn past(place: Place, name: &str) -> Place {
+    match place {
+        Place::Outside(mut path) => {
+            path.push(name.to_string());
+            Place::Outside(path)
+        }
+        Place::Node(node, None) => Place::Node(node, Some(name.to_string())),
+        place => place,
     }
 }
 
 /// A node that names another, in the arguments of the call `within`.
+#[derive(PartialEq)]
 struct Edge {
     from: usize,
     to: usize,
@@ -958,10 +1131,8 @@ pub(crate) fn reached(modules: &[(&ModPath, &Code)]) -> Vec<Sources> {
         let Some(of) = &spot.node.of else {
             continue;
         };
-        for meant in graph.meaning(n, of) {
-            if let Meant::Node(of, _) = meant {
-                parts[of].push(n);
-            }
+        for (of, _) in graph.meaning(n, of).nodes {
+            parts[of].push(n);
         }
     }
     let whole = |from: usize, to: &usize| Edge {
@@ -980,6 +1151,7 @@ pub(crate) fn reached(modules: &[(&ModPath, &Code)]) -> Vec<Sources> {
     let mut handed: Vec<Edge> = Vec::new();
     for (n, spot) in graph.spots.iter().enumerate() {
         let mut reaches = Vec::new();
+        let mut near: Vec<Edge> = Vec::new();
         let (mut stops, mut resumes) = (spot.node.paused, false);
         for Named { path, within } in &spot.node.paths {
             if let Some(owner) = graph.takes(n, path) {
@@ -990,24 +1162,21 @@ pub(crate) fn reached(modules: &[(&ModPath, &Code)]) -> Vec<Sources> {
                 });
                 continue;
             }
-            for meant in graph.meaning(n, path) {
-                match meant {
-                    Meant::Node(to, _) => edges.push(Edge {
-                        from: n,
-                        to,
-                        within: *within,
-                    }),
-                    Meant::Path(path) => {
-                        if let [first, second, third] = path.as_slice() {
-                            let clock = first == "tokio" && second == "time";
-                            stops |= clock && third == "pause";
-                            resumes |= clock && third == "resume";
-                        }
-                        reaches.push((sources_of(&path), *within));
-                    }
-                }
+            let within = *within;
+            let Meaning { outside, nodes } = graph.meaning(n, path);
+            stops |= outside & PAUSES != 0;
+            resumes |= outside & RESUMES != 0;
+            if outside & !MARKS != 0 {
+                add(&mut reaches, [(outside & !MARKS, within)]);
             }
+            let to = nodes.into_iter().map(|(to, _)| Edge {
+                from: n,
+                to,
+                within,
+            });
+            add(&mut near, to);
         }
+        edges.extend(near);
         named.push(reaches);
         paused.push(stops && !resumes);
     }
@@ -1026,26 +1195,26 @@ pub(crate) fn reached(modules: &[(&ModPath, &Code)]) -> Vec<Sources> {
                 });
             }
         }
-        let of = |call: &Named| {
-            let mut own: Sources = 0;
+        let of = spot.node.calls.iter().map(|call| {
+            let Meaning { outside, nodes } = graph.meaning(n, &call.path);
+            let own = match outside & SEARCHED {
+                0 => 0,
+                _ => SCHEDULED,
+            };
             let mut to = Vec::new();
-            for meant in graph.meaning(n, &call.path) {
-                match meant {
-                    Meant::Path(path) if searches(&path) => own |= SCHEDULED,
-                    Meant::Path(_) => {}
-                    Meant::Node(node, None) => to.push(node),
-                    Meant::Node(node, Some(method)) => {
-                        let blocks = parts[node].iter().flat_map(|part| &parts[*part]);
-                        let methods = parts[node].iter().chain(blocks);
-                        let is =
-                            |m: &&usize| graph.spots[**m].node.method.as_ref() == Some(&method);
-                        to.extend(methods.filter(is));
-                    }
-                }
+            for (node, method) in nodes {
+                let Some(method) = method else {
+                    to.push(node);
+                    continue;
+                };
+                let blocks = parts[node].iter().flat_map(|part| &parts[*part]);
+                let methods = parts[node].iter().chain(blocks);
+                let is = |m: &&usize| graph.spots[**m].node.method.as_ref() == Some(&method);
+                to.extend(methods.filter(is));
             }
             (own, to)
-        };
-        called.push(spot.node.calls.iter().map(of).collect());
+        });
+        called.push(of.collect());
     }
     let taken = |n: usize, within: Option<usize>, handles: &[Sources]| -> Sources {
         let calls = &graph.spots[n].node.calls;

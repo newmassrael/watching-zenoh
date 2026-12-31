@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn a_stream_is_lost_for_the_errno_of_the_call_that_failed() {
         let stated = |kind, code| LostCause::Stated(LinkCause::new(kind, code));
-        let socket = connected(10);
+        let mut socket = connected(10);
         break_stream(socket.fd, 104);
         let written = socket.write(b"x").expect_err("the connection broke");
         assert_eq!(written, ZephyrNetError::SendRefused(104));
