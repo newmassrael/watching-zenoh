@@ -159,6 +159,8 @@ struct Took {
     /// The milliseconds from the subscriber's declaration to the first value heard, and to the last.
     first_ms: u64,
     last_ms: u64,
+    /// Whether each value was heard after every one put before it, whichever publisher's.
+    in_turn: bool,
 }
 
 /// [`heard_of`], and what it took.
@@ -322,6 +324,7 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
         sends: world.sends_of(&serving) - sent,
         first_ms: first_ms.get().unwrap_or(u64::MAX),
         last_ms: quiet_from.1 - from_ms,
+        in_turn: nths.is_sorted(),
     };
     world.take_sends_whole();
     world.turns_to_rest();
@@ -446,6 +449,49 @@ fn a_history_its_link_cut_goes_on_by_the_next() {
             .filter(within),
         );
     }
+}
+
+/// What the one cache of a node answers a client goes on as it comes, whether its samples have numbers or a
+/// time alone, and whether the link stands or ends amid it: the first value is heard once the second came,
+/// which tells that the oldest come first, and not at the end of the history, past the link that brings the
+/// rest. Of two caches of the node, on two keys or on one, nothing tells that the other has no older one,
+/// so what they answered is heard in the order it was put. Turned red by what one cache answered held back
+/// for its history's end (`SourceState::ALONE`), or by one of two taken for the only one.
+#[test]
+fn what_the_one_cache_of_a_node_answers_goes_on_as_it_comes() {
+    let mut late = Vec::new();
+    for cuts in [&[][..], &[60]] {
+        for detects in [false, true] {
+            let of = Late {
+                cuts,
+                detects,
+                timeout_ms: 10_000,
+                ..Late::PLAIN
+            };
+            // SAFETY: the handles are of that frame, over sessions of its world's.
+            let [numbered, timed] =
+                [true, false].map(|numbered| unsafe { heard_in(Late { numbered, ..of }) });
+            assert_eq!([&numbered.0, &timed.0], [&Came::default(); 2], "{of:?}");
+            let (timed, numbered) = (&timed.1, &numbered.1);
+            // The time of the one value more that tells the order, and as much again.
+            let more = 2 * numbered.last_ms / of.kept as u64;
+            if timed.first_ms > numbered.first_ms + more {
+                late.push(format!("{of:?}: {timed:?}, {numbered:?} numbered"));
+            }
+            for one_key in [false, true] {
+                let of = Late {
+                    publishers: 2,
+                    one_key,
+                    ..of
+                };
+                // SAFETY: as above.
+                let (came, took) = unsafe { heard_in(of) };
+                assert_eq!(came, Came::default(), "{of:?}");
+                assert!(took.in_turn, "{of:?}");
+            }
+        }
+    }
+    assert!(late.is_empty(), "{late:#?}");
 }
 
 /// What came of a history before the one link of a client that dials it no more ended goes on, and what
