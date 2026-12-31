@@ -1166,6 +1166,13 @@ const NO_ROOM: u8 = 1;
 const IFACE_ASKED: u8 = 2;
 /// The session began in the group: the Close ahead of its first JOIN left (`GroupTx::begins`).
 const BEGUN: u8 = 4;
+/// A member that owes a liveliness get its answer came again, and is asked for it once more behind the
+/// next JOIN, by which it knows this session (`GroupNotes::ask_gets_again`).
+#[cfg(feature = "liveliness-get")]
+const GETS_AGAIN: u8 = 8;
+/// That JOIN left.
+#[cfg(feature = "liveliness-get")]
+const GETS_DUE: u8 = 16;
 /// The most asks of liveliness subscribers a row counts between two steps: past what the member table
 /// tells apart.
 #[cfg(feature = "liveliness")]
@@ -1412,7 +1419,8 @@ pub(super) struct RowCells {
     ///
     /// Beside it, in the same word ([`IFACE_ASKED`]), whether the JOIN that waits had the host asked for
     /// the group's interface (`GroupPump::look_at_interface`), until it leaves. And whether the session
-    /// began in the group ([`BEGUN`]), the one mark every join after keeps.
+    /// began in the group ([`BEGUN`]), the one mark every join after keeps. And whether a get is asked once
+    /// more behind the next JOIN ([`GETS_AGAIN`], [`GETS_DUE`]).
     for_room: AtomicU8,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1788,7 +1796,11 @@ impl RowCells {
     /// A JOIN left, `asked` for by what waited for it: what waited behind it goes at the session's next
     /// look, and the session's next step takes it for its beacon where one came due meanwhile.
     fn note_joined(&self, asked: u8) {
-        let left = if self.awaits(BEHIND_JOIN) {
+        #[cfg(feature = "liveliness-get")]
+        let gets = self.gets_fall_due();
+        #[cfg(not(feature = "liveliness-get"))]
+        let gets = false;
+        let left = if gets || self.awaits(BEHIND_JOIN) {
             JOIN_LEFT
         } else {
             0
@@ -1796,6 +1808,18 @@ impl RowCells {
         if asked | left != 0 {
             self.await_join(JOIN_UNTOLD | left);
         }
+    }
+
+    /// The gets asked once more behind a JOIN are due, one having left: whether there are any.
+    #[cfg(feature = "liveliness-get")]
+    fn gets_fall_due(&self) -> bool {
+        if self.for_room.load(Ordering::SeqCst) & GETS_AGAIN == 0 {
+            return false;
+        }
+        // Due first: a mark made between the two is of a member met before that JOIN left.
+        self.for_room.fetch_or(GETS_DUE, Ordering::SeqCst);
+        self.for_room.fetch_and(!GETS_AGAIN, Ordering::SeqCst);
+        true
     }
 
     /// Whether the join was told a declaration it had no room to send, and has yet to
@@ -7236,6 +7260,33 @@ impl<
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
+    }
+
+    /// A member that owes a liveliness get its answer came again: it is asked for it once more behind the
+    /// JOIN it is owed, or at once where it is owed none. Under the session's lock.
+    #[cfg(feature = "liveliness-get")]
+    #[cold]
+    pub(super) fn ask_gets_again(&self) {
+        let _ = self.awaits_join();
+        self.keep_gets_again();
+        // As in `Self::owe_newcomer`, another thread's send may have taken that JOIN ahead meanwhile.
+        if !self.cells().awaits(JOIN_AWAITED) && self.cells().gets_fall_due() {
+            self.await_join(JOIN_LEFT);
+        }
+    }
+
+    /// Ask the gets once more behind the next JOIN, whichever it is.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn keep_gets_again(&self) {
+        self.cells().for_room.fetch_or(GETS_AGAIN, Ordering::SeqCst);
+    }
+
+    /// Whether gets are to be asked once more now, taken. Under the row's send place.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn takes_gets_due(&self) -> bool {
+        let marks = &self.cells().for_room;
+        marks.load(Ordering::SeqCst) & GETS_DUE != 0
+            && marks.fetch_and(!GETS_DUE, Ordering::SeqCst) & GETS_DUE != 0
     }
 
     /// Whether what waited for a JOIN may go, one having left ([`Self::take_awaited`]).
