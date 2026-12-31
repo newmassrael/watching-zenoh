@@ -788,7 +788,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         let (table, lent) = self.lent_parts();
         let (keys, link) = lent.parts();
         while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
-            table.0.least_unheard(keys, TOKEN, ids)
+            table.0.least_unheard(keys, TOKEN, ids, true)
         }) {
             after = Some(id);
             let Some(row) = table.0.unbind(keys, TOKEN, id) else {
