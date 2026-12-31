@@ -136,6 +136,13 @@ use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
 
+// The bits [`Untold`] holds are set and cleared by a read-modify-write, which a core with no
+// compare-and-swap (`thumbv6m`) has not, so its byte is portable-atomic's there.
+#[cfg(all(feature = "interest-answer", target_has_atomic = "8"))]
+use core::sync::atomic::AtomicU8 as SharedBits;
+#[cfg(all(feature = "interest-answer", not(target_has_atomic = "8")))]
+use portable_atomic::AtomicU8 as SharedBits;
+
 #[cfg(all(feature = "group-key-form", wz_group_frames))]
 use crate::peer_list::Shown;
 #[cfg(feature = "group-key-form")]
@@ -1431,12 +1438,12 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
 /// ([`MulticastDispatcher::owe_kinds`]), the bits of `crate::interest_build::InterestKinds`. A word
 /// shared for writes, as the member's debt is; zero in a row no member holds.
 #[cfg(feature = "interest-answer")]
-struct Untold(AtomicU8);
+struct Untold(SharedBits);
 
 #[cfg(feature = "interest-answer")]
 impl Untold {
     const fn none() -> Self {
-        Self(AtomicU8::new(0))
+        Self(SharedBits::new(0))
     }
 
     fn owes(&self) -> u8 {
