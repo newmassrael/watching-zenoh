@@ -22,18 +22,18 @@ use crate::{CoopConfig, EngineHold};
 
 /// How long a message that may not be dropped waits for room, in microseconds: well inside the
 /// session's lease.
-pub(super) const WAIT_US: u64 = 50_000;
+const WAIT_US: u64 = 50_000;
 /// The most a closed link waits for its stream to take what it owes, its Close among it: the
 /// keep-alive interval of the lease the tests open with, in microseconds
 /// (`TxPipeline::close_wait_us`).
-pub(super) fn drain_us() -> u64 {
+fn drain_us() -> u64 {
     super::client_config().lease_ms * 1_000 / 3
 }
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
 /// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
 /// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
-pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
+fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     opened_holding(sim, keeps, false)
 }
 
@@ -947,6 +947,28 @@ mod beside_a_close {
                 );
             });
         }
+    }
+
+    /// A put whose own wait ends first holds the close, which waits behind it for the send lock the
+    /// Close is written under, as zenoh-pico's waits for its transmit lock
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`), and is taken off the close's
+    /// ten seconds, which a close beside a peer that does not end the stream takes whole. CONTROL: the
+    /// put waited its whole bound. Turned red by a close that counts its time from the put's end.
+    #[test]
+    fn a_close_beside_a_put_that_waits_takes_the_puts_wait_off_its_own_time() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, client) = opened(&sim, true);
+            sim.withhold_room(STAND_IN_AT);
+            let from = sim.clock().now_us();
+            let (put_us, held_us) = closed_inside_the_wait_of(&sim, &client, 0, || {
+                let _ = blocking_put(&client, b"blocking");
+                sim.clock().now_us() - from
+            });
+            assert_eq!(put_us, WAIT_US, "CONTROL: the put's bound (seed {seed:#x})");
+            assert_eq!(held_us, CLOSE_US, "the close's one time (seed {seed:#x})");
+        });
     }
 
     /// A peer that takes a little of a long put now and then gives that put its whole wait again each
