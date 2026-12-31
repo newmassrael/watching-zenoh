@@ -326,13 +326,12 @@ const SPINS: u32 = 100;
 /// word awaited and sleeps on `taken`, which the sleeper's take of a marked word moves and wakes, and
 /// is a sleeper as the others from then on. So the holder's release hands the lock on, and a thread
 /// that lets go and takes again, however often, does not pass one that came while the lock was handed.
-/// One whose deadline comes before that take takes the lock itself, which no thread holds, so none waits
-/// past its deadline for a thread the host does not run.
-///
 /// Asleep on `state` instead, it would sleep on a handed value, which comes back once the hand-over is
 /// taken and the lock handed again, after a release whose one wake found it not yet asleep, and then no
 /// release is left to wake it. Which of the threads counted is given the lock is the system's to say:
-/// the one it wakes, or one not asleep yet.
+/// the one it wakes, or one not asleep yet; and one that came while it was handed, once its deadline
+/// comes before that take: no thread holds a lock handed, so none waits past its deadline for a thread
+/// the host does not run.
 ///
 /// A thread that finds the lock held or handed may leave its holder a note in the same word
 /// ([`NotedRawMutex::leave`]): the release's exchange from held to free fails on it, and the

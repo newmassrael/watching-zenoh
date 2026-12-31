@@ -72,6 +72,79 @@ fn a_put_kept_out_of_the_groups_place_is_sent_at_the_next_read() {
     });
 }
 
+/// A droppable put on the group is answered within its one wait wherever another thread's put stands
+/// still for longer: inside a hold of its own, or handed the group's place it slept for and not yet awake.
+/// It stands still after each number of the points it passes. The droppable put is then sent, told refused
+/// or counted lost, once. CONTROL: some order handed the place to the thread that stood still, and the put
+/// took it. Turned red by a wait for the place past the put's own (`RawLock::try_lock_for`), or for
+/// another lock to the end.
+#[test]
+fn a_put_on_the_group_is_answered_in_its_wait_wherever_another_put_stands_still() {
+    use super::super::sim::in_one_order;
+    use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+    use wz_host_sync::Parker;
+    const STILL_NS: u64 = 1_000_000_000;
+    let mut late = Vec::new();
+    for handed in [false, true] {
+        let mut waited_and_sent = false;
+        for points in 0.. {
+            let (stood, waited_us, own) = in_one_order(move |sim| {
+                let member = filling_member_of(sim, |_| {}, |_| {});
+                let mut reader = group_reader();
+                let (stood, waited_ns, own) = scope(|threads| {
+                    let start = || {
+                        let other = threads.spawn(|| {
+                            stand_back_after(points, STILL_NS);
+                            let sent = put(&member, 0xb, CongestionControl::Block);
+                            assert_eq!(sent, Ok(0), "the put that stood still");
+                            stood_back()
+                        });
+                        // Until the other sleeps, stands still or is done.
+                        Parker::new().park_timeout_ns(1);
+                        other
+                    };
+                    let other = if handed {
+                        let held = member.holding_the_group_place(start);
+                        held.expect("the group's row holds its send part")
+                    } else {
+                        start()
+                    };
+                    let began = now_ns();
+                    let own = put(&member, 0xd, CongestionControl::Drop);
+                    let waited_ns = now_ns() - began;
+                    (other.join(), waited_ns, own)
+                });
+                let _ = SessionDrive::read(&*member, false);
+                let sent = marks_read(&mut reader)
+                    .iter()
+                    .filter(|mark| **mark == 0xd)
+                    .count();
+                let lost = member.messages_lost_on_the_books() as usize;
+                let told = usize::from(own == Err(FanoutError::HeldConduit));
+                assert_eq!(
+                    sent + lost.max(told),
+                    1,
+                    "{handed}, {points}: {own:?}, {lost} lost"
+                );
+                SessionDrive::close(&*member);
+                (stood, waited_ns / 1_000, own)
+            });
+            if !stood {
+                break;
+            }
+            waited_and_sent |= own == Ok(0) && waited_us == DROP_WAIT;
+            if waited_us > DROP_WAIT {
+                late.push((handed, points, waited_us));
+            }
+        }
+        assert!(waited_and_sent || !handed, "CONTROL: took the place handed");
+    }
+    assert!(
+        late.is_empty(),
+        "answered late (handed, points, us): {late:?}"
+    );
+}
+
 /// A put made once the holder let go leaves behind the one laid before it, whichever thread made either.
 /// Turned red by a send on the group that offers its own first (`GroupTx::owed_first`).
 #[test]
