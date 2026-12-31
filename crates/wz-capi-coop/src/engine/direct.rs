@@ -1456,7 +1456,8 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 
     /// [`Self::shows_list`] ahead of the dispatch of a message that names its key by `parts`, where its
     /// link's reader still hears one. A Push is heard where no key is read for it instead
-    /// (`DirectSink::hand_push`), so one that names a key the session knows asks nothing here.
+    /// (`DirectSink::hand_push`), so one that names a key the session knows asks nothing here. Whether it
+    /// did, which marks the face's tables written: a hold it is asked under ends as one that moved them.
     #[cfg(feature = "shared-key-ids")]
     #[inline(always)]
     fn hear_number<'p, L: CoopLinks + 'static, C: ClockSource + 'static>(
@@ -1464,12 +1465,10 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         core: &mut EngineState<L, C, Abi>,
         reliable: bool,
         parts: impl FnOnce() -> Option<wz_session_core::wireexpr_resolve::ViewedParts<'p>>,
-    ) {
-        if core.hand().control().awaits_number(self.face) {
+    ) -> bool {
+        core.hand().control().awaits_number(self.face) && {
             cold_path();
-            if let Some(parts) = parts() {
-                self.shows_list(core, &parts, reliable);
-            }
+            parts().is_some_and(|parts| self.shows_list(core, &parts, reliable))
         }
     }
 
@@ -4753,12 +4752,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         self.tell_refused(core, declare, came.lost_a_row());
         #[cfg(feature = "shared-key-ids")]
-        self.records
+        let shows = self
+            .records
             .hear_number(core, declare.record().reliable(), || {
                 declare.declared_parts()
             });
         #[cfg(feature = "shared-key-ids")]
-        let came = came | self.hear_key_whole(core, declare);
+        let came = came
+            | wz_session_core::declare::remote::DeclareCame::moving(shows)
+            | self.hear_key_whole(core, declare);
         came.moved()
     }
 
@@ -5514,10 +5516,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let rules = &self.engine.ingress;
         let loses = self.records.answer.loses_declarations();
         let records = &self.records;
+        #[cfg(feature = "shared-key-ids")]
+        let shows = core::cell::Cell::new(false);
         let admission = |core: &mut EngineState<L, C, Abi>| {
             // The rules judge a message by the key its number names once that number showed the list.
             #[cfg(feature = "shared-key-ids")]
-            records.hear_number(core, facts.reliable(), || {
+            let showed = records.hear_number(core, facts.reliable(), || {
                 use wz_session_core::judged::JudgedKey;
                 match facts.key()? {
                     JudgedKey::Wire {
@@ -5532,6 +5536,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     _ => None,
                 }
             });
+            #[cfg(feature = "shared-key-ids")]
+            shows.set(showed);
             #[cfg(not(feature = "shared-key-ids"))]
             let _ = records;
             let came = super::ingress::admission(rules, core, face, facts, peer);
@@ -5542,7 +5548,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "threads")]
         if let Some(held) = self.held.as_mut() {
-            return admission(&mut held.0);
+            let came = admission(&mut held.0);
+            #[cfg(all(feature = "shared-key-ids", feature = "declare"))]
+            if shows.get() {
+                self.quiet = false;
+            }
+            return came;
         }
         match self.engine.live() {
             Some(mut held) => admission(&mut held.0),

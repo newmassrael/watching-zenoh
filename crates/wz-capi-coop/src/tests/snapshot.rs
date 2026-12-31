@@ -624,6 +624,43 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
     });
 }
 
+/// A session told its own tokens hands a snapshot a key that a node it does not ask holds two tokens on
+/// once, in a session of the one link it dialled too: that node is a client, whose tokens the session
+/// answers from its tables. The CONTROL is a session told none of its own, which is handed each. Turned
+/// red by a build whose snapshot reads a key's rows from a list its engine lent no rows of the peers'
+/// for (`wz_peer_pools` of `build.rs`): each token is then the first on its key.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_snapshot_is_handed_a_key_an_unasked_node_says_twice_once() {
+    use super::sim::STAND_IN_AT;
+    use wz_session_core::WhatAmI;
+    each_seed(|seed| {
+        for (to_self, times) in [(Some(crate::LivelinessToSelf::EachToken), 1), (None, 2)] {
+            let sim = Sim::new(seed);
+            let node = super::ROUTER_ZID;
+            let client =
+                sim.stand_in_announcing(STAND_IN_AT, node, WhatAmI::Client, CatchAll::None);
+            let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                liveliness_to_self: to_self,
+                ..config
+            }));
+            for id in [10, 11] {
+                client.send(Command::DeclareToken(id, "demo/snap/both"));
+            }
+            sim.rest(&engine);
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            assert_eq!(
+                issued,
+                Ok(usize::from(to_self.is_some())),
+                "{to_self:?}: no link asked"
+            );
+            assert_eq!(keys(&leg), vec!["demo/snap/both"; times], "{to_self:?}");
+            assert!(leg.lock().ended, "{to_self:?}: over");
+        }
+    });
+}
+
 /// A peer's answer another thread reads while the issue runs is handed after every token of the
 /// session's own the snapshot is answered with, and each key once: read before the issue knows what
 /// its links made of the request, and read between two of the session's own tokens as the issue
