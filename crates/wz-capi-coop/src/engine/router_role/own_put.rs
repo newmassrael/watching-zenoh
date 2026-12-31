@@ -97,7 +97,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         way: &OwnWay,
     ) -> Result<usize, FanoutError> {
         let droppable = way.droppable;
-        let wait = SendWait::of(droppable).carrying(put.carries());
+        let wait = put.wait(droppable);
         #[cfg(wz_link_pipeline)]
         wait.goes_first(put.by.block_first());
         let failed = core::cell::Cell::new(None);

@@ -32188,6 +32188,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(None) => return Ok(0),
                 Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
                 Err(told) => {
+                    #[cfg(wz_beats_wait)]
+                    if wait.restates() {
+                        self.beat_dropped_at(0);
+                    }
                     #[cfg(all(feature = "link-facts", wz_behind_waiters))]
                     self.count_dropped_on(0);
                     return dropped.take().map_or(Ok(0), |dropped| dropped(told));

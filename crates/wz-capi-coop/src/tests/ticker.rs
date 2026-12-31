@@ -645,6 +645,162 @@ fn a_heartbeat_and_the_values_of_its_run_each_go_by_their_own_rule() {
     );
 }
 
+/// A publisher's heartbeat on two links, the world changing between the look that gives the links to it
+/// and its first leg (`Takes::beat_given`): `change` is made there, once, of the run the first period
+/// brings, the room of the second link withheld before it where `full`. What each run was told, how
+/// many puts each peer had once `undo` was made and the session came to rest, and how many the second had
+/// before that.
+#[cfg(all(wz_beats_wait, wz_face_places, feature = "listen", feature = "push"))]
+fn beaten_as_the_world_changes(
+    blocks: bool,
+    full: bool,
+    change: impl FnOnce(&EngineHold<super::sim::IpEngine>) + Send + 'static,
+    undo: impl FnOnce(),
+) -> (
+    Vec<Result<(), wz_capi_port::FanoutError>>,
+    [usize; 2],
+    usize,
+) {
+    use super::sim::STAND_IN_AT;
+
+    const PERIOD_MS: u64 = 60;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let sim = Sim::new(SEED);
+    let first = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+    let second = sim.tcp_stand_in(beside, 0xc9, CatchAll::Held);
+    let config = sim
+        .config()
+        .with(|config| crate::CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            dial_set: crate::DialSet::Every,
+            ..asks
+        })
+        .dial([STAND_IN_AT, beside].map(|at| format!("tcp/{at}")));
+    let engine = sim.open_ip(config);
+    sim.rest(&engine);
+    assert_eq!(engine.faces_up(), 2, "CONTROL");
+    let mut options = PublishOptions::put();
+    if blocks {
+        options = options.with_congestion_control(wz_session_core::qos::CongestionControl::Block);
+    }
+    options.restates = true;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (session, slot) = (EngineHold::downgrade(&engine), told.clone());
+    engine
+        .start_ticker(
+            PERIOD_MS,
+            Tick::shared(move || {
+                let engine = session.upgrade().expect("the session of its job");
+                let sent =
+                    engine.publish_on_wire_all("demo/beat", &WireKey::literal(), b"beat", &options);
+                slot.lock().unwrap().push(sent.map(|_| ()));
+                true
+            }),
+        )
+        .expect("the engine runs periodic jobs");
+    if full {
+        sim.withhold_room(beside);
+    }
+    let session = EngineHold::downgrade(&engine);
+    engine.takes.beat_given.set(Box::new(move || {
+        change(&session.upgrade().expect("the session that beats"));
+    }));
+    sim.advance_ms(PERIOD_MS + 1);
+    SessionDrive::read(&*engine, false).expect("the session is open");
+    assert!(
+        engine.takes.beat_given.take().is_none(),
+        "CONTROL: the world changed in the run"
+    );
+    let before = second.seen(|s| s.pushes);
+    undo();
+    if full {
+        sim.give_room(beside);
+    }
+    sim.rest(&engine);
+    let told = told.lock().unwrap().clone();
+    let heard = [first.seen(|s| s.pushes), second.seen(|s| s.pushes)];
+    (told, heard, before)
+}
+
+/// A heartbeat given a link that another send fills before its own is told by what its send came to: not
+/// sent, and owed that link, which is told it once it has room, behind the value that filled it, and the
+/// other link no second time. So of a periodic one, which may be dropped, and of a sporadic one, which
+/// may not. Turned red by a heartbeat counted as told by the look before its send, whose drop on the
+/// full link the job never hears of.
+#[cfg(all(wz_beats_wait, wz_face_places, feature = "listen", feature = "push"))]
+#[test]
+fn a_heartbeat_whose_link_fills_before_its_send_is_owed_that_link() {
+    for blocks in [false, true] {
+        let (told, heard, before) = beaten_as_the_world_changes(
+            blocks,
+            true,
+            |engine| {
+                let value = PublishOptions::put();
+                let put =
+                    engine.publish_on_wire_all("demo/value", &WireKey::literal(), b"value", &value);
+                assert_eq!(
+                    put.map(|_| ()),
+                    Ok(()),
+                    "CONTROL: each link takes the value"
+                );
+            },
+            || (),
+        );
+        assert_eq!(before, 0, "CONTROL: the second link wrote nothing");
+        assert_eq!(
+            told,
+            [Err(wz_capi_port::FanoutError::NoRoom), Ok(())],
+            "blocks: {blocks}"
+        );
+        assert_eq!(heard, [2, 2], "the value and one beat each, {blocks}");
+    }
+}
+
+/// A heartbeat that finds each link's place taken by another thread since the look is dropped there and
+/// owed to both, which are told it once the place is let go of. Turned red by a drop behind another
+/// send counted as told, or by a debt nothing looks at once the holder lets go.
+#[cfg(all(
+    wz_beats_wait,
+    wz_face_places,
+    wz_transmit_hold,
+    feature = "listen",
+    feature = "push"
+))]
+#[test]
+fn a_heartbeat_dropped_behind_another_send_is_owed_the_link() {
+    use std::sync::mpsc;
+
+    let (let_go, asked) = mpsc::channel::<()>();
+    let holder = Arc::new(Mutex::new(None));
+    let kept = holder.clone();
+    let (told, heard, before) = beaten_as_the_world_changes(
+        false,
+        false,
+        move |engine| {
+            let (engine, (holds, held)) = (engine.clone(), mpsc::channel());
+            *kept.lock().unwrap() = Some(std::thread::spawn(move || {
+                holds
+                    .send(SessionDrive::hold_transmit(&*engine, true, 0))
+                    .expect("the run waits for it");
+                asked.recv().expect("the test lets go");
+                SessionDrive::hold_transmit(&*engine, false, 0)
+            }));
+            assert_eq!(held.recv().expect("the hold's answer"), Ok(()));
+        },
+        || {
+            let_go.send(()).expect("the holder waits");
+            let holder = holder.lock().unwrap().take().expect("the holder");
+            assert_eq!(holder.join().expect("it let go"), Ok(()));
+        },
+    );
+    assert_eq!(before, 0, "CONTROL: the link was held");
+    assert_eq!(told, [Err(wz_capi_port::FanoutError::NoRoom), Ok(())]);
+    assert_eq!(heard, [1, 1]);
+}
+
 /// A close lets go of each job waiting for its run, once, with the session's lock free, before it
 /// returns: a job's drop, which a C program's `drop` is, may take the lock. The CONTROL is the
 /// open session, which let go of none. Turned red by a close that lets a job go under the lock, or

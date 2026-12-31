@@ -492,7 +492,22 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
         Some(ToLink::Goes(row.id as u32))
     }
 
-    /// Whether the run under way on the thread of the word `runner` passed a link over.
+    /// The put the thread of the word `runner` makes for the job it runs did not go on the link at place
+    /// `at`, though it was given it: another send took the room first. The job owes the link its word as
+    /// if it was passed over. Whether that thread runs a job.
+    pub fn fell_short(&self, runner: usize, at: usize) -> bool {
+        let Some(row) = self.run_by(runner) else {
+            return false;
+        };
+        if let Held::Runs { ahead, .. } = &row.job {
+            ahead.set(ahead.get().with(at, false));
+            row.owed.set(row.owed.get().with(at, true));
+        }
+        true
+    }
+
+    /// Whether the run under way on the thread of the word `runner` passed a link over, or fell short
+    /// on one.
     pub fn passed_over(&self, runner: usize) -> bool {
         (self.run_by(runner)).is_some_and(|entry| !entry.owes().is_none())
     }
@@ -1160,6 +1175,29 @@ mod tests {
         tickers.forget_link(0);
         assert!(!tickers.owes_link(0), "a link that ended is owed nothing");
         assert!(!drain(&mut tickers, &mut links, 0));
+    }
+
+    /// A link a run was given and did not take the put is owed it as one passed over is, and the run says
+    /// so; the link's room brings the run that pays, to that link alone. Turned red by a run counted as
+    /// told by the look before its send.
+    #[test]
+    fn a_link_that_did_not_take_the_put_is_owed_it() {
+        let mut tickers = beats(1);
+        assert!(!tickers.fell_short(ME, 0), "no run is under way");
+        let (id, tick) = tickers.take_next_due(11, ME).expect("due");
+        for at in 0..2 {
+            assert_eq!(tickers.to_link(ME, at, false, 0), Some(ToLink::Goes(1)));
+        }
+        assert!(!tickers.passed_over(ME), "CONTROL: given both");
+        assert!(!tickers.fell_short(ME + 1, 1), "not its thread");
+        assert!(tickers.fell_short(ME, 1) && tickers.passed_over(ME));
+        assert!(tickers.rearm(id, tick, true, 11).is_none());
+        assert!(!tickers.owes_link(0) && tickers.owes_link(1));
+        assert!(tickers.come_due(1, 1));
+        let _run = tickers.take_next_due(12, ME).expect("due at once");
+        assert_eq!(tickers.to_link(ME, 0, false, 1), Some(ToLink::NotItsRun));
+        assert_eq!(tickers.to_link(ME, 1, false, 1), Some(ToLink::Goes(1)));
+        assert!(!tickers.passed_over(ME));
     }
 
     /// A job due by its period runs before one a link's room made due, whichever row is first, and a job

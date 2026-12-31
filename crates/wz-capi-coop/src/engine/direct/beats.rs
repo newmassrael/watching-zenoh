@@ -15,7 +15,7 @@
 //! due (`Session::look_for_beats`). The mark of a link that ended is dropped with what was owed it,
 //! and a link that never has room keeps its own alone: the others are told at each period.
 
-use super::super::push::{PutBy, PutOn};
+use super::super::push::PutOn;
 use super::super::seat;
 use super::*;
 use core::sync::atomic::Ordering;
@@ -25,13 +25,6 @@ use wz_session_core::periodic_jobs::ToLink;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Whether `put` restates the present, as it says itself: the run of a job may hand a callback a
-    /// sample, whose puts say something new and go as any other's.
-    #[inline(always)]
-    pub(in crate::engine) fn restates(put: &PutOn<'_>) -> bool {
-        matches!(put.by, PutBy::Options(opts) if opts.restates)
-    }
-
     /// Leave out of `reached`, the faces `put` goes to, each the periodic job that makes it on this
     /// thread passes over: whether any was left out. Under the hold `core` is.
     #[inline(always)]
@@ -41,7 +34,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         reached: &mut DroppedOn,
     ) -> bool {
-        Self::restates(put) && self.beat_goes_to(core, reached)
+        put.restates() && self.beat_goes_to(core, reached)
     }
 
     #[cold]
@@ -77,10 +70,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left_out
     }
 
+    /// The links of `short` did not take the put this thread makes for the job it runs: between the look
+    /// that gave them to it and its send, another thread's send took their room or their place. The job
+    /// owes each its word, so what it is told is what the links took. With nothing of the session held.
+    #[cfg(not(wz_one_link))]
+    #[cold]
+    #[inline(never)]
+    pub(in crate::engine) fn beat_fell_short(&self, short: &DroppedOn) {
+        let Some(core) = self.live() else {
+            return;
+        };
+        let me = seat::this_thread();
+        let mut from = 0;
+        while let Some(at) = short.next_from(from) {
+            from = at.saturating_add(1);
+            if core.0.engine.tickers.fell_short(me, at) {
+                self.beats_owed.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// [`Self::beat_fell_short`] of the one face at place `at`, dropped behind another send there.
+    #[cfg(any(wz_face_places, all(wz_dial_alone, not(wz_one_link))))]
+    #[cold]
+    #[inline(never)]
+    pub(in crate::engine) fn beat_dropped_at(&self, at: usize) {
+        let mut short = DroppedOn::none(0);
+        short.insert(at);
+        self.beat_fell_short(&short);
+    }
+
     /// [`Self::beat_passes`] of the dial role's one face, asked before anything is taken for `put`.
     #[cfg(any(wz_dial_alone, wz_one_link))]
     pub(in crate::engine) fn beat_passes_dial(&self, put: &PutOn<'_>) -> bool {
-        if !Self::restates(put) {
+        if !put.restates() {
             return false;
         }
         let mut reached = DroppedOn::none(0);
@@ -93,7 +116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// with nothing of the session held and of its router; none where it goes wherever it reaches.
     #[cfg(feature = "router")]
     pub(in crate::engine) fn beat_faces(&self, put: &PutOn<'_>) -> Option<DroppedOn> {
-        if !Self::restates(put) {
+        if !put.restates() {
             return None;
         }
         let mut faces = self.linked_faces();
@@ -111,7 +134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         made: FilteredPut,
     ) -> FilteredPut {
         if self.beats_owed.load(Ordering::Acquire)
-            && Self::restates(put)
+            && put.restates()
             && matches!(made, FilteredPut::Sent(Ok(_)))
             && self.passed_over_here()
         {
