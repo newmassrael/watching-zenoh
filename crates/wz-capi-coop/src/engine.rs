@@ -2814,8 +2814,9 @@ fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError>
     }
 }
 
-/// What every link of a session opened from `config` and `asks` offers in its handshake: the transport mode,
-/// the compression and the shared memory the open admitted, the rest the universal transport's.
+/// What every link of a session opened from `config` and `asks` offers in its handshake: the
+/// transport mode, the compression and the shared memory the open admitted, the rest the universal
+/// transport's.
 #[cfg(any(
     feature = "transport-qos",
     feature = "transport-lowlatency",
@@ -2876,10 +2877,10 @@ fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
     Ok(())
 }
 
-/// Every refusal of `config` and `asks` that costs nothing, asked before an open takes anything, in the order
-/// the open has always asked them. Of no type of the engine's. Inlined into its one caller: an
-/// image builds one engine, and a body of its own costs a copy of a refusal at the call while it
-/// spares the open's frame nothing.
+/// Every refusal of `config` and `asks` that costs nothing, asked before an open takes anything, in
+/// the order the open has always asked them. Of no type of the engine's. Inlined into its one
+/// caller: an image builds one engine, and a body of its own costs a copy of a refusal at the call
+/// while it spares the open's frame nothing.
 #[inline(always)]
 pub(crate) fn admit_config(
     config: &CoopConfig,

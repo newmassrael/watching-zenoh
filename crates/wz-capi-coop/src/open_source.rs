@@ -537,10 +537,10 @@ pub struct OpenInput<'a> {
 }
 
 impl<'a> OpenInput<'a> {
-    /// The input of `config`, written at `place`, and `asks`, under `limits` whose endpoints' texts are `dial`
-    /// and `listen`, held as views by the ABI, in the order the session dials and listens on them,
-    /// and which joins no group and states no link apart from the session's. The config counts the
-    /// lists as they are, so its count is never another list's.
+    /// The input of `config`, written at `place`, and `asks`, under `limits` whose endpoints' texts
+    /// are `dial` and `listen`, held as views by the ABI, in the order the session dials and listens
+    /// on them, and which joins no group and states no link apart from the session's. The two count
+    /// the lists as they are, so neither's count is another list's.
     pub fn of(
         config: CoopConfig,
         asks: OpenAsks,

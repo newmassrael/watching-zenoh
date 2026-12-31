@@ -3486,8 +3486,8 @@ impl ArenaPlan {
         }
     }
 
-    /// The rows of a session `config` and `asks` open under `limits` (see the module), as a value: those
-    /// [`Self::planned`] lays out for the numbers of the config ([`PlanShape::of`]).
+    /// The rows of a session `config` and `asks` open under `limits` (see the module), as a value:
+    /// those [`Self::planned`] lays out for the numbers of the config ([`PlanShape::of`]).
     pub fn of(
         config: &CoopConfig,
         asks: &OpenAsks,
@@ -5884,9 +5884,9 @@ impl PlanShape<Count> {
 }
 
 impl PlanShape {
-    /// The numbers of `config` and `asks`, under the build's default policies: an open handed others states
-    /// its own ([`Self::under_held_publish_drop`]). `groups` are the ones the open is handed beside
-    /// the config, which counts them.
+    /// The numbers of `config` and `asks`, under the build's default policies: an open handed
+    /// others states its own ([`Self::under_held_publish_drop`]). `groups` are the ones the open is
+    /// handed beside the config, which counts them.
     pub fn of(
         config: &CoopConfig,
         asks: &OpenAsks,
