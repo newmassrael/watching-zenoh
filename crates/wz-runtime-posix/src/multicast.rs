@@ -1405,7 +1405,7 @@ fn lay_link_told<S: MulticastSocket>(
     // What the send socket sends comes back to the joined one, and need not wake its reader.
     #[cfg(feature = "group-own-source-filter")]
     if told == Told::OwnGroups || group.is_ipv6() {
-        read.socket.hear(&plan.hears(Some(write.socket.local())));
+        hear_but(&read.socket, &plan, write.socket.local());
     }
     // Each socket holds what its own direction keeps: the joined one sends nothing, and nothing is
     // read on the sender.
@@ -1587,6 +1587,14 @@ fn joined_on<S: MulticastSocket>(
         socket,
         peer: plan.peer(at.port()),
     })
+}
+
+/// Have `socket` hear what `plan`'s link does and none of what the link sends from `own`. Out of
+/// line: what a socket hears is laid out in this frame, which its opener's holds none of.
+#[cfg(feature = "group-own-source-filter")]
+#[inline(never)]
+fn hear_but<S: MulticastSocket>(socket: &S, plan: &Plan, own: SocketAddr) {
+    socket.hear(&plan.hears(Some(own)));
 }
 
 /// A scouting socket joined to its group: the socket, the group and port it writes to, and the

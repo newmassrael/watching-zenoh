@@ -1306,7 +1306,7 @@ unsafe fn undeclared(
         progress: options.progress_ms,
         round: options.round_ms,
     };
-    let round = match ReplaySubscriber::new(
+    let mut round = match ReplaySubscriber::new(
         table,
         held,
         options.held_cell,
@@ -1315,7 +1315,7 @@ unsafe fn undeclared(
         live,
         clock.now(),
     ) {
-        Ok(round) => round,
+        Ok(round) => Some(round),
         Err(why) => return Err(create_code(why)),
     };
     let Some(released) = zeroed_bytes(options.held_cell) else {
@@ -1335,10 +1335,11 @@ unsafe fn undeclared(
         }),
         losses: AtomicU32::new(0),
     } in_place {
+        // The long values are taken where they lie: the closure would carry a copy of what it is given.
         state => |at: *mut ThreadsMutex<State>| {
             let state = ThreadsMutex::init_lock_at(NonNull::new_unchecked(at)).as_ptr();
             write_fields!(state, State {
-                round: Some(round),
+                round: round.take(),
                 receiver: unlocked(*receiver),
                 stream: options.stream,
                 depth: options.depth,
@@ -1346,7 +1347,7 @@ unsafe fn undeclared(
                 callback: Some(callback),
                 released: released,
                 dropped: Dropped::default(),
-                joiner: joiner,
+                joiner: joiner.take(),
                 next_request: 0,
             } in_place {});
         },
