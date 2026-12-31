@@ -27140,9 +27140,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let kept = self.reopened(&zid);
         reask.reopened(kept.map_or(0, |(_, times)| times));
-        let ask = |id: EntityId, ends: bool| {
-            super::with_link(&wire, tx, |actions| ask_declarations(actions, id, ends))
-                .unwrap_or(Wrote::NoRoom)
+        let ask = |id: EntityId, ends: bool, tokens: bool| {
+            super::with_link(&wire, tx, |actions| {
+                ask_declarations(actions, id, ends, tokens)
+            })
+            .unwrap_or(Wrote::NoRoom)
         };
         loop {
             let stopped = match reask.turn(now_us, &pace) {
@@ -27198,8 +27200,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         reask.stop();
                         break;
                     };
-                    if ask(id, false) == Wrote::Took {
-                        row.peer.remote_mut().mark_unheard(&mut |_, _| true);
+                    let tokens = !cfg!(feature = "interceptors")
+                        || super::with_link(&wire, tx, |actions| actions.may_ask_tokens())
+                            .unwrap_or(true);
+                    if ask(id, false, tokens) == Wrote::Took {
+                        // An answer to an ask that left the tokens out says nothing of them.
+                        let asked = &mut |kind, _: Option<&str>| tokens || kind != DeclKind::Token;
+                        row.peer.remote_mut().mark_unheard(asked);
+                        if !tokens && reask.asks_anew() {
+                            super::dropped::tell_of_link_to(
+                                &zid,
+                                format_args!(
+                                    "the session's rules let it ask its peer for no tokens on every \
+                                     key: one the link lost, or lost the end of, is not asked for \
+                                     again"
+                                ),
+                            );
+                        }
                         reask.asked(id, now_us, &pace);
                         false
                     } else {
@@ -27207,7 +27224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 Turn::End(id) => {
-                    if ask(id, true) == Wrote::NoRoom {
+                    if ask(id, true, true) == Wrote::NoRoom {
                         reask.put_off(now_us);
                         break;
                     }

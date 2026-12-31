@@ -473,6 +473,89 @@ fn a_subscriber_ahead_of_its_key_is_judged_by_the_rules_once_the_key_is_known() 
     });
 }
 
+/// The tokens a session holds of its peer stand through an ask its rules let it make for no tokens, as
+/// the answer says nothing of them, and the log says once over the link that none are asked for. The
+/// CONTROL is the same pair under no rule, which asks for them and says no such thing. Turned red by an
+/// answer read as one that names the tokens too (`Session::turn_reask`), which lets go of them, and by
+/// a line for each such ask (`Reask::asks_anew`).
+#[cfg(all(feature = "interceptors", feature = "interest-answer"))]
+#[test]
+fn the_tokens_held_stand_through_an_ask_the_rules_let_name_none() {
+    use super::super::super::access_rules::{denying, policy_of as rules};
+    use wz_router_core::interceptor::{AclFlow, AclMessage, SubjectSelector};
+    use wz_session_core::policy::InterestAnswer;
+    const TOKEN: &str = "demo/alive";
+    each_seed(|seed| {
+        for ruled in [false, true] {
+            let what = format!("ruled {ruled} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let mut policy = policy_of(ReliableGapReconnect::Off);
+            policy
+                .select_interest_answer(InterestAnswer::On)
+                .expect("a test build carries every value");
+            let two = Two::open_stated(
+                &sim,
+                policy,
+                (WhatAmI::Peer, WhatAmI::Peer),
+                false,
+                |stated| {
+                    stated.with(|config| crate::CoopConfig {
+                        traffic_policy: ruled.then(|| {
+                            let (any, flow) = (SubjectSelector::Any, AclFlow::Ingress);
+                            rules(denying(any, flow, AclMessage::Put, "demo/secret"))
+                        }),
+                        ..config
+                    })
+                },
+            );
+            let tokens: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+            let into = Arc::clone(&tokens);
+            let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                let told = (sample.kind, sample.keyexpr.to_owned());
+                into.lock().unwrap().push(told);
+            });
+            two.hears
+                .declare_entity_on_wire(
+                    "demo/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(false, sink),
+                )
+                .expect("a row is free");
+            two.says
+                .declare_entity_on_wire(TOKEN, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("a row is free");
+            sim.turns_to_rest();
+            let held = [(LivelinessSampleKind::Put, TOKEN.to_owned())];
+            assert_eq!(*tokens.lock().unwrap(), held, "CONTROL: {what}");
+
+            warnings::keep();
+            let _ = warnings::take();
+            let mut keys = Vec::new();
+            for key in ["demo/first", "demo/second"] {
+                let (key_held, id) = two.loses_the_number_of(&sim, key);
+                let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                two.says
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::aliased(id, None),
+                        None,
+                        ListenerAsk::subscriber(Locality::Any, sink),
+                    )
+                    .expect("a row is free");
+                world_passes(&sim, LONG_MS);
+                keys.push(key_held);
+            }
+            assert_eq!(*tokens.lock().unwrap(), held, "{what}");
+            let warned = warnings::take();
+            let said = warned.iter().filter(|line| line.contains("no tokens"));
+            assert_eq!(said.count(), usize::from(ruled), "{what}: {warned:?}");
+            assert_eq!(two.hears.faces_up(), 1, "{what}");
+            two.close(keys);
+        }
+    });
+}
+
 /// Each message let go of for a number nobody said the key of is counted once, whatever its kind and
 /// however often the number is named, whether or not anything of the session would have heard it, and
 /// in no other count of what the session let go of; it is no message the session lost on its way out,

@@ -604,6 +604,12 @@ impl Reask {
         }
     }
 
+    /// Whether the last ask, if there was one, was for the key of a number: what is to be said once of
+    /// the asks for what the peer declares is said of the next.
+    pub fn asks_anew(&self) -> bool {
+        self.id == 0 || self.id >= KEY_ASKS
+    }
+
     /// The link took the ask `id` at `now_us`.
     pub fn asked(&mut self, id: u32, now_us: u64, pace: &Pace) {
         let mut due = Due::default();
@@ -716,6 +722,19 @@ mod tests {
         assert_eq!(reask.turn(INTERVAL_US, &pace()), Turn::Ask);
         reask.asked(id, INTERVAL_US, &pace());
         (reask, INTERVAL_US)
+    }
+
+    /// What is said once of the asks for what a peer declares is said of the first of them, and of the
+    /// first after the key of a number was asked for. Turned red by a first ask read as a later one.
+    #[test]
+    fn a_first_ask_and_one_after_a_number_are_asked_anew() {
+        let mut reask = Reask::default();
+        assert!(reask.asks_anew(), "none before it");
+        reask.asked(3, 0, &pace());
+        assert!(!reask.asks_anew(), "one before it");
+        let mut reask = Reask::default();
+        reask.unread(7);
+        assert!(reask.asks_anew(), "that before it was for a number");
     }
 
     /// A number nobody said the key of, named in the answer, has the ask ended, nothing swept and

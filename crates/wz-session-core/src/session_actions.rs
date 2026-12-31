@@ -21011,18 +21011,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// FUTURE together, as zenoh drops one that asks for the current entities alone
     /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `"Current interests may only refer to tokens (illegal)"`). An ask the link's egress gate
-    /// refuses is not sent.
+    /// refuses is not sent: where that is for its tokens ([`Self::may_ask_tokens`]) the rest is asked
+    /// for without `tokens`.
     #[cold]
     #[inline(never)]
-    pub fn ask_declarations(&self, interest_id: u64, ends: bool) -> Result<(), SendWireError> {
+    pub fn ask_declarations(
+        &self,
+        interest_id: u64,
+        ends: bool,
+        tokens: bool,
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-interest", feature = "alloc"))]
         {
             #[cfg(wz_egress_gate)]
-            if !ends && self.interest_refused(true, true, true, 0, None) {
+            if !ends && self.interest_refused(true, true, tokens, 0, None) {
                 return Err(SendWireError::EgressRefused);
             }
-            let kinds =
-                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+            let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+            let kinds = match tokens {
+                true => entities | InterestKinds::TOKENS,
+                false => entities,
+            };
             #[cfg(feature = "tx-lend-only")]
             {
                 use crate::lent_control::{interest_exact, interest_final};
@@ -21044,8 +21053,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
         {
-            let _ = (interest_id, ends);
+            let _ = (interest_id, ends, tokens);
             Err(SendWireError::FeatureDisabled)
+        }
+    }
+
+    /// Whether the link's egress gate lets it ask its peer for the tokens on every key. Rules of
+    /// keys let no link: they refuse an ask for tokens that names no key to judge, and judge no ask for
+    /// the other kinds. `true` where no gate is built.
+    #[inline(always)]
+    pub fn may_ask_tokens(&self) -> bool {
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        {
+            !self.interest_refused(true, true, true, 0, None)
+        }
+        #[cfg(not(all(wz_egress_gate, feature = "declare-interest")))]
+        {
+            true
         }
     }
 
