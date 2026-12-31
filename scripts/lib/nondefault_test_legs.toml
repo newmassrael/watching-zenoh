@@ -13103,6 +13103,11 @@
 "wz-session-core:query_rows::tests:::302a0d70 query-reply-err" = ""
 "wz-session-core:query_rows::tests:::302a0d70 storage-profile" = ""
 
+# The account a sender keeps of its receivers, the share a receiver gives each sender, and the bytes
+# the two say them by (`receiver-credit`).
+"wz-session-core:receiver_ledger:::5999bc73" = "wz-session-core|hook|receiver_ledger::|"
+"wz-session-core:receiver_ledger:::5999bc73 receiver-credit" = ""
+
 # The constant that form is chosen by, in the same environment: no snapshot of it selects
 # `on`, and `ReplayPacing::REACHABLE` says so (`replay_pacing::`).
 "wz-session-core:replay_pacing:::d49e6bfe" = "wz-session-core|lane|replay_pacing::|"
