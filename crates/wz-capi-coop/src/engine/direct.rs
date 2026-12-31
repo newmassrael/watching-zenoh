@@ -2940,13 +2940,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 && lost.reason
                     != wz_session_core::multicast_peer_lost::MulticastPeerLostReason::Closed,
         );
-        #[cfg(not(feature = "liveliness"))]
+        #[cfg(not(any(feature = "liveliness", all(feature = "advanced", feature = "query"))))]
         let _ = goes_on;
         self.retract_rows(wz_session_core::multicast_member_scope::MemberRows::of(
             lost.sender,
         ));
         #[cfg(feature = "liveliness")]
         self.keeps_tokens(false);
+        // What it gave of its answer came before, and no more of it does.
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let Some(mut held) = self.engine.live().filter(|_| !goes_on) {
+            tables_mut(&mut held.0.app).lose_member(at, lost.sender, lost.peer.as_slice());
+            self.engine.end_held(held);
+        }
     }
 
     /// Hand out the retraction of each of `rows`, as a record its member sent. A token it takes back

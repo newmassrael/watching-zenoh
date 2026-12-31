@@ -4939,6 +4939,10 @@ pub enum LegSettle<'m> {
     /// The face at `at` lost its link: what it owed is taken, standing or ended, and a standing get
     /// it owed is cut short ([`GetFate::Lost`]).
     Lost { at: usize },
+    /// A member of the group at `at` left it owing its Final, which is taken: a standing get goes on
+    /// without it, cut short as by [`Self::Lost`].
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    Left { at: usize },
     /// What the face at `at` owed is asked of another in its place: taken as a loss takes it, the
     /// get as whole as it was.
     Moved { at: usize },
@@ -9692,6 +9696,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let stands = row.fate() == GetFate::Standing;
         let cut = match settle {
             LegSettle::Lost { .. } => Some(GetFate::Lost),
+            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            LegSettle::Left { .. } => Some(GetFate::Lost),
             LegSettle::TakeBack { cut, .. } => cut,
             _ => None,
         };
@@ -9728,6 +9734,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 (None, true)
             }
             LegSettle::Final { at, member } if row.answered_by(member) => (Some(at), false),
+            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+            LegSettle::Left { at } => (Some(at), false),
             LegSettle::Final { .. } => return None,
         };
         if at.is_some_and(|at| !row.owed.end(at, whole)) || !stands {
@@ -10029,6 +10037,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             self.end_member(handle, at, sender);
+        }
+    }
+
+    /// The member `node` of the group at place `at`, whose records were handed under the tag `sender`,
+    /// left it: each standing get of a subscriber's column goes on without the Final it owed, cut short
+    /// as by a link lost ([`Self::lose_face_legs`]). Any other waits to its deadline, as zenoh-pico's
+    /// does.
+    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    pub fn lose_member(&mut self, at: usize, sender: u64, node: &[u8]) {
+        use crate::get_legs::LegColumn;
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            let asks = row.is_query() && row.owner.is_some_and(GetsOwner::asks_again);
+            let owes = asks
+                && row.owed.is_first_group(at)
+                && row.members_asked().owes(sender, node) == Some(true);
+            if owes {
+                self.end_member(handle, at, sender);
+                let _ = self.settle_leg(handle, LegSettle::Left { at });
+            }
         }
     }
 

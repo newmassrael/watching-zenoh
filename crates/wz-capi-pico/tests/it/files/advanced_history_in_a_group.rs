@@ -227,6 +227,10 @@ enum Beside {
     Ends,
     /// It keeps each to the end: what it holds is not heard of.
     Keeps,
+    /// It leaves the group with the first of them unanswered.
+    Leaves,
+    /// It leaves so, and a node comes in the time of the question, as one that is back does: it is asked.
+    LeavesOneComes,
 }
 
 /// The questions a member keeps, or with none those it ended.
@@ -260,7 +264,7 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64) -> (Vec<usize>, u3
         let mut asked: z_view_keyexpr_t = std::mem::zeroed();
         let on = z_view_keyexpr_from_str(&mut asked, c"demo/group/history/@adv/**".as_ptr());
         assert_eq!(on, Z_OK);
-        let call = if beside == Beside::Keeps { keeps } else { ends };
+        let call = if beside == Beside::Ends { ends } else { keeps };
         let mut closure = std::mem::zeroed();
         let context = std::ptr::from_ref(&kept).cast_mut().cast();
         assert_eq!(
@@ -285,7 +289,15 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64) -> (Vec<usize>, u3
             let kept = kept.lock().unwrap();
             kept.0.len() + kept.1 != 0
         });
-        let later = joins.then(|| member(&world, &streams, false));
+        let mut later = joins.then(|| member(&world, &streams, false));
+        let mut silent = Some(silent);
+        if matches!(beside, Beside::Leaves | Beside::LeavesOneComes) {
+            silent.take().into_iter().for_each(|node| world.close(node));
+        }
+        if beside == Beside::LeavesOneComes {
+            world.for_ms(100);
+            later = Some(member(&world, &streams, false));
+        }
         world.for_ms(3 * limit_ms);
         for at in HELD..HELD + 2 {
             put(&publisher, at);
@@ -309,7 +321,7 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64) -> (Vec<usize>, u3
         assert_eq!(retracted, Z_OK);
         let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
         assert_eq!(retracted, Z_OK);
-        for node in [Some(asks), later, Some(silent), Some(holds)] {
+        for node in [Some(asks), later, silent, Some(holds)] {
             node.into_iter().for_each(|node| world.close(node));
         }
         losses.unattributed as u32
@@ -320,10 +332,12 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64) -> (Vec<usize>, u3
 
 /// A member of a group that keeps the question of a history to its end is counted, one history that came
 /// short, though the numbers of another's tell that nothing of that one's is missing, and whoever comes to
-/// the group meanwhile, who was asked nothing. The CONTROL is a member that ends each question: none is
+/// the group meanwhile, who was asked nothing. So is one that leaves with the question, but where a node
+/// comes to ask in its place, as beside a link that ended. The CONTROL is a member that ends each question: none is
 /// counted. Turned red by a group's leg that names nobody
 /// (`Session::tell_legs`) as a question ends that no silence is shorter than, by questions given up for
-/// silent that name nobody, by a member that said its Final or came since named as silent, and by one
+/// silent that name nobody, by a question that goes on past the member that left with it
+/// (`SessionTables::lose_member`), by a member that said its Final or came since named as silent, and by one
 /// counted as the node of the numbers that came.
 #[test]
 fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
@@ -331,10 +345,12 @@ fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
     let mut wrong = Vec::new();
     let runs = [(false, 500), (false, TIMEOUT_MS), (true, TIMEOUT_MS)];
     for (joins, limit_ms) in runs {
-        for beside in [Beside::Ends, Beside::Keeps] {
+        let leaves = [Beside::Leaves, Beside::LeavesOneComes];
+        let leaves = leaves.into_iter().filter(|_| !joins);
+        for beside in [Beside::Ends, Beside::Keeps].into_iter().chain(leaves) {
             let (heard, lost) = beside_another(beside, joins, limit_ms);
             let whole: Vec<usize> = (0..HELD + 2).collect();
-            let expected = u32::from(beside == Beside::Keeps);
+            let expected = u32::from(matches!(beside, Beside::Keeps | Beside::Leaves));
             if (&heard, lost) != (&whole, expected) {
                 wrong.push(format!(
                     "{beside:?}, joins {joins}, {limit_ms} ms: {heard:?}, {lost} not {expected}"

@@ -438,6 +438,8 @@ mod tests {
             asked: Default::default(),
             #[cfg(feature = "advanced")]
             unasked: Default::default(),
+            #[cfg(all(feature = "advanced", feature = "group"))]
+            members: Default::default(),
             more: false,
         }
     }

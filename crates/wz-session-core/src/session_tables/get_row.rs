@@ -413,7 +413,7 @@ const _: () = assert!(
 /// ([`crate::driver_loop::InPlaceRecord::sender`]): a bit for each of the first rows of the group's
 /// member table, as many as lie in what the get's row had to spare ([`MEMBERS_OVER_BYTES`]).
 #[cfg(feature = "session-multicast")]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct MembersOver([u8; MEMBERS_OVER_BYTES]);
 
 /// The bytes a get's row had to spare for the members' bits: beside the chain of the replies it holds
@@ -471,8 +471,8 @@ impl MembersOver {
 /// Which members of a group a get asked and which of them owe it nothing more, of a get taken out of
 /// its row ([`super::TakenGet::owes_member`]).
 #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-#[derive(Clone, Copy)]
-pub(super) struct MembersAsked {
+#[derive(Clone, Copy, Default)]
+pub struct MembersAsked {
     over: MembersOver,
     #[cfg(feature = "addressed-gets")]
     answerer: Option<crate::session_zid::SessionZid>,

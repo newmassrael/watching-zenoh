@@ -12476,6 +12476,26 @@ fn may_reach_a_node<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     finds
         || core.engine.transport.links.listens()
         || (core.faces.placed()).any(|(_, place)| place.life.phase() != LinkPhase::Closed)
+        // A group's face tells of the join being made alone.
+        || joined_a_group(core)
+}
+
+/// Whether the session of `core` is in a group, which any node may join.
+#[cfg(all(feature = "advanced", feature = "query"))]
+fn joined_a_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+) -> bool {
+    #[cfg(feature = "group")]
+    {
+        groups_of(&core.faces)
+            .joins()
+            .any(|group| !group.has_ended())
+    }
+    #[cfg(not(feature = "group"))]
+    {
+        let _ = core;
+        false
+    }
 }
 
 /// The session's own queryables owe the leg `rid` names no more (`Hand::end_local_leg`): the columns

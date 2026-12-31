@@ -100,8 +100,9 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub asked: F::GetLegs,
     #[cfg(feature = "reply-loss-marks")]
     pub unasked: F::GetLegs,
+    /// Which members of its first group it asked and which owe it nothing more ([`Self::owes_member`]).
     #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-    pub(super) members: super::get_row::MembersAsked,
+    pub members: super::get_row::MembersAsked,
     /// What it held back, lent whole to hand before that reply and given back after, with no
     /// lock on the tables
     /// ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none of a get
