@@ -144,11 +144,11 @@ fn at(slot: LinkSlot) -> Option<usize> {
     let (before, most, row) = match slot.kind() {
         SlotKind::Dial(row) => (0, dials, row),
         SlotKind::Listener(row) => (dials, ports, row),
-        SlotKind::Group(row) => (dials + ports, groups, row),
+        SlotKind::Group(row) => (dials.saturating_add(ports), groups, row),
         SlotKind::Node(_) => return None,
     };
     let row = usize::from(row);
-    (row < most).then(|| before + row)
+    (row < most).then(|| before.saturating_add(row))
 }
 
 #[cfg(test)]
