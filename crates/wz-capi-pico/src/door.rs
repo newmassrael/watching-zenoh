@@ -201,8 +201,7 @@ impl EntityFacts {
     /// What the declaration of an entity of the kind states of its key, on a session whose
     /// `entity-key-declaration` is `keys`: `held` the declaration the
     /// caller's key is, `announced` whether the entity is announced on it, `owner` of the loan of its
-    /// key ([`crate::keyexpr::row_owner`]), and `needs_link` and `derived` as [`declare_by`] reads
-    /// them. `retracts` is
+    /// key ([`crate::keyexpr::row_owner`]), and `needs_link` as [`declare_by`] reads it. `retracts` is
     /// what [`Retraction::names_key`] answers for the kind.
     #[inline(always)]
     fn stated(
@@ -213,14 +212,13 @@ impl EntityFacts {
         announced: bool,
         owner: *const (),
         needs_link: bool,
-        derived: bool,
     ) -> KeyStated {
         KeyStated {
             cut: self.key_rule(keys).own,
             held,
             retracts,
             announced,
-            gated: !derived,
+            gated: true,
             needs_link,
             owner,
         }
@@ -752,7 +750,6 @@ pub(crate) unsafe fn declare_prepared(
         facts.announced_on_callers(keys),
         crate::keyexpr::row_owner(engine),
         false,
-        false,
     );
     // SAFETY: the caller's: the handle holds the first holder of a session prepared and not made.
     let declared =
@@ -818,8 +815,11 @@ fn declare_by<'k>(
         announced,
         owner,
         needs_link,
-        derived,
     );
+    let stated = KeyStated {
+        gated: !derived,
+        ..stated
+    };
     match engine.declare_row(keyexpr, stated, links, ask) {
         Ok(declared) => Ok(declared),
         Err(refused) => {

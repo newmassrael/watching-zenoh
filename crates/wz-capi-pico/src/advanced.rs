@@ -3399,7 +3399,6 @@ mod tests {
         static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 << 1 }];
         const ZID: &CStr = c"2e000000-0000-0000-0000-000000000000";
         const HELD: &str = "demo/closed/held";
-        const HEARTBEATS: &str = "demo/closed/held/@adv/pub/**";
         const OUTSIDE: &str = "demo/closed/outside";
         /// The own key of the publisher on [`HELD`] in another life of its session of [`ZID`]: the
         /// id in it is of that life.
@@ -3564,14 +3563,21 @@ mod tests {
             }
         }
 
+        /// The key the heartbeats of every publisher on [`HELD`] are heard on.
+        fn heartbeats() -> &'static str {
+            wz_ext_pubsub::advanced_ke::publisher_detection_ke(HELD).leak()
+        }
+
         /// The rows of a receiver that hears a publisher on [`HELD`] and its heartbeats, and names no
         /// publisher's own key.
-        const HEARS: [Entity<'static>; 2] = [
-            (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
-            (ZEXT_ENTITY_SUBSCRIBER, 0, HEARTBEATS),
-        ];
+        fn hearing() -> [Entity<'static>; 2] {
+            [
+                (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
+                (ZEXT_ENTITY_SUBSCRIBER, 0, heartbeats()),
+            ]
+        }
 
-        /// What the subscribers of [`HEARS`] on a session of it count.
+        /// What the subscribers [`hearing`] names count.
         #[derive(Default)]
         struct Counts {
             samples: AtomicUsize,
@@ -3582,7 +3588,7 @@ mod tests {
             fn subscribers(&self, session: &z_owned_session_t) -> [z_owned_subscriber_t; 2] {
                 [
                     counting(session, HELD, &self.samples),
-                    counting(session, HEARTBEATS, &self.heartbeats),
+                    counting(session, heartbeats(), &self.heartbeats),
                 ]
             }
         }
@@ -3655,7 +3661,7 @@ mod tests {
         #[test]
         fn heartbeats_reach_a_closed_receiver_that_names_the_samples_key() {
             heartbeats_reach(&[], &[]);
-            heartbeats_reach(&[], &HEARS);
+            heartbeats_reach(&[], &hearing());
         }
 
         /// As above with the publisher's session over a closed set too: one that names the publisher
@@ -3671,7 +3677,7 @@ mod tests {
             ];
             for puts in [&alone[..], &earlier[..]] {
                 heartbeats_reach(puts, &[]);
-                heartbeats_reach(puts, &HEARS);
+                heartbeats_reach(puts, &hearing());
             }
         }
 
@@ -3776,7 +3782,7 @@ mod tests {
                         .entity_id(engine);
                     crate::advanced_block::sequenced_adv_key(engine, HELD, eid)
                 };
-                let mut hears = alloc::vec::Vec::from(HEARS);
+                let mut hears = alloc::vec::Vec::from(hearing());
                 if named {
                     hears.push((ZEXT_ENTITY_SUBSCRIBER, 0, own.as_str()));
                 }

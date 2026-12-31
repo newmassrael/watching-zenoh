@@ -521,10 +521,11 @@ mod tests {
 
         /// An advanced entity is made of plain ones, and its declaration answers the code of the
         /// one the closed session refused: the publisher's and the subscriber's own key outside the
-        /// set or in a role it does not declare, and the publisher's detection token on its
-        /// `@adv` key, which the set does not hold. The CONTROL is the publisher the set declares,
-        /// with no token. Turned red by a declaration that answers one code for every refusal
-        /// (`Block::begin`, `Block::declare_rest`, `declare_subscriber_state`).
+        /// set or in a role it does not declare. The publisher the set declares is declared, with its
+        /// detection token on the `@adv` key made of its own or without, and a plain publisher of the
+        /// program's on such a key is refused. Turned red by a declaration that answers one code for
+        /// every refusal (`Block::begin`, `declare_subscriber_state`), by a token put to the set on
+        /// its own key, or by a set that admits a program's declaration by the key its text is made of.
         #[cfg(feature = "advanced")]
         #[test]
         fn an_advanced_entity_the_set_refuses_answers_the_sets_code() {
@@ -542,8 +543,13 @@ mod tests {
                 assert_eq!(publisher("lab/ks/out", false), ZEXT_ERR_KEY_ROLE_UNDECLARED);
                 assert_eq!(
                     publisher("lab/ks/pub", true),
+                    Z_OK,
+                    "the token's key is made of the publisher's, which the set declares"
+                );
+                assert_eq!(
+                    publisher_on(&session, "lab/ks/pub/@adv/pub/2e/7/_"),
                     ZEXT_ERR_KEY_OUTSIDE_SET,
-                    "the token's key is no key of the set"
+                    "a key the program itself declares is looked up by its whole text"
                 );
                 assert_eq!(
                     advanced_subscriber_on(&session, "lab/ks/elsewhere"),
