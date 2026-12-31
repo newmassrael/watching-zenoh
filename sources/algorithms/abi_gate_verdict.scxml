@@ -4,10 +4,10 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  The compatibility gate of a C ABI that two sides of a `dlopen` boundary link independently: a
-  host and a plugin (wz-plugin-abi), or a host and a storage volume (wz-volume-abi, which adds
-  the layout of the record it passes by pointer, volume_abi_verdict.scxml). The host compares
-  what it knows with what the loaded library declares, before reading its call table:
+  The compatibility gate of the C ABI that two sides of a `dlopen` boundary link independently: a
+  host and a library it loads, of whichever kind (wz-library-abi; a plugin's is wz-plugin-abi, a
+  storage volume's wz-volume-abi). The host compares what it knows with what the loaded library
+  declares, before reading its call table:
 
     0  compatible: the call table may be read, as far as the smaller of the two sizes;
     1  the ABI major differs, in either direction: the table's meaning is not shared;

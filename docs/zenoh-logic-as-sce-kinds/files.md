@@ -2101,6 +2101,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-rustls/src/trust.rs` | S9 | |
 | `crates/wz-tls-rustls/src/verify.rs` | S9 | |
 | `crates/wz-volume-abi/src/lib.rs` | S10 | |
+| `crates/wz-volume-abi/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-workload/src/arrivals.rs` | S10 | |
 | `crates/wz-workload/src/lib.rs` | S10 | |
 | `crates/wz-workload/src/mutation.rs` | S10 | |

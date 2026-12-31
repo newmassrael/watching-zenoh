@@ -78,7 +78,6 @@ static LEGS: [Leg; 4] = [
             "wz-open-plan",
             "wz-library-abi",
             "wz-plugin-abi",
-            "wz-volume-abi",
             "wz-node-time",
             "wz-capi-pico",
         ],
@@ -294,7 +293,6 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///   wz-open-plan     : accept_window_after (algorithm)
 ///   wz-library-abi   : abi_gate_verdict (algorithm)
 ///   wz-plugin-abi    : abi_gate_verdict (algorithm)
-///   wz-volume-abi    : abi_gate_verdict, volume_abi_verdict (algorithms)
 ///   wz-node-time     : timestamping_enabled_for (algorithm)
 ///   wz-capi-pico     : pico_link_properties (algorithm); pico_link_reported (event-schema)
 ///   wz-session-core  : also fragment_pacing_wait (algorithm), fragment_pacing_step
@@ -517,15 +515,10 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         // `accept_bounds`).
         ("accept_window_after", "wz-open-plan"),
         // The compatibility gate of a C ABI loaded by `dlopen`: what a library declares against
-        // what its host knows (wz-library-abi, and the plugin's own copy). Plain integers, so the ABI crate, which every
-        // third-party plugin links, gains no dependency.
+        // what its host knows (wz-library-abi, and the plugin's own copy). Plain integers, so the
+        // ABI crate, which every third-party library links, gains no dependency.
         ("abi_gate_verdict", "wz-library-abi"),
         ("abi_gate_verdict", "wz-plugin-abi"),
-        // The storage volume ABI's gate (wz-volume-abi): the same gate over the volume's call
-        // table, which it names as its sibling `super::abi_gate_verdict`, then the layout of the
-        // record a volume and its host pass by pointer.
-        ("abi_gate_verdict", "wz-volume-abi"),
-        ("volume_abi_verdict", "wz-volume-abi"),
         // The entry of the per-role timestamping map a node's role reads (wz-node-time
         // `node_clock`), over the role's API byte.
         ("timestamping_enabled_for", "wz-node-time"),
@@ -557,7 +550,6 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         "wz-app-frame",
         "wz-library-abi",
         "wz-plugin-abi",
-        "wz-volume-abi",
         "wz-node-time",
         "wz-open-plan",
         "wz-capi-pico",

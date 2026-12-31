@@ -6093,6 +6093,7 @@ dependencies = [
 name = "wz-volume-abi"
 version = "0.1.0"
 dependencies = [
+ "wz-library-abi",
  "wz-test-panics",
 ]
 
@@ -6101,6 +6102,7 @@ name = "wz-volume-example"
 version = "0.1.0"
 dependencies = [
  "wz-cdylib-build",
+ "wz-library-abi",
  "wz-test-panics",
  "wz-volume-abi",
 ]
