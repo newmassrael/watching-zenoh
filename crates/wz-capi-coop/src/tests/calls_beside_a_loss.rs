@@ -471,7 +471,8 @@ fn answered_as_its_link_goes(
         let put = (0..FILL)
             .map(|_| engine.publish_on_wire_all(KEY, &WireKey::literal(), payload, options))
             .find(|_| lost.get());
-        assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
+        let long = payload.len();
+        assert_eq!(put, Some(answer), "{unsent:?}, {long} B (seed {seed:#x})");
     });
 }
 
