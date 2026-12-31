@@ -136,8 +136,9 @@ struct Node {
     /// Whether the session did not hear all it said of its tokens while it held the node for one that
     /// stands, and heard no answer to an ask for them since.
     untold: bool,
-    /// Whether the session heard it answer an ask with a token in this life: it says those it holds as
-    /// it is asked, so the end of an answer ends the rest.
+    /// Whether the session heard it answer the group's ask for all tokens with one in this life: it says
+    /// those it holds as it is asked so, and the end of its answer ends the rest. An ask on the key of
+    /// a subscriber has another form, and shows nothing of this one.
     shows: bool,
     /// The keys of the tokens it took back where the session did not hear, never having shown so: its
     /// answer is that of a node that says none as it is asked, whose tokens stand until its life ends.
@@ -242,10 +243,6 @@ impl Group {
 
     fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<Ask>) {
         if self.is_heard(node) {
-            if asked.and_then(Ask::named).is_some() {
-                self.nodes[node].shows = true;
-                self.nodes[node].kept = [false; 2];
-            }
             self.nodes[node].fresh.push(id);
             self.nodes[node].before.retain(|said| *said != id);
         } else if asked.is_none() {
@@ -616,6 +613,10 @@ impl Group {
             for (id, key) in self.nodes[node].tokens.clone() {
                 let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
                 if ask.tokens && on.as_ref().is_none_or(meets) {
+                    if every && ask.named().is_some() && self.is_heard(node) {
+                        self.nodes[node].shows = true;
+                        self.nodes[node].kept = [false; 2];
+                    }
                     self.says(node, id, key, Some(ask));
                 }
             }
