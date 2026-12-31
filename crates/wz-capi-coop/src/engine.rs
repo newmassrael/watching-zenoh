@@ -27098,12 +27098,71 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        self.issue_order(
+        self.issue_told(
             order,
             #[cfg(feature = "transport-shm")]
             None,
             token,
             callback,
+        )
+    }
+
+    /// The issue of `order` (`Self::issue_order`), its sends told link by link in the report its
+    /// caller asked for, where it asked one.
+    #[cfg(feature = "query")]
+    #[inline(always)]
+    fn issue_told(
+        &self,
+        order: &wz_capi_port::GetOrder<'_>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        #[cfg(feature = "link-report")]
+        if let wz_capi_port::GetOf::Query(query) = &order.of {
+            if let Some(report) = query.link_report {
+                return self.issue_reported(
+                    order,
+                    #[cfg(feature = "transport-shm")]
+                    shm,
+                    token,
+                    callback,
+                    report,
+                );
+            }
+        }
+        self.issue_order(
+            order,
+            #[cfg(feature = "transport-shm")]
+            shm,
+            token,
+            callback,
+            #[cfg(feature = "link-report")]
+            None,
+        )
+    }
+
+    /// `Self::issue_told` of a query whose caller asked for a report of its sends, `report`: its
+    /// entries are kept here for the legs, and over once they are.
+    // Out of line: the entries of a report, one for each place, lie under the sends of the gets that
+    // asked for one alone.
+    #[cfg(all(feature = "query", feature = "link-report"))]
+    #[inline(never)]
+    fn issue_reported(
+        &self,
+        order: &wz_capi_port::GetOrder<'_>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+        report: wz_session_core::link_report::ReportRef<'_>,
+    ) -> Result<usize, Declined> {
+        self.issue_order(
+            order,
+            #[cfg(feature = "transport-shm")]
+            shm,
+            token,
+            callback,
+            Some(&link_report::ReportedLegs::new(report)),
         )
     }
 
@@ -27220,6 +27279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
+        #[cfg(feature = "link-report")] reported: Option<&link_report::ReportedLegs<'_>>,
     ) -> Result<usize, Declined> {
         let life = self.life();
         // No link takes the request there, and none is asked.
@@ -27322,11 +27382,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Why the last leg whose face was up did not go out: a get that issued none is refused
             // with it, as zenoh-pico's get answers the error of the send that failed.
             let mut unsent: Option<Declined> = None;
-            // The caller's report of the get's sends, link by link, noted as the walk decides each leg.
-            #[cfg(feature = "link-report")]
-            let reported = query
-                .and_then(|query| query.link_report)
-                .map(link_report::ReportedLegs::new);
             // The links' legs, decided in one hold: each face whose link is up and that the get reaches
             // has its place set in the get's column under the session's lock, its leg planned (or sent
             // now where the build writes no plan), and the message resolved per link at its write: the
@@ -27364,7 +27419,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "link-report")]
                 cut_now: core::cell::Cell::new(None),
                 #[cfg(feature = "link-report")]
-                report: reported.as_ref(),
+                report: reported,
             };
             // The places of the links the request is owed to once the first hold let go of the session.
             let mut planned = registry::LinkLegs::NONE;
@@ -27812,7 +27867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 send.get.set(Some(get));
                 // Noted as their legs are owed, and settled as each link makes of its own (`GetSend::told`).
                 #[cfg(all(feature = "link-report", wz_request_after_take))]
-                if let Some(reported) = &reported {
+                if let Some(reported) = reported {
                     let mut from = 0;
                     while let Some(at) = after.next_from(from) {
                         from = at.saturating_add(1);
@@ -27828,7 +27883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     from = at.saturating_add(1);
                     // Noted before its leg is sent, and settled as its link makes of it (`GetSend::told`).
                     #[cfg(feature = "link-report")]
-                    if let Some(reported) = &reported {
+                    if let Some(reported) = reported {
                         core.note_leg(reported, at);
                     }
                     let place = core.faces.face(at);
@@ -28344,7 +28399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             // A group whose leg was owed is reported with its write.
                             #[cfg(feature = "link-report")]
-                            let told = reported.as_ref().filter(|_| owed);
+                            let told = reported.filter(|_| owed);
                             #[cfg(all(feature = "link-report", wz_send_waits, not(wz_one_link)))]
                             let told = told.filter(|_| !again);
                             #[cfg(feature = "link-report")]
@@ -34415,7 +34470,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire,
             wz_capi_port::GetOf::Query(query.with_payload(value.bytes())),
         );
-        self.issue_order(&order, Some(&value), token, callback)
+        self.issue_told(&order, Some(&value), token, callback)
     }
 
     /// The session's [`SessionApi::attach_column`].
