@@ -1718,7 +1718,12 @@ mod under_way {
                 before + 2,
                 "{join}: each put leaves as it is made"
             );
-            assert_eq!(engine.batch_all(BatchStep::Start), 1, "{join}");
+            assert_eq!(engine.batch_door(BatchStep::Start), Ok(true), "{join}");
+            assert_eq!(
+                engine.batch_door(BatchStep::Start),
+                Err(crate::BatchRefused::AlreadyOpen),
+                "{join}: its window stands"
+            );
             put_two();
             assert_eq!(
                 asked.sends_on(group),

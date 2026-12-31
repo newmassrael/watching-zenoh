@@ -758,14 +758,14 @@ fn a_flush_whose_peer_leaves_in_its_wait_returns_then() {
     let stands = !cfg!(all(feature = "threads", not(wz_in_place)));
     let wrong = core::cell::RefCell::new(Vec::new());
     for (unsent, answer) in [
-        (SendWithoutLink::Refuse, Some(false)),
-        (SendWithoutLink::Accept, Some(stands)),
+        (SendWithoutLink::Refuse, Ok(false)),
+        (SendWithoutLink::Accept, Ok(stands)),
     ] {
         for leaves in LEAVES {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let (_router, engine) = session_of(&sim, Session::Client, unsent);
-                assert_eq!(engine.batch_door(BatchStep::Start), Some(true));
+                assert_eq!(engine.batch_door(BatchStep::Start), Ok(true));
                 assert_eq!(Call::Blocking.make(&engine).0, Told::Sent, "in the window");
                 let left_at = leaves_in_the_next_wait(&sim, &engine, leaves);
                 let wrote = engine.batch_door(BatchStep::Flush);
@@ -1059,7 +1059,7 @@ fn beside_a_wait<T>(
     let open = session_streams();
     #[cfg(wz_window_waits)]
     if matches!(named, Named::Flush) {
-        assert_eq!(engine.batch_door(BatchStep::Start), Some(true));
+        assert_eq!(engine.batch_door(BatchStep::Start), Ok(true));
         assert_eq!(Call::Blocking.make(&engine).0, Told::Sent, "in the window");
     }
     sim.withhold_room(STAND_IN_AT);

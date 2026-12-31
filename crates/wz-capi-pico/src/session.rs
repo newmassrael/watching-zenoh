@@ -11322,6 +11322,9 @@ pub unsafe extern "C" fn zp_send_join(
 /// session-level export here performs. Upstream's `z_pub_thr.c` brackets its
 /// publish loop with `zp_batch_start` / `zp_batch_stop`, which is what makes it
 /// a THROUGHPUT benchmark rather than a publish loop.
+///
+/// A window already open answers `_Z_ERR_GENERIC` (-128) and stands as it stood: `zp_batch_stop`
+/// alone closes it, and a flush leaves it open.
 #[no_mangle]
 pub unsafe extern "C" fn zp_batch_start(zs: *const z_loaned_session_t) -> ZResult {
     batch_door(zs, BatchStep::Start)
@@ -11348,7 +11351,9 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 /// session's lookup and the step. pico answers a loan of no session as a closed one for all
 /// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), which reads through a
 /// null pointer: that one is refused `Z_ERR_NULL`. It answers a session with no
-/// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
+/// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, a start whose window is open already
+/// `_Z_ERR_GENERIC` (`vendor/zenoh-pico/src/transport/transport.c` @
+/// `if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {`), and a flush or a stop whose link did not write, or
 /// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
 /// closed session, or one whose close has begun, is answered closed as at every write's door: its
 /// close ended its links, where upstream's close leaves the transport standing and its batch doors
@@ -11377,9 +11382,10 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             // zenoh-pico's client answers a write its blocking socket did not take
             // (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
             match engine.batch_door(step) {
-                None => Z_ERR_TRANSPORT_NOT_AVAILABLE,
-                Some(true) => Z_OK,
-                Some(false) => unwritten(engine),
+                Err(wz_capi_coop::BatchRefused::NoTransport) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Err(wz_capi_coop::BatchRefused::AlreadyOpen) => Z_ERR_GENERIC,
+                Ok(true) => Z_OK,
+                Ok(false) => unwritten(engine),
             }
         }
         None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),

@@ -1255,8 +1255,8 @@ fn a_flush_a_full_link_refuses_tells_the_room() {
     let (code, taken) = unsafe {
         let zs = z_session_loan(client.place());
         let mut taken = 0;
+        assert_eq!(zp_batch_start(zs), Z_OK);
         loop {
-            assert_eq!(zp_batch_start(zs), Z_OK);
             let mut payload: z_owned_bytes_t = zeroed();
             let bytes = [b'x'; 1000];
             let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
