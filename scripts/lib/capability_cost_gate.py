@@ -718,8 +718,11 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     RETRACT_AT: Removed("pico-client-coop-nostd", r"\bfn\s+retract_at\b"),
     FAN_OUT: Removed("pico-api-coop-nostd", r"\bfn\s+fan_out\b",
                      within="crates/wz-capi-coop/src/engine/replay.rs"),
+    # The session core's key arena names a row by the key its entity declared under the last of the
+    # three names, so the definition is read in the engine's crate alone.
     TELL_LAP: Removed("pico-client-coop-nostd",
-                      r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b"),
+                      r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b",
+                      within="crates/wz-capi-coop/src"),
     PACED_TRANSFER: Removed("pico-client-coop-nostd", r"\bReplayCursor\b",
                             within="crates/wz-capi-coop/src"),
     GROUP_DECLARATION_ARMS: Removed("pico-api-coop-nostd",
