@@ -1484,7 +1484,7 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
         let left = Left::default();
         let (world, session, into) = (sim.clone(), listener.engine_hold(), left.clone());
         let at = endpoint.clone();
-        let scene: Scene = Box::new(move || {
+        let beside = move || {
             for _ in 0..ENOUGH {
                 if owner_of(&session, ROW) == Some(1) {
                     break;
@@ -1506,7 +1506,9 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
                 owner_of(&session, ROW) == Some(0)
             });
             *into.borrow_mut() = Some((taken, given_back, second, new));
-        });
+        };
+        let delivering = listener.engine_hold();
+        let scene: Scene = Box::new(move || delivering.beside_own_delivery(beside));
         BESIDE.with(|beside| *beside.borrow_mut() = Some(scene));
         put(&slow, KEY, STANDS);
         assert!(first.wait_ends(&sim), "CONTROL: the slow put ({seed:#x})");

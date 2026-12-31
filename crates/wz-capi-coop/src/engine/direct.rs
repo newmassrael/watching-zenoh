@@ -17293,6 +17293,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits())
     }
 
+    /// Run `run` inside a callback of the session's on this thread, as another thread of the
+    /// program's would beside it (`Deliveries::beside_own`): the session's reads are made there, which
+    /// a callback's own thread is refused.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(crate) fn beside_own_delivery<R>(&self, run: impl FnOnce() -> R) -> R {
+        self.deliveries.beside_own(run)
+    }
+
     /// The pool of owners the session gives its faces to: the process's, or one a test gave it
     /// (`Self::use_pool`).
     #[cfg(wz_owners)]

@@ -627,6 +627,31 @@ impl Deliveries {
             && self.is_beside(dropping_word(os::current_word()))
     }
 
+    /// Run `run` inside a delivery this thread makes with the owner's place, as another thread of the
+    /// program's would beside it: the delivery is meanwhile the one of a thread that is not this one.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(super) fn beside_own<R>(&self, run: impl FnOnce() -> R) -> R {
+        /// The word of no thread that runs, and of no drop of one's ([`dropping_word`]).
+        const ANOTHER: usize = usize::MAX >> 1;
+        let me = os::current_word();
+        self.owner
+            .compare_exchange(me, ANOTHER, Ordering::AcqRel, Ordering::Acquire)
+            .expect("this thread delivers with the owner's place");
+        let ran = run();
+        self.owner.store(me, Ordering::Release);
+        ran
+    }
+
     /// Leave the delivery `entry` entered, `link` its link where it was linked: what it held let
     /// go of, then counted out; the last one out runs the let-goes deferred meanwhile, with no
     /// lock held.
