@@ -188,6 +188,69 @@ fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
     }
 }
 
+/// A put that may have been let go of by the group's members goes behind the JOIN they wait for: where
+/// the socket takes a datagram of the put's length and none of the JOIN's, the put is told there was no
+/// room, once its wait is spent, rather than sent to members that would drop it and answered as sent;
+/// a dropped one is counted, and one refused past its wait is its caller's. Once the socket has room the next put leaves right behind one JOIN. The CONTROLs
+/// are the two lengths, and that the socket was offered the JOIN. Turned red by a send that offers its
+/// message behind a JOIN the socket refused (`GroupTx::send_on_link`). Run under each seed of `SEEDS`.
+#[test]
+fn a_put_waits_behind_the_join_its_members_wait_for() {
+    /// The bytes of the longest datagram the socket takes: the put's fits and the JOIN's does not.
+    const FITS: usize = 12;
+    for (congestion, told, drops) in [
+        (CongestionControl::Block, FanoutError::Expired, 0),
+        (CongestionControl::Drop, FanoutError::HeldConduit, 1),
+    ] {
+        each_seed(|seed| {
+            let of = format!("{congestion:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let [own, mate] = members(&sim, KeepAlivePace::AfterLastSend, false);
+            let put = || {
+                own.publish_on_wire_all(
+                    "k",
+                    &WireKey::literal(),
+                    &[7],
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion),
+                )
+            };
+            // No thread runs the member past its lease.
+            sim.clock().advance_ms(2 * LEASE_MS);
+            let counted = lost(&own);
+            let mut hears = group_reader();
+            sim.fill_group_refusing(GROUP_AT, FITS, u64::MAX);
+            let from_us = sim.clock().now_us();
+            let sent = put();
+            let of = format!("{of}, {} us", sim.clock().now_us() - from_us);
+            let of = format!("{of}, {} offers", sim.refused_of_group(GROUP_AT));
+            let of = format!(
+                "{of}, {} lost, {:?}",
+                lost(&own) - counted,
+                read_all(&mut hears)
+            );
+            assert_eq!(sent, Err(told), "{of}");
+            assert_eq!(lost(&own) - counted, drops, "{of}");
+            assert_ne!(sim.refused_of_group(GROUP_AT), 0, "CONTROL: {of}");
+            assert_eq!(read_all(&mut hears), Vec::<Vec<u8>>::new(), "{of}");
+
+            sim.drain_group(GROUP_AT);
+            assert!(put().is_ok(), "a group that has room takes it: {of}");
+            let heard = read_all(&mut hears);
+            assert_eq!(heard.len(), 2, "the JOIN and the put: {of}");
+            assert_eq!(joins(&heard[..1]), 1, "the JOIN ahead: {of}");
+            let [join, value] = [0, 1].map(|at| heard[at].len());
+            assert!(
+                value <= FITS && FITS < join,
+                "CONTROL: {value}, {join}, {of}"
+            );
+            SessionDrive::close(&*mate);
+            SessionDrive::close(&*own);
+        });
+    }
+}
+
 /// While its group is full a member lets go of another it heard nothing of for a lease, at that lease
 /// and not once the socket has room. The CONTROL is that it lists the other half a lease before. Turned
 /// red by a wait for the room that leaves the lease out of the row's due. Run under each seed of
