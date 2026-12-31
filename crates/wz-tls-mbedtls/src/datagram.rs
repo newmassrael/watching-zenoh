@@ -15,8 +15,9 @@
 //! datagram the link reads; a record that does not open (a forged or a replayed one) is dropped by the session, as
 //! RFC 6347 section 4.1.2.7 has it, and the link reads on.
 
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, Ref, RefCell, RefMut};
 use core::ffi::c_int;
+use core::mem::MaybeUninit;
 use core::net::{IpAddr, SocketAddr};
 use core::ops::Deref;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +33,7 @@ use wz_runtime_coop::udp_link::{
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{LinkKind, LostCause};
 use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::write_fields;
 
 use crate::channel::{
     Cookies, Datagrams, Io, Psk, Session, Step, TlsError, Transport, DTLS_DATAGRAM_MAX,
@@ -115,6 +117,46 @@ impl Turns {
     }
 }
 
+/// A cell whose value is written where the cell stays ([`Self::write_at`]): what a port's memory
+/// holds its datagrams and its peers in, each too long for the frame that opens the port.
+struct WrittenCell<T>(RefCell<MaybeUninit<T>>);
+
+impl<T> WrittenCell<T> {
+    /// A cell at `at` around the value `write` leaves in the place it is handed.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for a write of a cell, which is reached once this returned, and
+    /// `write` leaves a whole `T` there.
+    #[inline(always)]
+    unsafe fn write_at(at: *mut Self, write: impl FnOnce(*mut T)) {
+        // SAFETY: the caller's: the place is a cell's, and one of no value yet is written there.
+        let cell = unsafe {
+            at.write(Self(RefCell::new(MaybeUninit::uninit())));
+            &mut *at
+        };
+        write(cell.0.get_mut().as_mut_ptr());
+    }
+
+    fn borrow(&self) -> Ref<'_, T> {
+        // SAFETY: a cell is reached only with its value written (`Self::write_at`).
+        Ref::map(self.0.borrow(), |value| unsafe { value.assume_init_ref() })
+    }
+
+    fn borrow_mut(&self) -> RefMut<'_, T> {
+        // SAFETY: as [`Self::borrow`]'s.
+        RefMut::map(self.0.borrow_mut(), |value| unsafe {
+            value.assume_init_mut()
+        })
+    }
+}
+
+impl<T> Drop for WrittenCell<T> {
+    fn drop(&mut self) {
+        // SAFETY: as [`Self::borrow`]'s; the value is dropped once, with its cell.
+        unsafe { self.0.get_mut().assume_init_drop() };
+    }
+}
+
 /// What the session's transport callbacks reach: the socket below, the peer, the one datagram
 /// the socket delivered that the session has not read, in `HELD` bytes of room, and the clock its
 /// timers read. A dial's holds none (`HELD` 0): its session reads the socket itself, each datagram
@@ -129,7 +171,7 @@ struct Below<S: DatagramSocket, C, const HELD: usize, F: FarEnd> {
     /// The peer of the call under way: a dial's one peer, or the peer a port's call is for.
     peer: Cell<F>,
     clock: C,
-    inbound: RefCell<Inbound<HELD>>,
+    inbound: WrittenCell<Inbound<HELD>>,
     /// Whether a read of the socket found it holding nothing since this was last cleared: what
     /// tells a call that the session read every datagram the socket held (`DtlsSocket::turn`).
     drained: Cell<bool>,
@@ -143,23 +185,27 @@ struct Below<S: DatagramSocket, C, const HELD: usize, F: FarEnd> {
 }
 
 impl<S: DatagramSocket, C, const HELD: usize, F: FarEnd> Below<S, C, HELD, F> {
-    /// What the sessions over `socket` reach, its call first for `peer`.
-    fn new(socket: S, peer: F, clock: C) -> Self {
-        Self {
-            socket,
+    /// What the sessions over `socket` reach, its call first for `peer`, written at `at`.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for a write of one.
+    unsafe fn write_at(at: *mut Self, socket: S, peer: F, clock: C) {
+        write_fields!(at, Below {
+            socket: socket,
             // SAFETY: the socket came by value and this is the one right made for it.
             right: Cell::new(Some(unsafe { ReadRight::of_one_socket() })),
             turns: Turns::new(),
             peer: Cell::new(peer),
-            clock,
-            inbound: RefCell::new(Inbound {
-                bytes: [0; HELD],
-                len: 0,
-            }),
+            clock: clock,
             drained: Cell::new(false),
             began: Cell::new(false),
             failed: Cell::new(None),
-        }
+        } in_place {
+            inbound => |inbound| {
+                // SAFETY: a field of the place written here, reached once the whole is written.
+                unsafe { WrittenCell::write_at(inbound, Inbound::write_at) }
+            },
+        });
     }
 }
 
@@ -167,6 +213,18 @@ impl<S: DatagramSocket, C, const HELD: usize, F: FarEnd> Below<S, C, HELD, F> {
 struct Inbound<const N: usize> {
     bytes: [u8; N],
     len: usize,
+}
+
+impl<const N: usize> Inbound<N> {
+    /// None held, written at `at`, the place of one ([`WrittenCell::write_at`]).
+    fn write_at(at: *mut Self) {
+        write_fields!(at, Inbound { len: 0 } in_place {
+            bytes => |bytes: *mut [u8; N]| {
+                // SAFETY: a field of the place, whose bytes are each written.
+                unsafe { bytes.write_bytes(0, 1) }
+            },
+        });
+    }
 }
 
 /// What a dial's session reaches: no datagram of its own, as it reads its socket itself.
@@ -407,7 +465,12 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
         clock: C,
     ) -> Result<Self, LinkOpenError> {
         let session = Session::dial_dtls_psk(psk).map_err(TlsError::link_open)?;
-        let below = Below::new(socket, peer, clock);
+        let mut below = MaybeUninit::uninit();
+        // SAFETY: a place of the frame's own, whole once written.
+        let below = unsafe {
+            DialBelow::write_at(below.as_mut_ptr(), socket, peer, clock);
+            below.assume_init()
+        };
         let dial = Self {
             below,
             session: RefCell::new(session),
@@ -741,11 +804,16 @@ struct Peers<S: DatagramSocket, C, const PEERS: usize> {
 }
 
 impl<S: DatagramSocket, C, const PEERS: usize> Peers<S, C, PEERS> {
-    fn none() -> Self {
-        Self {
-            held: core::array::from_fn(|_| None),
-            waiting: None,
-        }
+    /// No peer's session, written at `at`, the place of one ([`WrittenCell::write_at`]).
+    fn write_at(at: *mut Self) {
+        write_fields!(at, Peers { waiting: None } in_place {
+            held => |held: *mut [Option<Peer<S, C>>; PEERS]| {
+                for place in 0..PEERS {
+                    // SAFETY: one of the array's places, each written once.
+                    unsafe { held.cast::<Option<Peer<S, C>>>().add(place).write(None) };
+                }
+            },
+        });
     }
 
     fn iter(&self) -> impl Iterator<Item = &Option<Peer<S, C>>> {
@@ -853,13 +921,13 @@ pub struct DtlsPort<S: DatagramSocket, C: ClockSource, const PEERS: usize, M> {
 pub struct PortMemory<S: DatagramSocket, C, const PEERS: usize> {
     below: PortBelow<S, C>,
     psk: Psk,
-    peers: RefCell<Peers<S, C, PEERS>>,
+    peers: WrittenCell<Peers<S, C, PEERS>>,
     /// Whose turn it is to reach the record lent: a lend's, held while its reader reads, which
     /// may send through the port and so takes the sessions' turn (`Below::turns`) on its own.
     lends: Turns,
     /// The record a lend opened and its reader has not taken, kept at the head
     /// (`DtlsPort::lend_recv`).
-    lent: RefCell<Lent>,
+    lent: WrittenCell<Lent>,
     /// How many bytes the record lent holds, 0 when none is: read without a lend's turn by a wait
     /// that asks whether the port holds a record.
     lent_len: AtomicUsize,
@@ -873,24 +941,38 @@ struct Lent {
 
 impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> PortMemory<S, C, PEERS> {
     /// The memory of a port over `socket`, bound already, whose sessions prove `psk` and time
-    /// their handshakes on `clock`.
-    pub fn new(socket: S, psk: Psk, clock: C) -> Self {
+    /// their handshakes on `clock`, written whole at `at`, where the port is lent it: it holds
+    /// thousands of bytes, which no frame is asked to.
+    pub fn write_at(at: &mut MaybeUninit<Self>, socket: S, psk: Psk, clock: C) {
         let any = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED), 0);
         let nobody = Reached {
             at: any,
             own: Destination::UNTOLD,
         };
-        Self {
-            below: Below::new(socket, nobody, clock),
-            psk,
-            peers: RefCell::new(Peers::none()),
+        write_fields!(at.as_mut_ptr(), PortMemory {
+            psk: psk,
             lends: Turns::new(),
-            lent: RefCell::new(Lent {
-                bytes: [0; DTLS_PAYLOAD_MAX],
-                from: any,
-            }),
             lent_len: AtomicUsize::new(0),
-        }
+        } in_place {
+            below => |below| {
+                // SAFETY: a field of the place written here.
+                unsafe { PortBelow::write_at(below, socket, nobody, clock) }
+            },
+            peers => |peers| {
+                // SAFETY: as `below`'s, reached once the whole is written.
+                unsafe { WrittenCell::write_at(peers, Peers::write_at) }
+            },
+            lent => |lent| {
+                let empty = |at: *mut Lent| write_fields!(at, Lent { from: any } in_place {
+                    bytes => |bytes: *mut [u8; DTLS_PAYLOAD_MAX]| {
+                        // SAFETY: a field of the place, whose bytes are each written.
+                        unsafe { bytes.write_bytes(0, 1) }
+                    },
+                });
+                // SAFETY: as `peers`'s.
+                unsafe { WrittenCell::write_at(lent, empty) }
+            },
+        });
     }
 }
 
@@ -2163,7 +2245,19 @@ mod tests {
     /// A port over the server's socket, of the test's key.
     fn port(server: Mem, wall: Ticks) -> Port {
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        DtlsPort::new(Box::new(PortMemory::new(server, psk, wall))).expect("the port's key")
+        DtlsPort::new(memory(server, psk, wall)).expect("the port's key")
+    }
+
+    /// The memory of a port in a box of its own, written there.
+    fn memory<const PEERS: usize>(
+        server: Mem,
+        psk: Psk,
+        time: Ticks,
+    ) -> Box<PortMemory<Mem, Ticks, PEERS>> {
+        let mut at = Box::new_uninit();
+        PortMemory::write_at(&mut at, server, psk, time);
+        // SAFETY: written whole just above.
+        unsafe { at.assume_init() }
     }
 
     /// A dial begun without waiting, stepped against the port in turn until its handshake is done.
@@ -2841,8 +2935,8 @@ mod tests {
         let (client, server, to_client, to_server) = pair();
         let time = client.time.clone();
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let memory = Box::new(PortMemory::new(server, psk, time.clone()));
-        let mut port: Single = DtlsPort::new(memory).expect("the port's key");
+        let mut port: Single =
+            DtlsPort::new(memory(server, psk, time.clone())).expect("the port's key");
         let queues = (&to_client, &to_server);
         let (dial, _) = under_way(&mut port, CLIENT, queues, &time);
         let mut client = stepped(&mut port, dial);

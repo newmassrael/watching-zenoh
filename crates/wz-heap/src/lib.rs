@@ -146,6 +146,9 @@ mod no_source_tests {
             Block::try_new([7u8; 4]).is_err(),
             "the value is handed back"
         );
+        // SAFETY: never run, as no block is given.
+        let written = unsafe { Block::<[u8; 4]>::try_written(|_| panic!("no place to write")) };
+        assert!(written.is_none());
     }
 }
 

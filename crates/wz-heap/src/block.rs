@@ -9,6 +9,7 @@
 use core::alloc::Layout;
 use core::fmt;
 use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -35,6 +36,22 @@ impl<T> Block<T> {
         // SAFETY: the place is a `T`'s, aligned and not read before this write.
         unsafe { at.as_ptr().write(value) };
         Ok(Self {
+            at,
+            _owns: PhantomData,
+        })
+    }
+
+    /// The value `write` leaves in a block of its own, where it stays: how one too long for the frame
+    /// of its maker is made. `None`, `write` not run, where no block is given; a `write` that
+    /// panics leaves the block taken.
+    ///
+    /// # Safety
+    /// `write` leaves a whole `T` in the place it is handed.
+    pub unsafe fn try_written(write: impl FnOnce(&mut MaybeUninit<T>)) -> Option<Self> {
+        let at = Self::take(false)?;
+        // SAFETY: the place is a `T`'s, aligned, reached by nothing else, and promises no value.
+        write(unsafe { &mut *at.as_ptr().cast::<MaybeUninit<T>>() });
+        Some(Self {
             at,
             _owns: PhantomData,
         })
@@ -179,6 +196,24 @@ mod tests {
         fn name(&self) -> u32 {
             7
         }
+    }
+
+    /// A value written in its block is reached there and dropped once with it. Turned red by a block of another place than the one written.
+    #[test]
+    fn a_value_written_in_its_block_is_the_blocks() {
+        let drops = Rc::new(Cell::new(0));
+        let mut at = core::ptr::null();
+        // SAFETY: the value is written whole.
+        let made = unsafe {
+            Block::try_written(|place| {
+                at = core::ptr::from_ref(place.write(Counted(drops.clone())))
+            })
+        };
+        let made = made.expect("CONTROL: the heap has room");
+        assert!(core::ptr::eq(at, &*made));
+        assert_eq!(drops.get(), 0, "CONTROL: it lives");
+        drop(made);
+        assert_eq!(drops.get(), 1);
     }
 
     /// A value, a zeroed value, a slice of values and an unsized view of a value are each dropped

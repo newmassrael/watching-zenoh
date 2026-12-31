@@ -168,8 +168,8 @@ where
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 
-    // Out of line: the port's memory is made in this frame, which no other listener of the session
-    // opens its port under.
+    // Out of line: the key is copied into this frame, which no other listener of the session opens its
+    // port under.
     #[inline(never)]
     fn listen(
         &self,
@@ -179,8 +179,11 @@ where
     ) -> Result<Self::Port, LinkOpenError> {
         let psk = channel_key(&self.listens, endpoint, row)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        let memory = Block::try_new(PortMemory::new(socket, psk, self.clock.clone()))
-            .map_err(|_| LinkOpenError::NoMemory)?;
+        let clock = self.clock.clone();
+        // SAFETY: the port's memory is written whole.
+        let memory =
+            unsafe { Block::try_written(|at| PortMemory::write_at(at, socket, psk, clock)) }
+                .ok_or(LinkOpenError::NoMemory)?;
         // A key store with no room for the port's cookie key is worth a later try.
         DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
     }
