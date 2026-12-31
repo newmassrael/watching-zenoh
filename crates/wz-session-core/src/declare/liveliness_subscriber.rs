@@ -2845,7 +2845,7 @@ impl<P: Storage> RemoteTokens<P> {
         while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
             let lost = self
                 .tokens(keys)
-                .least(ids, &mut |row| row.said != RowSaid::LET_GO);
+                .least(ids, |row| row.said != RowSaid::LET_GO);
             lost.map(|(id, _)| id)
         }) {
             after = Some(id);
@@ -2889,7 +2889,7 @@ impl<P: Storage> RemoteTokens<P> {
     #[cfg(feature = "storage-profile")]
     fn unbind_lowest(&mut self, keys: &P::Keys) -> Option<(u64, crate::id_map::KeyText<P>)> {
         loop {
-            let (id, _) = self.tokens(keys).least(0..=u64::MAX, &mut |_| true)?;
+            let (id, _) = self.tokens(keys).least(0..=u64::MAX, |_| true)?;
             let row = self.0.unbind(keys, TOKEN, id)?;
             if !row.said.is_gone() {
                 return Some((id, row.keyexpr));
@@ -3061,7 +3061,7 @@ impl<P: Storage> RemoteTokens<P> {
                 Some(last) => last.checked_add(1)?,
                 None => 0,
             };
-            let next = self.tokens(keys).least(from..=u64::MAX, &mut |row| {
+            let next = self.tokens(keys).least(from..=u64::MAX, |row| {
                 stands(row.said, given) && pattern.meets(row.keyexpr.as_ref())
             });
             next.map(|(id, row)| KnownToken {
@@ -4546,7 +4546,7 @@ mod tests {
             assert!(declare(&mut decls, &mut news, id), "{id}");
         }
         let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
-        peer.mark_unheard(&mut |_, _| true);
+        peer.mark_unheard(crate::declare::remote::AsksKey::new(&mut |_, _| true));
         let mut tokens = peer.into_tokens();
         assert!(tokens.take_back(4, NAMES[4]), "CONTROL: it stood");
         assert!(!declare(&mut decls, &mut news, 2), "CONTROL: said again");
@@ -4824,7 +4824,7 @@ mod tests {
         let unsaid = |ids: &[u64]| {
             let mut decls = held(ids);
             let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
-            peer.mark_unheard(&mut |_, _| true);
+            peer.mark_unheard(crate::declare::remote::AsksKey::new(&mut |_, _| true));
             let mut news = TokenNews::default();
             for &id in ids.iter().step_by(2) {
                 let tokens: &mut RemoteTokens = decls.kind_mut();

@@ -16411,15 +16411,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return;
         };
         #[cfg(feature = "liveliness")]
-        remote.mark_asked(&|key| {
+        remote.mark_asked(wz_session_core::thin_call::Consult::new(&|key: &str| {
             use wz_session_core::keyexpr_match::keyexpr_intersects;
             let next = |from| next_verbatim(app, nth.filter(|_| verbatim)?, from);
             let mut own = core::iter::successors(next(0), |(past, _)| next(*past));
             keyexpr_intersects(group::EVERY_KEY, key)
                 || own.any(|(_, asked)| keyexpr_intersects(asked, key))
-        });
+        }));
         #[cfg(not(feature = "liveliness"))]
-        remote.mark_asked(&|_| verbatim);
+        remote.mark_asked(wz_session_core::thin_call::Consult::new(&|_: &str| {
+            verbatim
+        }));
     }
 
     #[cfg(feature = "group")]

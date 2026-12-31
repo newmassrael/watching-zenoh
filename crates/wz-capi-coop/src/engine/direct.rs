@@ -27318,7 +27318,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "declare")]
             (Unread::Declaration(named), _) => {
                 if reask.unknown_number(named, gaps_told) {
-                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
+                    row.peer.remote_mut().mark_unheard(
+                        wz_session_core::declare::remote::AsksKey::new(&mut |_, _| false),
+                    );
                 }
             }
         }
@@ -27451,7 +27453,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 Turn::Unmark => {
-                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
+                    row.peer.remote_mut().mark_unheard(
+                        wz_session_core::declare::remote::AsksKey::new(&mut |_, _| false),
+                    );
                     false
                 }
                 Turn::Name(_) | Turn::Named(_) if known => reask.named(true, now_us, &pace),
@@ -27503,7 +27507,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let asked = &mut |kind, _: Option<&str>| {
                             tokens || kind != wz_session_core::declare::remote::DeclKind::Token
                         };
-                        row.peer.remote_mut().mark_unheard(asked);
+                        row.peer
+                            .remote_mut()
+                            .mark_unheard(wz_session_core::declare::remote::AsksKey::new(asked));
                         if !tokens && reask.asks_anew() {
                             super::dropped::tell_of_link_to(
                                 &zid,
