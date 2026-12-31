@@ -251,6 +251,12 @@ impl OneThreadDeliveries {
         delivered
     }
 
+    /// [`Self::within`], as the threads' form names its rare deliveries apart.
+    #[inline(always)]
+    pub(super) fn within_apart<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.within(f)
+    }
+
     /// No list of other threads is kept, so none is ever taken.
     #[cfg(all(test, feature = "std", not(feature = "threads"), feature = "push"))]
     pub(super) fn others_taken(&self) -> usize {
@@ -461,6 +467,41 @@ impl Deliveries {
         f()
     }
 
+    /// [`Self::within`] of what runs rarely, a let-go or a drop and no record's hand-out: its entry
+    /// and its end are one call each, where the hand-outs of the records keep both in line.
+    #[inline(always)]
+    pub(super) fn within_apart<R>(&self, f: impl FnOnce() -> R) -> R {
+        let link = MaybeUninit::<Beside>::uninit();
+        let _entered = EnteredApart {
+            set: self,
+            entry: self.enter_apart(&link),
+            link: &link,
+        };
+        f()
+    }
+
+    /// The entry of [`Self::within_apart`]: `None` for the owner's place.
+    #[inline(never)]
+    fn enter_apart(&self, link: &MaybeUninit<Beside>) -> Option<Entry> {
+        let word = os::current_word();
+        (!self.take_place(word)).then(|| self.enter(word, link))
+    }
+
+    /// End the delivery `entry` entered: one in the owner's place, `None`, parked; any other left.
+    #[inline(always)]
+    fn end(&self, entry: Option<Entry>, link: &MaybeUninit<Beside>) {
+        match entry {
+            None => self.park(),
+            Some(entry) => self.leave(entry, link),
+        }
+    }
+
+    /// The end of [`Self::within_apart`].
+    #[inline(never)]
+    fn end_apart(&self, entry: Option<Entry>, link: &MaybeUninit<Beside>) {
+        self.end(entry, link);
+    }
+
     /// Take the owner's place for the thread of `word`, uncounted, before its first callback:
     /// whether it was free. A deferral that reads the place held after this links its let-go for the
     /// park to pay, and one that read it free before ran its let-go already, which the delivery then
@@ -510,7 +551,7 @@ impl Deliveries {
         if head.is_null() {
             return;
         }
-        self.within(|| {
+        self.within_apart(|| {
             // SAFETY: each was deferred while a delivery was in flight, and none that could reach it
             // is now, a delivery begun since reaching only what the tables hold still; each stands
             // until it runs.
@@ -849,10 +890,22 @@ struct Entered<'a> {
 #[cfg(feature = "threads")]
 impl Drop for Entered<'_> {
     fn drop(&mut self) {
-        match self.entry {
-            None => self.set.park(),
-            Some(entry) => self.set.leave(entry, self.link),
-        }
+        self.set.end(self.entry, self.link);
+    }
+}
+
+/// [`Entered`] of a delivery whose entry and end are calls (`Deliveries::within_apart`).
+#[cfg(feature = "threads")]
+struct EnteredApart<'a> {
+    set: &'a Deliveries,
+    entry: Option<Entry>,
+    link: &'a MaybeUninit<Beside>,
+}
+
+#[cfg(feature = "threads")]
+impl Drop for EnteredApart<'_> {
+    fn drop(&mut self) {
+        self.set.end_apart(self.entry, self.link);
     }
 }
 
