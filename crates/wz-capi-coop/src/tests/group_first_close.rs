@@ -261,9 +261,9 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
 }
 
 /// What the Close does to the wz members that hear it, whenever: the token of the new life is told once,
-/// and one of the life before under the same key stands, as the new life says it too. Turned red by a Close
-/// that ends what stands at the address without a look at whose life the JOIN behind it begins
-/// (`multicast_rx::group_control`).
+/// behind the end of one the life before said under the same key, and nothing is told of a Close that
+/// came late. Turned red by a Close that ends what stands at the address without a look at whose life the
+/// JOIN behind it begins (`multicast_rx::group_control`).
 #[test]
 fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -284,6 +284,12 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
         let ways = [Heard::InTurn, Heard::BehindJoin, Heard::BehindToken];
         for (starts_again, close) in ways.into_iter().flat_map(|way| [(false, way), (true, way)]) {
             let case = format!("again {starts_again}, {close:?}, seed {seed:#x}");
+            // The life that begins is known by its first JOIN heard: behind a Close, the one before is over
+            // at once, and by itself, its token said again stands.
+            let expected: &[bool] = match (starts_again, close) {
+                (true, Heard::InTurn) => &[true, false, true],
+                _ => &[true],
+            };
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let watcher = turns.open(&network, WATCHER, member_config(WATCHER, GROUP));
@@ -334,7 +340,7 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             }
             turns.for_ms(12_000);
             let heard = told.lock().unwrap().clone();
-            assert_eq!(heard, [true], "{case}");
+            assert_eq!(heard, expected, "{case}");
             SessionDrive::close(&*node);
             SessionDrive::close(&*watcher);
         }
