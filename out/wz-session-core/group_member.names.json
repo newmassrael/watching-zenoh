@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "group_member",
-  "source_hash": "a12e916f0380e24357fb4c30b4f20dc935a4a9682c8cdfccab5966e29df14de8",
+  "source_hash": "d77d51c5d3e33a4672ac0e52f9a6382fd64509b2a371fced1a437677382a8ee6",
   "states": [
     "Member",
     "Life",
@@ -11,6 +11,7 @@
     "Doubt",
     "Knowledge",
     "Right",
+    "Awaited",
     "ToAsk",
     "Waiting",
     "NoWay"
@@ -20,6 +21,7 @@
     "ask.due",
     "beat.over",
     "former.over",
+    "known.awaited",
     "known.back",
     "known.former",
     "known.gone",

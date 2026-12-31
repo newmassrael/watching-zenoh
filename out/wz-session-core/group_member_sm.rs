@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: a12e916f0380e24357fb4c30b4f20dc935a4a9682c8cdfccab5966e29df14de8
+// source-hash: d77d51c5d3e33a4672ac0e52f9a6382fd64509b2a371fced1a437677382a8ee6
 // source: group_member.scxml
 
 
@@ -83,7 +83,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: group_member.scxml:131 :: _machine
+// SCE-MAP: group_member.scxml:142 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -119,9 +119,10 @@ pub enum GroupMemberState {
     Doubt = 4,
     Knowledge = 5,
     Right = 6,
-    ToAsk = 7,
-    Waiting = 8,
-    NoWay = 9,
+    Awaited = 7,
+    ToAsk = 8,
+    Waiting = 9,
+    NoWay = 10,
 }
 
 /// Each state's number, as the document's tables and the policy's behaviour
@@ -137,6 +138,7 @@ impl GroupMemberState {
     pub const ID_Doubt: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Doubt as u16);
     pub const ID_Knowledge: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Knowledge as u16);
     pub const ID_Right: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Right as u16);
+    pub const ID_Awaited: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Awaited as u16);
     pub const ID_ToAsk: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::ToAsk as u16);
     pub const ID_Waiting: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Waiting as u16);
     pub const ID_NoWay: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::NoWay as u16);
@@ -157,28 +159,29 @@ pub enum GroupMemberEvent {
     AskDue = 1,
     BeatOver = 2,
     FormerOver = 3,
-    KnownBack = 4,
-    KnownFormer = 5,
-    KnownGone = 6,
-    KnownHole = 7,
-    KnownJoined = 8,
-    KnownMet = 9,
-    KnownOther = 10,
-    KnownSkipped = 11,
-    KnownUnknown = 12,
-    KnownUnproved = 13,
-    NodeFrame = 14,
-    NodeHole = 15,
-    NodeJoin = 16,
-    NodeLeft = 17,
-    NodeSilent = 18,
-    RowTaken = 19,
-    TokensHeard = 20,
-    WindowOver = 21,
-    WordEnd = 22,
-    WordToken = 23,
+    KnownAwaited = 4,
+    KnownBack = 5,
+    KnownFormer = 6,
+    KnownGone = 7,
+    KnownHole = 8,
+    KnownJoined = 9,
+    KnownMet = 10,
+    KnownOther = 11,
+    KnownSkipped = 12,
+    KnownUnknown = 13,
+    KnownUnproved = 14,
+    NodeFrame = 15,
+    NodeHole = 16,
+    NodeJoin = 17,
+    NodeLeft = 18,
+    NodeSilent = 19,
+    RowTaken = 20,
+    TokensHeard = 21,
+    WindowOver = 22,
+    WordEnd = 23,
+    WordToken = 24,
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 24,
+    Null = 25,
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -192,6 +195,7 @@ impl GroupMemberEvent {
     pub const ID_AskDue: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::AskDue as u16);
     pub const ID_BeatOver: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::BeatOver as u16);
     pub const ID_FormerOver: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::FormerOver as u16);
+    pub const ID_KnownAwaited: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::KnownAwaited as u16);
     pub const ID_KnownBack: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::KnownBack as u16);
     pub const ID_KnownFormer: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::KnownFormer as u16);
     pub const ID_KnownGone: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::KnownGone as u16);
@@ -287,9 +291,9 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     DocumentTables {
         states: &[
             // Member
-            StateRow::new(None, StateKind::Parallel, StateId(9), None),
+            StateRow::new(None, StateKind::Parallel, StateId(10), None),
             // Life
-            StateRow::new(Some(StateId(0)), StateKind::Compound, StateId(4), Some(TransitionId(95))),
+            StateRow::new(Some(StateId(0)), StateKind::Compound, StateId(4), Some(TransitionId(121))),
             // None
             StateRow::new(Some(StateId(1)), StateKind::Atomic, StateId(2), None),
             // Here
@@ -297,209 +301,263 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // Doubt
             StateRow::new(Some(StateId(1)), StateKind::Atomic, StateId(4), None),
             // Knowledge
-            StateRow::new(Some(StateId(0)), StateKind::Compound, StateId(9), Some(TransitionId(96))),
+            StateRow::new(Some(StateId(0)), StateKind::Compound, StateId(10), Some(TransitionId(122))),
             // Right
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(6), None),
-            // ToAsk
+            // Awaited
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(7), None),
-            // Waiting
+            // ToAsk
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(8), None),
-            // NoWay
+            // Waiting
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(9), None),
+            // NoWay
+            StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(10), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // Life, transition at 180:7
+            // Life, transition at 198:7
             TransitionRow::new(Some(StateId(1)), Target::NONE, true, true),
-            // Life, transition at 183:7
+            // Life, transition at 201:7
             TransitionRow::new(Some(StateId(1)), Target::NONE, true, true),
-            // Life, transition at 186:7
+            // Life, transition at 204:7
             TransitionRow::new(Some(StateId(1)), Target::NONE, true, true),
-            // Life, transition at 189:7
+            // Life, transition at 207:7
             TransitionRow::new(Some(StateId(1)), Target::NONE, true, true),
-            // Life, transition at 192:7
+            // Life, transition at 210:7
             TransitionRow::new(Some(StateId(1)), Target::NONE, true, true),
-            // None, transition at 198:9
+            // None, transition at 216:9
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
-            // None, transition at 208:9
+            // None, transition at 227:9
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
-            // None, transition at 217:9
+            // None, transition at 239:9
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
-            // None, transition at 226:9
+            // None, transition at 250:9
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
-            // Here, transition at 247:9
+            // None, transition at 261:9
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
+            // None, transition at 271:9
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
+            // None, transition at 282:9
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
+            // None, transition at 292:9
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, true),
+            // Here, transition at 315:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, false),
-            // Here, transition at 249:9
+            // Here, transition at 317:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 257:9
+            // Here, transition at 324:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 265:9
+            // Here, transition at 333:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 270:9
+            // Here, transition at 343:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 279:9
+            // Here, transition at 353:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 285:9
+            // Here, transition at 360:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 292:9
+            // Here, transition at 367:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 299:9
+            // Here, transition at 378:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 305:9
+            // Here, transition at 389:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 311:9
+            // Here, transition at 395:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 318:9
+            // Here, transition at 402:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 323:9
+            // Here, transition at 409:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 330:9
+            // Here, transition at 415:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 339:9
+            // Here, transition at 421:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 344:9
+            // Here, transition at 428:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 350:9
+            // Here, transition at 433:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 355:9
+            // Here, transition at 440:9
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
-            // Here, transition at 358:9
+            // Here, transition at 449:9
+            TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
+            // Here, transition at 454:9
+            TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
+            // Here, transition at 460:9
+            TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
+            // Here, transition at 465:9
+            TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
+            // Here, transition at 468:9
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(2)), false, true),
-            // Here, transition at 361:9
+            // Here, transition at 471:9
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // Doubt, transition at 366:9
-            TransitionRow::new(Some(StateId(4)), Target::NONE, false, false),
-            // Doubt, transition at 368:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 375:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 384:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 390:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 400:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 408:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 417:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 425:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 433:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 438:9
-            TransitionRow::new(Some(StateId(4)), Target::NONE, false, true),
-            // Doubt, transition at 444:9
-            TransitionRow::new(Some(StateId(4)), Target::NONE, false, true),
-            // Doubt, transition at 449:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 458:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 468:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
             // Doubt, transition at 476:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 484:9
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
-            // Doubt, transition at 491:9
             TransitionRow::new(Some(StateId(4)), Target::NONE, false, false),
-            // Doubt, transition at 492:9
+            // Doubt, transition at 478:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 486:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 494:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 505:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 516:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 524:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 532:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 544:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 556:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 564:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 573:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 581:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 589:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 594:9
+            TransitionRow::new(Some(StateId(4)), Target::NONE, false, true),
+            // Doubt, transition at 600:9
+            TransitionRow::new(Some(StateId(4)), Target::NONE, false, true),
+            // Doubt, transition at 605:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 614:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 624:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 632:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 640:9
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(3)), false, true),
+            // Doubt, transition at 647:9
+            TransitionRow::new(Some(StateId(4)), Target::NONE, false, false),
+            // Doubt, transition at 648:9
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(2)), false, true),
-            // Doubt, transition at 495:9
+            // Doubt, transition at 651:9
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(2)), false, true),
-            // Knowledge, transition at 505:7
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), true, true),
-            // Knowledge, transition at 509:7
+            // Knowledge, transition at 661:7
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(8)), true, true),
+            // Knowledge, transition at 666:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 512:7
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), true, true),
-            // Knowledge, transition at 519:7
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), true, true),
-            // Knowledge, transition at 526:7
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), true, true),
-            // Knowledge, transition at 533:7
-            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 537:7
-            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 540:7
-            TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 541:7
-            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 546:7
-            TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 547:7
+            // Knowledge, transition at 669:7
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), true, true),
-            // Knowledge, transition at 558:7
+            // Knowledge, transition at 678:7
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), true, true),
+            // Knowledge, transition at 688:7
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(8)), true, true),
+            // Knowledge, transition at 698:7
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), true, true),
+            // Knowledge, transition at 707:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 566:7
+            // Knowledge, transition at 710:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 570:7
+            // Knowledge, transition at 714:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 575:7
+            // Knowledge, transition at 717:7
+            TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
+            // Knowledge, transition at 718:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 580:7
+            // Knowledge, transition at 723:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 581:7
+            // Knowledge, transition at 724:7
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), true, true),
+            // Knowledge, transition at 737:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
-            // Knowledge, transition at 586:7
+            // Knowledge, transition at 745:7
+            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
+            // Knowledge, transition at 749:7
+            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
+            // Knowledge, transition at 754:7
+            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
+            // Knowledge, transition at 759:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 587:7
+            // Knowledge, transition at 760:7
+            TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
+            // Knowledge, transition at 765:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 588:7
+            // Knowledge, transition at 766:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 590:7
+            // Knowledge, transition at 767:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Knowledge, transition at 592:7
+            // Knowledge, transition at 769:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Right, transition at 600:9
+            // Knowledge, transition at 771:7
+            TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
+            // Right, transition at 779:9
             TransitionRow::new(Some(StateId(6)), Target::NONE, false, true),
-            // Right, transition at 603:9
-            TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, true),
-            // Right, transition at 606:9
-            TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, true),
-            // Right, transition at 612:9
-            TransitionRow::new(Some(StateId(6)), Target::NONE, false, true),
-            // Right, transition at 616:9
+            // Right, transition at 782:9
+            TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, true),
+            // Right, transition at 786:9
+            TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, true),
+            // Right, transition at 792:9
+            TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, false),
+            // Right, transition at 795:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // ToAsk, transition at 632:9
+            // Right, transition at 796:9
+            TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, true),
+            // Right, transition at 802:9
+            TransitionRow::new(Some(StateId(6)), Target::NONE, false, true),
+            // Right, transition at 806:9
+            TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, false),
+            // Right, transition at 810:9
+            TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
+            // Awaited, transition at 827:9
+            TransitionRow::new(Some(StateId(7)), Target::state(StateId(7)), false, false),
+            // Awaited, transition at 830:9
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, true),
-            // ToAsk, transition at 639:9
-            TransitionRow::new(Some(StateId(7)), Target::state(StateId(7)), false, true),
-            // Waiting, transition at 652:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(7)), false, true),
-            // Waiting, transition at 655:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(7)), false, false),
-            // Waiting, transition at 656:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(7)), false, true),
-            // Waiting, transition at 662:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(7)), false, false),
-            // Waiting, transition at 666:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(6)), false, true),
-            // Waiting, transition at 674:9
-            TransitionRow::new(Some(StateId(8)), Target::NONE, false, true),
-            // Waiting, transition at 678:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(6)), false, true),
-            // Waiting, transition at 688:9
-            TransitionRow::new(Some(StateId(8)), Target::NONE, false, true),
-            // Waiting, transition at 694:9
-            TransitionRow::new(Some(StateId(8)), Target::state(StateId(7)), false, true),
-            // Waiting, transition at 699:9
+            // Awaited, transition at 833:9
+            TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, false),
+            // Awaited, transition at 834:9
+            TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, true),
+            // Awaited, transition at 840:9
+            TransitionRow::new(Some(StateId(7)), Target::state(StateId(6)), false, true),
+            // Awaited, transition at 846:9
+            TransitionRow::new(Some(StateId(7)), Target::state(StateId(6)), false, true),
+            // Awaited, transition at 851:9
+            TransitionRow::new(Some(StateId(7)), Target::NONE, false, true),
+            // Awaited, transition at 855:9
+            TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, false),
+            // ToAsk, transition at 871:9
             TransitionRow::new(Some(StateId(8)), Target::state(StateId(9)), false, true),
-            // NoWay, transition at 713:9
+            // ToAsk, transition at 878:9
+            TransitionRow::new(Some(StateId(8)), Target::state(StateId(8)), false, true),
+            // Waiting, transition at 891:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, true),
+            // Waiting, transition at 894:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, false),
+            // Waiting, transition at 895:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, true),
+            // Waiting, transition at 901:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, false),
+            // Waiting, transition at 905:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(6)), false, true),
-            // NoWay, transition at 720:9
+            // Waiting, transition at 913:9
             TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
-            // NoWay, transition at 724:9
+            // Waiting, transition at 917:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(6)), false, true),
-            // NoWay, transition at 733:9
-            TransitionRow::new(Some(StateId(9)), Target::state(StateId(7)), false, true),
-            // NoWay, transition at 736:9
-            TransitionRow::new(Some(StateId(9)), Target::state(StateId(7)), false, true),
-            // NoWay, transition at 741:9
+            // Waiting, transition at 929:9
             TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
-            // NoWay, transition at 745:9
-            TransitionRow::new(Some(StateId(9)), Target::state(StateId(7)), false, false),
+            // Waiting, transition at 935:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, true),
+            // Waiting, transition at 940:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(10)), false, true),
+            // NoWay, transition at 954:9
+            TransitionRow::new(Some(StateId(10)), Target::state(StateId(6)), false, true),
+            // NoWay, transition at 961:9
+            TransitionRow::new(Some(StateId(10)), Target::NONE, false, true),
+            // NoWay, transition at 965:9
+            TransitionRow::new(Some(StateId(10)), Target::state(StateId(6)), false, true),
+            // NoWay, transition at 976:9
+            TransitionRow::new(Some(StateId(10)), Target::state(StateId(8)), false, true),
+            // NoWay, transition at 979:9
+            TransitionRow::new(Some(StateId(10)), Target::state(StateId(8)), false, true),
+            // NoWay, transition at 984:9
+            TransitionRow::new(Some(StateId(10)), Target::NONE, false, true),
+            // NoWay, transition at 988:9
+            TransitionRow::new(Some(StateId(10)), Target::state(StateId(8)), false, false),
             // Life, initial
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
             // Knowledge, initial
@@ -508,9 +566,9 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(97),
+        initial: TransitionId(123),
         default_state: ::sce_rust_runtime::StateId(GroupMemberState::Member as u16),
-        null_event: ::sce_rust_runtime::EventId(24),
+        null_event: ::sce_rust_runtime::EventId(25),
         error_events: &[],
         walk: &::sce_rust_runtime::GENERAL_WALK,
         entry_rows: &[],
@@ -518,9 +576,9 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         history: None,
         parallel: Some(&::sce_rust_runtime::PARALLEL),
         selection: Some(SelectionRows {
-            first_written: &[/* Member */ TransitionId(0), /* Life */ TransitionId(0), /* None */ TransitionId(5), /* Here */ TransitionId(9), /* Doubt */ TransitionId(29), /* Knowledge */ TransitionId(49), /* Right */ TransitionId(71), /* ToAsk */ TransitionId(76), /* Waiting */ TransitionId(78), /* NoWay */ TransitionId(88), /* end */ TransitionId(95)],
-            triggers: &[/* Life, transition at 180:7 */ TriggerRow::at(0), /* Life, transition at 183:7 */ TriggerRow::at(2), /* Life, transition at 186:7 */ TriggerRow::at(4), /* Life, transition at 189:7 */ TriggerRow::at(6), /* Life, transition at 192:7 */ TriggerRow::at(8), /* None, transition at 198:9 */ TriggerRow::at(10), /* None, transition at 208:9 */ TriggerRow::at(10), /* None, transition at 217:9 */ TriggerRow::at(10), /* None, transition at 226:9 */ TriggerRow::at(10), /* Here, transition at 247:9 */ TriggerRow::at(10), /* Here, transition at 249:9 */ TriggerRow::at(10), /* Here, transition at 257:9 */ TriggerRow::at(10), /* Here, transition at 265:9 */ TriggerRow::at(10), /* Here, transition at 270:9 */ TriggerRow::at(10), /* Here, transition at 279:9 */ TriggerRow::at(10), /* Here, transition at 285:9 */ TriggerRow::at(10), /* Here, transition at 292:9 */ TriggerRow::at(10), /* Here, transition at 299:9 */ TriggerRow::at(10), /* Here, transition at 305:9 */ TriggerRow::at(10), /* Here, transition at 311:9 */ TriggerRow::at(0), /* Here, transition at 318:9 */ TriggerRow::at(0), /* Here, transition at 323:9 */ TriggerRow::at(0), /* Here, transition at 330:9 */ TriggerRow::at(0), /* Here, transition at 339:9 */ TriggerRow::at(0), /* Here, transition at 344:9 */ TriggerRow::at(0), /* Here, transition at 350:9 */ TriggerRow::at(0), /* Here, transition at 355:9 */ TriggerRow::at(2), /* Here, transition at 358:9 */ TriggerRow::at(4), /* Here, transition at 361:9 */ TriggerRow::at(6), /* Doubt, transition at 366:9 */ TriggerRow::at(10), /* Doubt, transition at 368:9 */ TriggerRow::at(10), /* Doubt, transition at 375:9 */ TriggerRow::at(10), /* Doubt, transition at 384:9 */ TriggerRow::at(10), /* Doubt, transition at 390:9 */ TriggerRow::at(10), /* Doubt, transition at 400:9 */ TriggerRow::at(10), /* Doubt, transition at 408:9 */ TriggerRow::at(10), /* Doubt, transition at 417:9 */ TriggerRow::at(10), /* Doubt, transition at 425:9 */ TriggerRow::at(10), /* Doubt, transition at 433:9 */ TriggerRow::at(10), /* Doubt, transition at 438:9 */ TriggerRow::at(0), /* Doubt, transition at 444:9 */ TriggerRow::at(0), /* Doubt, transition at 449:9 */ TriggerRow::at(0), /* Doubt, transition at 458:9 */ TriggerRow::at(0), /* Doubt, transition at 468:9 */ TriggerRow::at(0), /* Doubt, transition at 476:9 */ TriggerRow::at(0), /* Doubt, transition at 484:9 */ TriggerRow::at(0), /* Doubt, transition at 491:9 */ TriggerRow::at(2), /* Doubt, transition at 492:9 */ TriggerRow::at(4), /* Doubt, transition at 495:9 */ TriggerRow::at(8), /* Knowledge, transition at 505:7 */ TriggerRow::at(12), /* Knowledge, transition at 509:7 */ TriggerRow::at(14), /* Knowledge, transition at 512:7 */ TriggerRow::at(16), /* Knowledge, transition at 519:7 */ TriggerRow::at(18), /* Knowledge, transition at 526:7 */ TriggerRow::at(20), /* Knowledge, transition at 533:7 */ TriggerRow::at(22), /* Knowledge, transition at 537:7 */ TriggerRow::at(24), /* Knowledge, transition at 540:7 */ TriggerRow::at(26), /* Knowledge, transition at 541:7 */ TriggerRow::at(28), /* Knowledge, transition at 546:7 */ TriggerRow::at(28), /* Knowledge, transition at 547:7 */ TriggerRow::at(30), /* Knowledge, transition at 558:7 */ TriggerRow::at(32), /* Knowledge, transition at 566:7 */ TriggerRow::at(32), /* Knowledge, transition at 570:7 */ TriggerRow::at(34), /* Knowledge, transition at 575:7 */ TriggerRow::at(34), /* Knowledge, transition at 580:7 */ TriggerRow::at(36), /* Knowledge, transition at 581:7 */ TriggerRow::at(38), /* Knowledge, transition at 586:7 */ TriggerRow::at(38), /* Knowledge, transition at 587:7 */ TriggerRow::at(40), /* Knowledge, transition at 588:7 */ TriggerRow::at(42), /* Knowledge, transition at 590:7 */ TriggerRow::at(44), /* Knowledge, transition at 592:7 */ TriggerRow::at(46), /* Right, transition at 600:9 */ TriggerRow::at(12), /* Right, transition at 603:9 */ TriggerRow::at(24), /* Right, transition at 606:9 */ TriggerRow::at(34), /* Right, transition at 612:9 */ TriggerRow::at(36), /* Right, transition at 616:9 */ TriggerRow::at(46), /* ToAsk, transition at 632:9 */ TriggerRow::at(40), /* ToAsk, transition at 639:9 */ TriggerRow::at(44), /* Waiting, transition at 652:9 */ TriggerRow::at(24), /* Waiting, transition at 655:9 */ TriggerRow::at(26), /* Waiting, transition at 656:9 */ TriggerRow::at(34), /* Waiting, transition at 662:9 */ TriggerRow::at(46), /* Waiting, transition at 666:9 */ TriggerRow::at(36), /* Waiting, transition at 674:9 */ TriggerRow::at(36), /* Waiting, transition at 678:9 */ TriggerRow::at(36), /* Waiting, transition at 688:9 */ TriggerRow::at(36), /* Waiting, transition at 694:9 */ TriggerRow::at(42), /* Waiting, transition at 699:9 */ TriggerRow::at(42), /* NoWay, transition at 713:9 */ TriggerRow::at(36), /* NoWay, transition at 720:9 */ TriggerRow::at(36), /* NoWay, transition at 724:9 */ TriggerRow::at(36), /* NoWay, transition at 733:9 */ TriggerRow::at(24), /* NoWay, transition at 736:9 */ TriggerRow::at(34), /* NoWay, transition at 741:9 */ TriggerRow::at(44), /* NoWay, transition at 745:9 */ TriggerRow::at(46), /* Life, initial */ TriggerRow::NONE, /* Knowledge, initial */ TriggerRow::NONE, /* the document's initial transition */ TriggerRow::NONE],
-            trigger_events: &[/* node.frame */ TriggerEvent::count(1), /* node.frame */ TriggerEvent::new(EventId(14)), /* node.hole */ TriggerEvent::count(1), /* node.hole */ TriggerEvent::new(EventId(15)), /* node.left */ TriggerEvent::count(1), /* node.left */ TriggerEvent::new(EventId(17)), /* node.silent */ TriggerEvent::count(1), /* node.silent */ TriggerEvent::new(EventId(18)), /* row.taken */ TriggerEvent::count(1), /* row.taken */ TriggerEvent::new(EventId(19)), /* node.join */ TriggerEvent::count(1), /* node.join */ TriggerEvent::new(EventId(16)), /* known.back */ TriggerEvent::count(1), /* known.back */ TriggerEvent::new(EventId(4)), /* known.met */ TriggerEvent::count(1), /* known.met */ TriggerEvent::new(EventId(9)), /* known.unknown */ TriggerEvent::count(1), /* known.unknown */ TriggerEvent::new(EventId(12)), /* known.unproved */ TriggerEvent::count(1), /* known.unproved */ TriggerEvent::new(EventId(13)), /* known.other */ TriggerEvent::count(1), /* known.other */ TriggerEvent::new(EventId(10)), /* known.former */ TriggerEvent::count(1), /* known.former */ TriggerEvent::new(EventId(5)), /* known.hole */ TriggerEvent::count(1), /* known.hole */ TriggerEvent::new(EventId(7)), /* known.skipped */ TriggerEvent::count(1), /* known.skipped */ TriggerEvent::new(EventId(11)), /* known.joined */ TriggerEvent::count(1), /* known.joined */ TriggerEvent::new(EventId(8)), /* known.gone */ TriggerEvent::count(1), /* known.gone */ TriggerEvent::new(EventId(6)), /* word.token */ TriggerEvent::count(1), /* word.token */ TriggerEvent::new(EventId(23)), /* word.end */ TriggerEvent::count(1), /* word.end */ TriggerEvent::new(EventId(22)), /* answer.end */ TriggerEvent::count(1), /* answer.end */ TriggerEvent::new(EventId(0)), /* former.over */ TriggerEvent::count(1), /* former.over */ TriggerEvent::new(EventId(3)), /* ask.due */ TriggerEvent::count(1), /* ask.due */ TriggerEvent::new(EventId(1)), /* window.over */ TriggerEvent::count(1), /* window.over */ TriggerEvent::new(EventId(21)), /* beat.over */ TriggerEvent::count(1), /* beat.over */ TriggerEvent::new(EventId(2)), /* tokens.heard */ TriggerEvent::count(1), /* tokens.heard */ TriggerEvent::new(EventId(20))],
+            first_written: &[/* Member */ TransitionId(0), /* Life */ TransitionId(0), /* None */ TransitionId(5), /* Here */ TransitionId(13), /* Doubt */ TransitionId(37), /* Knowledge */ TransitionId(61), /* Right */ TransitionId(85), /* Awaited */ TransitionId(94), /* ToAsk */ TransitionId(102), /* Waiting */ TransitionId(104), /* NoWay */ TransitionId(114), /* end */ TransitionId(121)],
+            triggers: &[/* Life, transition at 198:7 */ TriggerRow::at(0), /* Life, transition at 201:7 */ TriggerRow::at(2), /* Life, transition at 204:7 */ TriggerRow::at(4), /* Life, transition at 207:7 */ TriggerRow::at(6), /* Life, transition at 210:7 */ TriggerRow::at(8), /* None, transition at 216:9 */ TriggerRow::at(10), /* None, transition at 227:9 */ TriggerRow::at(10), /* None, transition at 239:9 */ TriggerRow::at(10), /* None, transition at 250:9 */ TriggerRow::at(10), /* None, transition at 261:9 */ TriggerRow::at(10), /* None, transition at 271:9 */ TriggerRow::at(10), /* None, transition at 282:9 */ TriggerRow::at(10), /* None, transition at 292:9 */ TriggerRow::at(10), /* Here, transition at 315:9 */ TriggerRow::at(10), /* Here, transition at 317:9 */ TriggerRow::at(10), /* Here, transition at 324:9 */ TriggerRow::at(10), /* Here, transition at 333:9 */ TriggerRow::at(10), /* Here, transition at 343:9 */ TriggerRow::at(10), /* Here, transition at 353:9 */ TriggerRow::at(10), /* Here, transition at 360:9 */ TriggerRow::at(10), /* Here, transition at 367:9 */ TriggerRow::at(10), /* Here, transition at 378:9 */ TriggerRow::at(10), /* Here, transition at 389:9 */ TriggerRow::at(10), /* Here, transition at 395:9 */ TriggerRow::at(10), /* Here, transition at 402:9 */ TriggerRow::at(10), /* Here, transition at 409:9 */ TriggerRow::at(10), /* Here, transition at 415:9 */ TriggerRow::at(10), /* Here, transition at 421:9 */ TriggerRow::at(0), /* Here, transition at 428:9 */ TriggerRow::at(0), /* Here, transition at 433:9 */ TriggerRow::at(0), /* Here, transition at 440:9 */ TriggerRow::at(0), /* Here, transition at 449:9 */ TriggerRow::at(0), /* Here, transition at 454:9 */ TriggerRow::at(0), /* Here, transition at 460:9 */ TriggerRow::at(0), /* Here, transition at 465:9 */ TriggerRow::at(2), /* Here, transition at 468:9 */ TriggerRow::at(4), /* Here, transition at 471:9 */ TriggerRow::at(6), /* Doubt, transition at 476:9 */ TriggerRow::at(10), /* Doubt, transition at 478:9 */ TriggerRow::at(10), /* Doubt, transition at 486:9 */ TriggerRow::at(10), /* Doubt, transition at 494:9 */ TriggerRow::at(10), /* Doubt, transition at 505:9 */ TriggerRow::at(10), /* Doubt, transition at 516:9 */ TriggerRow::at(10), /* Doubt, transition at 524:9 */ TriggerRow::at(10), /* Doubt, transition at 532:9 */ TriggerRow::at(10), /* Doubt, transition at 544:9 */ TriggerRow::at(10), /* Doubt, transition at 556:9 */ TriggerRow::at(10), /* Doubt, transition at 564:9 */ TriggerRow::at(10), /* Doubt, transition at 573:9 */ TriggerRow::at(10), /* Doubt, transition at 581:9 */ TriggerRow::at(10), /* Doubt, transition at 589:9 */ TriggerRow::at(10), /* Doubt, transition at 594:9 */ TriggerRow::at(0), /* Doubt, transition at 600:9 */ TriggerRow::at(0), /* Doubt, transition at 605:9 */ TriggerRow::at(0), /* Doubt, transition at 614:9 */ TriggerRow::at(0), /* Doubt, transition at 624:9 */ TriggerRow::at(0), /* Doubt, transition at 632:9 */ TriggerRow::at(0), /* Doubt, transition at 640:9 */ TriggerRow::at(0), /* Doubt, transition at 647:9 */ TriggerRow::at(2), /* Doubt, transition at 648:9 */ TriggerRow::at(4), /* Doubt, transition at 651:9 */ TriggerRow::at(8), /* Knowledge, transition at 661:7 */ TriggerRow::at(12), /* Knowledge, transition at 666:7 */ TriggerRow::at(14), /* Knowledge, transition at 669:7 */ TriggerRow::at(16), /* Knowledge, transition at 678:7 */ TriggerRow::at(18), /* Knowledge, transition at 688:7 */ TriggerRow::at(20), /* Knowledge, transition at 698:7 */ TriggerRow::at(20), /* Knowledge, transition at 707:7 */ TriggerRow::at(22), /* Knowledge, transition at 710:7 */ TriggerRow::at(24), /* Knowledge, transition at 714:7 */ TriggerRow::at(26), /* Knowledge, transition at 717:7 */ TriggerRow::at(28), /* Knowledge, transition at 718:7 */ TriggerRow::at(30), /* Knowledge, transition at 723:7 */ TriggerRow::at(30), /* Knowledge, transition at 724:7 */ TriggerRow::at(32), /* Knowledge, transition at 737:7 */ TriggerRow::at(34), /* Knowledge, transition at 745:7 */ TriggerRow::at(34), /* Knowledge, transition at 749:7 */ TriggerRow::at(36), /* Knowledge, transition at 754:7 */ TriggerRow::at(36), /* Knowledge, transition at 759:7 */ TriggerRow::at(38), /* Knowledge, transition at 760:7 */ TriggerRow::at(40), /* Knowledge, transition at 765:7 */ TriggerRow::at(40), /* Knowledge, transition at 766:7 */ TriggerRow::at(42), /* Knowledge, transition at 767:7 */ TriggerRow::at(44), /* Knowledge, transition at 769:7 */ TriggerRow::at(46), /* Knowledge, transition at 771:7 */ TriggerRow::at(48), /* Right, transition at 779:9 */ TriggerRow::at(12), /* Right, transition at 782:9 */ TriggerRow::at(26), /* Right, transition at 786:9 */ TriggerRow::at(24), /* Right, transition at 792:9 */ TriggerRow::at(40), /* Right, transition at 795:9 */ TriggerRow::at(22), /* Right, transition at 796:9 */ TriggerRow::at(36), /* Right, transition at 802:9 */ TriggerRow::at(38), /* Right, transition at 806:9 */ TriggerRow::at(48), /* Right, transition at 810:9 */ TriggerRow::at(48), /* Awaited, transition at 827:9 */ TriggerRow::at(48), /* Awaited, transition at 830:9 */ TriggerRow::at(26), /* Awaited, transition at 833:9 */ TriggerRow::at(28), /* Awaited, transition at 834:9 */ TriggerRow::at(36), /* Awaited, transition at 840:9 */ TriggerRow::at(38), /* Awaited, transition at 846:9 */ TriggerRow::at(38), /* Awaited, transition at 851:9 */ TriggerRow::at(38), /* Awaited, transition at 855:9 */ TriggerRow::at(44), /* ToAsk, transition at 871:9 */ TriggerRow::at(42), /* ToAsk, transition at 878:9 */ TriggerRow::at(46), /* Waiting, transition at 891:9 */ TriggerRow::at(26), /* Waiting, transition at 894:9 */ TriggerRow::at(28), /* Waiting, transition at 895:9 */ TriggerRow::at(36), /* Waiting, transition at 901:9 */ TriggerRow::at(48), /* Waiting, transition at 905:9 */ TriggerRow::at(38), /* Waiting, transition at 913:9 */ TriggerRow::at(38), /* Waiting, transition at 917:9 */ TriggerRow::at(38), /* Waiting, transition at 929:9 */ TriggerRow::at(38), /* Waiting, transition at 935:9 */ TriggerRow::at(44), /* Waiting, transition at 940:9 */ TriggerRow::at(44), /* NoWay, transition at 954:9 */ TriggerRow::at(38), /* NoWay, transition at 961:9 */ TriggerRow::at(38), /* NoWay, transition at 965:9 */ TriggerRow::at(38), /* NoWay, transition at 976:9 */ TriggerRow::at(26), /* NoWay, transition at 979:9 */ TriggerRow::at(36), /* NoWay, transition at 984:9 */ TriggerRow::at(46), /* NoWay, transition at 988:9 */ TriggerRow::at(48), /* Life, initial */ TriggerRow::NONE, /* Knowledge, initial */ TriggerRow::NONE, /* the document's initial transition */ TriggerRow::NONE],
+            trigger_events: &[/* node.frame */ TriggerEvent::count(1), /* node.frame */ TriggerEvent::new(EventId(15)), /* node.hole */ TriggerEvent::count(1), /* node.hole */ TriggerEvent::new(EventId(16)), /* node.left */ TriggerEvent::count(1), /* node.left */ TriggerEvent::new(EventId(18)), /* node.silent */ TriggerEvent::count(1), /* node.silent */ TriggerEvent::new(EventId(19)), /* row.taken */ TriggerEvent::count(1), /* row.taken */ TriggerEvent::new(EventId(20)), /* node.join */ TriggerEvent::count(1), /* node.join */ TriggerEvent::new(EventId(17)), /* known.back */ TriggerEvent::count(1), /* known.back */ TriggerEvent::new(EventId(5)), /* known.met */ TriggerEvent::count(1), /* known.met */ TriggerEvent::new(EventId(10)), /* known.unknown */ TriggerEvent::count(1), /* known.unknown */ TriggerEvent::new(EventId(13)), /* known.unproved */ TriggerEvent::count(1), /* known.unproved */ TriggerEvent::new(EventId(14)), /* known.other */ TriggerEvent::count(1), /* known.other */ TriggerEvent::new(EventId(11)), /* known.awaited */ TriggerEvent::count(1), /* known.awaited */ TriggerEvent::new(EventId(4)), /* known.former */ TriggerEvent::count(1), /* known.former */ TriggerEvent::new(EventId(6)), /* known.hole */ TriggerEvent::count(1), /* known.hole */ TriggerEvent::new(EventId(8)), /* known.skipped */ TriggerEvent::count(1), /* known.skipped */ TriggerEvent::new(EventId(12)), /* known.joined */ TriggerEvent::count(1), /* known.joined */ TriggerEvent::new(EventId(9)), /* known.gone */ TriggerEvent::count(1), /* known.gone */ TriggerEvent::new(EventId(7)), /* word.token */ TriggerEvent::count(1), /* word.token */ TriggerEvent::new(EventId(24)), /* word.end */ TriggerEvent::count(1), /* word.end */ TriggerEvent::new(EventId(23)), /* answer.end */ TriggerEvent::count(1), /* answer.end */ TriggerEvent::new(EventId(0)), /* former.over */ TriggerEvent::count(1), /* former.over */ TriggerEvent::new(EventId(3)), /* ask.due */ TriggerEvent::count(1), /* ask.due */ TriggerEvent::new(EventId(1)), /* window.over */ TriggerEvent::count(1), /* window.over */ TriggerEvent::new(EventId(22)), /* beat.over */ TriggerEvent::count(1), /* beat.over */ TriggerEvent::new(EventId(2)), /* tokens.heard */ TriggerEvent::count(1), /* tokens.heard */ TriggerEvent::new(EventId(21))],
         }),
         candidates: None,
     }
@@ -579,6 +637,7 @@ pub struct GroupMemberAnswerEndPayload {
     pub again: bool,
     pub rest: bool,
     pub alone: bool,
+    pub held: bool,
 }
 
 /// The data of `member_answer_schema` as every reader reads it, owned by a queue or lent by a host alike (docs/adr/0124): one member per field, a text and a byte string borrowed. A host lends a view it decoded by filling these from it.
@@ -588,6 +647,7 @@ pub struct GroupMemberAnswerEndRef {
     pub again: bool,
     pub rest: bool,
     pub alone: bool,
+    pub held: bool,
 }
 
 impl GroupMemberAnswerEndPayload {
@@ -598,6 +658,7 @@ impl GroupMemberAnswerEndPayload {
             again: self.again,
             rest: self.rest,
             alone: self.alone,
+            held: self.held,
         }
     }
 }
@@ -635,6 +696,7 @@ pub struct GroupMemberNodeJoinPayload {
     pub far: bool,
     pub first: bool,
     pub stood: bool,
+    pub awaited: bool,
 }
 
 /// The data of `member_join_schema` as every reader reads it, owned by a queue or lent by a host alike (docs/adr/0124): one member per field, a text and a byte string borrowed. A host lends a view it decoded by filling these from it.
@@ -645,6 +707,7 @@ pub struct GroupMemberNodeJoinRef {
     pub far: bool,
     pub first: bool,
     pub stood: bool,
+    pub awaited: bool,
 }
 
 impl GroupMemberNodeJoinPayload {
@@ -656,6 +719,27 @@ impl GroupMemberNodeJoinPayload {
             far: self.far,
             first: self.first,
             stood: self.stood,
+            awaited: self.awaited,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupMemberTokensHeardPayload {
+    pub stand: bool,
+}
+
+/// The data of `member_heard_schema` as every reader reads it, owned by a queue or lent by a host alike (docs/adr/0124): one member per field, a text and a byte string borrowed. A host lends a view it decoded by filling these from it.
+#[derive(Clone, Copy, Debug)]
+pub struct GroupMemberTokensHeardRef {
+    pub stand: bool,
+}
+
+impl GroupMemberTokensHeardPayload {
+    /// This payload, read as `GroupMemberTokensHeardRef` (docs/adr/0124).
+    pub fn data(&self) -> GroupMemberTokensHeardRef {
+        GroupMemberTokensHeardRef {
+            stand: self.stand,
         }
     }
 }
@@ -709,6 +793,7 @@ pub enum GroupMemberPayload {
     AnswerEnd(GroupMemberAnswerEndPayload),
     NodeFrame(GroupMemberNodeFramePayload),
     NodeJoin(GroupMemberNodeJoinPayload),
+    TokensHeard(GroupMemberTokensHeardPayload),
     WordEnd(GroupMemberWordEndPayload),
     WordToken(GroupMemberWordTokenPayload),
 }
@@ -721,6 +806,7 @@ pub enum GroupMemberEventData {
     AnswerEnd(GroupMemberAnswerEndRef),
     NodeFrame(GroupMemberNodeFrameRef),
     NodeJoin(GroupMemberNodeJoinRef),
+    TokensHeard(GroupMemberTokensHeardRef),
     WordEnd(GroupMemberWordEndRef),
     WordToken(GroupMemberWordTokenRef),
 }
@@ -733,6 +819,7 @@ impl GroupMemberPayload {
             GroupMemberPayload::AnswerEnd(payload) => GroupMemberEventData::AnswerEnd(payload.data()),
             GroupMemberPayload::NodeFrame(payload) => GroupMemberEventData::NodeFrame(payload.data()),
             GroupMemberPayload::NodeJoin(payload) => GroupMemberEventData::NodeJoin(payload.data()),
+            GroupMemberPayload::TokensHeard(payload) => GroupMemberEventData::TokensHeard(payload.data()),
             GroupMemberPayload::WordEnd(payload) => GroupMemberEventData::WordEnd(payload.data()),
             GroupMemberPayload::WordToken(payload) => GroupMemberEventData::WordToken(payload.data()),
         }
@@ -765,6 +852,13 @@ pub trait GroupMemberInject {
     /// `node.join` processed now with `event_data`, its data, lent for this
     /// call alone: every reader of `_event.data` reads it in place (docs/adr/0124).
     fn process_node_join_with(&mut self, event_data: GroupMemberNodeJoinRef);
+    /// Typed `_event.data` inject for `tokens.heard`.
+    /// Binds the event name and payload variant in one call (name↔type
+    /// pairing cannot be constructed inconsistently).
+    fn raise_tokens_heard(&mut self, payload: GroupMemberTokensHeardPayload);
+    /// `tokens.heard` processed now with `event_data`, its data, lent for this
+    /// call alone: every reader of `_event.data` reads it in place (docs/adr/0124).
+    fn process_tokens_heard_with(&mut self, event_data: GroupMemberTokensHeardRef);
     /// Typed `_event.data` inject for `word.end`.
     /// Binds the event name and payload variant in one call (name↔type
     /// pairing cannot be constructed inconsistently).
@@ -799,6 +893,12 @@ impl<A: GroupMemberActions + 'static> GroupMemberInject for ::sce_rust_runtime::
     }
     fn process_node_join_with(&mut self, event_data: GroupMemberNodeJoinRef) {
         self.process_event_with(GroupMemberEvent::NodeJoin, GroupMemberEventData::NodeJoin(event_data));
+    }
+    fn raise_tokens_heard(&mut self, payload: GroupMemberTokensHeardPayload) {
+        self.raise_external_typed(GroupMemberEvent::TokensHeard, GroupMemberPayload::TokensHeard(payload));
+    }
+    fn process_tokens_heard_with(&mut self, event_data: GroupMemberTokensHeardRef) {
+        self.process_event_with(GroupMemberEvent::TokensHeard, GroupMemberEventData::TokensHeard(event_data));
     }
     fn raise_word_end(&mut self, payload: GroupMemberWordEndPayload) {
         self.raise_external_typed(GroupMemberEvent::WordEnd, GroupMemberPayload::WordEnd(payload));
@@ -1021,6 +1121,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberObserve for Engine<GroupMemberP
 /// operation symbolic. No runtime script engine is involved.
 pub trait GroupMemberActions {
     const REALIZATION: ::sce_rust_runtime::ActionRealization;
+    fn await_end(&mut self);
     fn came(&mut self);
     fn doubt_life(&mut self);
     fn doubt_life_again(&mut self);
@@ -1063,6 +1164,8 @@ pub struct GroupMemberInvokeParams {
     pub recent: Option<bool>,
     pub said: Option<bool>,
     pub partial: Option<bool>,
+    pub stood: Option<bool>,
+    pub doubted: Option<bool>,
 }
 
 // ======================================================================
@@ -1098,6 +1201,10 @@ pub struct GroupMemberPolicy<A: GroupMemberActions + 'static> {
     v_said: bool,
     /// W3C SCXML 5.2: the `partial` datamodel variable.
     v_partial: bool,
+    /// W3C SCXML 5.2: the `stood` datamodel variable.
+    v_stood: bool,
+    /// W3C SCXML 5.2: the `doubted` datamodel variable.
+    v_doubted: bool,
     /// W3C SCXML 5.2: the `due` datamodel variable, published (`sce:direction="out"`).
     v_due: GroupMemberDueEnum,
     // W3C SCXML 5.10: the session's id, bound when the machine is built and
@@ -1127,6 +1234,8 @@ impl<A: GroupMemberActions + 'static> GroupMemberPolicy<A> {
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).v_recent), || false);
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).v_said), || false);
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).v_partial), || false);
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).v_stood), || false);
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).v_doubted), || false);
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).v_due), || GroupMemberDueEnum::None);
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).actions), || actions);
 
@@ -1161,6 +1270,10 @@ impl<A: GroupMemberActions + 'static> GroupMemberPolicy<A> {
                 v_said: _,
 
                 v_partial: _,
+
+                v_stood: _,
+
+                v_doubted: _,
 
                 v_due: _,
 
@@ -1294,6 +1407,8 @@ unsafe { sce_slot.assume_init_mut() }
         self.v_recent = match handed.recent { Some(value) => value, None => false };
         self.v_said = match handed.said { Some(value) => value, None => false };
         self.v_partial = match handed.partial { Some(value) => value, None => false };
+        self.v_stood = match handed.stood { Some(value) => value, None => false };
+        self.v_doubted = match handed.doubted { Some(value) => value, None => false };
         ::sce_rust_runtime::place::assign(&mut self.v_due, || GroupMemberDueEnum::None);
 
     }
@@ -1383,12 +1498,12 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // it proves none is refused (codegen/no-std-internal-queue-unbounded);
     // the hosted queue then grows under the external rule (docs/adr/0076).
     // Inert under std, as above.
-    // Proven depth 53: one microstep enqueues at most 53 internal event(s),
+    // Proven depth 77: one microstep enqueues at most 77 internal event(s),
     // and at most 1 + 0 microstep(s) run before the first internal event is
-    // taken, so 53 x (1 + 0) = 53.
-    type InternalQueue = sce_rust_runtime::EventQueue<Self::Payload, 53>;
+    // taken, so 77 x (1 + 0) = 77.
+    type InternalQueue = sce_rust_runtime::EventQueue<Self::Payload, 77>;
     // The same bound, held to every run a test build makes (docs/adr/0076).
-    const INTERNAL_QUEUE_BOUND: Option<usize> = Some(53);
+    const INTERNAL_QUEUE_BOUND: Option<usize> = Some(77);
 
     // W3C SCXML 6.3: the delayed-send scheduler keeps a per-entry `send_id` only
     // so `<cancel sendid>` can find and drop the matching entry; the timer-fire
@@ -1427,6 +1542,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
         GroupMemberState::Doubt,
         GroupMemberState::Knowledge,
         GroupMemberState::Right,
+        GroupMemberState::Awaited,
         GroupMemberState::ToAsk,
         GroupMemberState::Waiting,
         GroupMemberState::NoWay,
@@ -1437,6 +1553,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
         GroupMemberEvent::AskDue,
         GroupMemberEvent::BeatOver,
         GroupMemberEvent::FormerOver,
+        GroupMemberEvent::KnownAwaited,
         GroupMemberEvent::KnownBack,
         GroupMemberEvent::KnownFormer,
         GroupMemberEvent::KnownGone,
@@ -1489,6 +1606,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
             GroupMemberState::ID_Doubt => GroupMemberState::Doubt,
             GroupMemberState::ID_Knowledge => GroupMemberState::Knowledge,
             GroupMemberState::ID_Right => GroupMemberState::Right,
+            GroupMemberState::ID_Awaited => GroupMemberState::Awaited,
             GroupMemberState::ID_ToAsk => GroupMemberState::ToAsk,
             GroupMemberState::ID_Waiting => GroupMemberState::Waiting,
             GroupMemberState::ID_NoWay => GroupMemberState::NoWay,
@@ -1508,6 +1626,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
             GroupMemberEvent::ID_AskDue => GroupMemberEvent::AskDue,
             GroupMemberEvent::ID_BeatOver => GroupMemberEvent::BeatOver,
             GroupMemberEvent::ID_FormerOver => GroupMemberEvent::FormerOver,
+            GroupMemberEvent::ID_KnownAwaited => GroupMemberEvent::KnownAwaited,
             GroupMemberEvent::ID_KnownBack => GroupMemberEvent::KnownBack,
             GroupMemberEvent::ID_KnownFormer => GroupMemberEvent::KnownFormer,
             GroupMemberEvent::ID_KnownGone => GroupMemberEvent::KnownGone,
@@ -1536,7 +1655,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // W3C SCXML 3.4: what this document's state tree bounds, read by the
     // generator and written here so every buffer of the runtime's microstep is
     // this document's size and no larger, in both profiles. Every set of states
-    // the runtime keeps is a bit vector of this document's 10 state(s); a
+    // the runtime keeps is a bit vector of this document's 11 state(s); a
     // configuration holds 5 state(s) at most, the capacity of the
     // `Configuration` a host reads; a selection enables 2 transition(s) at most, one from each atomic state
     // of one configuration; a microstep owes 0 history default(s) at most;
@@ -1547,8 +1666,8 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // headroom. The workspace is a local of the call that runs a macrostep; the
     // run store, the configuration and what each of the 0 `<history>`
     // element(s) recorded, one such set each, is the engine's.
-    type Workspace = ::sce_rust_runtime::Workspace<{ ::sce_rust_runtime::state_scratch(10) }, 2, 12, 0>;
-    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(10) }, { ::sce_rust_runtime::record_words(10, 0) }, 0>;
+    type Workspace = ::sce_rust_runtime::Workspace<{ ::sce_rust_runtime::state_scratch(11) }, 2, 12, 0>;
+    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(11) }, { ::sce_rust_runtime::record_words(11, 0) }, 0>;
     type Configuration = GroupMemberConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -1589,6 +1708,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
             GroupMemberEvent::AskDue => "ask.due",
             GroupMemberEvent::BeatOver => "beat.over",
             GroupMemberEvent::FormerOver => "former.over",
+            GroupMemberEvent::KnownAwaited => "known.awaited",
             GroupMemberEvent::KnownBack => "known.back",
             GroupMemberEvent::KnownFormer => "known.former",
             GroupMemberEvent::KnownGone => "known.gone",
@@ -1619,6 +1739,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
             "ask.due" => Some(GroupMemberEvent::AskDue),
             "beat.over" => Some(GroupMemberEvent::BeatOver),
             "former.over" => Some(GroupMemberEvent::FormerOver),
+            "known.awaited" => Some(GroupMemberEvent::KnownAwaited),
             "known.back" => Some(GroupMemberEvent::KnownBack),
             "known.former" => Some(GroupMemberEvent::KnownFormer),
             "known.gone" => Some(GroupMemberEvent::KnownGone),
@@ -1645,6 +1766,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
 
     fn get_state_name(state: Self::State) -> &'static str {
         match state {
+            GroupMemberState::Awaited => "Awaited",
             GroupMemberState::Doubt => "Doubt",
             GroupMemberState::Here => "Here",
             GroupMemberState::Knowledge => "Knowledge",
@@ -1663,6 +1785,7 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // recorded configuration back into the slice `enter_at` takes.
     fn get_state_from_name(name: &str) -> Option<Self::State> {
         match name {
+            "Awaited" => Some(GroupMemberState::Awaited),
             "Doubt" => Some(GroupMemberState::Doubt),
             "Here" => Some(GroupMemberState::Here),
             "Knowledge" => Some(GroupMemberState::Knowledge),
@@ -1699,10 +1822,11 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: group_member.scxml:131 :: _machine"]
-// SCE-MAP: group_member.scxml:131 :: _machine
+    #[doc = "SCE-MAP: group_member.scxml:142 :: _machine"]
+// SCE-MAP: group_member.scxml:142 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
+            GroupMemberState::ID_Awaited => self.sce_on_entry_Awaited(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_Here => self.sce_on_entry_Here(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_NoWay => self.sce_on_entry_NoWay(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_Right => self.sce_on_entry_Right(sce_event_data, engine, is_default_entry),
@@ -1718,8 +1842,8 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: group_member.scxml:131 :: _machine"]
-// SCE-MAP: group_member.scxml:131 :: _machine
+    #[doc = "SCE-MAP: group_member.scxml:142 :: _machine"]
+// SCE-MAP: group_member.scxml:142 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -1747,8 +1871,8 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // the event enables, in the order its state's transitions are written,
     // until one holds (docs/adr/0127). The transition is its number in the
     // tables, and every other transition has no guard.
-    #[doc = "SCE-MAP: group_member.scxml:131 :: _machine"]
-// SCE-MAP: group_member.scxml:131 :: _machine
+    #[doc = "SCE-MAP: group_member.scxml:142 :: _machine"]
+// SCE-MAP: group_member.scxml:142 :: _machine
     fn guard_holds(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1756,116 +1880,160 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
         _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) -> bool {
         match transition.0 {
+            // Awaited, transition 0
+            94 => matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if ev.stand),
+            // Awaited, transition 3
+            97 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
+            // Awaited, transition 4
+            98 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.held),
+            // Awaited, transition 5
+            99 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && !ev.rest),
+            // Awaited, transition 6
+            100 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours),
+            // Awaited, transition 7
+            101 => self.v_here,
             // Doubt, transition 0
-            29 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before),
+            37 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before),
             // Doubt, transition 1
-            30 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other),
+            38 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other && ev.first),
             // Doubt, transition 2
-            31 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed),
+            39 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other),
             // Doubt, transition 3
-            32 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
+            40 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.first),
             // Doubt, transition 4
-            33 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
+            41 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed),
             // Doubt, transition 5
-            34 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far),
+            42 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first),
             // Doubt, transition 6
-            35 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
+            43 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
             // Doubt, transition 7
-            36 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed),
+            44 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first),
             // Doubt, transition 8
-            37 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped),
+            45 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
+            // Doubt, transition 9
+            46 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far),
             // Doubt, transition 10
-            39 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same)),
+            47 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
             // Doubt, transition 11
-            40 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown)),
+            48 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed),
             // Doubt, transition 12
-            41 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far),
-            // Doubt, transition 13
-            42 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
+            49 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped),
             // Doubt, transition 14
-            43 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && !ev.far && ev.life == GroupMemberVerdictEnum::SameMissed),
+            51 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same)),
             // Doubt, transition 15
-            44 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed),
+            52 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown)),
+            // Doubt, transition 16
+            53 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far),
+            // Doubt, transition 17
+            54 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
+            // Doubt, transition 18
+            55 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && !ev.far && ev.life == GroupMemberVerdictEnum::SameMissed),
+            // Doubt, transition 19
+            56 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed),
             // Here, transition 0
-            9 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before),
+            13 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before),
             // Here, transition 1
-            10 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other),
+            14 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other && ev.first),
             // Here, transition 2
-            11 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed),
+            15 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other),
             // Here, transition 3
-            12 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
+            16 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.first),
             // Here, transition 4
-            13 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
+            17 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed),
             // Here, transition 5
-            14 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same),
+            18 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first),
             // Here, transition 6
-            15 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
+            19 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
             // Here, transition 7
-            16 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::SameMissed),
+            20 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first),
             // Here, transition 8
-            17 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped),
+            21 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown),
+            // Here, transition 9
+            22 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same),
             // Here, transition 10
-            19 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same)),
+            23 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
             // Here, transition 11
-            20 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown)),
+            24 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::SameMissed),
             // Here, transition 12
-            21 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same),
-            // Here, transition 13
-            22 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
+            25 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped),
             // Here, transition 14
-            23 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && ev.life == GroupMemberVerdictEnum::SameMissed),
+            27 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same)),
             // Here, transition 15
-            24 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::SameMissed),
-            // Knowledge, transition 8
-            57 => self.v_recent,
-            // Knowledge, transition 11
-            60 => matches!(sce_event_data, GroupMemberEventData::WordToken(ev) if self.v_answers || ev.ours),
+            28 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown)),
+            // Here, transition 16
+            29 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same),
+            // Here, transition 17
+            30 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown),
+            // Here, transition 18
+            31 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && ev.life == GroupMemberVerdictEnum::SameMissed),
+            // Here, transition 19
+            32 => matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::SameMissed),
+            // Knowledge, transition 4
+            65 => self.v_recent,
+            // Knowledge, transition 10
+            71 => self.v_recent,
             // Knowledge, transition 13
-            62 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if ev.here || self.v_named),
-            // Knowledge, transition 16
-            65 => !self.v_named,
+            74 => matches!(sce_event_data, GroupMemberEventData::WordToken(ev) if self.v_answers || ev.ours),
+            // Knowledge, transition 15
+            76 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if ev.here || self.v_named),
+            // Knowledge, transition 18
+            79 => !self.v_named,
             // None, transition 0
-            5 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && (ev.first || ev.stood)),
+            5 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.first),
             // None, transition 1
-            6 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed),
+            6 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.stood && ev.awaited),
             // None, transition 2
-            7 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.first || ev.stood),
+            7 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.stood),
+            // None, transition 3
+            8 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed),
+            // None, transition 4
+            9 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.first),
+            // None, transition 5
+            10 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.stood && ev.awaited),
+            // None, transition 6
+            11 => matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.stood),
             // NoWay, transition 0
-            88 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone),
+            114 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone),
             // NoWay, transition 1
-            89 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest),
+            115 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest),
             // NoWay, transition 2
-            90 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers)),
+            116 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers)),
             // NoWay, transition 4
-            92 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
+            118 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
             // NoWay, transition 6
-            94 => self.v_said,
+            120 => matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if self.v_said || ev.stand),
             // Right, transition 2
-            73 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
+            87 => self.v_doubted,
             // Right, transition 3
-            74 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest),
-            // Right, transition 4
-            75 => self.v_said && self.v_partial,
+            88 => self.v_named && self.v_doubted,
+            // Right, transition 5
+            90 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
+            // Right, transition 6
+            91 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest),
+            // Right, transition 7
+            92 => self.v_said && self.v_partial,
+            // Right, transition 8
+            93 => matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if ev.stand && (self.v_stood || self.v_partial)),
             // ToAsk, transition 0
-            76 => self.v_here && self.v_asks < 4,
+            102 => self.v_here && self.v_asks < 4,
             // ToAsk, transition 1
-            77 => self.v_asks >= 4,
+            103 => self.v_asks >= 4,
             // Waiting, transition 2
-            80 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
+            106 => matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named)),
             // Waiting, transition 3
-            81 => self.v_said,
+            107 => matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if self.v_said || ev.stand),
             // Waiting, transition 4
-            82 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone),
+            108 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone),
             // Waiting, transition 5
-            83 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest),
+            109 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest),
             // Waiting, transition 6
-            84 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers)),
+            110 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers)),
             // Waiting, transition 7
-            85 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours),
+            111 => matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours),
             // Waiting, transition 8
-            86 => self.v_here && (self.v_answers || self.v_asks < 4 && !self.v_last),
+            112 => self.v_here && (self.v_answers || self.v_asks < 4 && !self.v_last),
             // Waiting, transition 9
-            87 => self.v_here,
+            113 => self.v_here,
             _ => true,
         }
     }
@@ -1873,8 +2041,8 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: group_member.scxml:131 :: _machine"]
-// SCE-MAP: group_member.scxml:131 :: _machine
+    #[doc = "SCE-MAP: group_member.scxml:142 :: _machine"]
+// SCE-MAP: group_member.scxml:142 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1882,106 +2050,136 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
         engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         match transition.0 {
+            // Awaited, transition 1
+            95 => self.sce_transition_content_95(sce_event_data, engine),
+            // Awaited, transition 3
+            97 => self.sce_transition_content_97(sce_event_data, engine),
+            // Awaited, transition 4
+            98 => self.sce_transition_content_98(sce_event_data, engine),
+            // Awaited, transition 5
+            99 => self.sce_transition_content_99(sce_event_data, engine),
+            // Awaited, transition 6
+            100 => self.sce_transition_content_100(sce_event_data, engine),
             // Doubt, transition 1
-            30 => self.sce_transition_content_30(sce_event_data, engine),
-            // Doubt, transition 2
-            31 => self.sce_transition_content_31(sce_event_data, engine),
-            // Doubt, transition 3
-            32 => self.sce_transition_content_32(sce_event_data, engine),
-            // Doubt, transition 4
-            33 => self.sce_transition_content_33(sce_event_data, engine),
-            // Doubt, transition 5
-            34 => self.sce_transition_content_34(sce_event_data, engine),
-            // Doubt, transition 6
-            35 => self.sce_transition_content_35(sce_event_data, engine),
-            // Doubt, transition 7
-            36 => self.sce_transition_content_36(sce_event_data, engine),
-            // Doubt, transition 8
-            37 => self.sce_transition_content_37(sce_event_data, engine),
-            // Doubt, transition 9
             38 => self.sce_transition_content_38(sce_event_data, engine),
-            // Doubt, transition 10
+            // Doubt, transition 2
             39 => self.sce_transition_content_39(sce_event_data, engine),
-            // Doubt, transition 11
+            // Doubt, transition 3
             40 => self.sce_transition_content_40(sce_event_data, engine),
-            // Doubt, transition 12
+            // Doubt, transition 4
             41 => self.sce_transition_content_41(sce_event_data, engine),
-            // Doubt, transition 13
+            // Doubt, transition 5
             42 => self.sce_transition_content_42(sce_event_data, engine),
-            // Doubt, transition 14
+            // Doubt, transition 6
             43 => self.sce_transition_content_43(sce_event_data, engine),
-            // Doubt, transition 15
+            // Doubt, transition 7
             44 => self.sce_transition_content_44(sce_event_data, engine),
-            // Doubt, transition 16
+            // Doubt, transition 8
             45 => self.sce_transition_content_45(sce_event_data, engine),
-            // Doubt, transition 18
+            // Doubt, transition 9
+            46 => self.sce_transition_content_46(sce_event_data, engine),
+            // Doubt, transition 10
             47 => self.sce_transition_content_47(sce_event_data, engine),
-            // Doubt, transition 19
+            // Doubt, transition 11
             48 => self.sce_transition_content_48(sce_event_data, engine),
-            // Here, transition 1
-            10 => self.sce_transition_content_10(sce_event_data, engine),
-            // Here, transition 2
-            11 => self.sce_transition_content_11(sce_event_data, engine),
-            // Here, transition 3
-            12 => self.sce_transition_content_12(sce_event_data, engine),
-            // Here, transition 4
-            13 => self.sce_transition_content_13(sce_event_data, engine),
-            // Here, transition 5
-            14 => self.sce_transition_content_14(sce_event_data, engine),
-            // Here, transition 6
-            15 => self.sce_transition_content_15(sce_event_data, engine),
-            // Here, transition 7
-            16 => self.sce_transition_content_16(sce_event_data, engine),
-            // Here, transition 8
-            17 => self.sce_transition_content_17(sce_event_data, engine),
-            // Here, transition 9
-            18 => self.sce_transition_content_18(sce_event_data, engine),
-            // Here, transition 10
-            19 => self.sce_transition_content_19(sce_event_data, engine),
-            // Here, transition 11
-            20 => self.sce_transition_content_20(sce_event_data, engine),
-            // Here, transition 12
-            21 => self.sce_transition_content_21(sce_event_data, engine),
-            // Here, transition 13
-            22 => self.sce_transition_content_22(sce_event_data, engine),
-            // Here, transition 14
-            23 => self.sce_transition_content_23(sce_event_data, engine),
-            // Here, transition 15
-            24 => self.sce_transition_content_24(sce_event_data, engine),
-            // Here, transition 16
-            25 => self.sce_transition_content_25(sce_event_data, engine),
-            // Here, transition 17
-            26 => self.sce_transition_content_26(sce_event_data, engine),
-            // Here, transition 18
-            27 => self.sce_transition_content_27(sce_event_data, engine),
-            // Knowledge, transition 0
+            // Doubt, transition 12
             49 => self.sce_transition_content_49(sce_event_data, engine),
-            // Knowledge, transition 1
+            // Doubt, transition 13
             50 => self.sce_transition_content_50(sce_event_data, engine),
-            // Knowledge, transition 2
+            // Doubt, transition 14
             51 => self.sce_transition_content_51(sce_event_data, engine),
-            // Knowledge, transition 3
+            // Doubt, transition 15
             52 => self.sce_transition_content_52(sce_event_data, engine),
-            // Knowledge, transition 4
+            // Doubt, transition 16
             53 => self.sce_transition_content_53(sce_event_data, engine),
-            // Knowledge, transition 5
+            // Doubt, transition 17
             54 => self.sce_transition_content_54(sce_event_data, engine),
-            // Knowledge, transition 6
+            // Doubt, transition 18
             55 => self.sce_transition_content_55(sce_event_data, engine),
-            // Knowledge, transition 8
+            // Doubt, transition 19
+            56 => self.sce_transition_content_56(sce_event_data, engine),
+            // Doubt, transition 20
             57 => self.sce_transition_content_57(sce_event_data, engine),
-            // Knowledge, transition 10
+            // Doubt, transition 22
             59 => self.sce_transition_content_59(sce_event_data, engine),
-            // Knowledge, transition 11
+            // Doubt, transition 23
             60 => self.sce_transition_content_60(sce_event_data, engine),
-            // Knowledge, transition 12
+            // Here, transition 1
+            14 => self.sce_transition_content_14(sce_event_data, engine),
+            // Here, transition 2
+            15 => self.sce_transition_content_15(sce_event_data, engine),
+            // Here, transition 3
+            16 => self.sce_transition_content_16(sce_event_data, engine),
+            // Here, transition 4
+            17 => self.sce_transition_content_17(sce_event_data, engine),
+            // Here, transition 5
+            18 => self.sce_transition_content_18(sce_event_data, engine),
+            // Here, transition 6
+            19 => self.sce_transition_content_19(sce_event_data, engine),
+            // Here, transition 7
+            20 => self.sce_transition_content_20(sce_event_data, engine),
+            // Here, transition 8
+            21 => self.sce_transition_content_21(sce_event_data, engine),
+            // Here, transition 9
+            22 => self.sce_transition_content_22(sce_event_data, engine),
+            // Here, transition 10
+            23 => self.sce_transition_content_23(sce_event_data, engine),
+            // Here, transition 11
+            24 => self.sce_transition_content_24(sce_event_data, engine),
+            // Here, transition 12
+            25 => self.sce_transition_content_25(sce_event_data, engine),
+            // Here, transition 13
+            26 => self.sce_transition_content_26(sce_event_data, engine),
+            // Here, transition 14
+            27 => self.sce_transition_content_27(sce_event_data, engine),
+            // Here, transition 15
+            28 => self.sce_transition_content_28(sce_event_data, engine),
+            // Here, transition 16
+            29 => self.sce_transition_content_29(sce_event_data, engine),
+            // Here, transition 17
+            30 => self.sce_transition_content_30(sce_event_data, engine),
+            // Here, transition 18
+            31 => self.sce_transition_content_31(sce_event_data, engine),
+            // Here, transition 19
+            32 => self.sce_transition_content_32(sce_event_data, engine),
+            // Here, transition 20
+            33 => self.sce_transition_content_33(sce_event_data, engine),
+            // Here, transition 21
+            34 => self.sce_transition_content_34(sce_event_data, engine),
+            // Here, transition 22
+            35 => self.sce_transition_content_35(sce_event_data, engine),
+            // Knowledge, transition 0
             61 => self.sce_transition_content_61(sce_event_data, engine),
-            // Knowledge, transition 13
+            // Knowledge, transition 1
             62 => self.sce_transition_content_62(sce_event_data, engine),
-            // Knowledge, transition 14
+            // Knowledge, transition 2
             63 => self.sce_transition_content_63(sce_event_data, engine),
-            // Knowledge, transition 16
+            // Knowledge, transition 3
+            64 => self.sce_transition_content_64(sce_event_data, engine),
+            // Knowledge, transition 4
             65 => self.sce_transition_content_65(sce_event_data, engine),
+            // Knowledge, transition 5
+            66 => self.sce_transition_content_66(sce_event_data, engine),
+            // Knowledge, transition 6
+            67 => self.sce_transition_content_67(sce_event_data, engine),
+            // Knowledge, transition 7
+            68 => self.sce_transition_content_68(sce_event_data, engine),
+            // Knowledge, transition 8
+            69 => self.sce_transition_content_69(sce_event_data, engine),
+            // Knowledge, transition 10
+            71 => self.sce_transition_content_71(sce_event_data, engine),
+            // Knowledge, transition 12
+            73 => self.sce_transition_content_73(sce_event_data, engine),
+            // Knowledge, transition 13
+            74 => self.sce_transition_content_74(sce_event_data, engine),
+            // Knowledge, transition 14
+            75 => self.sce_transition_content_75(sce_event_data, engine),
+            // Knowledge, transition 15
+            76 => self.sce_transition_content_76(sce_event_data, engine),
+            // Knowledge, transition 16
+            77 => self.sce_transition_content_77(sce_event_data, engine),
+            // Knowledge, transition 18
+            79 => self.sce_transition_content_79(sce_event_data, engine),
             // Life, transition 0
             0 => self.sce_transition_content_0(sce_event_data, engine),
             // Life, transition 1
@@ -2000,46 +2198,56 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
             7 => self.sce_transition_content_7(sce_event_data, engine),
             // None, transition 3
             8 => self.sce_transition_content_8(sce_event_data, engine),
+            // None, transition 4
+            9 => self.sce_transition_content_9(sce_event_data, engine),
+            // None, transition 5
+            10 => self.sce_transition_content_10(sce_event_data, engine),
+            // None, transition 6
+            11 => self.sce_transition_content_11(sce_event_data, engine),
+            // None, transition 7
+            12 => self.sce_transition_content_12(sce_event_data, engine),
             // NoWay, transition 0
-            88 => self.sce_transition_content_88(sce_event_data, engine),
+            114 => self.sce_transition_content_114(sce_event_data, engine),
             // NoWay, transition 1
-            89 => self.sce_transition_content_89(sce_event_data, engine),
+            115 => self.sce_transition_content_115(sce_event_data, engine),
             // NoWay, transition 2
-            90 => self.sce_transition_content_90(sce_event_data, engine),
+            116 => self.sce_transition_content_116(sce_event_data, engine),
             // NoWay, transition 3
-            91 => self.sce_transition_content_91(sce_event_data, engine),
+            117 => self.sce_transition_content_117(sce_event_data, engine),
             // NoWay, transition 4
-            92 => self.sce_transition_content_92(sce_event_data, engine),
+            118 => self.sce_transition_content_118(sce_event_data, engine),
             // NoWay, transition 5
-            93 => self.sce_transition_content_93(sce_event_data, engine),
+            119 => self.sce_transition_content_119(sce_event_data, engine),
             // Right, transition 0
-            71 => self.sce_transition_content_71(sce_event_data, engine),
-            // Right, transition 1
-            72 => self.sce_transition_content_72(sce_event_data, engine),
-            // Right, transition 2
-            73 => self.sce_transition_content_73(sce_event_data, engine),
-            // Right, transition 3
-            74 => self.sce_transition_content_74(sce_event_data, engine),
-            // ToAsk, transition 0
-            76 => self.sce_transition_content_76(sce_event_data, engine),
-            // ToAsk, transition 1
-            77 => self.sce_transition_content_77(sce_event_data, engine),
-            // Waiting, transition 0
-            78 => self.sce_transition_content_78(sce_event_data, engine),
-            // Waiting, transition 2
-            80 => self.sce_transition_content_80(sce_event_data, engine),
-            // Waiting, transition 4
-            82 => self.sce_transition_content_82(sce_event_data, engine),
-            // Waiting, transition 5
-            83 => self.sce_transition_content_83(sce_event_data, engine),
-            // Waiting, transition 6
-            84 => self.sce_transition_content_84(sce_event_data, engine),
-            // Waiting, transition 7
             85 => self.sce_transition_content_85(sce_event_data, engine),
-            // Waiting, transition 8
+            // Right, transition 1
             86 => self.sce_transition_content_86(sce_event_data, engine),
-            // Waiting, transition 9
+            // Right, transition 2
             87 => self.sce_transition_content_87(sce_event_data, engine),
+            // Right, transition 5
+            90 => self.sce_transition_content_90(sce_event_data, engine),
+            // Right, transition 6
+            91 => self.sce_transition_content_91(sce_event_data, engine),
+            // ToAsk, transition 0
+            102 => self.sce_transition_content_102(sce_event_data, engine),
+            // ToAsk, transition 1
+            103 => self.sce_transition_content_103(sce_event_data, engine),
+            // Waiting, transition 0
+            104 => self.sce_transition_content_104(sce_event_data, engine),
+            // Waiting, transition 2
+            106 => self.sce_transition_content_106(sce_event_data, engine),
+            // Waiting, transition 4
+            108 => self.sce_transition_content_108(sce_event_data, engine),
+            // Waiting, transition 5
+            109 => self.sce_transition_content_109(sce_event_data, engine),
+            // Waiting, transition 6
+            110 => self.sce_transition_content_110(sce_event_data, engine),
+            // Waiting, transition 7
+            111 => self.sce_transition_content_111(sce_event_data, engine),
+            // Waiting, transition 8
+            112 => self.sce_transition_content_112(sce_event_data, engine),
+            // Waiting, transition 9
+            113 => self.sce_transition_content_113(sce_event_data, engine),
             _ => {}
         }
     }
@@ -2059,10 +2267,43 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
 impl<A: GroupMemberActions + 'static> GroupMemberPolicy<A> {
 
 
+    // W3C SCXML 3.7: what entering `Awaited` runs, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_entry_Awaited(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
+                // SCE-MAP: group_member.scxml:817 :: Awaited :: _state_body
+                // W3C SCXML 3.8: onentry block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 1;
+
+
+
+// W3C SCXML 5.9: cond="here"
+if self.v_here {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::Window;
+
+} else {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+}
+
+
+            // W3C SCXML G.7: <sce:action name="await_end">
+            self.actions.await_end();
+
+                }
+    }
+
     // W3C SCXML 3.7: what entering `Here` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Here(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:236 :: Here :: _state_body
+                // SCE-MAP: group_member.scxml:304 :: Here :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2081,7 +2322,7 @@ self.v_here = true;
     // W3C SCXML 3.7: what entering `NoWay` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_NoWay(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:707 :: NoWay :: _state_body
+                // SCE-MAP: group_member.scxml:948 :: NoWay :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2096,7 +2337,7 @@ self.v_due = GroupMemberDueEnum::Beat;
     // W3C SCXML 3.7: what entering `Right` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Right(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:596 :: Right :: _state_body
+                // SCE-MAP: group_member.scxml:775 :: Right :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2111,7 +2352,7 @@ self.v_due = GroupMemberDueEnum::None;
     // W3C SCXML 3.7: what entering `ToAsk` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_ToAsk(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:622 :: ToAsk :: _state_body
+                // SCE-MAP: group_member.scxml:861 :: ToAsk :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2140,7 +2381,7 @@ self.v_due = GroupMemberDueEnum::Beat;
     // W3C SCXML 3.7: what entering `Waiting` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Waiting(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:647 :: Waiting :: _state_body
+                // SCE-MAP: group_member.scxml:886 :: Waiting :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2156,7 +2397,7 @@ self.v_due = GroupMemberDueEnum::Window;
     // W3C SCXML 3.8: the <onexit> blocks of `Here`, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_exit_Here(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:236 :: Here :: _state_body
+                // SCE-MAP: group_member.scxml:304 :: Here :: _state_body
                 // W3C SCXML 3.9: onexit block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
                 'action_block: {
@@ -2180,11 +2421,88 @@ self.v_due = GroupMemberDueEnum::None;
 
 
 
+    // Awaited, transition 1: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_95(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:830 :: Awaited :: _transition_1
+                // W3C SCXML 3.13: Transition 1 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lines_unsure">
+            self.actions.lines_unsure();
+
+                }
+    }
+
+    // Awaited, transition 3: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_97(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:834 :: Awaited :: _transition_3
+                // W3C SCXML 3.13: Transition 3 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lines_unsure">
+            self.actions.lines_unsure();
+
+                }
+    }
+
+    // Awaited, transition 4: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_98(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:840 :: Awaited :: _transition_4
+                // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 0;
+
+
+                }
+    }
+
+    // Awaited, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_99(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:846 :: Awaited :: _transition_5
+                // W3C SCXML 3.13: Transition 5 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 0;
+
+
+                }
+    }
+
+    // Awaited, transition 6: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_100(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:851 :: Awaited :: _transition_6
+                // W3C SCXML 3.13: Transition 6 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="sweep_rest">
+            self.actions.sweep_rest();
+
+                }
+    }
+
     // Doubt, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_30(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:368 :: Doubt :: _transition_1
+    fn sce_transition_content_38(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:478 :: Doubt :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2207,9 +2525,36 @@ engine.raise_event(GroupMemberEvent::KnownOther);
     // Doubt, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_31(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:375 :: Doubt :: _transition_2
+    fn sce_transition_content_39(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:486 :: Doubt :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = true;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.other">
+engine.raise_event(GroupMemberEvent::KnownOther);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Doubt, transition 3: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_40(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:494 :: Doubt :: _transition_3
+                // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2233,31 +2578,105 @@ self.v_proved = true;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.unknown">
 engine.raise_event(GroupMemberEvent::KnownUnknown);
-                }
-    }
-
-    // Doubt, transition 3: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_32(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:384 :: Doubt :: _transition_3
-                // W3C SCXML 3.13: Transition 3 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.unproved">
-engine.raise_event(GroupMemberEvent::KnownUnproved);
                 }
     }
 
     // Doubt, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_33(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:390 :: Doubt :: _transition_4
+    fn sce_transition_content_41(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:505 :: Doubt :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = true;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Doubt, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_42(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:516 :: Doubt :: _transition_5
+                // W3C SCXML 3.13: Transition 5 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+                }
+    }
+
+    // Doubt, transition 6: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_43(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:524 :: Doubt :: _transition_6
+                // W3C SCXML 3.13: Transition 6 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Doubt, transition 7: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_44(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:532 :: Doubt :: _transition_7
+                // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2281,17 +2700,64 @@ self.v_proved = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.unknown">
 engine.raise_event(GroupMemberEvent::KnownUnknown);
                 }
     }
 
-    // Doubt, transition 5: its content, a
+    // Doubt, transition 8: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_34(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:400 :: Doubt :: _transition_5
-                // W3C SCXML 3.13: Transition 5 actions
+    fn sce_transition_content_45(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:544 :: Doubt :: _transition_8
+                // W3C SCXML 3.13: Transition 8 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Doubt, transition 9: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_46(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:556 :: Doubt :: _transition_9
+                // W3C SCXML 3.13: Transition 9 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2308,12 +2774,12 @@ engine.raise_event(GroupMemberEvent::KnownBack);
                 }
     }
 
-    // Doubt, transition 6: its content, a
+    // Doubt, transition 10: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_35(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:408 :: Doubt :: _transition_6
-                // W3C SCXML 3.13: Transition 6 actions
+    fn sce_transition_content_47(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:564 :: Doubt :: _transition_10
+                // W3C SCXML 3.13: Transition 10 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2333,12 +2799,12 @@ engine.raise_event(GroupMemberEvent::KnownHole);
                 }
     }
 
-    // Doubt, transition 7: its content, a
+    // Doubt, transition 11: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_36(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:417 :: Doubt :: _transition_7
-                // W3C SCXML 3.13: Transition 7 actions
+    fn sce_transition_content_48(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:573 :: Doubt :: _transition_11
+                // W3C SCXML 3.13: Transition 11 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2358,12 +2824,12 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
                 }
     }
 
-    // Doubt, transition 8: its content, a
+    // Doubt, transition 12: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_37(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:425 :: Doubt :: _transition_8
-                // W3C SCXML 3.13: Transition 8 actions
+    fn sce_transition_content_49(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:581 :: Doubt :: _transition_12
+                // W3C SCXML 3.13: Transition 12 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2383,12 +2849,12 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
                 }
     }
 
-    // Doubt, transition 9: its content, a
+    // Doubt, transition 13: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_38(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:433 :: Doubt :: _transition_9
-                // W3C SCXML 3.13: Transition 9 actions
+    fn sce_transition_content_50(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:589 :: Doubt :: _transition_13
+                // W3C SCXML 3.13: Transition 13 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2400,12 +2866,12 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
                 }
     }
 
-    // Doubt, transition 10: its content, a
+    // Doubt, transition 14: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_39(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:438 :: Doubt :: _transition_10
-                // W3C SCXML 3.13: Transition 10 actions
+    fn sce_transition_content_51(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:594 :: Doubt :: _transition_14
+                // W3C SCXML 3.13: Transition 14 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2421,12 +2887,12 @@ self.v_reads = false;
                 }
     }
 
-    // Doubt, transition 11: its content, a
+    // Doubt, transition 15: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_40(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:444 :: Doubt :: _transition_11
-                // W3C SCXML 3.13: Transition 11 actions
+    fn sce_transition_content_52(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:600 :: Doubt :: _transition_15
+                // W3C SCXML 3.13: Transition 15 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2437,12 +2903,12 @@ self.v_reads = false;
                 }
     }
 
-    // Doubt, transition 12: its content, a
+    // Doubt, transition 16: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_41(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:449 :: Doubt :: _transition_12
-                // W3C SCXML 3.13: Transition 12 actions
+    fn sce_transition_content_53(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:605 :: Doubt :: _transition_16
+                // W3C SCXML 3.13: Transition 16 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2464,12 +2930,12 @@ engine.raise_event(GroupMemberEvent::KnownBack);
                 }
     }
 
-    // Doubt, transition 13: its content, a
+    // Doubt, transition 17: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_42(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:458 :: Doubt :: _transition_13
-                // W3C SCXML 3.13: Transition 13 actions
+    fn sce_transition_content_54(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:614 :: Doubt :: _transition_17
+                // W3C SCXML 3.13: Transition 17 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2494,12 +2960,12 @@ engine.raise_event(GroupMemberEvent::KnownHole);
                 }
     }
 
-    // Doubt, transition 14: its content, a
+    // Doubt, transition 18: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_43(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:468 :: Doubt :: _transition_14
-                // W3C SCXML 3.13: Transition 14 actions
+    fn sce_transition_content_55(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:624 :: Doubt :: _transition_18
+                // W3C SCXML 3.13: Transition 18 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2516,12 +2982,12 @@ engine.raise_event(GroupMemberEvent::KnownSkipped);
                 }
     }
 
-    // Doubt, transition 15: its content, a
+    // Doubt, transition 19: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_44(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:476 :: Doubt :: _transition_15
-                // W3C SCXML 3.13: Transition 15 actions
+    fn sce_transition_content_56(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:632 :: Doubt :: _transition_19
+                // W3C SCXML 3.13: Transition 19 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2543,12 +3009,12 @@ engine.raise_event(GroupMemberEvent::KnownHole);
                 }
     }
 
-    // Doubt, transition 16: its content, a
+    // Doubt, transition 20: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_45(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:484 :: Doubt :: _transition_16
-                // W3C SCXML 3.13: Transition 16 actions
+    fn sce_transition_content_57(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:640 :: Doubt :: _transition_20
+                // W3C SCXML 3.13: Transition 20 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2567,12 +3033,12 @@ engine.raise_event(GroupMemberEvent::KnownBack);
                 }
     }
 
-    // Doubt, transition 18: its content, a
+    // Doubt, transition 22: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_47(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:492 :: Doubt :: _transition_18
-                // W3C SCXML 3.13: Transition 18 actions
+    fn sce_transition_content_59(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:648 :: Doubt :: _transition_22
+                // W3C SCXML 3.13: Transition 22 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2581,12 +3047,12 @@ engine.raise_event(GroupMemberEvent::KnownGone);
                 }
     }
 
-    // Doubt, transition 19: its content, a
+    // Doubt, transition 23: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_48(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:495 :: Doubt :: _transition_19
-                // W3C SCXML 3.13: Transition 19 actions
+    fn sce_transition_content_60(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:651 :: Doubt :: _transition_23
+                // W3C SCXML 3.13: Transition 23 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2598,8 +3064,8 @@ engine.raise_event(GroupMemberEvent::KnownGone);
     // Here, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_10(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:249 :: Here :: _transition_1
+    fn sce_transition_content_14(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:317 :: Here :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2622,9 +3088,36 @@ engine.raise_event(GroupMemberEvent::KnownOther);
     // Here, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_11(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:257 :: Here :: _transition_2
+    fn sce_transition_content_15(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:324 :: Here :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = true;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.other">
+engine.raise_event(GroupMemberEvent::KnownOther);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Here, transition 3: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_16(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:333 :: Here :: _transition_3
+                // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2648,31 +3141,105 @@ self.v_proved = true;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.unknown">
 engine.raise_event(GroupMemberEvent::KnownUnknown);
-                }
-    }
-
-    // Here, transition 3: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_12(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:265 :: Here :: _transition_3
-                // W3C SCXML 3.13: Transition 3 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.unproved">
-engine.raise_event(GroupMemberEvent::KnownUnproved);
                 }
     }
 
     // Here, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_13(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:270 :: Here :: _transition_4
+    fn sce_transition_content_17(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:343 :: Here :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = true;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Here, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_18(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:353 :: Here :: _transition_5
+                // W3C SCXML 3.13: Transition 5 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+                }
+    }
+
+    // Here, transition 6: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_19(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:360 :: Here :: _transition_6
+                // W3C SCXML 3.13: Transition 6 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Here, transition 7: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_20(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:367 :: Here :: _transition_7
+                // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2696,17 +3263,64 @@ self.v_proved = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.unknown">
 engine.raise_event(GroupMemberEvent::KnownUnknown);
                 }
     }
 
-    // Here, transition 5: its content, a
+    // Here, transition 8: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_14(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:279 :: Here :: _transition_5
-                // W3C SCXML 3.13: Transition 5 actions
+    fn sce_transition_content_21(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:378 :: Here :: _transition_8
+                // W3C SCXML 3.13: Transition 8 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Here, transition 9: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_22(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:389 :: Here :: _transition_9
+                // W3C SCXML 3.13: Transition 9 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2720,12 +3334,12 @@ engine.raise_event(GroupMemberEvent::KnownFormer);
                 }
     }
 
-    // Here, transition 6: its content, a
+    // Here, transition 10: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:285 :: Here :: _transition_6
-                // W3C SCXML 3.13: Transition 6 actions
+    fn sce_transition_content_23(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:395 :: Here :: _transition_10
+                // W3C SCXML 3.13: Transition 10 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2742,12 +3356,12 @@ engine.raise_event(GroupMemberEvent::KnownHole);
                 }
     }
 
-    // Here, transition 7: its content, a
+    // Here, transition 11: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_16(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:292 :: Here :: _transition_7
-                // W3C SCXML 3.13: Transition 7 actions
+    fn sce_transition_content_24(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:402 :: Here :: _transition_11
+                // W3C SCXML 3.13: Transition 11 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2764,12 +3378,12 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
                 }
     }
 
-    // Here, transition 8: its content, a
+    // Here, transition 12: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_17(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:299 :: Here :: _transition_8
-                // W3C SCXML 3.13: Transition 8 actions
+    fn sce_transition_content_25(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:409 :: Here :: _transition_12
+                // W3C SCXML 3.13: Transition 12 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2786,12 +3400,12 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
                 }
     }
 
-    // Here, transition 9: its content, a
+    // Here, transition 13: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_18(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:305 :: Here :: _transition_9
-                // W3C SCXML 3.13: Transition 9 actions
+    fn sce_transition_content_26(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:415 :: Here :: _transition_13
+                // W3C SCXML 3.13: Transition 13 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2800,12 +3414,12 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
                 }
     }
 
-    // Here, transition 10: its content, a
+    // Here, transition 14: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_19(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:311 :: Here :: _transition_10
-                // W3C SCXML 3.13: Transition 10 actions
+    fn sce_transition_content_27(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:421 :: Here :: _transition_14
+                // W3C SCXML 3.13: Transition 14 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2821,12 +3435,12 @@ self.v_reads = false;
                 }
     }
 
-    // Here, transition 11: its content, a
+    // Here, transition 15: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_20(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:318 :: Here :: _transition_11
-                // W3C SCXML 3.13: Transition 11 actions
+    fn sce_transition_content_28(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:428 :: Here :: _transition_15
+                // W3C SCXML 3.13: Transition 15 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2837,105 +3451,11 @@ self.v_reads = false;
                 }
     }
 
-    // Here, transition 12: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_21(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:323 :: Here :: _transition_12
-                // W3C SCXML 3.13: Transition 12 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
-                }
-    }
-
-    // Here, transition 13: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_22(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:330 :: Here :: _transition_13
-                // W3C SCXML 3.13: Transition 13 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
-
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
-                }
-    }
-
-    // Here, transition 14: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_23(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:339 :: Here :: _transition_14
-                // W3C SCXML 3.13: Transition 14 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.skipped">
-engine.raise_event(GroupMemberEvent::KnownSkipped);
-                }
-    }
-
-    // Here, transition 15: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_24(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:344 :: Here :: _transition_15
-                // W3C SCXML 3.13: Transition 15 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
-                }
-    }
-
     // Here, transition 16: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_25(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:350 :: Here :: _transition_16
+    fn sce_transition_content_29(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:433 :: Here :: _transition_16
                 // W3C SCXML 3.13: Transition 16 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2949,17 +3469,33 @@ self.v_reads = true;
 self.v_proved = true;
 
 
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
                 }
     }
 
     // Here, transition 17: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_26(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:355 :: Here :: _transition_17
+    fn sce_transition_content_30(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:440 :: Here :: _transition_17
                 // W3C SCXML 3.13: Transition 17 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
 
 // W3C SCXML 4.2: <raise event="known.hole">
 engine.raise_event(GroupMemberEvent::KnownHole);
@@ -2969,9 +3505,87 @@ engine.raise_event(GroupMemberEvent::KnownHole);
     // Here, transition 18: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_27(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:358 :: Here :: _transition_18
+    fn sce_transition_content_31(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:449 :: Here :: _transition_18
                 // W3C SCXML 3.13: Transition 18 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.skipped">
+engine.raise_event(GroupMemberEvent::KnownSkipped);
+                }
+    }
+
+    // Here, transition 19: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_32(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:454 :: Here :: _transition_19
+                // W3C SCXML 3.13: Transition 19 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Here, transition 20: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_33(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:460 :: Here :: _transition_20
+                // W3C SCXML 3.13: Transition 20 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+                }
+    }
+
+    // Here, transition 21: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_34(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:465 :: Here :: _transition_21
+                // W3C SCXML 3.13: Transition 21 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // Here, transition 22: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_35(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:468 :: Here :: _transition_22
+                // W3C SCXML 3.13: Transition 22 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -2983,8 +3597,8 @@ engine.raise_event(GroupMemberEvent::KnownGone);
     // Knowledge, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_49(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:505 :: Knowledge :: _transition_0
+    fn sce_transition_content_61(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:661 :: Knowledge :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -2998,8 +3612,8 @@ engine.raise_event(GroupMemberEvent::KnownGone);
     // Knowledge, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_50(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:509 :: Knowledge :: _transition_1
+    fn sce_transition_content_62(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:666 :: Knowledge :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3014,8 +3628,8 @@ self.v_answers = self.v_named;
     // Knowledge, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_51(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:512 :: Knowledge :: _transition_2
+    fn sce_transition_content_63(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:669 :: Knowledge :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3043,14 +3657,24 @@ self.v_last = false;
 self.v_recent = false;
 
 
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = true;
+
+
                 }
     }
 
     // Knowledge, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_52(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:519 :: Knowledge :: _transition_3
+    fn sce_transition_content_64(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:678 :: Knowledge :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3078,14 +3702,24 @@ self.v_last = false;
 self.v_recent = false;
 
 
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = true;
+
+
                 }
     }
 
     // Knowledge, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_53(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:526 :: Knowledge :: _transition_4
+    fn sce_transition_content_65(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:688 :: Knowledge :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3113,15 +3747,80 @@ self.v_last = false;
 self.v_recent = false;
 
 
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
                 }
     }
 
     // Knowledge, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_54(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:533 :: Knowledge :: _transition_5
+    fn sce_transition_content_66(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:698 :: Knowledge :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_life">
+            self.actions.end_life();
+
+
+// W3C SCXML 5.3: <assign location="answers">
+self.v_answers = true;
+
+
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 0;
+
+
+
+// W3C SCXML 5.3: <assign location="last">
+self.v_last = false;
+
+
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
+                }
+    }
+
+    // Knowledge, transition 6: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_67(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:707 :: Knowledge :: _transition_6
+                // W3C SCXML 3.13: Transition 6 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="impossible">
+            self.actions.impossible();
+
+                }
+    }
+
+    // Knowledge, transition 7: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_68(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:710 :: Knowledge :: _transition_7
+                // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3131,12 +3830,12 @@ self.v_recent = false;
                 }
     }
 
-    // Knowledge, transition 6: its content, a
+    // Knowledge, transition 8: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_55(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:537 :: Knowledge :: _transition_6
-                // W3C SCXML 3.13: Transition 6 actions
+    fn sce_transition_content_69(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:714 :: Knowledge :: _transition_8
+                // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3146,12 +3845,12 @@ self.v_recent = false;
                 }
     }
 
-    // Knowledge, transition 8: its content, a
+    // Knowledge, transition 10: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_57(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:541 :: Knowledge :: _transition_8
-                // W3C SCXML 3.13: Transition 8 actions
+    fn sce_transition_content_71(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:718 :: Knowledge :: _transition_10
+                // W3C SCXML 3.13: Transition 10 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3166,12 +3865,12 @@ self.v_recent = false;
                 }
     }
 
-    // Knowledge, transition 10: its content, a
+    // Knowledge, transition 12: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_59(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:547 :: Knowledge :: _transition_10
-                // W3C SCXML 3.13: Transition 10 actions
+    fn sce_transition_content_73(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:724 :: Knowledge :: _transition_12
+                // W3C SCXML 3.13: Transition 12 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3208,15 +3907,25 @@ self.v_said = false;
 self.v_partial = false;
 
 
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
                 }
     }
 
-    // Knowledge, transition 11: its content, a
+    // Knowledge, transition 13: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_60(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:558 :: Knowledge :: _transition_11
-                // W3C SCXML 3.13: Transition 11 actions
+    fn sce_transition_content_74(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:737 :: Knowledge :: _transition_13
+                // W3C SCXML 3.13: Transition 13 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3241,12 +3950,12 @@ self.v_said = true;
                 }
     }
 
-    // Knowledge, transition 12: its content, a
+    // Knowledge, transition 14: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_61(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:566 :: Knowledge :: _transition_12
-                // W3C SCXML 3.13: Transition 12 actions
+    fn sce_transition_content_75(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:745 :: Knowledge :: _transition_14
+                // W3C SCXML 3.13: Transition 14 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3261,12 +3970,12 @@ self.v_said = true;
                 }
     }
 
-    // Knowledge, transition 13: its content, a
+    // Knowledge, transition 15: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_62(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:570 :: Knowledge :: _transition_13
-                // W3C SCXML 3.13: Transition 13 actions
+    fn sce_transition_content_76(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:749 :: Knowledge :: _transition_15
+                // W3C SCXML 3.13: Transition 15 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3276,12 +3985,12 @@ self.v_said = true;
                 }
     }
 
-    // Knowledge, transition 14: its content, a
+    // Knowledge, transition 16: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_63(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:575 :: Knowledge :: _transition_14
-                // W3C SCXML 3.13: Transition 14 actions
+    fn sce_transition_content_77(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:754 :: Knowledge :: _transition_16
+                // W3C SCXML 3.13: Transition 16 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3291,12 +4000,12 @@ self.v_said = true;
                 }
     }
 
-    // Knowledge, transition 16: its content, a
+    // Knowledge, transition 18: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_65(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:581 :: Knowledge :: _transition_16
-                // W3C SCXML 3.13: Transition 16 actions
+    fn sce_transition_content_79(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:760 :: Knowledge :: _transition_18
+                // W3C SCXML 3.13: Transition 18 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3310,7 +4019,7 @@ self.v_said = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_0(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:180 :: Life :: _transition_0
+                // SCE-MAP: group_member.scxml:198 :: Life :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3325,7 +4034,7 @@ self.v_said = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_1(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:183 :: Life :: _transition_1
+                // SCE-MAP: group_member.scxml:201 :: Life :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3340,7 +4049,7 @@ self.v_said = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_2(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:186 :: Life :: _transition_2
+                // SCE-MAP: group_member.scxml:204 :: Life :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3355,7 +4064,7 @@ self.v_said = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_3(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:189 :: Life :: _transition_3
+                // SCE-MAP: group_member.scxml:207 :: Life :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3370,7 +4079,7 @@ self.v_said = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_4(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:192 :: Life :: _transition_4
+                // SCE-MAP: group_member.scxml:210 :: Life :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3385,7 +4094,7 @@ self.v_said = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_5(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:198 :: None :: _transition_0
+                // SCE-MAP: group_member.scxml:216 :: None :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3410,6 +4119,11 @@ self.v_proved = true;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.met">
 engine.raise_event(GroupMemberEvent::KnownMet);
                 }
@@ -3419,7 +4133,7 @@ engine.raise_event(GroupMemberEvent::KnownMet);
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_6(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:208 :: None :: _transition_1
+                // SCE-MAP: group_member.scxml:227 :: None :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3444,8 +4158,16 @@ self.v_proved = true;
 
 
 
-// W3C SCXML 4.2: <raise event="known.unknown">
-engine.raise_event(GroupMemberEvent::KnownUnknown);
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.awaited">
+engine.raise_event(GroupMemberEvent::KnownAwaited);
                 }
     }
 
@@ -3453,13 +4175,13 @@ engine.raise_event(GroupMemberEvent::KnownUnknown);
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_7(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:217 :: None :: _transition_2
+                // SCE-MAP: group_member.scxml:239 :: None :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
 // W3C SCXML 5.3: <assign location="named">
-self.v_named = false;
+self.v_named = true;
 
 
 
@@ -3474,7 +4196,12 @@ self.v_adrift = false;
 
 
 // W3C SCXML 5.3: <assign location="proved">
-self.v_proved = false;
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
 
 
 
@@ -3487,8 +4214,50 @@ engine.raise_event(GroupMemberEvent::KnownMet);
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_8(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:226 :: None :: _transition_3
+                // SCE-MAP: group_member.scxml:250 :: None :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = true;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+                }
+    }
+
+    // None, transition 4: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_9(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:261 :: None :: _transition_4
+                // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3512,16 +4281,144 @@ self.v_proved = false;
 
 
 
-// W3C SCXML 4.2: <raise event="known.unknown">
-engine.raise_event(GroupMemberEvent::KnownUnknown);
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+                }
+    }
+
+    // None, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_10(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:271 :: None :: _transition_5
+                // W3C SCXML 3.13: Transition 5 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.awaited">
+engine.raise_event(GroupMemberEvent::KnownAwaited);
+                }
+    }
+
+    // None, transition 6: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_11(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:282 :: None :: _transition_6
+                // W3C SCXML 3.13: Transition 6 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+                }
+    }
+
+    // None, transition 7: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_12(&mut self, _sce_event_data: GroupMemberEventData, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:292 :: None :: _transition_7
+                // W3C SCXML 3.13: Transition 7 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
                 }
     }
 
     // NoWay, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_88(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:713 :: NoWay :: _transition_0
+    fn sce_transition_content_114(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:954 :: NoWay :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3545,8 +4442,8 @@ self.v_asks = 0;
     // NoWay, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_89(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:720 :: NoWay :: _transition_1
+    fn sce_transition_content_115(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:961 :: NoWay :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3560,8 +4457,8 @@ self.v_asks = 0;
     // NoWay, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_90(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:724 :: NoWay :: _transition_2
+    fn sce_transition_content_116(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:965 :: NoWay :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3580,6 +4477,16 @@ self.v_partial = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
+
 // W3C SCXML 5.3: <assign location="asks">
 self.v_asks = 0;
 
@@ -3595,8 +4502,8 @@ self.v_last = false;
     // NoWay, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_91(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:733 :: NoWay :: _transition_3
+    fn sce_transition_content_117(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:976 :: NoWay :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3610,8 +4517,8 @@ self.v_last = false;
     // NoWay, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_92(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:736 :: NoWay :: _transition_4
+    fn sce_transition_content_118(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:979 :: NoWay :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3625,8 +4532,8 @@ self.v_last = false;
     // NoWay, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_93(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:741 :: NoWay :: _transition_5
+    fn sce_transition_content_119(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:984 :: NoWay :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3646,8 +4553,8 @@ self.v_due = GroupMemberDueEnum::None;
     // Right, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_71(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:600 :: Right :: _transition_0
+    fn sce_transition_content_85(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:779 :: Right :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3661,8 +4568,8 @@ self.v_due = GroupMemberDueEnum::None;
     // Right, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_72(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:603 :: Right :: _transition_1
+    fn sce_transition_content_86(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:782 :: Right :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3676,9 +4583,24 @@ self.v_due = GroupMemberDueEnum::None;
     // Right, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_73(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:606 :: Right :: _transition_2
+    fn sce_transition_content_87(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:786 :: Right :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="keep_former">
+            self.actions.keep_former();
+
+                }
+    }
+
+    // Right, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_90(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:796 :: Right :: _transition_5
+                // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3688,12 +4610,12 @@ self.v_due = GroupMemberDueEnum::None;
                 }
     }
 
-    // Right, transition 3: its content, a
+    // Right, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_74(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:612 :: Right :: _transition_3
-                // W3C SCXML 3.13: Transition 3 actions
+    fn sce_transition_content_91(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:802 :: Right :: _transition_6
+                // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -3706,8 +4628,8 @@ self.v_due = GroupMemberDueEnum::None;
     // ToAsk, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_76(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:632 :: ToAsk :: _transition_0
+    fn sce_transition_content_102(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:871 :: ToAsk :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3731,8 +4653,8 @@ self.v_last = false;
     // ToAsk, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_77(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:639 :: ToAsk :: _transition_1
+    fn sce_transition_content_103(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:878 :: ToAsk :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3747,8 +4669,8 @@ self.v_asks = 0;
     // Waiting, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_78(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:652 :: Waiting :: _transition_0
+    fn sce_transition_content_104(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:891 :: Waiting :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3762,8 +4684,8 @@ self.v_asks = 0;
     // Waiting, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_80(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:656 :: Waiting :: _transition_2
+    fn sce_transition_content_106(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:895 :: Waiting :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3777,8 +4699,8 @@ self.v_asks = 0;
     // Waiting, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_82(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:666 :: Waiting :: _transition_4
+    fn sce_transition_content_108(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:905 :: Waiting :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3807,8 +4729,8 @@ self.v_last = false;
     // Waiting, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_83(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:674 :: Waiting :: _transition_5
+    fn sce_transition_content_109(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:913 :: Waiting :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3822,8 +4744,8 @@ self.v_last = false;
     // Waiting, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_84(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:678 :: Waiting :: _transition_6
+    fn sce_transition_content_110(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:917 :: Waiting :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3842,6 +4764,16 @@ self.v_partial = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
+
 // W3C SCXML 5.3: <assign location="asks">
 self.v_asks = 0;
 
@@ -3857,8 +4789,8 @@ self.v_last = false;
     // Waiting, transition 7: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_85(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:688 :: Waiting :: _transition_7
+    fn sce_transition_content_111(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:929 :: Waiting :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3873,8 +4805,8 @@ self.v_last = true;
     // Waiting, transition 8: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_86(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:694 :: Waiting :: _transition_8
+    fn sce_transition_content_112(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:935 :: Waiting :: _transition_8
                 // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3889,8 +4821,8 @@ self.v_last = false;
     // Waiting, transition 9: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_87(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:699 :: Waiting :: _transition_9
+    fn sce_transition_content_113(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:940 :: Waiting :: _transition_9
                 // W3C SCXML 3.13: Transition 9 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -3956,6 +4888,34 @@ self.v_due = GroupMemberDueEnum::None;
     fn sce_enter_7(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 1;
+
+
+
+// W3C SCXML 5.9: cond="here"
+if self.v_here {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::Window;
+
+} else {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+}
+
+
+            // W3C SCXML G.7: <sce:action name="await_end">
+            self.actions.await_end();
+
+        }
+    }
+
+    fn sce_enter_8(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
 // W3C SCXML 5.9: cond="!here"
 if !self.v_here {
 
@@ -3977,7 +4937,7 @@ self.v_due = GroupMemberDueEnum::Beat;
         }
     }
 
-    fn sce_enter_8(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_enter_9(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="due">
@@ -3987,7 +4947,7 @@ self.v_due = GroupMemberDueEnum::Window;
         }
     }
 
-    fn sce_enter_9(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_enter_10(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="due">
@@ -4084,6 +5044,11 @@ self.v_proved = true;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.met">
 engine.raise_event(GroupMemberEvent::KnownMet);
         }
@@ -4112,8 +5077,16 @@ self.v_proved = true;
 
 
 
-// W3C SCXML 4.2: <raise event="known.unknown">
-engine.raise_event(GroupMemberEvent::KnownUnknown);
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.awaited">
+engine.raise_event(GroupMemberEvent::KnownAwaited);
         }
     }
 
@@ -4121,7 +5094,7 @@ engine.raise_event(GroupMemberEvent::KnownUnknown);
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="named">
-self.v_named = false;
+self.v_named = true;
 
 
 
@@ -4136,7 +5109,12 @@ self.v_adrift = false;
 
 
 // W3C SCXML 5.3: <assign location="proved">
-self.v_proved = false;
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
 
 
 
@@ -4149,52 +5127,6 @@ engine.raise_event(GroupMemberEvent::KnownMet);
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="named">
-self.v_named = false;
-
-
-
-// W3C SCXML 5.3: <assign location="before">
-self.v_before = false;
-
-
-
-// W3C SCXML 5.3: <assign location="adrift">
-self.v_adrift = false;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = false;
-
-
-
-// W3C SCXML 4.2: <raise event="known.unknown">
-engine.raise_event(GroupMemberEvent::KnownUnknown);
-        }
-    }
-
-    fn sce_content_10(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="before">
-self.v_before = true;
-
-
-
-// W3C SCXML 5.3: <assign location="adrift">
-self.v_adrift = false;
-
-
-
-// W3C SCXML 4.2: <raise event="known.other">
-engine.raise_event(GroupMemberEvent::KnownOther);
-        }
-    }
-
-    fn sce_content_11(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="named">
 self.v_named = true;
 
 
@@ -4214,20 +5146,20 @@ self.v_proved = true;
 
 
 
-// W3C SCXML 4.2: <raise event="known.unknown">
-engine.raise_event(GroupMemberEvent::KnownUnknown);
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
         }
     }
 
-    fn sce_content_12(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.unproved">
-engine.raise_event(GroupMemberEvent::KnownUnproved);
-        }
-    }
-
-    fn sce_content_13(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_9(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="named">
@@ -4250,34 +5182,154 @@ self.v_proved = false;
 
 
 
-// W3C SCXML 4.2: <raise event="known.unknown">
-engine.raise_event(GroupMemberEvent::KnownUnknown);
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+        }
+    }
+
+    fn sce_content_10(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.awaited">
+engine.raise_event(GroupMemberEvent::KnownAwaited);
+        }
+    }
+
+    fn sce_content_11(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+        }
+    }
+
+    fn sce_content_12(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.met">
+engine.raise_event(GroupMemberEvent::KnownMet);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
         }
     }
 
     fn sce_content_14(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = true;
 
 
 
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.other">
+engine.raise_event(GroupMemberEvent::KnownOther);
         }
     }
 
     fn sce_content_15(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = true;
 
 
 
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.other">
+engine.raise_event(GroupMemberEvent::KnownOther);
 
 // W3C SCXML 4.2: <raise event="known.hole">
 engine.raise_event(GroupMemberEvent::KnownHole);
@@ -4287,188 +5339,37 @@ engine.raise_event(GroupMemberEvent::KnownHole);
     fn sce_content_16(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = true;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
 // W3C SCXML 5.3: <assign location="adrift">
 self.v_adrift = false;
 
 
 
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
 
-// W3C SCXML 4.2: <raise event="known.joined">
-engine.raise_event(GroupMemberEvent::KnownJoined);
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
         }
     }
 
     fn sce_content_17(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="adrift">
-self.v_adrift = false;
-
-
-
-// W3C SCXML 4.2: <raise event="known.skipped">
-engine.raise_event(GroupMemberEvent::KnownSkipped);
-
-// W3C SCXML 4.2: <raise event="known.joined">
-engine.raise_event(GroupMemberEvent::KnownJoined);
-        }
-    }
-
-    fn sce_content_18(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.joined">
-engine.raise_event(GroupMemberEvent::KnownJoined);
-        }
-    }
-
-    fn sce_content_19(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="adrift">
-self.v_adrift = true;
-
-
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = false;
-
-
-        }
-    }
-
-    fn sce_content_20(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = false;
-
-
-        }
-    }
-
-    fn sce_content_21(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
-        }
-    }
-
-    fn sce_content_22(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
-
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
-        }
-    }
-
-    fn sce_content_23(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.skipped">
-engine.raise_event(GroupMemberEvent::KnownSkipped);
-        }
-    }
-
-    fn sce_content_24(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
-        }
-    }
-
-    fn sce_content_25(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="reads">
-self.v_reads = true;
-
-
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
-
-
-        }
-    }
-
-    fn sce_content_26(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
-        }
-    }
-
-    fn sce_content_27(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.gone">
-engine.raise_event(GroupMemberEvent::KnownGone);
-        }
-    }
-
-    fn sce_content_30(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="before">
-self.v_before = true;
-
-
-
-// W3C SCXML 5.3: <assign location="adrift">
-self.v_adrift = false;
-
-
-
-// W3C SCXML 4.2: <raise event="known.other">
-engine.raise_event(GroupMemberEvent::KnownOther);
-        }
-    }
-
-    fn sce_content_31(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="named">
@@ -4491,20 +5392,49 @@ self.v_proved = true;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.unknown">
 engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
         }
     }
 
-    fn sce_content_32(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_18(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
 
 // W3C SCXML 4.2: <raise event="known.unproved">
 engine.raise_event(GroupMemberEvent::KnownUnproved);
         }
     }
 
-    fn sce_content_33(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_19(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_20(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="named">
@@ -4527,56 +5457,88 @@ self.v_proved = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
 // W3C SCXML 4.2: <raise event="known.unknown">
 engine.raise_event(GroupMemberEvent::KnownUnknown);
         }
     }
 
-    fn sce_content_34(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_21(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
 
 
 
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
-
-// W3C SCXML 4.2: <raise event="known.back">
-engine.raise_event(GroupMemberEvent::KnownBack);
-        }
-    }
-
-    fn sce_content_35(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="proved">
-self.v_proved = true;
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
 
 
-
-// W3C SCXML 4.2: <raise event="known.former">
-engine.raise_event(GroupMemberEvent::KnownFormer);
-
-// W3C SCXML 4.2: <raise event="known.back">
-engine.raise_event(GroupMemberEvent::KnownBack);
-
-// W3C SCXML 4.2: <raise event="known.hole">
-engine.raise_event(GroupMemberEvent::KnownHole);
-        }
-    }
-
-    fn sce_content_36(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
 
 // W3C SCXML 5.3: <assign location="adrift">
 self.v_adrift = false;
 
 
 
-// W3C SCXML 4.2: <raise event="known.back">
-engine.raise_event(GroupMemberEvent::KnownBack);
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_22(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
+        }
+    }
+
+    fn sce_content_23(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_24(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
 
 // W3C SCXML 4.2: <raise event="known.hole">
 engine.raise_event(GroupMemberEvent::KnownHole);
@@ -4586,16 +5548,13 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
         }
     }
 
-    fn sce_content_37(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_25(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="adrift">
 self.v_adrift = false;
 
 
-
-// W3C SCXML 4.2: <raise event="known.back">
-engine.raise_event(GroupMemberEvent::KnownBack);
 
 // W3C SCXML 4.2: <raise event="known.skipped">
 engine.raise_event(GroupMemberEvent::KnownSkipped);
@@ -4605,18 +5564,15 @@ engine.raise_event(GroupMemberEvent::KnownJoined);
         }
     }
 
-    fn sce_content_38(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_26(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
-
-// W3C SCXML 4.2: <raise event="known.back">
-engine.raise_event(GroupMemberEvent::KnownBack);
 
 // W3C SCXML 4.2: <raise event="known.joined">
 engine.raise_event(GroupMemberEvent::KnownJoined);
         }
     }
 
-    fn sce_content_39(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_27(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="adrift">
@@ -4631,7 +5587,7 @@ self.v_reads = false;
         }
     }
 
-    fn sce_content_40(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_28(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="reads">
@@ -4641,7 +5597,423 @@ self.v_reads = false;
         }
     }
 
+    fn sce_content_29(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
+        }
+    }
+
+    fn sce_content_30(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_31(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.skipped">
+engine.raise_event(GroupMemberEvent::KnownSkipped);
+        }
+    }
+
+    fn sce_content_32(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_33(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = true;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+        }
+    }
+
+    fn sce_content_34(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_35(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 4.2: <raise event="known.gone">
+engine.raise_event(GroupMemberEvent::KnownGone);
+        }
+    }
+
+    fn sce_content_38(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = true;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.other">
+engine.raise_event(GroupMemberEvent::KnownOther);
+        }
+    }
+
+    fn sce_content_39(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = true;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.other">
+engine.raise_event(GroupMemberEvent::KnownOther);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_40(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = true;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+        }
+    }
+
     fn sce_content_41(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = true;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_42(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+        }
+    }
+
+    fn sce_content_43(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unproved">
+engine.raise_event(GroupMemberEvent::KnownUnproved);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_44(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+        }
+    }
+
+    fn sce_content_45(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="named">
+self.v_named = false;
+
+
+
+// W3C SCXML 5.3: <assign location="before">
+self.v_before = false;
+
+
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = false;
+
+
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.unknown">
+engine.raise_event(GroupMemberEvent::KnownUnknown);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_46(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
+
+// W3C SCXML 4.2: <raise event="known.back">
+engine.raise_event(GroupMemberEvent::KnownBack);
+        }
+    }
+
+    fn sce_content_47(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="proved">
+self.v_proved = true;
+
+
+
+// W3C SCXML 4.2: <raise event="known.former">
+engine.raise_event(GroupMemberEvent::KnownFormer);
+
+// W3C SCXML 4.2: <raise event="known.back">
+engine.raise_event(GroupMemberEvent::KnownBack);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+        }
+    }
+
+    fn sce_content_48(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.back">
+engine.raise_event(GroupMemberEvent::KnownBack);
+
+// W3C SCXML 4.2: <raise event="known.hole">
+engine.raise_event(GroupMemberEvent::KnownHole);
+
+// W3C SCXML 4.2: <raise event="known.joined">
+engine.raise_event(GroupMemberEvent::KnownJoined);
+        }
+    }
+
+    fn sce_content_49(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = false;
+
+
+
+// W3C SCXML 4.2: <raise event="known.back">
+engine.raise_event(GroupMemberEvent::KnownBack);
+
+// W3C SCXML 4.2: <raise event="known.skipped">
+engine.raise_event(GroupMemberEvent::KnownSkipped);
+
+// W3C SCXML 4.2: <raise event="known.joined">
+engine.raise_event(GroupMemberEvent::KnownJoined);
+        }
+    }
+
+    fn sce_content_50(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 4.2: <raise event="known.back">
+engine.raise_event(GroupMemberEvent::KnownBack);
+
+// W3C SCXML 4.2: <raise event="known.joined">
+engine.raise_event(GroupMemberEvent::KnownJoined);
+        }
+    }
+
+    fn sce_content_51(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="adrift">
+self.v_adrift = true;
+
+
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = false;
+
+
+        }
+    }
+
+    fn sce_content_52(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="reads">
+self.v_reads = false;
+
+
+        }
+    }
+
+    fn sce_content_53(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="reads">
@@ -4662,7 +6034,7 @@ engine.raise_event(GroupMemberEvent::KnownBack);
         }
     }
 
-    fn sce_content_42(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_54(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="reads">
@@ -4686,7 +6058,7 @@ engine.raise_event(GroupMemberEvent::KnownHole);
         }
     }
 
-    fn sce_content_43(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_55(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="reads">
@@ -4702,7 +6074,7 @@ engine.raise_event(GroupMemberEvent::KnownSkipped);
         }
     }
 
-    fn sce_content_44(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_56(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="reads">
@@ -4723,7 +6095,7 @@ engine.raise_event(GroupMemberEvent::KnownHole);
         }
     }
 
-    fn sce_content_45(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_57(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="reads">
@@ -4741,7 +6113,7 @@ engine.raise_event(GroupMemberEvent::KnownBack);
         }
     }
 
-    fn sce_content_47(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_59(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 4.2: <raise event="known.gone">
@@ -4749,7 +6121,7 @@ engine.raise_event(GroupMemberEvent::KnownGone);
         }
     }
 
-    fn sce_content_48(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_60(&mut self, engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 4.2: <raise event="known.gone">
@@ -4757,7 +6129,7 @@ engine.raise_event(GroupMemberEvent::KnownGone);
         }
     }
 
-    fn sce_content_49(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_61(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="tell_held">
@@ -4766,7 +6138,7 @@ engine.raise_event(GroupMemberEvent::KnownGone);
         }
     }
 
-    fn sce_content_50(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_62(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="answers">
@@ -4776,7 +6148,7 @@ self.v_answers = self.v_named;
         }
     }
 
-    fn sce_content_51(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_63(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="doubt_life">
@@ -4802,10 +6174,20 @@ self.v_last = false;
 self.v_recent = false;
 
 
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = true;
+
+
         }
     }
 
-    fn sce_content_52(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_64(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="doubt_life_again">
@@ -4831,10 +6213,20 @@ self.v_last = false;
 self.v_recent = false;
 
 
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = true;
+
+
         }
     }
 
-    fn sce_content_53(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_65(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_life">
@@ -4860,10 +6252,63 @@ self.v_last = false;
 self.v_recent = false;
 
 
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
         }
     }
 
-    fn sce_content_54(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_66(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_life">
+            self.actions.end_life();
+
+
+// W3C SCXML 5.3: <assign location="answers">
+self.v_answers = true;
+
+
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 0;
+
+
+
+// W3C SCXML 5.3: <assign location="last">
+self.v_last = false;
+
+
+
+// W3C SCXML 5.3: <assign location="partial">
+self.v_partial = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
+        }
+    }
+
+    fn sce_content_67(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="impossible">
+            self.actions.impossible();
+
+        }
+    }
+
+    fn sce_content_68(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="keep_former">
@@ -4872,7 +6317,7 @@ self.v_recent = false;
         }
     }
 
-    fn sce_content_55(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_69(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -4881,7 +6326,7 @@ self.v_recent = false;
         }
     }
 
-    fn sce_content_57(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_71(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="settle_lines">
@@ -4895,7 +6340,7 @@ self.v_recent = false;
         }
     }
 
-    fn sce_content_59(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_73(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="drop_lines">
@@ -4931,10 +6376,20 @@ self.v_said = false;
 self.v_partial = false;
 
 
+
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
         }
     }
 
-    fn sce_content_60(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_74(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="stand_line">
@@ -4958,7 +6413,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_61(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_75(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="stand_line">
@@ -4972,7 +6427,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_62(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_76(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="end_line">
@@ -4981,7 +6436,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_63(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_77(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -4990,7 +6445,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_65(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_79(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_former">
@@ -4999,7 +6454,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_71(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_85(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="tell_held">
@@ -5008,7 +6463,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_72(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_86(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -5017,7 +6472,16 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_73(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_87(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="keep_former">
+            self.actions.keep_former();
+
+        }
+    }
+
+    fn sce_content_90(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -5026,7 +6490,7 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_74(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_91(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_rest">
@@ -5035,7 +6499,54 @@ self.v_said = true;
         }
     }
 
-    fn sce_content_76(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_95(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lines_unsure">
+            self.actions.lines_unsure();
+
+        }
+    }
+
+    fn sce_content_97(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="lines_unsure">
+            self.actions.lines_unsure();
+
+        }
+    }
+
+    fn sce_content_98(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 0;
+
+
+        }
+    }
+
+    fn sce_content_99(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="asks">
+self.v_asks = 0;
+
+
+        }
+    }
+
+    fn sce_content_100(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="sweep_rest">
+            self.actions.sweep_rest();
+
+        }
+    }
+
+    fn sce_content_102(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="say_ask">
@@ -5054,7 +6565,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_77(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_103(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="asks">
@@ -5064,7 +6575,7 @@ self.v_asks = 0;
         }
     }
 
-    fn sce_content_78(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_104(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -5073,7 +6584,7 @@ self.v_asks = 0;
         }
     }
 
-    fn sce_content_80(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_106(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -5082,7 +6593,7 @@ self.v_asks = 0;
         }
     }
 
-    fn sce_content_82(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_108(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_rest">
@@ -5106,7 +6617,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_83(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_109(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_rest">
@@ -5115,7 +6626,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_84(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_110(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_asked">
@@ -5132,6 +6643,16 @@ self.v_partial = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
+
 // W3C SCXML 5.3: <assign location="asks">
 self.v_asks = 0;
 
@@ -5144,7 +6665,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_85(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_111(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="last">
@@ -5154,7 +6675,7 @@ self.v_last = true;
         }
     }
 
-    fn sce_content_86(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_112(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="last">
@@ -5164,7 +6685,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_87(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_113(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="last">
@@ -5174,7 +6695,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_88(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_114(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_rest">
@@ -5193,7 +6714,7 @@ self.v_asks = 0;
         }
     }
 
-    fn sce_content_89(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_115(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_rest">
@@ -5202,7 +6723,7 @@ self.v_asks = 0;
         }
     }
 
-    fn sce_content_90(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_116(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="sweep_asked">
@@ -5219,6 +6740,16 @@ self.v_partial = false;
 
 
 
+// W3C SCXML 5.3: <assign location="stood">
+self.v_stood = false;
+
+
+
+// W3C SCXML 5.3: <assign location="doubted">
+self.v_doubted = false;
+
+
+
 // W3C SCXML 5.3: <assign location="asks">
 self.v_asks = 0;
 
@@ -5231,7 +6762,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_91(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_117(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -5240,7 +6771,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_92(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_118(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="lines_unsure">
@@ -5249,7 +6780,7 @@ self.v_last = false;
         }
     }
 
-    fn sce_content_93(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+    fn sce_content_119(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
         'action_block: {
 
 // W3C SCXML 5.3: <assign location="asks">
@@ -5265,223 +6796,311 @@ self.v_due = GroupMemberDueEnum::None;
     }
 
     fn sce_guard_5(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && (ev.first || ev.stood))
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.first)
     }
 
     fn sce_guard_6(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed)
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.stood && ev.awaited)
     }
 
     fn sce_guard_7(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.first || ev.stood)
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.stood)
+    }
+
+    fn sce_guard_8(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed)
     }
 
     fn sce_guard_9(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before)
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.first)
     }
 
     fn sce_guard_10(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other)
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.stood && ev.awaited)
     }
 
     fn sce_guard_11(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed)
-    }
-
-    fn sce_guard_12(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown)
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.stood)
     }
 
     fn sce_guard_13(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown)
-    }
-
-    fn sce_guard_14(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same)
-    }
-
-    fn sce_guard_15(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown)
-    }
-
-    fn sce_guard_16(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::SameMissed)
-    }
-
-    fn sce_guard_17(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped)
-    }
-
-    fn sce_guard_19(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same))
-    }
-
-    fn sce_guard_20(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown))
-    }
-
-    fn sce_guard_21(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same)
-    }
-
-    fn sce_guard_22(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown)
-    }
-
-    fn sce_guard_23(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && ev.life == GroupMemberVerdictEnum::SameMissed)
-    }
-
-    fn sce_guard_24(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::SameMissed)
-    }
-
-    fn sce_guard_29(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before)
     }
 
-    fn sce_guard_30(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_14(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other && ev.first)
+    }
+
+    fn sce_guard_15(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other)
     }
 
-    fn sce_guard_31(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_16(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.first)
+    }
+
+    fn sce_guard_17(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed)
     }
 
-    fn sce_guard_32(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_18(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first)
+    }
+
+    fn sce_guard_19(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown)
     }
 
-    fn sce_guard_33(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_20(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first)
+    }
+
+    fn sce_guard_21(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown)
     }
 
-    fn sce_guard_34(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far)
+    fn sce_guard_22(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same)
     }
 
-    fn sce_guard_35(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_23(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown)
     }
 
-    fn sce_guard_36(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed)
+    fn sce_guard_24(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::SameMissed)
     }
 
-    fn sce_guard_37(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_25(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped)
     }
 
-    fn sce_guard_39(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_27(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same))
     }
 
-    fn sce_guard_40(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_28(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown))
     }
 
-    fn sce_guard_41(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far)
+    fn sce_guard_29(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same)
     }
 
-    fn sce_guard_42(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_30(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown)
     }
 
+    fn sce_guard_31(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && ev.life == GroupMemberVerdictEnum::SameMissed)
+    }
+
+    fn sce_guard_32(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::SameMissed)
+    }
+
+    fn sce_guard_37(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Before)
+    }
+
+    fn sce_guard_38(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other && ev.first)
+    }
+
+    fn sce_guard_39(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Other)
+    }
+
+    fn sce_guard_40(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed && ev.first)
+    }
+
+    fn sce_guard_41(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::UnknownNamed)
+    }
+
+    fn sce_guard_42(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first)
+    }
+
     fn sce_guard_43(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && !ev.far && ev.life == GroupMemberVerdictEnum::SameMissed)
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if !self.v_proved && ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown)
     }
 
     fn sce_guard_44(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown && ev.first)
+    }
+
+    fn sce_guard_45(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life == GroupMemberVerdictEnum::Unknown && ev.was == GroupMemberVerdictEnum::Unknown)
+    }
+
+    fn sce_guard_46(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far)
+    }
+
+    fn sce_guard_47(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown)
+    }
+
+    fn sce_guard_48(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed)
+    }
+
+    fn sce_guard_49(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeJoin(ev) if self.v_adrift || ev.life == GroupMemberVerdictEnum::SameSkipped)
+    }
+
+    fn sce_guard_51(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && self.v_before && (self.v_adrift || ev.life != GroupMemberVerdictEnum::Same))
+    }
+
+    fn sce_guard_52(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life == GroupMemberVerdictEnum::Unknown && (self.v_named || ev.was == GroupMemberVerdictEnum::Unknown))
+    }
+
+    fn sce_guard_53(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was == GroupMemberVerdictEnum::Same && !ev.far)
+    }
+
+    fn sce_guard_54(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.life != GroupMemberVerdictEnum::Same && ev.was != GroupMemberVerdictEnum::Unknown)
+    }
+
+    fn sce_guard_55(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if self.v_named && !ev.far && ev.life == GroupMemberVerdictEnum::SameMissed)
+    }
+
+    fn sce_guard_56(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::NodeFrame(ev) if ev.far || ev.life == GroupMemberVerdictEnum::SameMissed)
     }
 
-    fn sce_guard_57(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+    fn sce_guard_65(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
         self.v_recent
     }
 
-    fn sce_guard_60(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::WordToken(ev) if self.v_answers || ev.ours)
-    }
-
-    fn sce_guard_62(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if ev.here || self.v_named)
-    }
-
-    fn sce_guard_65(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        !self.v_named
-    }
-
-    fn sce_guard_73(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named))
+    fn sce_guard_71(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_recent
     }
 
     fn sce_guard_74(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest)
+        matches!(sce_event_data, GroupMemberEventData::WordToken(ev) if self.v_answers || ev.ours)
     }
 
-    fn sce_guard_75(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_said && self.v_partial
+    fn sce_guard_76(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if ev.here || self.v_named)
     }
 
-    fn sce_guard_76(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_here && self.v_asks < 4
-    }
-
-    fn sce_guard_77(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_asks >= 4
-    }
-
-    fn sce_guard_80(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named))
-    }
-
-    fn sce_guard_81(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_said
-    }
-
-    fn sce_guard_82(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone)
-    }
-
-    fn sce_guard_83(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest)
-    }
-
-    fn sce_guard_84(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers))
-    }
-
-    fn sce_guard_85(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours)
-    }
-
-    fn sce_guard_86(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_here && (self.v_answers || self.v_asks < 4 && !self.v_last)
+    fn sce_guard_79(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        !self.v_named
     }
 
     fn sce_guard_87(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_here
+        self.v_doubted
     }
 
-    fn sce_guard_88(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone)
-    }
-
-    fn sce_guard_89(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest)
+    fn sce_guard_88(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_named && self.v_doubted
     }
 
     fn sce_guard_90(&mut self, sce_event_data: GroupMemberEventData) -> bool {
-        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers))
-    }
-
-    fn sce_guard_92(&mut self, sce_event_data: GroupMemberEventData) -> bool {
         matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named))
     }
 
-    fn sce_guard_94(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
-        self.v_said
+    fn sce_guard_91(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest)
+    }
+
+    fn sce_guard_92(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_said && self.v_partial
+    }
+
+    fn sce_guard_93(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if ev.stand && (self.v_stood || self.v_partial))
+    }
+
+    fn sce_guard_94(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if ev.stand)
+    }
+
+    fn sce_guard_97(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named))
+    }
+
+    fn sce_guard_98(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.held)
+    }
+
+    fn sce_guard_99(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && !ev.rest)
+    }
+
+    fn sce_guard_100(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours)
+    }
+
+    fn sce_guard_101(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_here
+    }
+
+    fn sce_guard_102(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_here && self.v_asks < 4
+    }
+
+    fn sce_guard_103(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_asks >= 4
+    }
+
+    fn sce_guard_106(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named))
+    }
+
+    fn sce_guard_107(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if self.v_said || ev.stand)
+    }
+
+    fn sce_guard_108(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone)
+    }
+
+    fn sce_guard_109(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest)
+    }
+
+    fn sce_guard_110(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers))
+    }
+
+    fn sce_guard_111(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours)
+    }
+
+    fn sce_guard_112(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_here && (self.v_answers || self.v_asks < 4 && !self.v_last)
+    }
+
+    fn sce_guard_113(&mut self, _sce_event_data: GroupMemberEventData) -> bool {
+        self.v_here
+    }
+
+    fn sce_guard_114(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.alone)
+    }
+
+    fn sce_guard_115(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && ev.rest)
+    }
+
+    fn sce_guard_116(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::AnswerEnd(ev) if ev.ours && (ev.again || self.v_answers))
+    }
+
+    fn sce_guard_118(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::WordEnd(ev) if !(ev.here || self.v_named))
+    }
+
+    fn sce_guard_120(&mut self, sce_event_data: GroupMemberEventData) -> bool {
+        matches!(sce_event_data, GroupMemberEventData::TokensHeard(ev) if self.v_said || ev.stand)
     }
 
 }
@@ -5613,6 +7232,12 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
         self.process_event_with(GroupMemberEvent::NodeJoin, GroupMemberEventData::NodeJoin(event_data));
     }
 
+    /// `tokens.heard` processed now with `event_data`, its data, lent for this
+    /// call alone, as the engine's `process_tokens_heard_with` processes it (docs/adr/0124).
+    pub fn process_tokens_heard_with(&mut self, event_data: GroupMemberTokensHeardRef) {
+        self.process_event_with(GroupMemberEvent::TokensHeard, GroupMemberEventData::TokensHeard(event_data));
+    }
+
     /// `word.end` processed now with `event_data`, its data, lent for this
     /// call alone, as the engine's `process_word_end_with` processes it (docs/adr/0124).
     pub fn process_word_end_with(&mut self, event_data: GroupMemberWordEndRef) {
@@ -5740,7 +7365,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
     /// order, and the state the machine is in afterwards.
     fn sce_enter_initial(&mut self) {
         self.sce_enter_set(0x67, 0x22, 0);
-        self.sce_settle(0x67, 0x3ff);
+        self.sce_settle(0x67, 0x7ff);
     }
 
     /// Appendix D's selectTransitions for `event`, and its
@@ -5756,222 +7381,28 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
             GroupMemberEvent::AnswerEnd => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_74(sce_event_data) {
-                            sce_enabled.add_once(74);
+                        if self.policy.sce_guard_91(sce_event_data) {
+                            sce_enabled.add_once(91);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(64);
+                        sce_enabled.add_once(78);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(64);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_82(sce_event_data) {
-                            sce_enabled.add_once(82);
+                        if self.policy.sce_guard_98(sce_event_data) {
+                            sce_enabled.add_once(98);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_83(sce_event_data) {
-                            sce_enabled.add_once(83);
+                        if self.policy.sce_guard_99(sce_event_data) {
+                            sce_enabled.add_once(99);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_84(sce_event_data) {
-                            sce_enabled.add_once(84);
+                        if self.policy.sce_guard_100(sce_event_data) {
+                            sce_enabled.add_once(100);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_85(sce_event_data) {
-                            sce_enabled.add_once(85);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(64);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_88(sce_event_data) {
-                            sce_enabled.add_once(88);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_89(sce_event_data) {
-                            sce_enabled.add_once(89);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_90(sce_event_data) {
-                            sce_enabled.add_once(90);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(64);
-                    }
-                }
-            }
-            GroupMemberEvent::AskDue => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(67);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_76(sce_event_data) {
-                            sce_enabled.add_once(76);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(67);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(67);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(67);
-                    }
-                }
-            }
-            GroupMemberEvent::BeatOver => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(69);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_77(sce_event_data) {
-                            sce_enabled.add_once(77);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(69);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(69);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(93);
-                    }
-                }
-            }
-            GroupMemberEvent::FormerOver => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_65(sce_event_data) {
-                            sce_enabled.add_once(65);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(66);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_65(sce_event_data) {
-                            sce_enabled.add_once(65);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(66);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_65(sce_event_data) {
-                            sce_enabled.add_once(65);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(66);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_65(sce_event_data) {
-                            sce_enabled.add_once(65);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(66);
-                    }
-                }
-            }
-            GroupMemberEvent::KnownBack => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(71);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(49);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(49);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(49);
-                    }
-                }
-            }
-            GroupMemberEvent::KnownFormer => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(54);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(54);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(54);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(54);
-                    }
-                }
-            }
-            GroupMemberEvent::KnownGone => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(59);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(59);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(59);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(59);
-                    }
-                }
-            }
-            GroupMemberEvent::KnownHole => {
-                if (sce_active & 0x40) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(72);
-                    }
-                }
-                if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(55);
+                        sce_enabled.add_once(78);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
@@ -5981,155 +7412,494 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(91);
+                        if self.policy.sce_guard_108(sce_event_data) {
+                            sce_enabled.add_once(108);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_109(sce_event_data) {
+                            sce_enabled.add_once(109);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_110(sce_event_data) {
+                            sce_enabled.add_once(110);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_111(sce_event_data) {
+                            sce_enabled.add_once(111);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(78);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_114(sce_event_data) {
+                            sce_enabled.add_once(114);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_115(sce_event_data) {
+                            sce_enabled.add_once(115);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_116(sce_event_data) {
+                            sce_enabled.add_once(116);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(78);
+                    }
+                }
+            }
+            GroupMemberEvent::AskDue => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(81);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(81);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_102(sce_event_data) {
+                            sce_enabled.add_once(102);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(81);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(81);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(81);
+                    }
+                }
+            }
+            GroupMemberEvent::BeatOver => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(83);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(83);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_103(sce_event_data) {
+                            sce_enabled.add_once(103);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(83);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(83);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(119);
+                    }
+                }
+            }
+            GroupMemberEvent::FormerOver => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_88(sce_event_data) {
+                            sce_enabled.add_once(88);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_79(sce_event_data) {
+                            sce_enabled.add_once(79);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(80);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_79(sce_event_data) {
+                            sce_enabled.add_once(79);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(80);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_79(sce_event_data) {
+                            sce_enabled.add_once(79);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(80);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_79(sce_event_data) {
+                            sce_enabled.add_once(79);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(80);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_79(sce_event_data) {
+                            sce_enabled.add_once(79);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(80);
+                    }
+                }
+            }
+            GroupMemberEvent::KnownAwaited => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(89);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(67);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(67);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(67);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(67);
+                    }
+                }
+            }
+            GroupMemberEvent::KnownBack => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(85);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(61);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(61);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(61);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(61);
+                    }
+                }
+            }
+            GroupMemberEvent::KnownFormer => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_87(sce_event_data) {
+                            sce_enabled.add_once(87);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(68);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(68);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(68);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(68);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(68);
+                    }
+                }
+            }
+            GroupMemberEvent::KnownGone => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(73);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(73);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(73);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(73);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(73);
+                    }
+                }
+            }
+            GroupMemberEvent::KnownHole => {
+                if (sce_active & 0x40) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(86);
+                    }
+                }
+                if (sce_active & 0x80) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(95);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(69);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(104);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(117);
                     }
                 }
             }
             GroupMemberEvent::KnownJoined => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_57(sce_event_data) {
-                            sce_enabled.add_once(57);
+                        if self.policy.sce_guard_71(sce_event_data) {
+                            sce_enabled.add_once(71);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(58);
+                        sce_enabled.add_once(72);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_57(sce_event_data) {
-                            sce_enabled.add_once(57);
+                        if self.policy.sce_guard_71(sce_event_data) {
+                            sce_enabled.add_once(71);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(58);
+                        sce_enabled.add_once(72);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_57(sce_event_data) {
-                            sce_enabled.add_once(57);
+                        if self.policy.sce_guard_71(sce_event_data) {
+                            sce_enabled.add_once(71);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(58);
+                        sce_enabled.add_once(72);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_57(sce_event_data) {
-                            sce_enabled.add_once(57);
+                        if self.policy.sce_guard_71(sce_event_data) {
+                            sce_enabled.add_once(71);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(58);
+                        sce_enabled.add_once(72);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_71(sce_event_data) {
+                            sce_enabled.add_once(71);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(72);
                     }
                 }
             }
             GroupMemberEvent::KnownMet => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(50);
+                        sce_enabled.add_once(62);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(50);
+                        sce_enabled.add_once(62);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(50);
+                        sce_enabled.add_once(62);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(50);
+                        sce_enabled.add_once(62);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(62);
                     }
                 }
             }
             GroupMemberEvent::KnownOther => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(53);
+                        if self.policy.sce_guard_65(sce_event_data) {
+                            sce_enabled.add_once(65);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(66);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(53);
+                        if self.policy.sce_guard_65(sce_event_data) {
+                            sce_enabled.add_once(65);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(66);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(53);
+                        if self.policy.sce_guard_65(sce_event_data) {
+                            sce_enabled.add_once(65);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(66);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(53);
+                        if self.policy.sce_guard_65(sce_event_data) {
+                            sce_enabled.add_once(65);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(66);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_65(sce_event_data) {
+                            sce_enabled.add_once(65);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(66);
                     }
                 }
             }
             GroupMemberEvent::KnownSkipped => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(56);
+                        sce_enabled.add_once(70);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(56);
+                        sce_enabled.add_once(96);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(79);
+                        sce_enabled.add_once(70);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(56);
+                        sce_enabled.add_once(105);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(70);
                     }
                 }
             }
             GroupMemberEvent::KnownUnknown => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(51);
+                        sce_enabled.add_once(63);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(51);
+                        sce_enabled.add_once(63);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(51);
+                        sce_enabled.add_once(63);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(51);
+                        sce_enabled.add_once(63);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(63);
                     }
                 }
             }
             GroupMemberEvent::KnownUnproved => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(52);
+                        sce_enabled.add_once(64);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(52);
+                        sce_enabled.add_once(64);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(52);
+                        sce_enabled.add_once(64);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(52);
+                        sce_enabled.add_once(64);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(64);
                     }
                 }
             }
@@ -6141,6 +7911,140 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 }
                 if (sce_active & 0x8) != 0 {
                     'sce_ask: {
+                        if self.policy.sce_guard_27(sce_event_data) {
+                            sce_enabled.add_once(27);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_28(sce_event_data) {
+                            sce_enabled.add_once(28);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_29(sce_event_data) {
+                            sce_enabled.add_once(29);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_30(sce_event_data) {
+                            sce_enabled.add_once(30);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_31(sce_event_data) {
+                            sce_enabled.add_once(31);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_32(sce_event_data) {
+                            sce_enabled.add_once(32);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(33);
+                    }
+                }
+                if (sce_active & 0x10) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_51(sce_event_data) {
+                            sce_enabled.add_once(51);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_52(sce_event_data) {
+                            sce_enabled.add_once(52);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_53(sce_event_data) {
+                            sce_enabled.add_once(53);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_54(sce_event_data) {
+                            sce_enabled.add_once(54);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_55(sce_event_data) {
+                            sce_enabled.add_once(55);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_56(sce_event_data) {
+                            sce_enabled.add_once(56);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(57);
+                    }
+                }
+            }
+            GroupMemberEvent::NodeHole => {
+                if (sce_active & 0x4) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(1);
+                    }
+                }
+                if (sce_active & 0x8) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(34);
+                    }
+                }
+                if (sce_active & 0x10) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(58);
+                    }
+                }
+            }
+            GroupMemberEvent::NodeJoin => {
+                if (sce_active & 0x4) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_5(sce_event_data) {
+                            sce_enabled.add_once(5);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_6(sce_event_data) {
+                            sce_enabled.add_once(6);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_7(sce_event_data) {
+                            sce_enabled.add_once(7);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_8(sce_event_data) {
+                            sce_enabled.add_once(8);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_9(sce_event_data) {
+                            sce_enabled.add_once(9);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_10(sce_event_data) {
+                            sce_enabled.add_once(10);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_11(sce_event_data) {
+                            sce_enabled.add_once(11);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(12);
+                    }
+                }
+                if (sce_active & 0x8) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_13(sce_event_data) {
+                            sce_enabled.add_once(13);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_14(sce_event_data) {
+                            sce_enabled.add_once(14);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_15(sce_event_data) {
+                            sce_enabled.add_once(15);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_16(sce_event_data) {
+                            sce_enabled.add_once(16);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_17(sce_event_data) {
+                            sce_enabled.add_once(17);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_18(sce_event_data) {
+                            sce_enabled.add_once(18);
+                            break 'sce_ask;
+                        }
                         if self.policy.sce_guard_19(sce_event_data) {
                             sce_enabled.add_once(19);
                             break 'sce_ask;
@@ -6165,11 +8069,23 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                             sce_enabled.add_once(24);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(25);
+                        if self.policy.sce_guard_25(sce_event_data) {
+                            sce_enabled.add_once(25);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(26);
                     }
                 }
                 if (sce_active & 0x10) != 0 {
                     'sce_ask: {
+                        if self.policy.sce_guard_37(sce_event_data) {
+                            sce_enabled.add_once(37);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_38(sce_event_data) {
+                            sce_enabled.add_once(38);
+                            break 'sce_ask;
+                        }
                         if self.policy.sce_guard_39(sce_event_data) {
                             sce_enabled.add_once(39);
                             break 'sce_ask;
@@ -6194,125 +8110,27 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                             sce_enabled.add_once(44);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(45);
-                    }
-                }
-            }
-            GroupMemberEvent::NodeHole => {
-                if (sce_active & 0x4) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(1);
-                    }
-                }
-                if (sce_active & 0x8) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(26);
-                    }
-                }
-                if (sce_active & 0x10) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(46);
-                    }
-                }
-            }
-            GroupMemberEvent::NodeJoin => {
-                if (sce_active & 0x4) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_5(sce_event_data) {
-                            sce_enabled.add_once(5);
+                        if self.policy.sce_guard_45(sce_event_data) {
+                            sce_enabled.add_once(45);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_6(sce_event_data) {
-                            sce_enabled.add_once(6);
+                        if self.policy.sce_guard_46(sce_event_data) {
+                            sce_enabled.add_once(46);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_7(sce_event_data) {
-                            sce_enabled.add_once(7);
+                        if self.policy.sce_guard_47(sce_event_data) {
+                            sce_enabled.add_once(47);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(8);
-                    }
-                }
-                if (sce_active & 0x8) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_9(sce_event_data) {
-                            sce_enabled.add_once(9);
+                        if self.policy.sce_guard_48(sce_event_data) {
+                            sce_enabled.add_once(48);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_10(sce_event_data) {
-                            sce_enabled.add_once(10);
+                        if self.policy.sce_guard_49(sce_event_data) {
+                            sce_enabled.add_once(49);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_11(sce_event_data) {
-                            sce_enabled.add_once(11);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_12(sce_event_data) {
-                            sce_enabled.add_once(12);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_13(sce_event_data) {
-                            sce_enabled.add_once(13);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_14(sce_event_data) {
-                            sce_enabled.add_once(14);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_15(sce_event_data) {
-                            sce_enabled.add_once(15);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_16(sce_event_data) {
-                            sce_enabled.add_once(16);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_17(sce_event_data) {
-                            sce_enabled.add_once(17);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(18);
-                    }
-                }
-                if (sce_active & 0x10) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_29(sce_event_data) {
-                            sce_enabled.add_once(29);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_30(sce_event_data) {
-                            sce_enabled.add_once(30);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_31(sce_event_data) {
-                            sce_enabled.add_once(31);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_32(sce_event_data) {
-                            sce_enabled.add_once(32);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_33(sce_event_data) {
-                            sce_enabled.add_once(33);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_34(sce_event_data) {
-                            sce_enabled.add_once(34);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_35(sce_event_data) {
-                            sce_enabled.add_once(35);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_36(sce_event_data) {
-                            sce_enabled.add_once(36);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_37(sce_event_data) {
-                            sce_enabled.add_once(37);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(38);
+                        sce_enabled.add_once(50);
                     }
                 }
             }
@@ -6324,12 +8142,12 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 }
                 if (sce_active & 0x8) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(27);
+                        sce_enabled.add_once(35);
                     }
                 }
                 if (sce_active & 0x10) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(47);
+                        sce_enabled.add_once(59);
                     }
                 }
             }
@@ -6341,7 +8159,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 }
                 if (sce_active & 0x8) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(28);
+                        sce_enabled.add_once(36);
                     }
                 }
                 if (sce_active & 0x10) != 0 {
@@ -6363,159 +8181,203 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 }
                 if (sce_active & 0x10) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(48);
+                        sce_enabled.add_once(60);
                     }
                 }
             }
             GroupMemberEvent::TokensHeard => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_75(sce_event_data) {
-                            sce_enabled.add_once(75);
+                        if self.policy.sce_guard_92(sce_event_data) {
+                            sce_enabled.add_once(92);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(70);
+                        if self.policy.sce_guard_93(sce_event_data) {
+                            sce_enabled.add_once(93);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(84);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
-                    'sce_ask: {
-                        sce_enabled.add_once(70);
-                    }
-                }
-                if (sce_active & 0x100) != 0 {
-                    'sce_ask: {
-                        if self.policy.sce_guard_81(sce_event_data) {
-                            sce_enabled.add_once(81);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(70);
-                    }
-                }
-                if (sce_active & 0x200) != 0 {
                     'sce_ask: {
                         if self.policy.sce_guard_94(sce_event_data) {
                             sce_enabled.add_once(94);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(70);
+                        sce_enabled.add_once(84);
+                    }
+                }
+                if (sce_active & 0x100) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(84);
+                    }
+                }
+                if (sce_active & 0x200) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_107(sce_event_data) {
+                            sce_enabled.add_once(107);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(84);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_120(sce_event_data) {
+                            sce_enabled.add_once(120);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(84);
                     }
                 }
             }
             GroupMemberEvent::WindowOver => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(68);
+                        sce_enabled.add_once(82);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(68);
+                        if self.policy.sce_guard_101(sce_event_data) {
+                            sce_enabled.add_once(101);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(82);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_86(sce_event_data) {
-                            sce_enabled.add_once(86);
-                            break 'sce_ask;
-                        }
-                        if self.policy.sce_guard_87(sce_event_data) {
-                            sce_enabled.add_once(87);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(68);
+                        sce_enabled.add_once(82);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        sce_enabled.add_once(68);
+                        if self.policy.sce_guard_112(sce_event_data) {
+                            sce_enabled.add_once(112);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_113(sce_event_data) {
+                            sce_enabled.add_once(113);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(82);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        sce_enabled.add_once(82);
                     }
                 }
             }
             GroupMemberEvent::WordEnd => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_73(sce_event_data) {
-                            sce_enabled.add_once(73);
+                        if self.policy.sce_guard_90(sce_event_data) {
+                            sce_enabled.add_once(90);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_62(sce_event_data) {
-                            sce_enabled.add_once(62);
+                        if self.policy.sce_guard_76(sce_event_data) {
+                            sce_enabled.add_once(76);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(63);
+                        sce_enabled.add_once(77);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_62(sce_event_data) {
-                            sce_enabled.add_once(62);
+                        if self.policy.sce_guard_97(sce_event_data) {
+                            sce_enabled.add_once(97);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(63);
+                        if self.policy.sce_guard_76(sce_event_data) {
+                            sce_enabled.add_once(76);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(77);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_80(sce_event_data) {
-                            sce_enabled.add_once(80);
+                        if self.policy.sce_guard_76(sce_event_data) {
+                            sce_enabled.add_once(76);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_62(sce_event_data) {
-                            sce_enabled.add_once(62);
-                            break 'sce_ask;
-                        }
-                        sce_enabled.add_once(63);
+                        sce_enabled.add_once(77);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_92(sce_event_data) {
-                            sce_enabled.add_once(92);
+                        if self.policy.sce_guard_106(sce_event_data) {
+                            sce_enabled.add_once(106);
                             break 'sce_ask;
                         }
-                        if self.policy.sce_guard_62(sce_event_data) {
-                            sce_enabled.add_once(62);
+                        if self.policy.sce_guard_76(sce_event_data) {
+                            sce_enabled.add_once(76);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(63);
+                        sce_enabled.add_once(77);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_118(sce_event_data) {
+                            sce_enabled.add_once(118);
+                            break 'sce_ask;
+                        }
+                        if self.policy.sce_guard_76(sce_event_data) {
+                            sce_enabled.add_once(76);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(77);
                     }
                 }
             }
             GroupMemberEvent::WordToken => {
                 if (sce_active & 0x40) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_60(sce_event_data) {
-                            sce_enabled.add_once(60);
+                        if self.policy.sce_guard_74(sce_event_data) {
+                            sce_enabled.add_once(74);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(61);
+                        sce_enabled.add_once(75);
                     }
                 }
                 if (sce_active & 0x80) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_60(sce_event_data) {
-                            sce_enabled.add_once(60);
+                        if self.policy.sce_guard_74(sce_event_data) {
+                            sce_enabled.add_once(74);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(61);
+                        sce_enabled.add_once(75);
                     }
                 }
                 if (sce_active & 0x100) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_60(sce_event_data) {
-                            sce_enabled.add_once(60);
+                        if self.policy.sce_guard_74(sce_event_data) {
+                            sce_enabled.add_once(74);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(61);
+                        sce_enabled.add_once(75);
                     }
                 }
                 if (sce_active & 0x200) != 0 {
                     'sce_ask: {
-                        if self.policy.sce_guard_60(sce_event_data) {
-                            sce_enabled.add_once(60);
+                        if self.policy.sce_guard_74(sce_event_data) {
+                            sce_enabled.add_once(74);
                             break 'sce_ask;
                         }
-                        sce_enabled.add_once(61);
+                        sce_enabled.add_once(75);
+                    }
+                }
+                if (sce_active & 0x400) != 0 {
+                    'sce_ask: {
+                        if self.policy.sce_guard_74(sce_event_data) {
+                            sce_enabled.add_once(74);
+                            break 'sce_ask;
+                        }
+                        sce_enabled.add_once(75);
                     }
                 }
             }
@@ -6539,92 +8401,118 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 6 => self.run.observe(GroupMemberState::None, 1),
                 7 => self.run.observe(GroupMemberState::None, 2),
                 8 => self.run.observe(GroupMemberState::None, 3),
-                9 => self.run.observe(GroupMemberState::Here, 0),
-                10 => self.run.observe(GroupMemberState::Here, 1),
-                11 => self.run.observe(GroupMemberState::Here, 2),
-                12 => self.run.observe(GroupMemberState::Here, 3),
-                13 => self.run.observe(GroupMemberState::Here, 4),
-                14 => self.run.observe(GroupMemberState::Here, 5),
-                15 => self.run.observe(GroupMemberState::Here, 6),
-                16 => self.run.observe(GroupMemberState::Here, 7),
-                17 => self.run.observe(GroupMemberState::Here, 8),
-                18 => self.run.observe(GroupMemberState::Here, 9),
-                19 => self.run.observe(GroupMemberState::Here, 10),
-                20 => self.run.observe(GroupMemberState::Here, 11),
-                21 => self.run.observe(GroupMemberState::Here, 12),
-                22 => self.run.observe(GroupMemberState::Here, 13),
-                23 => self.run.observe(GroupMemberState::Here, 14),
-                24 => self.run.observe(GroupMemberState::Here, 15),
-                25 => self.run.observe(GroupMemberState::Here, 16),
-                26 => self.run.observe(GroupMemberState::Here, 17),
-                27 => self.run.observe(GroupMemberState::Here, 18),
-                28 => self.run.observe(GroupMemberState::Here, 19),
-                29 => self.run.observe(GroupMemberState::Doubt, 0),
-                30 => self.run.observe(GroupMemberState::Doubt, 1),
-                31 => self.run.observe(GroupMemberState::Doubt, 2),
-                32 => self.run.observe(GroupMemberState::Doubt, 3),
-                33 => self.run.observe(GroupMemberState::Doubt, 4),
-                34 => self.run.observe(GroupMemberState::Doubt, 5),
-                35 => self.run.observe(GroupMemberState::Doubt, 6),
-                36 => self.run.observe(GroupMemberState::Doubt, 7),
-                37 => self.run.observe(GroupMemberState::Doubt, 8),
-                38 => self.run.observe(GroupMemberState::Doubt, 9),
-                39 => self.run.observe(GroupMemberState::Doubt, 10),
-                40 => self.run.observe(GroupMemberState::Doubt, 11),
-                41 => self.run.observe(GroupMemberState::Doubt, 12),
-                42 => self.run.observe(GroupMemberState::Doubt, 13),
-                43 => self.run.observe(GroupMemberState::Doubt, 14),
-                44 => self.run.observe(GroupMemberState::Doubt, 15),
-                45 => self.run.observe(GroupMemberState::Doubt, 16),
-                46 => self.run.observe(GroupMemberState::Doubt, 17),
-                47 => self.run.observe(GroupMemberState::Doubt, 18),
-                48 => self.run.observe(GroupMemberState::Doubt, 19),
-                49 => self.run.observe(GroupMemberState::Knowledge, 0),
-                50 => self.run.observe(GroupMemberState::Knowledge, 1),
-                51 => self.run.observe(GroupMemberState::Knowledge, 2),
-                52 => self.run.observe(GroupMemberState::Knowledge, 3),
-                53 => self.run.observe(GroupMemberState::Knowledge, 4),
-                54 => self.run.observe(GroupMemberState::Knowledge, 5),
-                55 => self.run.observe(GroupMemberState::Knowledge, 6),
-                56 => self.run.observe(GroupMemberState::Knowledge, 7),
-                57 => self.run.observe(GroupMemberState::Knowledge, 8),
-                58 => self.run.observe(GroupMemberState::Knowledge, 9),
-                59 => self.run.observe(GroupMemberState::Knowledge, 10),
-                60 => self.run.observe(GroupMemberState::Knowledge, 11),
-                61 => self.run.observe(GroupMemberState::Knowledge, 12),
-                62 => self.run.observe(GroupMemberState::Knowledge, 13),
-                63 => self.run.observe(GroupMemberState::Knowledge, 14),
-                64 => self.run.observe(GroupMemberState::Knowledge, 15),
-                65 => self.run.observe(GroupMemberState::Knowledge, 16),
-                66 => self.run.observe(GroupMemberState::Knowledge, 17),
-                67 => self.run.observe(GroupMemberState::Knowledge, 18),
-                68 => self.run.observe(GroupMemberState::Knowledge, 19),
-                69 => self.run.observe(GroupMemberState::Knowledge, 20),
-                70 => self.run.observe(GroupMemberState::Knowledge, 21),
-                71 => self.run.observe(GroupMemberState::Right, 0),
-                72 => self.run.observe(GroupMemberState::Right, 1),
-                73 => self.run.observe(GroupMemberState::Right, 2),
-                74 => self.run.observe(GroupMemberState::Right, 3),
-                75 => self.run.observe(GroupMemberState::Right, 4),
-                76 => self.run.observe(GroupMemberState::ToAsk, 0),
-                77 => self.run.observe(GroupMemberState::ToAsk, 1),
-                78 => self.run.observe(GroupMemberState::Waiting, 0),
-                79 => self.run.observe(GroupMemberState::Waiting, 1),
-                80 => self.run.observe(GroupMemberState::Waiting, 2),
-                81 => self.run.observe(GroupMemberState::Waiting, 3),
-                82 => self.run.observe(GroupMemberState::Waiting, 4),
-                83 => self.run.observe(GroupMemberState::Waiting, 5),
-                84 => self.run.observe(GroupMemberState::Waiting, 6),
-                85 => self.run.observe(GroupMemberState::Waiting, 7),
-                86 => self.run.observe(GroupMemberState::Waiting, 8),
-                87 => self.run.observe(GroupMemberState::Waiting, 9),
-                88 => self.run.observe(GroupMemberState::NoWay, 0),
-                89 => self.run.observe(GroupMemberState::NoWay, 1),
-                90 => self.run.observe(GroupMemberState::NoWay, 2),
-                91 => self.run.observe(GroupMemberState::NoWay, 3),
-                92 => self.run.observe(GroupMemberState::NoWay, 4),
-                93 => self.run.observe(GroupMemberState::NoWay, 5),
-                94 => self.run.observe(GroupMemberState::NoWay, 6),
+                9 => self.run.observe(GroupMemberState::None, 4),
+                10 => self.run.observe(GroupMemberState::None, 5),
+                11 => self.run.observe(GroupMemberState::None, 6),
+                12 => self.run.observe(GroupMemberState::None, 7),
+                13 => self.run.observe(GroupMemberState::Here, 0),
+                14 => self.run.observe(GroupMemberState::Here, 1),
+                15 => self.run.observe(GroupMemberState::Here, 2),
+                16 => self.run.observe(GroupMemberState::Here, 3),
+                17 => self.run.observe(GroupMemberState::Here, 4),
+                18 => self.run.observe(GroupMemberState::Here, 5),
+                19 => self.run.observe(GroupMemberState::Here, 6),
+                20 => self.run.observe(GroupMemberState::Here, 7),
+                21 => self.run.observe(GroupMemberState::Here, 8),
+                22 => self.run.observe(GroupMemberState::Here, 9),
+                23 => self.run.observe(GroupMemberState::Here, 10),
+                24 => self.run.observe(GroupMemberState::Here, 11),
+                25 => self.run.observe(GroupMemberState::Here, 12),
+                26 => self.run.observe(GroupMemberState::Here, 13),
+                27 => self.run.observe(GroupMemberState::Here, 14),
+                28 => self.run.observe(GroupMemberState::Here, 15),
+                29 => self.run.observe(GroupMemberState::Here, 16),
+                30 => self.run.observe(GroupMemberState::Here, 17),
+                31 => self.run.observe(GroupMemberState::Here, 18),
+                32 => self.run.observe(GroupMemberState::Here, 19),
+                33 => self.run.observe(GroupMemberState::Here, 20),
+                34 => self.run.observe(GroupMemberState::Here, 21),
+                35 => self.run.observe(GroupMemberState::Here, 22),
+                36 => self.run.observe(GroupMemberState::Here, 23),
+                37 => self.run.observe(GroupMemberState::Doubt, 0),
+                38 => self.run.observe(GroupMemberState::Doubt, 1),
+                39 => self.run.observe(GroupMemberState::Doubt, 2),
+                40 => self.run.observe(GroupMemberState::Doubt, 3),
+                41 => self.run.observe(GroupMemberState::Doubt, 4),
+                42 => self.run.observe(GroupMemberState::Doubt, 5),
+                43 => self.run.observe(GroupMemberState::Doubt, 6),
+                44 => self.run.observe(GroupMemberState::Doubt, 7),
+                45 => self.run.observe(GroupMemberState::Doubt, 8),
+                46 => self.run.observe(GroupMemberState::Doubt, 9),
+                47 => self.run.observe(GroupMemberState::Doubt, 10),
+                48 => self.run.observe(GroupMemberState::Doubt, 11),
+                49 => self.run.observe(GroupMemberState::Doubt, 12),
+                50 => self.run.observe(GroupMemberState::Doubt, 13),
+                51 => self.run.observe(GroupMemberState::Doubt, 14),
+                52 => self.run.observe(GroupMemberState::Doubt, 15),
+                53 => self.run.observe(GroupMemberState::Doubt, 16),
+                54 => self.run.observe(GroupMemberState::Doubt, 17),
+                55 => self.run.observe(GroupMemberState::Doubt, 18),
+                56 => self.run.observe(GroupMemberState::Doubt, 19),
+                57 => self.run.observe(GroupMemberState::Doubt, 20),
+                58 => self.run.observe(GroupMemberState::Doubt, 21),
+                59 => self.run.observe(GroupMemberState::Doubt, 22),
+                60 => self.run.observe(GroupMemberState::Doubt, 23),
+                61 => self.run.observe(GroupMemberState::Knowledge, 0),
+                62 => self.run.observe(GroupMemberState::Knowledge, 1),
+                63 => self.run.observe(GroupMemberState::Knowledge, 2),
+                64 => self.run.observe(GroupMemberState::Knowledge, 3),
+                65 => self.run.observe(GroupMemberState::Knowledge, 4),
+                66 => self.run.observe(GroupMemberState::Knowledge, 5),
+                67 => self.run.observe(GroupMemberState::Knowledge, 6),
+                68 => self.run.observe(GroupMemberState::Knowledge, 7),
+                69 => self.run.observe(GroupMemberState::Knowledge, 8),
+                70 => self.run.observe(GroupMemberState::Knowledge, 9),
+                71 => self.run.observe(GroupMemberState::Knowledge, 10),
+                72 => self.run.observe(GroupMemberState::Knowledge, 11),
+                73 => self.run.observe(GroupMemberState::Knowledge, 12),
+                74 => self.run.observe(GroupMemberState::Knowledge, 13),
+                75 => self.run.observe(GroupMemberState::Knowledge, 14),
+                76 => self.run.observe(GroupMemberState::Knowledge, 15),
+                77 => self.run.observe(GroupMemberState::Knowledge, 16),
+                78 => self.run.observe(GroupMemberState::Knowledge, 17),
+                79 => self.run.observe(GroupMemberState::Knowledge, 18),
+                80 => self.run.observe(GroupMemberState::Knowledge, 19),
+                81 => self.run.observe(GroupMemberState::Knowledge, 20),
+                82 => self.run.observe(GroupMemberState::Knowledge, 21),
+                83 => self.run.observe(GroupMemberState::Knowledge, 22),
+                84 => self.run.observe(GroupMemberState::Knowledge, 23),
+                85 => self.run.observe(GroupMemberState::Right, 0),
+                86 => self.run.observe(GroupMemberState::Right, 1),
+                87 => self.run.observe(GroupMemberState::Right, 2),
+                88 => self.run.observe(GroupMemberState::Right, 3),
+                89 => self.run.observe(GroupMemberState::Right, 4),
+                90 => self.run.observe(GroupMemberState::Right, 5),
+                91 => self.run.observe(GroupMemberState::Right, 6),
+                92 => self.run.observe(GroupMemberState::Right, 7),
+                93 => self.run.observe(GroupMemberState::Right, 8),
+                94 => self.run.observe(GroupMemberState::Awaited, 0),
+                95 => self.run.observe(GroupMemberState::Awaited, 1),
+                96 => self.run.observe(GroupMemberState::Awaited, 2),
+                97 => self.run.observe(GroupMemberState::Awaited, 3),
+                98 => self.run.observe(GroupMemberState::Awaited, 4),
+                99 => self.run.observe(GroupMemberState::Awaited, 5),
+                100 => self.run.observe(GroupMemberState::Awaited, 6),
+                101 => self.run.observe(GroupMemberState::Awaited, 7),
+                102 => self.run.observe(GroupMemberState::ToAsk, 0),
+                103 => self.run.observe(GroupMemberState::ToAsk, 1),
+                104 => self.run.observe(GroupMemberState::Waiting, 0),
+                105 => self.run.observe(GroupMemberState::Waiting, 1),
+                106 => self.run.observe(GroupMemberState::Waiting, 2),
+                107 => self.run.observe(GroupMemberState::Waiting, 3),
+                108 => self.run.observe(GroupMemberState::Waiting, 4),
+                109 => self.run.observe(GroupMemberState::Waiting, 5),
+                110 => self.run.observe(GroupMemberState::Waiting, 6),
+                111 => self.run.observe(GroupMemberState::Waiting, 7),
+                112 => self.run.observe(GroupMemberState::Waiting, 8),
+                113 => self.run.observe(GroupMemberState::Waiting, 9),
+                114 => self.run.observe(GroupMemberState::NoWay, 0),
+                115 => self.run.observe(GroupMemberState::NoWay, 1),
+                116 => self.run.observe(GroupMemberState::NoWay, 2),
+                117 => self.run.observe(GroupMemberState::NoWay, 3),
+                118 => self.run.observe(GroupMemberState::NoWay, 4),
+                119 => self.run.observe(GroupMemberState::NoWay, 5),
+                120 => self.run.observe(GroupMemberState::NoWay, 6),
                 _ => {}
             }
         }
@@ -6647,47 +8535,67 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 6 => sce_exit |= 0x1c,
                 7 => sce_exit |= 0x1c,
                 8 => sce_exit |= 0x1c,
-                27 => sce_exit |= 0x1c,
-                28 => sce_exit |= 0x1c,
-                30 => sce_exit |= 0x1c,
-                31 => sce_exit |= 0x1c,
-                32 => sce_exit |= 0x1c,
-                33 => sce_exit |= 0x1c,
-                34 => sce_exit |= 0x1c,
+                9 => sce_exit |= 0x1c,
+                10 => sce_exit |= 0x1c,
+                11 => sce_exit |= 0x1c,
+                12 => sce_exit |= 0x1c,
                 35 => sce_exit |= 0x1c,
                 36 => sce_exit |= 0x1c,
-                37 => sce_exit |= 0x1c,
                 38 => sce_exit |= 0x1c,
+                39 => sce_exit |= 0x1c,
+                40 => sce_exit |= 0x1c,
                 41 => sce_exit |= 0x1c,
                 42 => sce_exit |= 0x1c,
                 43 => sce_exit |= 0x1c,
                 44 => sce_exit |= 0x1c,
                 45 => sce_exit |= 0x1c,
+                46 => sce_exit |= 0x1c,
                 47 => sce_exit |= 0x1c,
                 48 => sce_exit |= 0x1c,
-                49 => sce_exit |= 0x3c0,
-                51 => sce_exit |= 0x3c0,
-                52 => sce_exit |= 0x3c0,
-                53 => sce_exit |= 0x3c0,
-                59 => sce_exit |= 0x3c0,
-                72 => sce_exit |= 0x3c0,
-                73 => sce_exit |= 0x3c0,
-                75 => sce_exit |= 0x3c0,
-                76 => sce_exit |= 0x3c0,
-                77 => sce_exit |= 0x3c0,
-                78 => sce_exit |= 0x3c0,
-                79 => sce_exit |= 0x3c0,
-                80 => sce_exit |= 0x3c0,
-                81 => sce_exit |= 0x3c0,
-                82 => sce_exit |= 0x3c0,
-                84 => sce_exit |= 0x3c0,
-                86 => sce_exit |= 0x3c0,
-                87 => sce_exit |= 0x3c0,
-                88 => sce_exit |= 0x3c0,
-                90 => sce_exit |= 0x3c0,
-                91 => sce_exit |= 0x3c0,
-                92 => sce_exit |= 0x3c0,
-                94 => sce_exit |= 0x3c0,
+                49 => sce_exit |= 0x1c,
+                50 => sce_exit |= 0x1c,
+                53 => sce_exit |= 0x1c,
+                54 => sce_exit |= 0x1c,
+                55 => sce_exit |= 0x1c,
+                56 => sce_exit |= 0x1c,
+                57 => sce_exit |= 0x1c,
+                59 => sce_exit |= 0x1c,
+                60 => sce_exit |= 0x1c,
+                61 => sce_exit |= 0x7c0,
+                63 => sce_exit |= 0x7c0,
+                64 => sce_exit |= 0x7c0,
+                65 => sce_exit |= 0x7c0,
+                66 => sce_exit |= 0x7c0,
+                73 => sce_exit |= 0x7c0,
+                86 => sce_exit |= 0x7c0,
+                87 => sce_exit |= 0x7c0,
+                88 => sce_exit |= 0x7c0,
+                89 => sce_exit |= 0x7c0,
+                90 => sce_exit |= 0x7c0,
+                92 => sce_exit |= 0x7c0,
+                93 => sce_exit |= 0x7c0,
+                94 => sce_exit |= 0x7c0,
+                95 => sce_exit |= 0x7c0,
+                96 => sce_exit |= 0x7c0,
+                97 => sce_exit |= 0x7c0,
+                98 => sce_exit |= 0x7c0,
+                99 => sce_exit |= 0x7c0,
+                101 => sce_exit |= 0x7c0,
+                102 => sce_exit |= 0x7c0,
+                103 => sce_exit |= 0x7c0,
+                104 => sce_exit |= 0x7c0,
+                105 => sce_exit |= 0x7c0,
+                106 => sce_exit |= 0x7c0,
+                107 => sce_exit |= 0x7c0,
+                108 => sce_exit |= 0x7c0,
+                110 => sce_exit |= 0x7c0,
+                112 => sce_exit |= 0x7c0,
+                113 => sce_exit |= 0x7c0,
+                114 => sce_exit |= 0x7c0,
+                116 => sce_exit |= 0x7c0,
+                117 => sce_exit |= 0x7c0,
+                118 => sce_exit |= 0x7c0,
+                120 => sce_exit |= 0x7c0,
                 _ => {}
             }
         }
@@ -6704,10 +8612,10 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 6 => self.policy.sce_content_6(&mut self.run),
                 7 => self.policy.sce_content_7(&mut self.run),
                 8 => self.policy.sce_content_8(&mut self.run),
+                9 => self.policy.sce_content_9(&mut self.run),
                 10 => self.policy.sce_content_10(&mut self.run),
                 11 => self.policy.sce_content_11(&mut self.run),
                 12 => self.policy.sce_content_12(&mut self.run),
-                13 => self.policy.sce_content_13(&mut self.run),
                 14 => self.policy.sce_content_14(&mut self.run),
                 15 => self.policy.sce_content_15(&mut self.run),
                 16 => self.policy.sce_content_16(&mut self.run),
@@ -6722,14 +8630,14 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 25 => self.policy.sce_content_25(&mut self.run),
                 26 => self.policy.sce_content_26(&mut self.run),
                 27 => self.policy.sce_content_27(&mut self.run),
+                28 => self.policy.sce_content_28(&mut self.run),
+                29 => self.policy.sce_content_29(&mut self.run),
                 30 => self.policy.sce_content_30(&mut self.run),
                 31 => self.policy.sce_content_31(&mut self.run),
                 32 => self.policy.sce_content_32(&mut self.run),
                 33 => self.policy.sce_content_33(&mut self.run),
                 34 => self.policy.sce_content_34(&mut self.run),
                 35 => self.policy.sce_content_35(&mut self.run),
-                36 => self.policy.sce_content_36(&mut self.run),
-                37 => self.policy.sce_content_37(&mut self.run),
                 38 => self.policy.sce_content_38(&mut self.run),
                 39 => self.policy.sce_content_39(&mut self.run),
                 40 => self.policy.sce_content_40(&mut self.run),
@@ -6738,6 +8646,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 43 => self.policy.sce_content_43(&mut self.run),
                 44 => self.policy.sce_content_44(&mut self.run),
                 45 => self.policy.sce_content_45(&mut self.run),
+                46 => self.policy.sce_content_46(&mut self.run),
                 47 => self.policy.sce_content_47(&mut self.run),
                 48 => self.policy.sce_content_48(&mut self.run),
                 49 => self.policy.sce_content_49(&mut self.run),
@@ -6747,33 +8656,52 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 53 => self.policy.sce_content_53(&mut self.run),
                 54 => self.policy.sce_content_54(&mut self.run),
                 55 => self.policy.sce_content_55(&mut self.run),
+                56 => self.policy.sce_content_56(&mut self.run),
                 57 => self.policy.sce_content_57(&mut self.run),
                 59 => self.policy.sce_content_59(&mut self.run),
                 60 => self.policy.sce_content_60(&mut self.run),
                 61 => self.policy.sce_content_61(&mut self.run),
                 62 => self.policy.sce_content_62(&mut self.run),
                 63 => self.policy.sce_content_63(&mut self.run),
+                64 => self.policy.sce_content_64(&mut self.run),
                 65 => self.policy.sce_content_65(&mut self.run),
+                66 => self.policy.sce_content_66(&mut self.run),
+                67 => self.policy.sce_content_67(&mut self.run),
+                68 => self.policy.sce_content_68(&mut self.run),
+                69 => self.policy.sce_content_69(&mut self.run),
                 71 => self.policy.sce_content_71(&mut self.run),
-                72 => self.policy.sce_content_72(&mut self.run),
                 73 => self.policy.sce_content_73(&mut self.run),
                 74 => self.policy.sce_content_74(&mut self.run),
+                75 => self.policy.sce_content_75(&mut self.run),
                 76 => self.policy.sce_content_76(&mut self.run),
                 77 => self.policy.sce_content_77(&mut self.run),
-                78 => self.policy.sce_content_78(&mut self.run),
-                80 => self.policy.sce_content_80(&mut self.run),
-                82 => self.policy.sce_content_82(&mut self.run),
-                83 => self.policy.sce_content_83(&mut self.run),
-                84 => self.policy.sce_content_84(&mut self.run),
+                79 => self.policy.sce_content_79(&mut self.run),
                 85 => self.policy.sce_content_85(&mut self.run),
                 86 => self.policy.sce_content_86(&mut self.run),
                 87 => self.policy.sce_content_87(&mut self.run),
-                88 => self.policy.sce_content_88(&mut self.run),
-                89 => self.policy.sce_content_89(&mut self.run),
                 90 => self.policy.sce_content_90(&mut self.run),
                 91 => self.policy.sce_content_91(&mut self.run),
-                92 => self.policy.sce_content_92(&mut self.run),
-                93 => self.policy.sce_content_93(&mut self.run),
+                95 => self.policy.sce_content_95(&mut self.run),
+                97 => self.policy.sce_content_97(&mut self.run),
+                98 => self.policy.sce_content_98(&mut self.run),
+                99 => self.policy.sce_content_99(&mut self.run),
+                100 => self.policy.sce_content_100(&mut self.run),
+                102 => self.policy.sce_content_102(&mut self.run),
+                103 => self.policy.sce_content_103(&mut self.run),
+                104 => self.policy.sce_content_104(&mut self.run),
+                106 => self.policy.sce_content_106(&mut self.run),
+                108 => self.policy.sce_content_108(&mut self.run),
+                109 => self.policy.sce_content_109(&mut self.run),
+                110 => self.policy.sce_content_110(&mut self.run),
+                111 => self.policy.sce_content_111(&mut self.run),
+                112 => self.policy.sce_content_112(&mut self.run),
+                113 => self.policy.sce_content_113(&mut self.run),
+                114 => self.policy.sce_content_114(&mut self.run),
+                115 => self.policy.sce_content_115(&mut self.run),
+                116 => self.policy.sce_content_116(&mut self.run),
+                117 => self.policy.sce_content_117(&mut self.run),
+                118 => self.policy.sce_content_118(&mut self.run),
+                119 => self.policy.sce_content_119(&mut self.run),
                 _ => {}
             }
         }
@@ -6799,47 +8727,39 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
-                27 => {
-                    sce_enter |= 0x4;
-                    sce_from = 0x4;
-                }
-                28 => {
-                    sce_enter |= 0x10;
-                    sce_from = 0x10;
-                }
-                30 => {
+                9 => {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
-                31 => {
+                10 => {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
-                32 => {
+                11 => {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
-                33 => {
-                    sce_enter |= 0x8;
-                    sce_from = 0x8;
-                }
-                34 => {
+                12 => {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
                 35 => {
-                    sce_enter |= 0x8;
-                    sce_from = 0x8;
+                    sce_enter |= 0x4;
+                    sce_from = 0x4;
                 }
                 36 => {
-                    sce_enter |= 0x8;
-                    sce_from = 0x8;
-                }
-                37 => {
-                    sce_enter |= 0x8;
-                    sce_from = 0x8;
+                    sce_enter |= 0x10;
+                    sce_from = 0x10;
                 }
                 38 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                39 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                40 => {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
@@ -6863,105 +8783,193 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                     sce_enter |= 0x8;
                     sce_from = 0x8;
                 }
+                46 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
                 47 => {
-                    sce_enter |= 0x4;
-                    sce_from = 0x4;
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
                 }
                 48 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                49 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                50 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                53 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                54 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                55 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                56 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                57 => {
+                    sce_enter |= 0x8;
+                    sce_from = 0x8;
+                }
+                59 => {
                     sce_enter |= 0x4;
                     sce_from = 0x4;
                 }
-                49 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
+                60 => {
+                    sce_enter |= 0x4;
+                    sce_from = 0x4;
                 }
-                51 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                52 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                53 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                59 => {
-                    sce_enter |= 0x40;
-                    sce_from = 0x40;
-                }
-                72 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                73 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                75 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                76 => {
+                61 => {
                     sce_enter |= 0x100;
                     sce_from = 0x100;
                 }
-                77 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                78 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                79 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                80 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                81 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
-                }
-                82 => {
+                63 => {
                     sce_enter |= 0x40;
                     sce_from = 0x40;
                 }
-                84 => {
+                64 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                65 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                66 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                73 => {
                     sce_enter |= 0x40;
                     sce_from = 0x40;
                 }
                 86 => {
-                    sce_enter |= 0x80;
-                    sce_from = 0x80;
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
                 }
                 87 => {
-                    sce_enter |= 0x200;
-                    sce_from = 0x200;
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
                 }
                 88 => {
-                    sce_enter |= 0x40;
-                    sce_from = 0x40;
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
                 }
-                90 => {
-                    sce_enter |= 0x40;
-                    sce_from = 0x40;
-                }
-                91 => {
+                89 => {
                     sce_enter |= 0x80;
                     sce_from = 0x80;
                 }
+                90 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
                 92 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                93 => {
                     sce_enter |= 0x80;
                     sce_from = 0x80;
                 }
                 94 => {
                     sce_enter |= 0x80;
                     sce_from = 0x80;
+                }
+                95 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                96 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                97 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                98 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                99 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                101 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                102 => {
+                    sce_enter |= 0x200;
+                    sce_from = 0x200;
+                }
+                103 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                104 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                105 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                106 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                107 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                108 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                110 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                112 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                113 => {
+                    sce_enter |= 0x400;
+                    sce_from = 0x400;
+                }
+                114 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                116 => {
+                    sce_enter |= 0x40;
+                    sce_from = 0x40;
+                }
+                117 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                118 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
+                }
+                120 => {
+                    sce_enter |= 0x100;
+                    sce_from = 0x100;
                 }
                 _ => {}
             }
@@ -6978,7 +8986,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
     /// Appendix D's exitStates and exitInterpreter remove them.
     fn sce_exit_set(&mut self, sce_exit: u16) {
         if (sce_exit & 0x8) != 0 {
-            let sce_active = self.run.configuration_bits() & !(sce_exit & 0x3f0);
+            let sce_active = self.run.configuration_bits() & !(sce_exit & 0x7f0);
             self.run.set_configuration_bits(sce_active);
             self.policy.sce_exit_3(&mut self.run);
         }
@@ -7018,6 +9026,11 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
             self.run.set_configuration_bits(sce_active);
             self.policy.sce_enter_9(&mut self.run);
         }
+        if (sce_enter & 0x400) != 0 {
+            let sce_active = self.run.configuration_bits() | (sce_enter & 0x7ff);
+            self.run.set_configuration_bits(sce_active);
+            self.policy.sce_enter_10(&mut self.run);
+        }
         let sce_active = self.run.configuration_bits() | sce_enter;
         self.run.set_configuration_bits(sce_active);
     }
@@ -7029,7 +9042,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
     /// reached a top-level `<final>` ends there, every active state exited as
     /// Appendix D's exitInterpreter exits them.
     fn sce_settle(&mut self, _sce_enter: u16, sce_from: u16) {
-        let sce_current = self.run.configuration_bits() & sce_from & 0x3dc;
+        let sce_current = self.run.configuration_bits() & sce_from & 0x7dc;
         self.run.enter(<GroupMemberPolicy<A> as ::sce_rust_runtime::StatePolicy>::STATES[sce_current.trailing_zeros() as usize]);
     }
 
