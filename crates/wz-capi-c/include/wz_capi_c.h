@@ -2649,7 +2649,7 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
   uint64_t id;       /* the id of the transfer received; 0 for a protocol
                         that states none */
   uint64_t target;   /* the number of the message it moved */
-  uint64_t key; /* the key of the instance of the message received */
+  uint64_t key;      /* the key of the instance of the message received */
   uint64_t sender;   /* the number its sender is known by */
   uint64_t receiver; /* the receiver a message sent is over for */
   uint64_t total;    /* the bytes it moved */
@@ -2666,14 +2666,14 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
                                     answer to the offer: a refused one's
                                     cause */
   bool asks; /* for _OFFERED, true when the program is to take or refuse the
-                transfer with wz_capi_c_transfer_endpoint_admit; false for one of
-                a protocol with no offer, opened by its first piece, which is
-                received and given up with
-                wz_capi_c_transfer_endpoint_cancel_received. For _RECEIVED, true
-                when the program is to keep or reject the message with
-                wz_capi_c_transfer_endpoint_judge, which it does not give back
-                until then */
-  uint8_t reserved;  /* zero */
+                   transfer with wz_capi_c_transfer_endpoint_admit; false for one
+                   of a protocol with no offer, opened by its first piece,
+                   which is received and given up with
+                   wz_capi_c_transfer_endpoint_cancel_received. For _RECEIVED,
+                   true when the program is to keep or reject the message with
+                   wz_capi_c_transfer_endpoint_judge, which it does not give back
+                   until then */
+  uint8_t reserved; /* zero */
 } wz_capi_c_transfer_endpoint_event_t;
 
 /* What an endpoint counted since it was made: 16 bytes on every target, with
@@ -2928,8 +2928,7 @@ bool wz_capi_c_internal_transfer_endpoint_check(
 
 /* How an endpoint is bound to its session
  * (wz_capi_c_transfer_endpoint_bind): 16 bytes on a 64-bit target, 8 on a
- * 32-bit one, with no padding; the layout of
- * zext_transfer_binding_options_t. */
+ * 32-bit one, with no padding; the layout of zext_transfer_binding_options_t. */
 typedef struct wz_capi_c_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   const wz_capi_c_loaned_time_base_t *time_base; /* the clock of the
