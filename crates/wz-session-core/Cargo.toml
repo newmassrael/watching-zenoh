@@ -1409,10 +1409,11 @@ replay-cache = ["dep:sce-rust-runtime"]
 history-counts = []
 
 # reply-loss-marks (what a get's replies say of a loss) — each reply says whether a message of a node its
-# get is asked of was lost since the reply before it (`ReplyRef::after_loss`), and the get's end whether
-# one was lost after its last (`GetFate::HoledEarlier`), so a reader that asks again reads which parts of
+# get is asked of was lost since the reply before it (`ReplyRef::after_loss`), and the get's end each
+# thing its answer is short of, whichever came first, with whether one was lost after its last
+# (`GetRow::short`), so a reader that asks again reads which parts of
 # several answers make one whole. The host of an advanced subscriber's history reads it; off, no reply
-# carries the word and a get that lost one ends `Holed`.
+# carries the word and the end names the first alone.
 reply-loss-marks = ["storage-profile"]
 
 # transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three

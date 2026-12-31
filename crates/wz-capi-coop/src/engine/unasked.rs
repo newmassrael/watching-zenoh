@@ -3,16 +3,19 @@
 
 //! What a subscriber's column was not told of: a node whose link had no room for the column's get.
 //!
-//! Such a get stands on by a leg of its own (`registry::ROOM_PLACE`), so what its column holds back
-//! for it waits still, until one of the links that lacked room has some, or is lost, or its deadline
-//! passes. It ends then as one a node was not asked by ([`GetOutcome::Unasked`]), each of those
-//! nodes numbered as its link has room, apart from the count it came with, and its column asks them
-//! again, each alone (`SessionApi::node_after`, `Comers::Roomed`): one whose link has none still leaves its get waiting the same way.
+//! Such a get goes on owing that link's leg as if it were asked (`SessionTables::wait_for_room`), so what
+//! its column holds back for it waits still, and a link lost meanwhile cuts the gets left out of it and no
+//! other. Once a link that lacked room has some, each of them ends its wait
+//! (`SessionTables::links_have_room`), told that a node was not asked ([`GetOutcome::UNASKED`]) beside what
+//! else its answer is short of, each of those nodes numbered as its link has room, apart from the count it
+//! came with, and its column asks them again, each alone (`SessionApi::node_after`, `Comers::Roomed`): one
+//! whose link has none still leaves its get waiting the same way. A get whose deadline passes first is told
+//! of such a node as of one whose link ended.
 //!
 //! The wait is the reader's look at what it owes a link (`owed::OwedAnswers::ask_puts`), so a session
 //! its program steps and one its own threads read come to it by one way, and no thread waits.
 //!
-//! [`GetOutcome::Unasked`]: wz_capi_port::GetOutcome::Unasked
+//! [`GetOutcome::UNASKED`]: wz_capi_port::GetOutcome::UNASKED
 
 use core::sync::atomic::Ordering;
 
@@ -30,32 +33,46 @@ pub(super) fn wanted_room(why: Option<SendWireError>) -> bool {
     )
 }
 
-/// The links of the faces `left` had no room for the request of the column's get `get`: it stands on
-/// for them (`registry::ROOM_PLACE`). Whether it does: a link whose session is over is left to its
-/// loss.
+/// The links of the faces `left` had no room for the request of the column's get `get`: it goes on owing
+/// the legs of those the answer names, and waits for their room. Not that of a link whose session is over,
+/// nor any of a get that is.
 #[cold]
 #[inline(never)]
 pub(super) fn leave_unasked<L, C, Abi>(
     core: &mut EngineState<L, C, Abi>,
     get: PendingGetHandle,
     left: &registry::LinkLegs,
-) -> bool
+) -> registry::LinkLegs
 where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    let mut waits = false;
+    let mut waits = registry::LinkLegs::NONE;
+    let stands = |row: &&CoopGet<Abi>| row.fate() == GetFate::Standing;
+    let Some(owed) = (tables(&core.app).kept_pending_get(get))
+        .filter(stands)
+        .map(|row| *row.owed())
+    else {
+        return waits;
+    };
+    let full = unasked_faces(core);
     let mut from = 0;
     while let Some(at) = left.next_owed(from) {
         from = at.saturating_add(1);
-        waits |= (core.faces.face_mut(at)).is_some_and(|place| place.facts.leave_unasked());
+        let place = core.faces.face_mut(at).filter(|_| owed.owes(at));
+        if place.is_some_and(|place| place.facts.leave_unasked()) {
+            let _ = waits.owe(at, LegOwes::Final);
+        }
     }
-    waits && tables_mut(&mut core.app).owe_leg(get, registry::ROOM_PLACE, LegOwes::Final)
+    if !waits.is_empty() {
+        tables_mut(&mut core.app).wait_for_room(get, waits.words(), full.words());
+    }
+    waits
 }
 
-/// A link that had no room for a column's get has some, or was lost: each node left unasked is one that
-/// has room since, and the gets that stood on for them end, to be handed out by the caller
+/// A link that had no room for a column's get has some: each node left unasked is one that has room
+/// since, and the gets that waited for them go on without, those that end to be handed out by the caller
 /// as the hold's others are.
 #[cold]
 #[inline(never)]
@@ -65,6 +82,7 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
+    let full = unasked_faces(core);
     for (_, place) in core.faces.placed_mut() {
         if place.facts.take_unasked() {
             core.engine.node_came();
@@ -76,17 +94,11 @@ where
             core.engine.get_room.has_room_again();
         }
     }
-    let mut waited = registry::LinkLegs::NONE;
-    let _ = waited.owe(registry::ROOM_PLACE, LegOwes::Final);
-    let tables = tables_mut(&mut core.app);
-    let mut cursor = 0;
-    while let Some(get) = tables.next_owing_get(registry::ROOM_PLACE, &mut cursor) {
-        let _ = tables.settle_get_issue(get, waited.words(), None);
-    }
+    tables_mut(&mut core.app).links_have_room(full.words());
 }
 
 /// The places of the faces left unasked.
-fn unasked_faces<L, C, Abi>(core: &EngineState<L, C, Abi>) -> registry::LinkLegs
+pub(super) fn unasked_faces<L, C, Abi>(core: &EngineState<L, C, Abi>) -> registry::LinkLegs
 where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,

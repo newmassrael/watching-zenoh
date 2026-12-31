@@ -1181,7 +1181,7 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 world
                     .sim
                     .steps_with_time(&world.engine, 1, "the get to end", || ended(1).is_some());
-                assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
+                assert_eq!(ended(1), Some(GetOutcome::UNASKED), "{case}");
                 let mut after = since;
                 let mut came = Vec::new();
                 while let NextNode::Came { count, node } =
@@ -1236,14 +1236,15 @@ fn a_columns_get_is_asked_of_clients_that_told_of_no_queryable() {
     });
 }
 
-/// A column's get whose peer's full link is lost ends so as well, that peer none the session reaches
-/// any more; and one whose link has no room to the end of its time ends out of time. Turned red by a
-/// loss that leaves the leg the get stands on (`EngineState::lose_face_link`), which ends it by its
-/// time alone, or by a leg with no deadline.
+/// A column's get whose peer's full link is lost ends as one that link was lost to, that peer none the
+/// session reaches any more; and one whose link has no room to the end of its time ends out of time, that
+/// peer as one whose link was lost beside. Turned red by a loss that leaves the leg the get stands on
+/// (`SessionTables::lose_face_legs`), which ends it by its time alone, by a leg with no deadline, or by a
+/// peer never asked that nothing says of (`GetRow::short`).
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
-    use wz_capi_port::{Comers, GetOutcome, NextNode};
+    use wz_capi_port::{Comers, GetOutcome, NextNode, ShortOf};
 
     each_seed(|seed| {
         for lost in [true, false] {
@@ -1260,25 +1261,30 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
                 world
                     .sim
                     .steps_until(&world.engine, 0, "the get to end", || ended(1).is_some());
-                assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
+                assert_eq!(ended(1), Some(GetOutcome::CUT), "{case}");
                 let next = world.engine.node_after(since, Comers::Roomed);
                 assert_eq!(next, NextNode::Awaited, "{case}");
             } else {
                 world
                     .sim
                     .steps_with_time(&world.engine, 10, "the get to end", || ended(1).is_some());
-                assert_eq!(ended(1), Some(GetOutcome::TimedOut), "{case}");
+                let short = ShortOf::TIMED_OUT.with(ShortOf::CUT);
+                assert_eq!(ended(1), Some(GetOutcome::Short(short)), "{case}");
             }
         }
     });
 }
 
 /// A column's get left out of two full links stands on for the one that is left as the other is lost, and
-/// one left out of that one alone hears of no loss. Turned red by a loss that ends every get that waits
-/// for a link's room (`EngineState::lose_face_link`).
+/// one left out of that one alone hears of no loss: each ends once the link has room, the first told of
+/// both. Turned red by a loss that ends every get that waits for a link's room
+/// (`EngineState::lose_face_link`), or by a get that keeps the first thing it was cut for alone
+/// (`GetRow::cut`).
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_hears_of_the_loss_of_a_link_it_was_left_out_of() {
+    use wz_capi_port::{GetOutcome, ShortOf};
+
     each_seed(|seed| {
         let case = format!("seed {seed:#x}");
         ENDED.with(|ended| ended.borrow_mut().clear());
@@ -1302,6 +1308,9 @@ fn a_columns_get_hears_of_the_loss_of_a_link_it_was_left_out_of() {
             .steps_with_time(&world.engine, 1, "the gets to end", || {
                 ended(1).is_some() && ended(2).is_some()
             });
+        let both = ShortOf::UNASKED.with(ShortOf::CUT);
+        let ends = (GetOutcome::Short(both), GetOutcome::UNASKED);
+        assert_eq!((ended(1), ended(2)), (Some(ends.0), Some(ends.1)), "{case}");
     });
 }
 

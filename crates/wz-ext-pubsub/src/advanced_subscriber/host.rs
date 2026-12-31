@@ -65,7 +65,8 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
     Comers, EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply,
-    MadeSample, NextNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
+    MadeSample, NextNode, Refusal, Retraction, SessionApi, ShortOf, Tick, TickerId, Tickers,
+    WireKey,
 };
 #[cfg(any(test, feature = "cache-heap"))]
 use wz_heap::Block;
@@ -2976,7 +2977,7 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
         },
         Some(EverySilent::Over) => {
             // SAFETY: the caller's.
-            unsafe { get_ended(shared, Finish::History, GetOutcome::TimedOut, 0, now) };
+            unsafe { get_ended(shared, Finish::History, GetOutcome::TIMED_OUT, 0, now) };
         }
         None => {}
     }
@@ -3050,7 +3051,7 @@ enum AskedOver {
 }
 
 /// The get of `finish` ended with a node its link took no request for, one that has room now
-/// ([`GetOutcome::Unasked`]): what it was asked for is asked once more, so nothing it held back goes
+/// ([`GetOutcome::UNASKED`]): what it was asked for is asked once more, so nothing it held back goes
 /// on before that is answered. Of a history every publisher was to give, each node with room since
 /// alone, an answer of the others being in; with none, it waits for the next as one whose node went
 /// does. A node that was asked again is asked by such a get still, and no more after it
@@ -3184,7 +3185,7 @@ unsafe fn ask_node_unasked<E: SubscriberHost>(
 }
 
 /// The get of `finish` ended with its answer whole but for a message of it that may be lost
-/// ([`GetOutcome::Holed`]): the history it asked for is asked for once more, before what is held back
+/// ([`GetOutcome::HOLED`]): the history it asked for is asked for once more, before what is held back
 /// goes on ([`State::asks_holed`]), of every node where it was. One that asked a node again is its
 /// second already, and is counted as one that came short. Whether the need stands with no get out,
 /// asked for once more as it falls silent ([`Holed::Stands`]).
@@ -3234,7 +3235,8 @@ unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: 
     false
 }
 
-/// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next.
+/// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next, for each
+/// thing its answer came short of: one node cut tells nothing of another that is to be asked.
 /// Whether it is owed to the next node, below where one came. `asked` is as [`ask_unasked`]'s.
 ///
 /// # Safety
@@ -3251,17 +3253,27 @@ unsafe fn get_ended<E: SubscriberHost>(
     let of_every = !matches!(finish, Finish::Source(_));
     // What is left of a link's own is asked for already.
     let left = !finish.is_of_link();
-    let mut end = end;
-    if left && matches!(end, GetOutcome::Unasked) {
+    let short = end.short();
+    let (mut cut, unasked) = (short.has(ShortOf::CUT), short.has(ShortOf::UNASKED));
+    let timed_out = short.has(ShortOf::TIMED_OUT);
+    if left && unasked {
         // SAFETY: the caller's.
         match unsafe { ask_unasked(shared, finish, asked, now) } {
             AskedOver::Stepped => return false,
             AskedOver::Beside => {}
-            AskedOver::Gone => end = GetOutcome::Cut,
+            AskedOver::Gone => cut = true,
         }
     }
+    // What a get out of its time left is asked for by its second, and what a link's own did with the
+    // rest of it. Before a node is waited for: the counts of the gets given up for the one asked now
+    // hold none of that wait's yet.
+    let holed = short.has(ShortOf::HOLED) && !timed_out && (left || !cut && !unasked);
     // SAFETY: the caller's.
-    if matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) }) {
+    if holed && unsafe { ask_holed(shared, finish, now) } && !cut {
+        return false;
+    }
+    // SAFETY: the caller's.
+    if cut && (of_every || unsafe { is_of_time(shared, finish) }) {
         // SAFETY: the caller's.
         unsafe {
             if left {
@@ -3275,17 +3287,13 @@ unsafe fn get_ended<E: SubscriberHost>(
             }
         }
     }
-    if matches!(end, GetOutcome::TimedOut) {
+    if timed_out {
         // SAFETY: the caller's.
         unsafe { ask_again(shared, finish) };
     }
-    // SAFETY: the caller's.
-    if matches!(end, GetOutcome::Holed) && unsafe { ask_holed(shared, finish, now) } {
-        return false;
-    }
     // One whose node went before it answered is asked of the next, below where one came.
-    let owed = match (finish, end) {
-        (Finish::Source(tag), GetOutcome::Cut) => {
+    let owed = match finish {
+        Finish::Source(tag) if cut => {
             let tells = tells_nodes(shared);
             // SAFETY: the caller's.
             unsafe { decide(shared, |state| state.own_cut(tag, tells, now)) }
@@ -3434,7 +3442,6 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             let (finish, need) = (Finish::of_tag(tag), Finish::need_of_tag(tag));
             // SAFETY: as above.
             let takes = unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end)) };
-            let end = end.holed();
             // SAFETY: as above.
             if takes && unsafe { get_ended(shared, finish, end, Finish::nodes_of_tag(tag), now) } {
                 room = RoomWord::Came;

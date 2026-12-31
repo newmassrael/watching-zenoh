@@ -49,13 +49,19 @@ called_while_held!(FrameEnds);
 #[derive(Default)]
 struct Ender {
     marks: Vec<GetFate>,
+    /// What the answer of each was short of, in the order of the marks.
+    short: Vec<ShortOf>,
+    /// The links with no room, as [`EndsGets::full_links`] says.
+    #[cfg(feature = "reply-loss-marks")]
+    full: Vec<u64>,
     /// Whether it tells no get that it was cut short (`get-tells-cut-short` off).
     silent: bool,
 }
 
 impl EndsGets<Calls> for Ender {
-    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetFate) {
+    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetFate, short: ShortOf) {
         self.marks.push(end);
+        self.short.push(short);
     }
 
     fn tells_cut(&self) -> bool {
@@ -64,8 +70,14 @@ impl EndsGets<Calls> for Ender {
 }
 
 impl EndsGets<Latched> for Ender {
-    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate) {
+    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate, short: ShortOf) {
         self.marks.push(end);
+        self.short.push(short);
+    }
+
+    #[cfg(feature = "reply-loss-marks")]
+    fn full_links(&self) -> &[u64] {
+        &self.full
     }
 
     fn tells_cut(&self) -> bool {
@@ -6440,6 +6452,8 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
         [GetFate::TimedOut, GetFate::Lost],
         "each marked once"
     );
+    assert!(ender.short[0].has(ShortOf::TIMED_OUT));
+    assert_eq!(ender.short[1], ShortOf::CUT);
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
 }
 
@@ -6619,7 +6633,7 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
 /// none of them, whatever another owes or lost, and once no call hands or is waited for by a reply. One
 /// of another owner is not read. Turned red by an answer told of before each reply of it was handed, or
 /// held up by another face's.
-#[cfg(feature = "storage-profile")]
+#[cfg(feature = "reply-loss-marks")]
 #[test]
 fn a_face_is_heard_apart_from_every_other() {
     use crate::get_legs::LegOwes;
@@ -6709,8 +6723,8 @@ fn a_face_is_heard_apart_from_every_other() {
 
 /// Nothing a face answered is whole to a column whose query lacks a part of an answer, a face not asked
 /// or a reply lost, though a link lost before cut the query first. The CONTROL is the lost link alone.
-/// Turned red by the first cut read as the only one (`SessionTables::cut_get`).
-#[cfg(feature = "storage-profile")]
+/// Turned red by the first cut read as the only one (`GetRow::cut`).
+#[cfg(feature = "reply-loss-marks")]
 #[test]
 fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
     use crate::get_legs::LegOwes;
@@ -6751,6 +6765,118 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
             Some(GetFate::Lost),
             "what cut it first"
         );
+    }
+}
+
+/// A get left out of the links that had no room goes on owing them as if they were asked: a loss of one
+/// cuts those that wait for it and no other, and room on any of them ends the wait of each get that owes
+/// one, told of both. One whose time passes first is told of such a link as of one that ended. The CONTROL
+/// is a get that waits for none. Turned red by a loss told to a get left out of another link
+/// (`SessionTables::lose_face_legs`), or by one of the two hiding the other (`GetRow::short`).
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
+    use crate::get_legs::LegOwes;
+    if !MAY_TELL_CUT {
+        return;
+    }
+    const FIRST: u64 = 1 << 5;
+    const BOTH: u64 = FIRST | 1 << 7;
+    let mut tables = keys_open(of_build::<Calls>());
+    let ask = PendingGetAsk {
+        kind: GetKind::Query,
+        accept: ReplyAcceptance::Any,
+        mode: ConsolidationMode::None,
+        deadline: u64::MAX,
+    };
+    let mut asked = |of: u32, at: &[usize]| {
+        let get = tables.begin_get(ask, of).unwrap().handle;
+        for &at in at {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        get
+    };
+    let (one, two) = (asked(1, &[3, 5]), asked(2, &[3, 5, 7]));
+    let (due, none) = (asked(3, &[5]), asked(4, &[3, 7]));
+    tables.wait_for_room(one, &[FIRST], &[0]);
+    tables.wait_for_room(two, &[BOTH], &[FIRST]);
+    tables.wait_for_room(due, &[FIRST], &[BOTH]);
+    for get in [one, two, none] {
+        assert_eq!(tables.answer_leg(get, 3), Some(LegEnded::Owed));
+    }
+    assert!(tables.time_out_get(due));
+    tables.lose_face_legs(7);
+    let fate = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.fate());
+    assert_eq!(fate(&tables, none), Some(GetFate::Lost), "CONTROL");
+    for get in [one, two] {
+        assert_eq!(fate(&tables, get), Some(GetFate::Standing));
+    }
+    tables.links_have_room(&[BOTH]);
+    let claim = tables.take_ended_gets().expect("each ended");
+    let (mut ender, mut cursor, mut ended) = (Ender::default(), 0, Vec::new());
+    while let Some(get) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+        ended.push(get.handle);
+    }
+    let short = |get| {
+        let at = ended.iter().position(|ended| *ended == get);
+        ender.short[at.expect("it ended")]
+    };
+    assert_eq!(short(one), ShortOf::UNASKED);
+    assert_eq!(short(two), ShortOf::UNASKED.with(ShortOf::CUT));
+    assert_eq!(short(due), ShortOf::TIMED_OUT.with(ShortOf::CUT));
+    assert_eq!(short(none), ShortOf::CUT);
+}
+
+/// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
+/// Final of it is to come, and one that took it before it filled up keeps it as any other does. Turned red
+/// by the leg of a link never asked counted (`SessionTables::retire_entry`), or by one that was asked
+/// taken for such a one (`SessionTables::wait_for_room`).
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
+    use crate::get_legs::LegOwes;
+    use crate::wire_id::RequestIdBits;
+    const FIRST: u64 = 1 << 5;
+    const LAST: u64 = 1 << 7;
+    let round = usize::from(u8::MAX);
+    let mut tables = roomy_tables();
+    tables.keep_requests_to(RequestIdBits::Eight);
+    let ends = |tables: &mut LatchedTables, get: GetBegun, full| {
+        assert!(tables.time_out_get(get.handle));
+        let claim = tables.take_ended_gets().expect("it ended");
+        let mut ender = Ender {
+            full: std::vec![full],
+            ..Ender::default()
+        };
+        let taken = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+        assert!(taken.is_some());
+    };
+    let get = narrow_query(&mut tables, 3).expect("the first");
+    assert!(tables.owe_leg(get.handle, 5, LegOwes::Final));
+    tables.wait_for_room(get.handle, &[FIRST], &[0]);
+    ends(&mut tables, get, FIRST);
+    assert!(answered_ids(&mut tables, 5, round).contains(&get.asked));
+    assert!(
+        !answered_ids(&mut tables, 3, round).contains(&get.asked),
+        "CONTROL: the other took it"
+    );
+
+    for asked_first in [true, false] {
+        let get = narrow_query(&mut tables, 5).expect("another");
+        assert!(tables.owe_leg(get.handle, 7, LegOwes::Final));
+        if asked_first {
+            // Another get finds the link full after this one was asked of it.
+            tables.wait_for_room(get.handle, &[LAST], &[0]);
+            let other = narrow_query(&mut tables, 5).expect("one beside");
+            tables.wait_for_room(other.handle, &[FIRST], &[LAST]);
+            ends(&mut tables, other, FIRST | LAST);
+        } else {
+            // It was full for another already, and took this one's.
+            tables.wait_for_room(get.handle, &[LAST], &[FIRST]);
+        }
+        ends(&mut tables, get, FIRST | LAST);
+        assert!(!answered_ids(&mut tables, 5, round).contains(&get.asked));
+        assert!(answered_ids(&mut tables, 7, round).contains(&get.asked));
     }
 }
 
@@ -7062,7 +7188,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
 /// Final, while its group owes for one that says nothing. A member past those a row tells apart, and one
 /// of a second group, is heard as its whole group is. Turned red by a group read as one answerer
 /// (`GetRow::owes_from`).
-#[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
+#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
 #[test]
 fn a_groups_member_is_heard_apart_from_the_others() {
     use crate::get_legs::LegOwes;

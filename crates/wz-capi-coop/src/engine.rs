@@ -781,7 +781,8 @@ use {
     wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
+        EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk,
+        PendingGetHandle, ShortOf,
     },
 };
 // What is asked beside the links is asked under the id the get's row makes.
@@ -8725,26 +8726,17 @@ struct DeclareLeft {
 }
 
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
-/// (`EndsGets::stops`). A refused get's callback was told its refusal already, which no later end
-/// replaces (`PortReply::refuse`), so it is told the end its answer gave it. What cut a get short is
-/// told the program by the error reply before its end, so the port's outcome says no more of it. One
-/// made while links were still to be opened lost no node it asked: who asks for a history is told of
+/// (`GetsPicked::stops`), and by all its answer came `short` of. A refused get's callback was told its
+/// refusal already, which no later end replaces (`PortReply::refuse`), so it is told the end its answer gave
+/// it. What cut a get short is told the program by the error reply before its end. One made while links were still to be opened lost no node it asked: who asks for a history is told of
 /// each node the opening comes to (`Session::node_after`), and would ask all of them again
-/// for a cut. One a reply of which was lost lost no node either, so none comes for it to wait for: its
-/// answer is one with a hole.
+/// for a cut.
 #[cfg(feature = "query")]
-fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
+fn outcome_of(fate: GetFate, short: ShortOf) -> wz_capi_port::GetOutcome {
     match fate {
-        GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
         GetFate::Closed => wz_capi_port::GetOutcome::Closed,
         GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
-        GetFate::Lost => wz_capi_port::GetOutcome::Cut,
-        GetFate::Unasked => wz_capi_port::GetOutcome::Unasked,
-        GetFate::Holed | GetFate::Short => wz_capi_port::GetOutcome::Holed,
-        GetFate::HoledEarlier => wz_capi_port::GetOutcome::HoledEarlier,
-        GetFate::Standing | GetFate::Answered | GetFate::Unlinked | GetFate::Refused => {
-            wz_capi_port::GetOutcome::Answered
-        }
+        _ => wz_capi_port::GetOutcome::of_short(short),
     }
 }
 
@@ -8762,15 +8754,24 @@ struct EndingGets {
     /// Whether the session tells a get cut short (`get-tells-cut-short`).
     tells_cut: bool,
     joined: Option<Joined>,
+    /// The links with no room for a column's get, as of the hold the next get is taken under
+    /// (`unasked`).
+    #[cfg(wz_asks_again)]
+    full: registry::LinkLegs,
 }
 
 #[cfg(feature = "query")]
 impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
-    fn mark(&mut self, row: &GetLatched<Abi>, fate: GetFate) {
+    fn mark(&mut self, row: &GetLatched<Abi>, fate: GetFate, short: ShortOf) {
         if self.joins {
             self.joined = join_latch(row.join().map(NonNull::from));
         }
-        row.end_as(outcome_of(fate));
+        row.end_as(outcome_of(fate, short));
+    }
+
+    #[cfg(wz_asks_again)]
+    fn full_links(&self) -> &[u64] {
+        self.full.words()
     }
 
     fn tells_cut(&self) -> bool {
@@ -12839,7 +12840,7 @@ impl GetSend<'_> {
         self.legs.set(registry::LinkNotes::lost(faces));
     }
 
-    /// Whether the get stands on for the room its last refused link lacked (`unasked::leave_unasked`), as
+    /// Whether the get waits for the room its last refused link lacked (`unasked::leave_unasked`), as
     /// a column's does, which asks that link again.
     #[cfg(wz_asks_again)]
     fn stands_for_room(&self) -> bool {
@@ -17769,8 +17770,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // or not the link's session was seen to end before the loss.
         #[cfg(feature = "connectivity")]
         self.tell_face_went(at, told, closed_whole);
-        #[cfg(wz_asks_again)]
-        let mut unasked = false;
         let mut peer = None;
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             peer = face.facts.get().and_then(|facts| facts.peer);
@@ -17779,10 +17778,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.engine.history_gates.link_down(facts.generation);
             }
             face.replay.discard();
-            #[cfg(wz_asks_again)]
-            {
-                unasked = face.facts.is_unasked();
-            }
             face.facts.lose(&mut self.engine.standing);
             #[cfg(feature = "access-downsampling")]
             {
@@ -17802,12 +17797,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "gossip")]
         self.engine.gossip_face_down(id);
         self.lose_link(id);
-        // Its node is asked by no get from here on: those that stood on for its room go on with what
-        // is left.
-        #[cfg(wz_asks_again)]
-        if unasked {
-            unasked::unasked_come(self);
-        }
     }
 
     #[inline(always)]
@@ -24785,9 +24774,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             joins: joins && !ended_walk,
             tells_cut: core.0.engine.policy.get_tells_cut_short(),
             joined: None,
+            #[cfg(wz_asks_again)]
+            full: registry::LinkLegs::NONE,
         };
         let mut cursor = 0;
         loop {
+            #[cfg(wz_asks_again)]
+            if self.leaves_unasked() {
+                ending.full = unasked::unasked_faces(&core.0);
+            }
             let tables = tables_mut(&mut core.0.app);
             let Some(mut taken) = tables.take_get(picked, &mut cursor, &mut ending) else {
                 break;
@@ -27100,8 +27095,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 taken = notes.taken(&planned);
                 given_back = notes.given_back(&planned);
                 // Read off the legs and not off what each face was told: a send that waits for no
-                // room tells a face whose link had none nothing.
-                if !given_back.less(&notes.passed()).is_empty() {
+                // room tells a face whose link had none nothing. What a column's get waits for the room
+                // of is told once it waits no more.
+                #[cfg(wz_asks_again)]
+                let waits = send.stands_for_room();
+                #[cfg(not(wz_asks_again))]
+                let waits = false;
+                if !waits && !given_back.less(&notes.passed()).is_empty() {
                     send.cut_by(GetFate::Unasked);
                 }
             }
@@ -27234,24 +27234,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // (`Self::settle_issue`): in its first round, the legs it gives back. A face whose link
                 // ended under the write, which the session passes over, is not asked, as one whose link
                 // went before the walk is not: no refusal of its is the get's.
-                #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
+                #[cfg(any(
+                    feature = "group",
+                    feature = "local-queryable",
+                    wz_issue_waits,
+                    wz_asks_again
+                ))]
                 let mut back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
-                #[cfg(not(any(feature = "group", feature = "local-queryable", wz_issue_waits)))]
+                #[cfg(not(any(
+                    feature = "group",
+                    feature = "local-queryable",
+                    wz_issue_waits,
+                    wz_asks_again
+                )))]
                 let back = core::mem::replace(&mut given_back, registry::LinkLegs::NONE);
                 if !back.less(&notes.passed()).is_empty() {
                     unsent = Some(unsent_refusal(send.refused.get()));
                 }
-                // A column's get stands on for the links that had no room, which its column asks
+                // A column's get goes on owing the links that had no room, which its column asks
                 // again once one has some.
                 #[cfg(wz_asks_again)]
                 let mut waited = registry::LinkLegs::NONE;
                 #[cfg(wz_asks_again)]
                 if !back.is_empty() && send.stands_for_room() {
-                    let left = back.less(&notes.passed());
-                    if unasked::leave_unasked(core, get, &left) {
+                    waited = unasked::leave_unasked(core, get, &back.less(&notes.passed()));
+                    if !waited.is_empty() {
                         self.unasked.store(true, Ordering::Release);
                         issued = issued.saturating_add(1);
-                        waited = left;
+                        back = back.less(&waited);
+                    }
+                    if !back.less(&notes.passed()).is_empty() {
+                        send.cut_by(GetFate::Unasked);
                     }
                 }
                 // A link that refused the request written after the take leaves the view at the

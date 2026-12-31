@@ -21,6 +21,8 @@ use wz_session_core::query_sink::{
 };
 use wz_session_core::reply_sink::ReplyRef;
 
+pub use wz_session_core::session_tables::ShortOf;
+
 use crate::SessionApi;
 
 /// The entity id a queryable is declared under on the wire, of the width [`crate::SubId`] has for
@@ -354,7 +356,7 @@ impl ToldState {
     }
 
     /// `reply` is handed to an owner's get: an error says that its answerer has more to give than it
-    /// did, so the get's answer is not whole ([`GetOutcome::Holed`]).
+    /// did, so the get's answer is not whole ([`GetOutcome::HOLED`]).
     pub fn heard(&self, reply: &ReplyRef<'_>) {
         if reply.kind == wz_session_core::reply_sink::ReplyKind::Err {
             self.erred
@@ -372,28 +374,30 @@ impl ToldState {
     /// The get is refused: the call that asked it answers an error. Sticky: no end noted after
     /// it replaces it.
     pub fn refuse(&self) {
-        self.write(GetOutcome::Refused as u8);
+        self.write(GetOutcome::Refused.code());
     }
 
     /// The get ended `end`, unless it was refused.
     pub fn end(&self, end: GetOutcome) {
-        if self.read() != GetOutcome::Refused as u8 {
-            self.write(end as u8);
+        if self.read() != GetOutcome::Refused.code() {
+            self.write(end.code());
         }
     }
 
     /// The end told at the callback's drop: the end noted, or the refusal; a get taken and let go
     /// of with no end is told closed, as upstream's close lets go of the gets it still holds; one
     /// no engine took, and noted no end of, is refused, as the call that let it go answers an
-    /// error. One that ended answered with an error among its replies is told that
-    /// ([`Self::heard`]).
+    /// error. One that ended with an error among its replies is told that beside what else its answer
+    /// came short of ([`Self::heard`]).
     pub fn told(&self) -> GetOutcome {
         match self.read() {
             UNACCEPTED => GetOutcome::Refused,
             ACCEPTED => GetOutcome::Closed,
             state => match GetOutcome::of(state).unwrap_or(GetOutcome::Closed) {
-                GetOutcome::Answered if self.erred.load(core::sync::atomic::Ordering::Acquire) => {
-                    GetOutcome::Holed
+                end @ (GetOutcome::Answered | GetOutcome::Short(_))
+                    if self.erred.load(core::sync::atomic::Ordering::Acquire) =>
+                {
+                    GetOutcome::Short(end.short().with(ShortOf::HOLED))
                 }
                 end => end,
             },
@@ -417,59 +421,80 @@ pub struct CReplyCallback {
 /// How a get ended, as an engine that keeps it tells the get's callback
 /// ([`ReplyCallback::note_end`]) as it retires the get, before it lets the callback go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum GetOutcome {
     /// Every leg of it is over with its Final, or it reached nobody.
-    Answered = 0,
-    /// Its deadline passed before its legs were over.
-    TimedOut = 1,
+    Answered,
     /// Its fan's token, or its owner ([`crate::SessionApi::cancel_gets_of`]), cancelled it.
-    Cancelled = 2,
+    Cancelled,
     /// Its session closed under it.
-    Closed = 3,
+    Closed,
     /// The call that asked it answered an error: it was refused, whatever became of a row the
     /// engine had begun for it ([`ReplyCallback::refuse`]).
-    Refused = 4,
-    /// No leg of it is left, and one went without its Final: its link ended or never took the
-    /// request. What it was handed may not be all there is.
-    Cut = 5,
-    /// As [`Self::Cut`], a node not having been asked: its link did not take the request. To an owner
+    Refused,
+    /// It is over, and what it was handed may not be all there is: every thing it came short of. An
+    /// engine that keeps no more than the first of them names that.
+    Short(ShortOf),
+}
+
+impl GetOutcome {
+    /// Its deadline passed before its legs were over.
+    pub const TIMED_OUT: Self = Self::Short(ShortOf::TIMED_OUT);
+    /// No leg of it is left, and one went without its Final: its link ended, or had no room for the
+    /// request to the get's end.
+    pub const CUT: Self = Self::Short(ShortOf::CUT);
+    /// As [`Self::CUT`], a node not having been asked: its link did not take the request. To an owner
     /// that asks again ([`crate::GetsOwner::asks_again`]) a node whose link had no room for it is
     /// told so once there is some, and is one with room since
     /// ([`crate::SessionApi::node_after`], [`crate::Comers::Roomed`]).
-    Unasked = 6,
+    pub const UNASKED: Self = Self::Short(ShortOf::UNASKED);
     /// Every leg of it is over with its Final, and a reply of it was lost before that, or a message of a
     /// node it asked was, on a datagram link or in a group, or, to an owner of gets ([`MadeReply::of_owner`]), a node answered
     /// an error, which a program reads itself: what it was handed may not be all there is, and every
     /// node of it that answers stands yet.
-    Holed = 7,
-    /// As [`Self::Holed`], with a reply handed after what was lost last
+    pub const HOLED: Self = Self::Short(ShortOf::HOLED);
+    /// As [`Self::HOLED`], with a reply handed after what was lost last
     /// (`ReplyRef::after_loss`): nothing was lost past it.
-    HoledEarlier = 8,
-}
+    pub const HOLED_EARLIER: Self = Self::Short(ShortOf::HOLED_EARLIER);
 
-impl GetOutcome {
-    /// The end, one with a hole read as that wherever the hole lies.
-    pub const fn holed(self) -> Self {
-        match self {
-            Self::HoledEarlier => Self::Holed,
-            end => end,
+    /// The end of a get no caller of its stopped, whose answer came short of `short`.
+    pub const fn of_short(short: ShortOf) -> Self {
+        if short.byte() == ShortOf::NONE.byte() {
+            Self::Answered
+        } else {
+            Self::Short(short)
         }
     }
 
-    /// The end `code` names (`end as u8`), if any.
+    /// What its answer came short of: nothing for one that was answered, or stopped.
+    pub const fn short(self) -> ShortOf {
+        match self {
+            Self::Short(short) => short,
+            _ => ShortOf::NONE,
+        }
+    }
+
+    /// The byte the end is kept as, one of its own.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Answered => 0,
+            Self::Cancelled => 1,
+            Self::Closed => 2,
+            Self::Refused => 3,
+            Self::Short(short) => short.byte(),
+        }
+    }
+
+    /// The end [`Self::code`] made `code` of, if any.
     const fn of(code: u8) -> Option<Self> {
         Some(match code {
             0 => Self::Answered,
-            1 => Self::TimedOut,
-            2 => Self::Cancelled,
-            3 => Self::Closed,
-            4 => Self::Refused,
-            5 => Self::Cut,
-            6 => Self::Unasked,
-            7 => Self::Holed,
-            8 => Self::HoledEarlier,
-            _ => return None,
+            1 => Self::Cancelled,
+            2 => Self::Closed,
+            3 => Self::Refused,
+            _ => match ShortOf::of_byte(code) {
+                Some(short) => Self::Short(short),
+                None => return None,
+            },
         })
     }
 }
@@ -948,7 +973,9 @@ mod tests {
             0,
             "an end is told before the drop"
         );
-        counts.calls.store(end as usize + 1, Ordering::SeqCst);
+        counts
+            .calls
+            .store(usize::from(end.code()) + 1, Ordering::SeqCst);
     }
 
     /// A callback made told is handed the end its engine notes, once, as it is let go of and
@@ -962,7 +989,7 @@ mod tests {
         let callback =
             unsafe { ReplyCallback::raw_told(ignore_reply, context, Some(count_drop), note_told) };
         callback.accept();
-        callback.note_end(GetOutcome::TimedOut);
+        callback.note_end(GetOutcome::TIMED_OUT);
         assert_eq!(
             told.calls.load(Ordering::SeqCst),
             0,
@@ -971,7 +998,7 @@ mod tests {
         drop(callback);
         assert_eq!(
             told.calls.load(Ordering::SeqCst),
-            GetOutcome::TimedOut as usize + 1
+            usize::from(GetOutcome::TIMED_OUT.code()) + 1
         );
         assert_eq!(told.drops.load(Ordering::SeqCst), 1);
 
@@ -1185,7 +1212,7 @@ mod tests {
 
         unsafe fn no_reply(_context: *mut c_void, _reply: &ReplyRef<'_>) {}
         unsafe fn ended(owner: *mut c_void, tag: u64, end: GetOutcome) {
-            assert_eq!(end, GetOutcome::Cut, "the end its engine noted");
+            assert_eq!(end, GetOutcome::CUT, "the end its engine noted");
             (*(owner as *const Counts))
                 .drops
                 .fetch_add(usize::try_from(tag).unwrap_or(0), Ordering::SeqCst);
@@ -1204,7 +1231,7 @@ mod tests {
         drop(raw);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 1, "the raw drop, once");
         owned.accept();
-        owned.note_end(GetOutcome::Cut);
+        owned.note_end(GetOutcome::CUT);
         drop(owned);
         assert_eq!(
             counts.drops.load(Ordering::SeqCst),
@@ -1213,15 +1240,16 @@ mod tests {
         );
     }
 
-    /// An owner's get handed an error and answered is told that its answer is not whole, and one its
-    /// time, a lost link or its session's close ends is told that. Turned red by an error not noted
-    /// (`ReplyCallback::call`), or by one told over another end (`ToldState::told`).
+    /// An owner's get handed an error is told that its answer is not whole, beside what else it came short
+    /// of, its time or a lost link, and one its session's close ends is told that. Turned red by an error
+    /// not noted (`ReplyCallback::call`), or by one told in place of another end or hidden by one
+    /// (`ToldState::told`).
     #[test]
     fn an_owners_get_handed_an_error_is_told_its_answer_is_not_whole() {
         unsafe fn told(context: *mut c_void, _tag: u64, end: GetOutcome) {
             (*(context as *const Counts))
                 .calls
-                .store(end as usize, Ordering::SeqCst);
+                .store(usize::from(end.code()), Ordering::SeqCst);
         }
         let err = ReplyRef::new(
             7,
@@ -1230,12 +1258,17 @@ mod tests {
             b"no more of it",
         );
         let answered = Some(GetOutcome::Answered);
+        let holed = |end: GetOutcome| GetOutcome::Short(end.short().with(ShortOf::HOLED));
+        let (due, cut) = (GetOutcome::TIMED_OUT, GetOutcome::CUT);
         for (replies, noted, want) in [
             (&[&NO_REPLY][..], answered, GetOutcome::Answered),
-            (&[&NO_REPLY, &err], answered, GetOutcome::Holed),
-            (&[&err, &NO_REPLY], answered, GetOutcome::Holed),
-            (&[&err], Some(GetOutcome::TimedOut), GetOutcome::TimedOut),
-            (&[&err], Some(GetOutcome::Cut), GetOutcome::Cut),
+            (&[&NO_REPLY, &err], answered, GetOutcome::HOLED),
+            (&[&err, &NO_REPLY], answered, GetOutcome::HOLED),
+            (&[&NO_REPLY], Some(due), due),
+            (&[&err], Some(due), holed(due)),
+            (&[&err], Some(cut), holed(cut)),
+            (&[&err], Some(GetOutcome::HOLED_EARLIER), GetOutcome::HOLED),
+            (&[&err], Some(GetOutcome::Cancelled), GetOutcome::Cancelled),
             (&[&err], None, GetOutcome::Closed),
         ] {
             let counts = Counts::default();
@@ -1250,7 +1283,10 @@ mod tests {
                 owned.note_end(end);
             }
             drop(owned);
-            assert_eq!(counts.calls.load(Ordering::SeqCst), want as usize);
+            assert_eq!(
+                counts.calls.load(Ordering::SeqCst),
+                usize::from(want.code())
+            );
         }
     }
 

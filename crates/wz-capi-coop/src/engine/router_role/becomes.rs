@@ -293,6 +293,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         taken: &direct::FewFaces<TakenFace<'_, L, C, Abi>>,
     ) {
         let now_us = core.now_us();
+        #[cfg(wz_asks_again)]
+        let full = unasked::unasked_faces(core);
         let out: Vec<(PendingGetHandle, u64, Vec<usize>)> = tables(&core.app)
             .kept_pending_get_rows()
             .filter(|(_, row)| row.fate() == GetFate::Standing)
@@ -301,6 +303,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .iter()
                     .map(|(face, _)| face.row())
                     .filter(|&at| row.owed().owes(at));
+                // A leg a column's get waits to ask was asked of nobody the router could wait for.
+                #[cfg(wz_asks_again)]
+                let owing = owing.filter(|&at| !(row.waits_for_room() && full.owes(at)));
                 (get, row.deadline(), owing.collect())
             })
             .collect();
