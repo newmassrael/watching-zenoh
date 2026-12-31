@@ -108,8 +108,7 @@ use wz_session_core::session_tables::told::Owed;
     wz_keeps_between,
     wz_peer_progress,
     wz_owes_answers,
-    feature = "app-transport",
-    feature = "send-wait"
+    feature = "app-transport"
 ))]
 use row_site::hold_written;
 #[cfg(any(wz_face_places, wz_send_lock))]
