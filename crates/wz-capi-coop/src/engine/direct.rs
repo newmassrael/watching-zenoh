@@ -16985,14 +16985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reads nothing meanwhile: whether it was claimed, whether it lies in its row's place of the
     /// room, whether the face's read slot was held while it was, whether a clear let the slot go,
     /// and whether a drop of the claims did; `None` where the slot was held as the test began.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    #[cfg(all(test, wz_leaders, wz_host_listen_tests))]
     pub(crate) fn claim_in_room(&self) -> Option<[bool; 5]> {
         let face = self.first_row();
         let at = face.at();
@@ -17564,15 +17557,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many owners hold a face of the session now.
-    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    // Read by the tests of the host's threads alone (`tests::listen_host`, `tests::host_group`),
+    // built where they are.
+    #[cfg(all(test, wz_owners, any(wz_host_listen_tests, wz_host_group_path_tests)))]
     pub(crate) fn owners_holding(&self) -> usize {
         self.pool().holding(self.pooled_at())
     }
@@ -32687,7 +32674,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         any(
-            all(feature = "listen", feature = "model"),
+            all(
+                feature = "listen",
+                feature = "model",
+                feature = "push",
+                feature = "threads"
+            ),
             not(any(feature = "listen", feature = "group"))
         )
     ))]
@@ -33675,11 +33667,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that lock, so a caller is answered while another thread holds it.
     #[cfg(all(
         test,
-        feature = "std",
         wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
+        wz_host_listen_tests,
+        any(wz_owners, not(feature = "read-team"))
     ))]
     pub(crate) fn seat_is_taken_with_the_lock_free(&self) -> bool {
         self.try_lock().is_some() && self.seat.seated()
@@ -33688,11 +33678,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether no face's send place is held now: a try of each finds no holder.
     #[cfg(all(
         test,
-        feature = "std",
         wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
+        wz_host_listen_tests,
+        any(wz_owners, not(feature = "read-team"))
     ))]
     pub(crate) fn send_places_are_free(&self) -> bool {
         // As [`Self::send_place_is_free`] marks its look.

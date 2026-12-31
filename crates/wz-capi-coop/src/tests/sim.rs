@@ -6256,7 +6256,19 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
-    #[cfg(all(feature = "link-settings", any(feature = "push", feature = "listen")))]
+    #[cfg(all(
+        feature = "link-settings",
+        any(
+            feature = "push",
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                feature = "link-times"
+            )
+        )
+    ))]
     pub(super) fn open_ip_stating(
         &self,
         config: crate::tests::Stated,
@@ -6279,7 +6291,17 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
-    #[cfg(any(feature = "push", feature = "link-sets", wz_owes_answers))]
+    #[cfg(any(
+        feature = "push",
+        feature = "link-sets",
+        wz_owes_answers,
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "local-queryable"
+        )
+    ))]
     pub(super) fn open_ip_under(
         &self,
         config: crate::tests::Stated,
@@ -8864,12 +8886,7 @@ impl Sim {
 
     /// [`Self::turns_until`], the clock moved on by `step_ms` after each turn.
     #[cfg(any(
-        all(
-            feature = "listen",
-            feature = "query",
-            feature = "queryable",
-            any(feature = "threads", wz_owes_answers)
-        ),
+        all(feature = "listen", feature = "query", feature = "queryable"),
         feature = "push"
     ))]
     pub(super) fn turns_with_time(&self, step_ms: u64, what: &str, done: impl FnMut() -> bool) {
@@ -9127,12 +9144,7 @@ impl Sim {
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
     /// other link its thread reads unread.
     #[cfg(any(
-        all(
-            feature = "listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "threads"
-        ),
+        all(feature = "listen", feature = "query", feature = "queryable"),
         all(feature = "listen", feature = "push", not(feature = "threads"))
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
@@ -9193,7 +9205,7 @@ impl Sim {
     /// (`Session::read_as_its_own`), as its read task makes it, or, in a build of one thread, a spin: a
     /// callback's reply waits for room there, and in no step of the program's
     /// (`Session::steps_for_program`).
-    #[cfg(wz_replies_wait)]
+    #[cfg(all(wz_replies_wait, any(feature = "push", feature = "replay-cache")))]
     pub(super) fn reads_for_itself(&self, itself: bool) {
         WORLD.with(|world| world.own_reads.set(itself));
     }
@@ -10161,22 +10173,20 @@ impl StandIn {
     /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
     /// is at its peer's end before any session reads again, whatever the schedule of the world's
     /// next turn draws.
-    #[cfg(any(
-        all(
-            feature = "push",
-            any(
-                wz_one_lock,
-                all(feature = "connectivity", feature = "listen"),
-                all(
-                    feature = "udp-listen",
-                    feature = "query",
-                    feature = "queryable",
-                    feature = "threads",
-                    not(wz_owners)
-                )
-            )
-        ),
-        all(wz_reads_on, feature = "listen")
+    #[cfg(all(
+        feature = "push",
+        any(
+            wz_one_lock,
+            all(feature = "connectivity", feature = "listen"),
+            all(
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                not(wz_owners)
+            ),
+            all(wz_reads_on, feature = "listen")
+        )
     ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();

@@ -574,30 +574,9 @@ enum Command {
     #[cfg(all(feature = "push", feature = "rx-key-plans"))]
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
-    /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
-    /// `tests::long_keys`, `tests::queryable::line_in_order` and `tests::heard_to_end`), and compiled
-    /// where they are.
-    #[cfg(all(
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        any(
-            all(
-                feature = "shared-key-ids",
-                any(
-                    feature = "threads",
-                    all(feature = "declare", feature = "liveliness-get")
-                )
-            ),
-            all(
-                feature = "connectivity",
-                feature = "liveliness",
-                feature = "udp-listen"
-            ),
-            all(feature = "std", feature = "declare", wz_owes_answers)
-        )
-    ))]
+    /// only by the tests of keys named by number, and compiled where the least of them is
+    /// (`tests::dropped`).
+    #[cfg(all(feature = "push", feature = "query"))]
     PushById(
         wz_session_core::wire_id::ExprId,
         Option<&'static str>,
@@ -3156,27 +3135,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(
-                feature = "push",
-                feature = "listen",
-                feature = "query",
-                feature = "queryable",
-                any(
-                    all(
-                        feature = "shared-key-ids",
-                        any(
-                            feature = "threads",
-                            all(feature = "declare", feature = "liveliness-get")
-                        )
-                    ),
-                    all(
-                        feature = "connectivity",
-                        feature = "liveliness",
-                        feature = "udp-listen"
-                    ),
-                    all(feature = "std", feature = "declare", wz_owes_answers)
-                )
-            ))]
+            #[cfg(all(feature = "push", feature = "query"))]
             Command::PushById(id, rest, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, rest, value)
                     .expect("a Push naming an id");
