@@ -5075,8 +5075,17 @@ mod asked {
                 let end = format!("the get to end with the staying member's Final: {run}");
                 turns.until(&end, || seen.lock().unwrap().ended);
                 assert_eq!(first.group_member_zids(), [vec![2u8; 4]], "{run}");
-                let answers = usize::from(kind == 0);
-                assert_eq!(seen.lock().unwrap().replies.len(), answers, "{run}");
+                let replies = core::mem::take(&mut seen.lock().unwrap().replies);
+                let (cuts, answers): (Vec<_>, Vec<_>) =
+                    (replies.into_iter()).partition(|(kind, ..)| *kind == ReplyKind::Err);
+                assert_eq!(
+                    answers.len(),
+                    usize::from(kind == 0),
+                    "{run}: the staying one's"
+                );
+                let tells = wz_session_core::policy::SessionPolicy::defaults();
+                let told = usize::from(tells.get_tells_cut_short());
+                assert_eq!(cuts.len(), told, "{run}: told that one said no end");
                 if !closes {
                     SessionDrive::close(&*third);
                 }
