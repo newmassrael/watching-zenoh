@@ -230,6 +230,9 @@ pub mod ext_interface {
         pub reserved: u32,
     }
 
+    // SAFETY: `#[repr(C)]`, `struct_size` first.
+    crate::sized::sized_out!(unsafe zext_interface_version_t);
+
     /// What the core says of a session (`zext_session_facts_t`).
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

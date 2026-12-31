@@ -24,12 +24,10 @@
  * Each struct but zext_after_answer_t and zext_after_answer_link_t, whose
  * sizes are fixed for good, is
  * sized (zext.h, SIZED STRUCTS): the caller sets struct_size to the size of
- * the struct it was compiled with; the library refuses a
- * struct smaller than its own version's with Z_EINVAL and writes nothing, and
- * otherwise writes the fields of its version and sets struct_size to the
- * bytes it wrote; a field its struct's paragraph names as written by
- * struct_size is written only into a struct whose struct_size covers it, and
- * read only where the struct_size written covers it. Nothing one side
+ * the struct it was compiled with; the library refuses a struct_size short of
+ * the struct's base with Z_EINVAL and writes nothing, and otherwise writes the
+ * fields struct_size covers and sets it to the bytes it wrote, so a field added
+ * later is read only where the struct_size written covers it. Nothing one side
  * allocates is freed by the other.
  *
  * ONE LIBRARY OR TWO. The functions of the additional features are in this
@@ -273,7 +271,7 @@ ZEXT_API uint16_t ZEXT_CALL zext_interface_major_2(void);
  * Z_OK when the core answers the same major version and the same or a later
  * minor one; ZEXT_ERR_UNSUPPORTED when it does not, out written all the same
  * with the version the functions need; ZEXT_ERR_NULL for a NULL out; Z_EINVAL
- * for a struct_size smaller than the struct, nothing written. */
+ * for a struct_size short of the base, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_additional_interface(zext_interface_version_t *out);
 
