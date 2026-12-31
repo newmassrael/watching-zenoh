@@ -1353,6 +1353,64 @@ mod tests {
         }
     }
 
+    /// The JOINs that members which do not know the extension were tried on, whole: behind no other
+    /// extension, behind the patch level, at its widest, and behind an extension this build does not
+    /// write. Each is read as said, the number 0 as said by none, and this build writes those of its
+    /// form byte for byte. The CONTROL is the beacon that says no life, which is the same up to its
+    /// chain. Turned red by a field of `join_life` moved or widened, by the life written ahead of the
+    /// patch level, or by a life of the number 0 read as one (`join_life`).
+    #[test]
+    fn the_joins_the_members_were_tried_on_are_written_and_read_whole() {
+        const PATCH: [u8; 2] = [0xa7, 0x01];
+        let zid: Vec<u8> = (1..=16).collect();
+        let mut body = std::vec![0xa7, 0x09, 0xf1];
+        body.extend(&zid);
+        body.extend([0x0a, 0x00, 0x00]);
+        let whole = |chain: &[&[u8]]| [&body[..], &chain.concat()].concat();
+        let one = [0x49, 0x06, 0xf0, 0xbd, 0xf3, 0xd5, 0x09, 0x01];
+        let widest = [
+            0x49, 0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f, 0xff, 0xff, 0xff, 0xff, 0x0f,
+        ];
+        // Another extension of wz's own (`establishment_ext_id::CREDIT`), which stands ahead of the life.
+        let window = [0xcd, 0x05, 0x80, 0x80, 0x10, 0x88, 0x27];
+        let read = |dgram: &[u8]| {
+            let (join, len) = crate::join_decode::read_join(dgram).expect("a JOIN");
+            assert_eq!(len, dgram.len());
+            join_life(&join).map(|said| (said.life, said.changes))
+        };
+        let said = Some((0x9abc_def0, 1));
+        assert_eq!(read(&whole(&[&one])), said);
+        assert_eq!(read(&whole(&[&PATCH, &one])), said);
+        assert_eq!(read(&whole(&[&PATCH, &widest])), Some((u32::MAX, u32::MAX)));
+        assert_eq!(read(&whole(&[&PATCH, &window, &one])), said);
+        let mut last = window;
+        last[0] &= !crate::ext_header::EXT_FLAG_Z;
+        assert_eq!(read(&whole(&[&PATCH, &last])), None, "CONTROL");
+        assert_eq!(read(&whole(&[&[0x49, 0x02, 0x00, 0x01]])), None, "no life");
+
+        let mut p = protocol_default_params(&zid);
+        p.lease_ms = 10_000;
+        let tx = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+        let written = |life, changes| {
+            let mut out = [0; JOIN_MAX_BYTES];
+            let says = JoinSays {
+                life: Some(JoinLife { life, changes }),
+                ..JoinSays::default()
+            };
+            let len = encode_join_saying(&p, &tx, &says, &mut out).expect("fits its bound");
+            out[..len].to_vec()
+        };
+        let ahead: &[u8] = if cfg!(feature = "transport-fragmentation") {
+            &PATCH
+        } else {
+            &[]
+        };
+        assert_eq!(written(0x9abc_def0, 1), whole(&[ahead, &one]));
+        assert_eq!(written(u32::MAX, u32::MAX), whole(&[ahead, &widest]));
+        let none = join0(&p);
+        assert_eq!(none[1..body.len()], body[1..], "CONTROL");
+    }
+
     /// The patch level `dgram` says.
     #[cfg(all(feature = "group-key-form", feature = "reassembly"))]
     fn join_patch_of(dgram: &[u8]) -> u8 {
