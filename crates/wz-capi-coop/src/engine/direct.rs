@@ -28198,8 +28198,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::planned_with`] of an operation whose declaration fails whole where a link refuses it
-    /// (`Replays::announce`), and whether a write refused it after the lock: the operation's
-    /// to take back, as it does one refused under the lock.
+    /// (`Replays::announce`), and what its write after the lock came to: one refused there, or that the
+    /// session's close came before, is the operation's to take back, as it does one refused under the
+    /// lock.
     #[cfg(wz_plans)]
     #[inline(always)]
     pub(super) fn planned_in<U>(
@@ -28207,7 +28208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key: &str,
         made: &mut super::replay::Made,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<(U, bool)> {
+    ) -> Option<(U, super::AtWrite)> {
         let mut planning = self.begin_plan()?;
         let decided = {
             let (core, legs) = planning.parts();
@@ -28215,8 +28216,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             legs.make_in(made);
             decide(core, &mut legs)
         };
-        let refused = self.finish_plan(planning, Some(made), key, None);
-        Some((decided, refused))
+        let written = self.finish_plan(planning, Some(made), key, None);
+        Some((decided, written))
     }
 
     /// A slot of the session's room, taken first (`plan::PlanRoom::take`, which waits for one
@@ -28244,8 +28245,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The decision `planning` made is done: the rows it declares on `key`, `made`, told to the faces, then
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
-    /// given back: whether a write refused the change whose refusal is the operation's answer
-    /// (`Made::whole`).
+    /// given back: what those writes came to, a refusal being that of the change whose refusal is the
+    /// operation's answer (`Made::whole`).
+    ///
+    /// The close tells the faces what they are owed once, as it begins (`Self::write_rows_left`), and
+    /// from its mark on no write tells them more. So a face owed something still, read after the
+    /// writes and with a close under way, hears of it no more; and with none, the close to come tells it.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn finish_plan(
@@ -28254,7 +28259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         made: Option<&mut super::replay::Made>,
         key: &str,
         own: Option<&OwnMsg<'_, L, C, Abi>>,
-    ) -> bool {
+    ) -> super::AtWrite {
         let Planning { slot, mut held, .. } = planning;
         // What the decision declares and what it left the faces owed is written before its legs,
         // so no message of the plan overtakes a declaration it may name: the free faces first,
@@ -28262,6 +28267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // holds.
         let core = &mut held.0 .0;
         let mut waits = super::ToldFaces::NONE;
+        let mut owing = super::ToldFaces::NONE;
         let whole = made.as_ref().and_then(|made| made.whole);
         let mut refused = made.is_some_and(|made| self.write_made(core, made, key));
         #[cfg(feature = "group")]
@@ -28275,7 +28281,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !refused {
                 (waits, refused) = self.write_told_decided(core, whole);
             }
-            let _ = self.note_owing(core);
+            owing = self.note_owing(core);
         }
         drop(held);
         #[cfg(feature = "gossip")]
@@ -28285,11 +28291,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in waits.places() {
             refused |= self.write_told_of(at, true, whole);
         }
+        let untold = |at| {
+            let face = self.direct.get(at);
+            face.is_some_and(|face| face.words.owes.owes_told())
+        };
+        let written = if refused {
+            super::AtWrite::Refused
+        } else if !owing.is_empty() && self.is_closing() && owing.places().any(untold) {
+            super::AtWrite::Closed
+        } else {
+            super::AtWrite::Told
+        };
         // A declaration is told a face by what the tables say it is owed, above, and by no leg.
         if !slot.plan().is_empty() {
             self.write_plan(PlanWrite::Plan(&slot), own);
         }
-        refused
+        written
     }
 
     /// Write the legs of the plan in `slot` to each face: each under that face's own send place,
@@ -30087,13 +30104,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// rings, within what is left of the put's one wait before a drop (`Self::turn_left_us`). A turn
     /// is no want of room: whatever holds a link's place (another put, a chain, a
     /// declaration, an answer, a read's look) lets go once its write is done, since a send that
-    /// waits for its link's room waits with no place held (`Session::until_room`). A group's send
-    /// alone waits for its socket with the place held, and a leg behind it that got no turn within
-    /// its wait is dropped, as one the group had no room for within that wait is.
+    /// waits for its link's room, or its group's, waits with no place held (`Session::until_room`).
+    /// A leg that got no turn within its wait is dropped, as one with no room within it is.
     ///
     /// What such a send leaves is its stand in the face's line for the room (`LinkRooms::behind`),
     /// read again once the turn comes: a holder that found the link full while this leg waited
-    /// has the leg answered as a droppable send behind a wait is (`BehindWaiters`). One hold
+    /// has the leg answered as a droppable send behind a wait is (`BehindWaiters`), and a group's
+    /// stand behind it in the line for what its wait has left, as one that found the place free
+    /// does (`Self::group_leg`). One hold
     /// outlasts a write, the program's own of every link (`Self::keep_transmit`), and drops the
     /// leg at once. `Ok(None)` while the place holds no parts; `Err` where the leg is dropped on
     /// this row, with whether its caller is told.
@@ -30130,8 +30148,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let held = turn()?;
+        // A group's leg reads its line under the hold (`Self::group_leg`) and stands in it: judged
+        // here too, it would be answered by whether it found the place held for a write.
+        #[cfg(all(wz_behind_waiters, feature = "group", wz_send_waits))]
+        let (held, of_group) = {
+            let mut held = held;
+            let tx = held.as_mut().and_then(|send| send.tx());
+            let of_group = tx.is_some_and(|tx| tx.group().is_some());
+            (held, of_group)
+        };
+        #[cfg(all(wz_behind_waiters, not(all(feature = "group", wz_send_waits))))]
+        let of_group = false;
         #[cfg(wz_behind_waiters)]
-        if held.is_some() && self.rooms.behind(at, None) {
+        if held.is_some() && !of_group && self.rooms.behind(at, None) {
             // Asked with the place let go of, as the wait ahead of this leg takes it for its send.
             drop(held);
             let mut behind = BehindWaiters::new(true, Some(wait));
