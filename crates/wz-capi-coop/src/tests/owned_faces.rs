@@ -932,56 +932,48 @@ fn a_job_handed_on_beside_its_owners_turn_runs_with_the_clock_standing() {
 }
 
 /// Of two jobs due at once, one whose run lasts holds up only itself: the seat, told that the other
-/// is due still, hands it to the owner that is free. CONTROL: the first ran inside the turn of the
-/// owner that took both. Turned red by a runner that takes one of the jobs handed to it and leaves
-/// the others handed on (`Session::run_due_tickers`), and by one that tells no seat. Run under each
-/// seed of `SEEDS`.
-#[cfg(feature = "ticker")]
+/// is due still, hands it to the owner that is free, with the clock standing. CONTROL: the first
+/// ran in the turn of the owner that took both, until the other had run. Turned red by a runner that
+/// takes one of the jobs handed to it and leaves the others handed on, or tells no seat of them
+/// (`Session::run_due_tickers`).
+#[cfg(all(feature = "ticker", feature = "model"))]
 #[test]
 fn a_job_due_beside_one_whose_run_lasts_goes_to_another_owner() {
+    use wz_host_sync::Parker;
+
     const PERIOD_MS: u64 = 200;
-    /// Turns of the world while the first job runs.
-    const TURNS: usize = 16;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, _endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
-        let other = Arc::new(AtomicUsize::new(0));
-        let beside = Arc::new(AtomicUsize::new(0));
-        let (count, seen) = (other.clone(), beside.clone());
+    super::sim::every_schedule(|sim| {
+        let (listener, _endpoint) = listening_team(sim, 2, ConcurrentReads::On);
+        let (begun, ends) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+        let (runs, until) = (begun.clone(), ends.clone());
         listener
             .start_ticker(
                 PERIOD_MS,
                 wz_capi_port::Tick::shared(move || {
-                    for _ in 0..TURNS {
-                        super::sim::turn_beside();
-                    }
-                    seen.store(count.load(Ordering::SeqCst), Ordering::SeqCst);
+                    runs.unpark();
+                    until.park();
                     false
                 }),
             )
             .expect("the listener runs periodic jobs");
-        let count = other.clone();
-        listener
-            .start_ticker(
-                PERIOD_MS,
-                wz_capi_port::Tick::shared(move || {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    false
-                }),
-            )
-            .expect("the listener runs periodic jobs");
+        let other = counting(&listener, PERIOD_MS);
         sim.turns_to_rest();
         let mut first = listener.take_owner();
         sim.advance_ms(PERIOD_MS + 1);
         sim.turn();
-        first.turn(sim.clock().now_us(), &mut Vec::new());
-        assert_eq!(
-            beside.load(Ordering::SeqCst),
-            1,
-            "seed {seed:#x}: the other job ran while the first one's run lasted"
-        );
-        assert_eq!(other.load(Ordering::SeqCst), 1, "seed {seed:#x}: once");
-        listener.give_owner_back(first);
+        let now_us = sim.clock().now_us();
+        wz_host_sync::model::scope(|threads| {
+            let turned = threads.spawn(move || {
+                first.turn(now_us, &mut Vec::new());
+                first
+            });
+            begun.park();
+            sim.turns_until("the other job ran beside the first", || {
+                other.load(Ordering::SeqCst) == 1
+            });
+            ends.unpark();
+            listener.give_owner_back(turned.join());
+        });
     });
 }
 
