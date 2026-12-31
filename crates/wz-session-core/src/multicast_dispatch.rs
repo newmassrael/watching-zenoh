@@ -677,6 +677,9 @@ impl NodeDebt {
     const NUMBERED: u8 = 1 << 2;
     /// Its member was let go of with this session's own link, and not at its lease.
     const LINK_ENDED: u8 = 1 << 3;
+    /// Of a member let go of: its lease ran out before another that was let go of was heard last, so
+    /// it had left by then ([`MulticastDispatcher::outlives`]).
+    const GONE: u8 = 1 << 4;
 
     /// Whether a node that said `said` may leave the group for an ask of the tokens that stand: one
     /// that holds none and names keys by the numbers of a list alone, which it never declared.
@@ -1894,11 +1897,16 @@ impl<W: MemberRow> PeerSlot<W> {
         self.rx.remembered_at() as u32 == source_hash(src) && (1..=ring >> 1).contains(&ahead)
     }
 
-    /// Remember `zid`, let go of at `at`, in the row it stood in, and what it said of itself
-    /// ([`NodeDebt::said`]).
-    fn remember(&mut self, zid: SessionZid, at: u32, said: u8) {
-        self.rx
-            .remember(zid, (u64::from(said) << u32::BITS) | u64::from(at));
+    /// Remember `zid`, let go of at `at`, in the row it stood in, what it said of itself
+    /// ([`NodeDebt::said`]), and when its lease ran out or was to.
+    fn remember(&mut self, zid: SessionZid, at: u32, said: u8, until_ms: u64) {
+        let at = (u64::from(said) << u32::BITS) | u64::from(at);
+        self.rx.remember(zid, at, until_ms);
+    }
+
+    /// Whether the member the row remembers had left the group ([`NodeDebt::GONE`]).
+    fn is_gone(&self) -> bool {
+        self.remembered_said() & NodeDebt::GONE != 0
     }
 
     /// What the member the row remembers said of itself ([`Self::remember`]).
@@ -3581,19 +3589,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.members = 0;
             #[cfg(feature = "group-key-form")]
             self.naming.moved();
+            let mut heard_ms = 0;
             for row in 0..self.peers.len() {
                 let said = self.debt_at(row).map_or(0, NodeDebt::said);
                 let Some(peer) = self.peers.get_mut(row).filter(|peer| peer.stands()) else {
                     continue;
                 };
                 let zid = peer.rx.zid().copied();
+                let until_ms = peer.rx.lapse_due_ms().unwrap_or(0);
+                heard_ms = heard_ms.max(peer.rx.heard_at_ms());
                 // A departure owed is dropped: the release is the one fact the host is told.
                 let _ = peer.leave();
                 if let Some(zid) = zid {
                     // No life of it goes on past this session's, which ends all it was heard to say.
-                    peer.remember(zid, 0, said | NodeDebt::LINK_ENDED);
+                    peer.remember(zid, 0, said | NodeDebt::LINK_ENDED, until_ms);
                 }
             }
+            self.outlives(heard_ms);
             for peer in self.peers.iter_mut() {
                 peer.debt = NodeDebt::free();
             }
@@ -3930,9 +3942,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     None => None,
                 };
                 // A free row is one of the table's, so its slot is there.
-                let Some((idx, remembers)) =
-                    row.and_then(|idx| Some((idx, self.peers.get(idx)?.rx.zid().is_some())))
-                else {
+                let Some((idx, remembers)) = row.and_then(|idx| {
+                    let peer = self.peers.get(idx)?;
+                    Some((idx, peer.rx.zid().is_some() && !peer.is_gone()))
+                }) else {
                     self.count_refusal();
                     return JoinMet {
                         left,
@@ -4172,7 +4185,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             let own = (row.is_free() && resumes(row)).then_some(at);
             let (before, said) = back.unwrap_or((None, 0));
-            back = Some((before.or(own), said | row.remembered_said()));
+            let its = row.remembered_said() & !NodeDebt::GONE;
+            back = Some((before.or(own), said | its));
             row.rx.clear();
         }
         if back.is_none() && self.forgotten != 0 {
@@ -4273,13 +4287,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whose tokens the group may be asked for: every node of it hears the ask, whichever member it is
     /// made for, those let go of that may stand there still too, and one of them may leave it for that
-    /// ([`NodeDebt::leaves`]). Where one is not known, of a member its lease let go of alone.
+    /// ([`NodeDebt::leaves`]). Where one is not known, of a member its lease let go of alone. One that
+    /// had left before the members to be asked for were lost is none of them ([`Self::outlives`]).
     #[cold]
     fn token_ask(&self) -> TokenAsk {
         let mut unknown = self.forgotten != 0;
         for peer in self.peers.iter().filter(|peer| peer.rx.zid().is_some()) {
             let said = if peer.stands() {
                 self.debt_of(peer).said()
+            } else if peer.is_gone() {
+                continue;
             } else {
                 peer.remembered_said()
             };
@@ -4942,6 +4959,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let zid = peer.rx.zid().copied();
         let heard = peer.rx.gates().last_reliable();
         let src = peer.src.map_or(0, source_hash);
+        let until_ms = peer.rx.lapse_due_ms().unwrap_or(0);
+        let heard_ms = peer.rx.heard_at_ms();
         let debt = core::mem::replace(&mut peer.debt, NodeDebt::free());
         let lost = peer.evict(reason, sender);
         self.members = self.members.saturating_sub(1);
@@ -4958,13 +4977,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // terms changed, or another node took the address it left.
             let said = matches!(reason, MulticastPeerLostReason::Closed);
             if let Some(peer) = self.peers.get_mut(idx).filter(|_| !said) {
-                peer.remember(zid, src, debt.said() & !NodeDebt::LINK_ENDED);
+                peer.remember(zid, src, debt.said() & !NodeDebt::LINK_ENDED, until_ms);
                 peer.stated = heard.map_or(peer.stated.wrapping_sub(1), |heard| {
                     sn::to_wire(heard) as u32
                 });
             }
         }
+        self.outlives(heard_ms);
         lost
+    }
+
+    /// A member let go of was heard last at `heard_ms`: each one let go of whose lease had run out by
+    /// then had left the group, as what this session hears of it reached it still, and holds back no
+    /// ask ([`Self::token_ask`]). One heard within its lease of that may stand there yet, cut off from
+    /// this session with the other. So of several lost together the one heard last says it for all.
+    // Out of line: a departure is never a sample's path.
+    #[cold]
+    #[inline(never)]
+    fn outlives(&mut self, heard_ms: u64) {
+        for peer in self.peers.iter_mut().filter(|peer| !peer.stands()) {
+            let until_ms = peer.rx.remembered_until_ms();
+            let Some(zid) = peer.rx.zid().copied().filter(|_| until_ms <= heard_ms) else {
+                continue;
+            };
+            let at = peer.rx.remembered_at() as u32;
+            peer.remember(zid, at, peer.remembered_said() | NodeDebt::GONE, until_ms);
+        }
     }
 
     /// Evict every live peer whose hold window
