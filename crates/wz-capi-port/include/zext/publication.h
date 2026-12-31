@@ -1027,12 +1027,12 @@ typedef struct zext_send_wait_options_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+  uint64_t messages_lost_seen;      /* the two counts of the program's last */
+  uint64_t messages_not_taken_seen; /* report: what they hold is not told again */
+  uint32_t timeout_ms;    /* on the session's clock; 0: look once */
   zext_send_wait_level_t level; /* how far; 0: ZEXT_SEND_WAIT_WRITTEN */
   zext_send_wait_not_told_t where_not_told; /* 0: ..._NOT_TOLD_REFUSE */
   uint8_t reserved[2];    /* zero */
-  uint32_t timeout_ms;    /* on the session's clock; 0: look once */
-  uint64_t messages_lost_seen;      /* the two counts of the program's last */
-  uint64_t messages_not_taken_seen; /* report: what they hold is not told again */
 } zext_send_wait_options_t;
 
 /* Written by the library with every answer but ZEXT_ERR_NULL, Z_EINVAL,

@@ -20,8 +20,8 @@ use crate::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::{sized_out, Out};
+use crate::sized_in::{read_in, sized_in};
 
 /// How far a wait waits (`zext_send_wait_options_t::level`).
 pub type zext_send_wait_level_t = u8;
@@ -48,18 +48,18 @@ pub struct zext_send_wait_options_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - size_of::<usize>()],
+    /// `messages_lost` of the program's last report: what it holds is not told again.
+    pub messages_lost_seen: u64,
+    /// `messages_not_taken` of the program's last report.
+    pub messages_not_taken_seen: u64,
+    /// How long, on the session's clock; 0 looks once.
+    pub timeout_ms: u32,
     /// How far.
     pub level: zext_send_wait_level_t,
     /// What to do about a receiver that does not tell it.
     pub where_not_told: zext_send_wait_not_told_t,
     /// Zero.
     pub reserved: [u8; 2],
-    /// How long, on the session's clock; 0 looks once.
-    pub timeout_ms: u32,
-    /// `messages_lost` of the program's last report: what it holds is not told again.
-    pub messages_lost_seen: u64,
-    /// `messages_not_taken` of the program's last report.
-    pub messages_not_taken_seen: u64,
 }
 
 /// What a wait came to (`zext_session_send_wait`). Sized by the program. 32 bytes on every target.
@@ -84,12 +84,12 @@ pub struct zext_send_wait_report_t {
 // The layouts `zext/publication.h` declares, the same on every target.
 const _: () = {
     use core::mem::offset_of;
-    assert!(offset_of!(zext_send_wait_options_t, level) == 8);
-    assert!(offset_of!(zext_send_wait_options_t, where_not_told) == 9);
-    assert!(offset_of!(zext_send_wait_options_t, reserved) == 10);
-    assert!(offset_of!(zext_send_wait_options_t, timeout_ms) == 12);
-    assert!(offset_of!(zext_send_wait_options_t, messages_lost_seen) == 16);
-    assert!(offset_of!(zext_send_wait_options_t, messages_not_taken_seen) == 24);
+    assert!(offset_of!(zext_send_wait_options_t, messages_lost_seen) == 8);
+    assert!(offset_of!(zext_send_wait_options_t, messages_not_taken_seen) == 16);
+    assert!(offset_of!(zext_send_wait_options_t, timeout_ms) == 24);
+    assert!(offset_of!(zext_send_wait_options_t, level) == 28);
+    assert!(offset_of!(zext_send_wait_options_t, where_not_told) == 29);
+    assert!(offset_of!(zext_send_wait_options_t, reserved) == 30);
     assert!(size_of::<zext_send_wait_options_t>() == 32);
     assert!(offset_of!(zext_send_wait_report_t, messages_lost) == 8);
     assert!(offset_of!(zext_send_wait_report_t, messages_not_taken) == 16);
@@ -99,14 +99,10 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-unsafe impl SizedIn for zext_send_wait_options_t {
-    const BASE: usize = size_of::<Self>();
-}
+sized_in!(unsafe zext_send_wait_options_t, reserved: [reserved_size, reserved]);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_send_wait_report_t {
-    const BASE: usize = size_of::<Self>();
-}
+sized_out!(unsafe zext_send_wait_report_t);
 
 /// What a wait found as it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,7 +305,7 @@ mod tests {
     #[test]
     fn the_door_refuses_what_it_does_not_know() {
         // SAFETY: a null session, the rule's struct and a null report.
-        the_size_rule_holds(&options(), Z_ERR_NULL, |at| unsafe {
+        the_size_rule_holds::<zext_send_wait_options_t>(&options(), Z_ERR_NULL, |at| unsafe {
             zext_session_send_wait(null(), at, null_mut())
         });
         for level in [ZEXT_SEND_WAIT_WRITTEN, ZEXT_SEND_WAIT_TAKEN] {
