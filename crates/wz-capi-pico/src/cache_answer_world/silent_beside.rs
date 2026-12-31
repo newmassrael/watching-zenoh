@@ -864,6 +864,215 @@ fn no_older_value_a_full_link_keeps_back_goes_uncounted() {
     assert_eq!(heard, (vec![1, 4], 1, 1));
 }
 
+/// How a node beside the one that answers leaves the history asked of them both.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaves {
+    /// It answers with nothing.
+    Answers,
+    /// It is asked, and says nothing to the end.
+    SaysNothing,
+    /// Its link has no room for the request, and has some once another's does.
+    AskedLater,
+    /// Its link has no room for the request and ends, another's having some, while the first node is
+    /// answering.
+    Goes,
+}
+
+/// How often each of three nodes was asked for its history, and how many a subscriber counts lost, where
+/// the first gives a part of its answer and all of it later and the last does as `leaves` says. The second
+/// answers with nothing, once its link has room where the last's had none.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
+    const LIMIT_MS: u64 = 3_000;
+    /// More puts than a link that nobody reads has room for.
+    const FILL_AT_MOST: usize = 10_000;
+    let world = World::moving(STEP_MS);
+    told_of_drops_next_open(&world);
+    let own = world.listening();
+    let queries: [Queries; 3] = Default::default();
+    let asked =
+        || [0, 1, 2].map(|at: usize| queries[at].lock().expect("no test failed in it").len());
+    // Let go of what the node `at` keeps, which is the end of its answer.
+    let answered = |at: usize| {
+        let mut kept = queries[at].lock().expect("no test failed in it");
+        for query in kept.iter_mut() {
+            z_query_drop(z_query_move(query));
+        }
+    };
+    let joins = |at: usize| {
+        world.peer_next_open();
+        let node = world.dialling();
+        let on = view(c"mix/a/*/@adv/**");
+        let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&queries[at]).cast_mut().cast();
+        assert_eq!(
+            z_closure_query(&mut closure, Some(keeps), None, context),
+            Z_OK
+        );
+        let declared = z_declare_background_queryable(
+            z_session_loan(node.place()),
+            z_view_keyexpr_loan(&on),
+            z_closure_query_move(&mut closure),
+            core::ptr::null(),
+        );
+        assert_eq!(declared, Z_OK);
+        node
+    };
+    let full = matches!(leaves, Leaves::AskedLater | Leaves::Goes);
+    let (second, last) = (joins(1), joins(2));
+    world.turns_to_rest();
+    if full {
+        for node in [&second, &last] {
+            world.stops(node);
+        }
+        // To the last byte a request would find room in.
+        for bytes in [1_000, 8] {
+            let filled = (0..FILL_AT_MOST).any(|_| {
+                let bytes = sample_of(0, bytes);
+                let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                assert_eq!(copied, Z_OK);
+                let put = z_put(
+                    z_session_loan(own.place()),
+                    z_view_keyexpr_loan(&view(c"beside/one")),
+                    z_bytes_move(&mut payload),
+                    core::ptr::null(),
+                );
+                put != Z_OK
+            });
+            assert!(filled, "CONTROL: a link has no room for {bytes} bytes");
+        }
+    }
+    let first = joins(0);
+    world.turns_to_rest();
+    let mut before: z_timestamp_t = core::mem::zeroed();
+    let stamped = z_timestamp_new(&mut before, z_session_loan(first.place()));
+    assert_eq!(stamped, Z_OK);
+    before.time -= 1_000_000 << 32;
+
+    let dated = Box::new(Dated {
+        world: Arc::clone(&world),
+        heard: Mutex::default(),
+    });
+    let from_ms = world.now_ms();
+    let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.history.is_enabled = true;
+    options.query_timeout_ms = LIMIT_MS;
+    let mut closure = z_moved_closure_sample_t {
+        _this: z_owned_closure_sample_t {
+            context: core::ptr::from_ref(&*dated).cast_mut().cast(),
+            call: Some(on_dated),
+            drop: None,
+        },
+    };
+    let every = view(c"mix/a/*");
+    let mut subscriber: ze_owned_advanced_subscriber_t = core::mem::zeroed();
+    let declared = ze_declare_advanced_subscriber(
+        z_session_loan(own.place()),
+        &mut subscriber,
+        z_view_keyexpr_loan(&every),
+        &mut closure,
+        &mut options,
+    );
+    assert_eq!(declared, Z_OK);
+    world.turns_to_rest();
+    let beside = usize::from(!full);
+    assert_eq!(asked(), [1, beside, beside], "CONTROL: {leaves:?}: asked");
+    let gives = |ask: usize, nth: usize| {
+        let kept = queries[0].lock().expect("no test failed in it");
+        drips(&kept[ask], nth, &before);
+    };
+    gives(0, 1);
+    world.turns_to_rest();
+
+    let mut last = Some(last);
+    if full {
+        world.steps_again(&second);
+        if leaves == Leaves::AskedLater {
+            last.iter().for_each(|last| world.steps_again(last));
+        }
+        for _ in 0..64 {
+            world.turn();
+        }
+        if leaves == Leaves::Goes {
+            last.take().into_iter().for_each(|last| world.let_go(last));
+        }
+        for _ in 0..64 {
+            world.turn();
+        }
+        assert_eq!(asked(), [1, 0, 0], "CONTROL: {leaves:?}: while one answers");
+    } else {
+        answered(1);
+        if leaves == Leaves::Answers {
+            answered(2);
+        }
+        // Past the time of the get.
+        while asked()[0] < 2 && world.now_ms() < from_ms + 2 * LIMIT_MS {
+            world.turn();
+            world.advance_ms(10);
+        }
+        assert_eq!(
+            asked()[0],
+            2,
+            "CONTROL: {leaves:?}: the first is asked again"
+        );
+    }
+    let ask = asked()[0] - 1;
+    for nth in 1..=3 {
+        gives(ask, nth);
+    }
+    answered(0);
+    let answered_ms = world.now_ms();
+    while world.now_ms() < answered_ms + 3 * LIMIT_MS {
+        world.turns_to_rest();
+        if full {
+            [1, 2].into_iter().for_each(&answered);
+        }
+        world.advance_ms(100);
+    }
+    let came = (asked(), counted_lost(&subscriber));
+    let heard: Vec<usize> = dated.heard.lock().expect("no test failed in it")[2]
+        .iter()
+        .map(|(nth, _)| *nth)
+        .collect();
+    assert_eq!(heard, [1, 2, 3], "CONTROL: {leaves:?}: what the first gave");
+    [0, 1, 2].into_iter().for_each(&answered);
+    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+    world.turns_to_rest();
+    world.end([first, second].into_iter().chain(last).chain([own]));
+    came
+}
+
+/// The history of a node that was asked and said nothing to the end is counted one that came short, though
+/// another node, whose answer stopped, is asked again and gives all of its own; and nothing is counted of a
+/// node that answered with nothing. Turned red by a get whose time ran out that counts nothing where any
+/// node of it is asked again (`ask_again`).
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn no_silent_node_goes_uncounted_beside_one_asked_again() {
+    for (leaves, lost) in [(Leaves::Answers, 0), (Leaves::SaysNothing, 1)] {
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        let came = unsafe { counted_beside(leaves) };
+        assert_eq!(came, ([2, 1, 1], lost), "{leaves:?}");
+    }
+}
+
+/// The history of a node whose link had no room for the request, and ended before it could be asked, is
+/// counted one that came short, though another whose link lacked room beside it is asked; and nothing is
+/// counted where both are. Turned red by a get that lets go of the leg of a link that lacks room as
+/// another has some (`unasked_come`), so the loss of the first is told to nobody.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn no_node_that_goes_unasked_beside_one_with_room_goes_uncounted() {
+    for (leaves, asks, lost) in [(Leaves::AskedLater, 1, 0), (Leaves::Goes, 0, 1)] {
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        let came = unsafe { counted_beside(leaves) };
+        assert_eq!(came, ([1, 1, asks], lost), "{leaves:?}");
+    }
+}
+
 /// What a subscriber heard of a node that puts a value every [`DRIP_MS`] and whose program answers the
 /// query of its history on and on, with one value as often: of each value put its number, and how long
 /// after it was put it was heard, in milliseconds; how many were put; and how many it counts lost.
