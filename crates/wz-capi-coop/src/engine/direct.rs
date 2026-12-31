@@ -23558,13 +23558,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn write_left(&self, face: &DirectFace<L, C, Abi>) {
         let _turn = self.place_turn();
-        let Lend::Lent(mut send) = hold_written(face, Some(Waiter::OwnStep)) else {
+        let Lend::Lent(send) = hold_written(face, Some(Waiter::OwnStep)) else {
             return;
         };
         #[cfg(feature = "group")]
-        if let Some(group) = send.tx().and_then(|tx| tx.group()) {
-            return group.step_writes();
-        }
+        let send = {
+            let mut send = send;
+            if let Some(group) = send.tx().and_then(|tx| tx.group()) {
+                return group.step_writes();
+            }
+            send
+        };
         send.write_left();
     }
 
