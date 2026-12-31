@@ -4409,7 +4409,13 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
             Some(WaitOn::Socket(self.id))
         }
 
+        // A group's socket names a wait for its room only where its link keeps what it refused, as a
+        // host's does.
         fn send_wait(&self) -> Option<WaitOn> {
+            #[cfg(all(feature = "group", not(feature = "multicast-send-hold")))]
+            if self.net.state().senders.contains_key(&self.id) {
+                return None;
+            }
             Some(WaitOn::Socket(self.id))
         }
     }
