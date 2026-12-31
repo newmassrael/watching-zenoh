@@ -236,10 +236,11 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// within its gossip's window alone (`Self::told_pending`).
     fn besides_pending(&self) -> bool;
 
-    /// Whether a face the session dials to a node its gossip named (`LinkRole::Attached`) is
-    /// still dialling or in its handshake: what an open waits for within its gossip's window
-    /// (`Self::connectors_told`), as zenoh's open adds each such node to the conditions it waits
-    /// for (`zenoh/src/net/protocol/gossip.rs` @
+    /// Whether a node the session's gossip named is still to be reached: a face dialled to one
+    /// (`LinkRole::Attached`) is still dialling or in its handshake, or a node such a dial met ended
+    /// it for a link of its own, which is not up yet. What an open waits for within its gossip's
+    /// window (`Self::connectors_told`), as zenoh's open adds each such node to the conditions it
+    /// waits for (`zenoh/src/net/protocol/gossip.rs` @
     /// `runtime.start_conditions().add_peer_connector_zid(zid);`).
     #[cfg(feature = "gossip")]
     fn told_pending(&self) -> bool;
@@ -264,9 +265,12 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn stands_by_for(&self, node: &SessionZid) -> bool;
 
-    /// Whether the node the face at `at` stands by for is reached: the link of the face that holds
-    /// it is up, and not in its handshake still nor told its end, past which it holds no node.
+    /// Whether the node the face at `at` stands by for is reached (`Self::reaches`).
     fn holder_up(&self, at: usize) -> bool;
+
+    /// Whether a face reaches `node`: its link is up, and not in its handshake still nor told its
+    /// end, past which it holds no node.
+    fn reaches(&self, node: &SessionZid) -> bool;
 
     /// Whether every node a peer's open connected to told the session what the open waits for of
     /// it, and no node its gossip named is still to be reached: of a peer the end of its initial
@@ -479,7 +483,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     place.life.phase(),
                     LinkPhase::Idle | LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
                 )
-        })
+        }) || (self.engine.gossip.as_ref())
+            .is_some_and(|gossip| gossip.awaits(|node| self.reaches(node)))
     }
 
     #[cfg(feature = "open-plan")]
@@ -509,7 +514,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces.placed().filter_map(|(at, place)| {
             let facts = FaceRec::facts(place)?;
             #[cfg(feature = "gossip")]
-            let named = facts.gossip_dials;
+            let named = (self.engine.gossip.as_ref())
+                .zip(facts.peer.as_ref())
+                .is_some_and(|(gossip, peer)| gossip.connects(peer));
             #[cfg(not(feature = "gossip"))]
             let named = false;
             let dialled = place.life.role() != LinkRole::Taken
@@ -537,10 +544,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn holder_up(&self, at: usize) -> bool {
         let links = &self.engine.transport.links;
-        links.stands_by_for(&self.faces, at).is_some_and(|node| {
-            self.faces.placed().any(|(_, place)| {
-                FaceRec::sent_to(place).is_some_and(|facts| facts.peer == Some(node))
-            })
+        links
+            .stands_by_for(&self.faces, at)
+            .is_some_and(|node| self.reaches(&node))
+    }
+
+    fn reaches(&self, node: &SessionZid) -> bool {
+        self.faces.placed().any(|(_, place)| {
+            FaceRec::sent_to(place).is_some_and(|facts| facts.peer.as_ref() == Some(node))
         })
     }
 

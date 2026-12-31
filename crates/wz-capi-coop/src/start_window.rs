@@ -204,10 +204,6 @@ impl StartWindow {
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
     {
-        #[cfg(feature = "gossip")]
-        if engine.dials_the_told() {
-            return false;
-        }
         engine.faces_up() > 0
             && self.behind.iter().all(|row| engine.endpoint_up(*row))
             && engine.connectors_told(self.declares)

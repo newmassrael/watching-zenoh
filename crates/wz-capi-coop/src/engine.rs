@@ -10549,11 +10549,6 @@ struct UpFacts {
     /// its faces hands it the face as the link comes up, which is then.
     #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     declared_to: bool,
-    /// Whether the session's gossip was dialling the link's peer as the link came up, whichever
-    /// end made it: an open waits for what that node tells as for one its own dial reached
-    /// (`AddedFaces::connectors_up`).
-    #[cfg(feature = "gossip")]
-    gossip_dials: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
@@ -10674,8 +10669,6 @@ impl UpFacts {
             accepted: actions.link_accepted(),
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
-            #[cfg(feature = "gossip")]
-            gossip_dials: false,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "negotiated-axes")]
@@ -18009,18 +18002,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.note_besides_up(role);
         #[cfg(feature = "gossip")]
         if let (Some(id), Some(who)) = (self.faces.get(at).map(|place| place.id), gossip_identity) {
-            // Read before the gossip is told, which waits for a dial to the node no longer.
-            if self
-                .engine
-                .gossip
-                .as_ref()
-                .is_some_and(|gossip| gossip.dials(&who))
-            {
-                let place = self.engine.transport.links.face_mut(&mut self.faces, at);
-                if let Some(facts) = place.and_then(|place| place.facts.get_mut()) {
-                    facts.gossip_dials = true;
-                }
-            }
             self.engine.gossip_face_up(id, &who);
         }
         // The one link's first turn goes through its wire, which the read takes with the link's
@@ -21652,14 +21633,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "listen", feature = "open-plan"))]
     pub fn endpoint_tried(&self, row: usize) -> bool {
         self.live().is_none_or(|core| core.0.tried(row))
-    }
-
-    /// Whether a face the session dials to a node its gossip named is still dialling or in its
-    /// handshake (`AddedFaces::told_pending`): what an open that waits for its start conditions
-    /// waits for beside its endpoints.
-    #[cfg(all(feature = "gossip", feature = "open-plan"))]
-    pub(crate) fn dials_the_told(&self) -> bool {
-        self.live().is_some_and(|core| core.0.told_pending())
     }
 
     /// `read` handed the text of the endpoint the session listens on at `at`, as its config
@@ -36019,8 +35992,6 @@ mod up_facts_tests {
             accepted: false,
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
-            #[cfg(feature = "gossip")]
-            gossip_dials: false,
             #[cfg(feature = "queryable")]
             generation: 0,
             #[cfg(feature = "negotiated-axes")]
