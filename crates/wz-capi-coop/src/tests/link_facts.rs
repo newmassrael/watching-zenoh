@@ -316,6 +316,74 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
     });
 }
 
+/// A client knows that one queryable alone of its peer answers a get where the peer ended its initial
+/// declarations and one of them meets the key: one declared after that end counts as one before it, two on
+/// one key are two, and one alone is left as the other is undeclared. The CONTROLS know it of no peer that
+/// sent no end, nor of another node, and a peer, which a node may tell two as one, knows it of none. Turned
+/// red by a peer taken at its word before it ended, or by queryables counted by their keys
+/// (`Session::one_answers`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "queryable",
+    feature = "declare"
+))]
+#[test]
+fn a_client_knows_the_one_queryable_that_answers_of_a_peer_that_ended_its_declarations() {
+    use wz_capi_port::{ListenerAsk, SessionApi};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::wire_key::WireKey;
+    const CACHE: &str = "demo/a/@adv/pub/a1a1a1a1/uhlc/_";
+    const HISTORY: &str = "demo/a/@adv/**";
+
+    let caches = |listener: &HandedSession, key| {
+        let sink = crate::tests::answering(listener.holder(), |_query, _out| {});
+        listener
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(Locality::Any, false, false, sink),
+            )
+            .expect("a row is free")
+            .id
+    };
+    for (whatami, ends) in [
+        (WhatAmI::Client, true),
+        (WhatAmI::Client, false),
+        (WhatAmI::Peer, true),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let listener = listening(&sim, |config| {
+                config.initial_final = match ends {
+                    true => crate::InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+                    false => crate::InitialFinal::NO_LINK,
+                };
+            });
+            caches(&listener, "demo/other/@adv/pub/a1a1a1a1/uhlc/_");
+            let dialler = dialling(&sim, 0xc1, |config| config.whatami = whatami);
+            let says = |node: u8, expected: bool, when: &str| {
+                sim.turns_to_rest();
+                let node = config_zid(node).expect("a zid of the world");
+                assert_eq!(
+                    SessionApi::one_answers(&*dialler, node.as_slice(), HISTORY),
+                    expected && ends && whatami == WhatAmI::Client,
+                    "seed {seed:#x}, {whatami:?}, ends {ends}: {when}"
+                );
+            };
+            says(0xa1, false, "none on the key");
+            let first = caches(&listener, CACHE);
+            says(0xa1, true, "one, declared after the end");
+            says(0xa2, false, "of another node");
+            caches(&listener, CACHE);
+            says(0xa1, false, "two on one key");
+            listener.undeclare_entity(first);
+            says(0xa1, true, "one of them gone");
+        });
+    }
+}
+
 /// Two peers end their declarations with the `DeclareFinal` of the initial interest, so each reads
 /// its link synced only once the other's arrived: a listener whose config sends none leaves the
 /// dialling peer unsynced once the world rests, while the listener, which the dialler sent its

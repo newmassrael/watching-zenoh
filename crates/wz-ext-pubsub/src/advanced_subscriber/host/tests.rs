@@ -8077,6 +8077,45 @@ fn what_one_cache_answered_before_its_link_ended_is_on_before_the_next() {
     }
 }
 
+/// A second cache a node declares amid the answer of its one cache is asked by its token, and from the first
+/// sample of its own on what both answer waits for the end of both, with what is live: each is handed on
+/// once, in the order it was put. What went before is the older cache's, put before the second was there.
+/// Turned red by a node read once for all its answers (`Run::begins`).
+#[test]
+fn a_second_cache_declared_amid_the_answer_of_one_is_waited_for() {
+    let script = Script::new(1);
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.one_cache.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    for v in [10, 20] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 20], "CONTROL: one cache");
+    script.one_cache.store(false, Ordering::SeqCst);
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex()),
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 2, "CONTROL: the second's is asked");
+    script.callback(0)(&stamped_live(45).record());
+    script.reply(1, 0, &stamped(35));
+    for v in [30, 40] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 20]);
+    script.end_leg(0, 0);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 20],
+        "the second answers yet"
+    );
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 35, 40, 45]);
+}
+
 /// A node that had several caches as an answer to the subscriber began is not taken for one with one
 /// cache while it waits: what another gave may be on its way still, though its publisher is gone since.
 /// Turned red by the last word alone read (`Run::begins`).
