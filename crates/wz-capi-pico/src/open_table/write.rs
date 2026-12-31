@@ -501,7 +501,9 @@ mod tests {
             part(19, &[joined(&[counted(&peer_slot())])]),
         ]);
         let config = stated(&table, &zext_open_device_t::NOTHING).expect("both are taken");
-        let made = table_of(config.state(), 0).expect("a config that states no secret");
-        assert_eq!(words(made), table);
+        // As the rows lie, whether an open would take a config that states nothing beside them or not.
+        let mut out = Out::new();
+        write_config(config.state(), &mut out).expect("a config that states no secret");
+        assert_eq!(words(out.made(0).expect("the heap has room")), table);
     }
 }
