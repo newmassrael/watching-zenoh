@@ -18,6 +18,18 @@ use wz_host_sync::Parker;
 use super::super::sim::every_schedule;
 use super::*;
 
+/// A put of a datagram of its own on the group of `member`, whose clock no test thread reads.
+fn put(member: &MemberEngine, congestion: CongestionControl) -> Result<usize, FanoutError> {
+    member.publish_on_wire_all(
+        "demo/group/turn",
+        &WireKey::literal(),
+        &PAYLOAD,
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion),
+    )
+}
+
 /// A member of `sim` whose socket is full for `full_us`, with a frame held for it, and whose waits
 /// spend the world's clock.
 fn full_member(sim: &Sim, full_us: u64) -> EngineHold<MemberEngine> {
@@ -56,11 +68,9 @@ fn a_droppable_put_behind_a_put_that_waits_for_the_groups_room_ends_at_its_own_w
     });
 }
 
-/// The droppable put is sent once the blocking put before it had its room and left the group's line,
-/// but in a schedule that runs the looks of the other for as long as this one may wait, which ends
-/// it at its own wait and no sooner. CONTROL: a schedule in which it found that put ahead of it and was
-/// sent. Turned red by a droppable put dropped behind another's wait, or by one that is not sent once
-/// the line moved.
+/// The droppable put is sent once the blocking put before it had its room and left the group's line.
+/// CONTROL: a schedule in which it found that put ahead of it. Turned red by a droppable put dropped
+/// behind another's wait, or by one that is not sent once the line moved.
 #[test]
 fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
     let stood_behind = Arc::new(AtomicUsize::new(0));
@@ -69,7 +79,6 @@ fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
         let member = full_member(sim, FULL_FOR);
         let sent = sim.sent_to_group(GROUP_AT);
         let waits = Arc::new(Parker::new());
-        let clock = sim.clock();
         sim.beside_idle_wait(|| true, {
             let (waits, clock) = (Arc::clone(&waits), sim.clock());
             move || {
@@ -77,37 +86,31 @@ fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
                 waits.unpark();
             }
         });
-        let (told, took) = scope(|threads| {
+        scope(|threads| {
             let behind = threads.spawn(|| {
                 waits.park();
-                answer_on(&clock, &member, CongestionControl::Drop)
+                put(&member, CongestionControl::Drop)
             });
             assert_eq!(
-                answer_with(sim, &member, CongestionControl::Block).0,
+                put(&member, CongestionControl::Block),
                 Ok(0),
                 "had its room"
             );
-            behind.join()
+            assert_eq!(behind.join(), Ok(0), "its turn came");
         });
-        let its_turn = told == Ok(0);
-        if its_turn {
-            seen.fetch_add(
-                member.takes.passed_behind.load(Ordering::SeqCst),
-                Ordering::SeqCst,
-            );
-        } else {
-            assert_eq!(told, Err(FanoutError::HeldConduit), "told a drop");
-            assert!(took >= DROP_WAIT, "dropped within its wait: {took} us");
-        }
+        seen.fetch_add(
+            member.takes.passed_behind.load(Ordering::SeqCst),
+            Ordering::SeqCst,
+        );
         assert_eq!(
             sim.sent_to_group(GROUP_AT),
-            sent + 2 + usize::from(its_turn),
-            "the held frame and each put answered as sent"
+            sent + 3,
+            "the held frame and both puts"
         );
         SessionDrive::close(&*member);
     });
     assert!(
         stood_behind.load(Ordering::SeqCst) > 0,
-        "CONTROL: a schedule in which the put found the other ahead of it, and was sent"
+        "CONTROL: a schedule in which the put found the other ahead of it"
     );
 }
