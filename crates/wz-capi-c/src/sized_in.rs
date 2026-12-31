@@ -39,6 +39,18 @@ pub(crate) unsafe trait SizedIn: Sized {
 /// # Safety
 /// `at` is null or points at a struct whose first field is `struct_size`, with that many bytes
 /// readable. No alignment is assumed.
+// A group's doors let go of what a refused struct holds, so they call `read_held` alone.
+#[cfg(any(
+    test,
+    feature = "app-transport",
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "lifecycle-doors",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    feature = "time-base",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
 pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
     // SAFETY: the caller's.
     match unsafe { read_held(at) }? {
