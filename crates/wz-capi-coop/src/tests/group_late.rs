@@ -459,7 +459,15 @@ fn members_that_stood_before_the_session_are_told_nothing_twice() {
         let mut told = Vec::new();
         for (_, datagram) in &scene.network.datagrams.lock().unwrap()[since..] {
             walk_datagram(datagram, |message| {
-                if let Some(NetworkMessage::Declare(_)) = message {
+                let Some(NetworkMessage::Declare(declare)) = message else {
+                    return;
+                };
+                if matches!(
+                    declare.body,
+                    DeclareVariantIn::CodecZenohDeclSubscriber(_)
+                        | DeclareVariantIn::CodecZenohDeclQueryable(_)
+                        | DeclareVariantIn::CodecZenohDeclToken(_)
+                ) {
                     told.push(());
                 }
             });
@@ -718,8 +726,10 @@ mod behind_a_put {
                         scene.turns.for_ms(LEASE_PAST_MS);
                     }
                     let since = scene.now();
-                    scene.joins(LATE);
-                    scene.asks(LATE, 0, kinds, None);
+                    // One that is back says that something of it went unheard.
+                    let next = if returns { 3 } else { 0 };
+                    hand_in(&scene.network, 1, LATE, &beacon_at(LATE, next));
+                    scene.asks(LATE, next.into(), kinds, None);
                     scene.turned(held);
                     scene.puts();
                     let mut said = said(&scene.network, since);
