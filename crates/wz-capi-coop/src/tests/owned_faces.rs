@@ -826,9 +826,9 @@ fn a_job_handed_to_an_owner_ends_no_wait_of_the_seat_until_it_ran() {
 }
 
 /// A job handed to an owner that had not taken it is due again once a stop of the read takes it
-/// back: the program's own read after the stop runs it. CONTROL: handed on, and not run by the
-/// stop. Turned red by a stop that leaves it handed on (`Session::reclaim_owned`), whose due no
-/// read finds. Run under each seed of `SEEDS`.
+/// back: the program's own read after the stop runs it. CONTROL: handed on, it bounded no wait of
+/// the session's, and the stop did not run it. Turned red by a stop that leaves it handed on
+/// (`Session::take_back_owed`), whose due no read finds. Run under each seed of `SEEDS`.
 #[cfg(feature = "ticker")]
 #[test]
 fn a_job_a_stop_takes_back_is_due_again() {
@@ -846,8 +846,13 @@ fn a_job_a_stop_takes_back_is_due_again() {
             1,
             "seed {seed:#x}: CONTROL: handed to the owner"
         );
+        assert!(
+            u64::from(listener.dues_left_ms()) > PERIOD_MS,
+            "seed {seed:#x}: CONTROL: handed on, it bounds no wait"
+        );
         listener.end_driver();
         listener.take_back_from_owners();
+        assert_eq!(listener.dues_left_ms(), 0, "seed {seed:#x}: due again");
         assert_eq!(
             runs.load(Ordering::SeqCst),
             0,
@@ -891,7 +896,10 @@ fn a_job_taken_back_beside_its_owners_turn_runs_once() {
             listener.give_owner_back(turned.join());
         });
         match runs.load(Ordering::SeqCst) {
-            0 => reads.fetch_add(1, Ordering::SeqCst),
+            0 => {
+                assert_eq!(listener.dues_left_ms(), 0, "taken back, it is due again");
+                reads.fetch_add(1, Ordering::SeqCst)
+            }
             _ => owners.fetch_add(1, Ordering::SeqCst),
         };
         SessionDrive::read(&*listener, false).expect("the session is open");
