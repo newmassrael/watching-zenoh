@@ -6077,6 +6077,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             NodesPass::Ended(Ok(_)) | NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Ended(sent) => match wait.answer(sent) {
                 Err(FanoutError::LinkLost) => lost,
+                // A link that goes with a chain begun fails no send, so its wait alone tells it.
+                Ok(_) if wait.gone_untaken() => lost,
                 sent => (Answer::Through(keyexpr), sent),
             },
             NodesPass::Short => {
