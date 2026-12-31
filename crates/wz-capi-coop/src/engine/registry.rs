@@ -4685,7 +4685,8 @@ fn named_alike<Rec: RowParts>(
 
 #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
 std::thread_local! {
-    /// How many rows of tokens this thread read to find who says a key ([`tokens_on`]).
+    /// How many rows of tokens this thread read: to find who says a key ([`tokens_on`]), and of the
+    /// session's own to find those a key meets (`next_own_token`).
     pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
 }
@@ -4908,10 +4909,7 @@ pub(super) struct Named {
 /// on, that meets `pattern` and whose id is none past `given`, `row` moved past it. The ids are
 /// handed out in order, so a token declared since the reader took the id after `given` is not read,
 /// whichever row it took.
-// Out of line: the walk of a history and of a snapshot reads by it, and so does the look for a key
-// the session's own answered (`own_token_stood`).
 #[cfg(feature = "liveliness-to-self")]
-#[inline(never)]
 fn next_own_token<'a, Abi: EngineCallbacks>(
     app: &'a App<Abi>,
     pattern: &AskedKey<'_>,
@@ -4919,6 +4917,8 @@ fn next_own_token<'a, Abi: EngineCallbacks>(
     row: &mut usize,
 ) -> Option<(u64, &'a str)> {
     while let Some(token) = app.tables.tokens().next_from(row) {
+        #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
+        TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1);
         let key = token.key().as_str();
         if token.id() <= given && pattern.meets(key) {
             return Some((u64::from(token.id()), key));
@@ -4960,12 +4960,7 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         TokenRow::Own(place) => {
             // The walk's place in the session's own is past the row it read.
             let read = !own || place.saturating_add(1) < at.place & !OWN_TOKENS;
-            let mut row = place;
-            known.own
-                && read
-                && (app.tables.tokens().next_from(&mut row)).is_some_and(|token| {
-                    row == place.saturating_add(1) && token.id() <= known.given
-                })
+            known.own && read && own_token_at(app, place, known.given)
         }
         TokenRow::Peer { face, id, .. } => {
             !own && (face, Some(id)) < (at.place, at.after)
@@ -4976,21 +4971,36 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     })
 }
 
-/// Whether a token of the session's own declared before the entity `asked` was, by the ids handed
-/// out in order, stands on `key` in `app`'s tables.
+/// Whether the row `place` of the session's own tokens stands in `app`'s tables under an id none
+/// past `given`: the ids are handed out in order, so one declared since the reader took the id after
+/// `given` is not read, whichever row it took.
+#[cfg(wz_own_snapshot)]
+fn own_token_at<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    place: usize,
+    given: wz_session_core::wire_id::EntityId,
+) -> bool {
+    let mut row = place;
+    let token = app.tables.tokens().next_from(&mut row);
+    token.is_some_and(|token| row == place.saturating_add(1) && token.id() <= given)
+}
+
+/// Whether a token of the session's own declared before the entity `asked` was stands on `key` in
+/// `app`'s tables, whose keys `keys` makes: read off the rows on the key alone ([`tokens_on`]).
 #[cfg(wz_own_snapshot)]
 pub(super) fn own_token_stood<Abi: EngineCallbacks>(
     app: &App<Abi>,
+    keys: &LentKeys,
     asked: wz_session_core::wire_id::EntityId,
     key: &str,
 ) -> bool {
-    let mut row = 0;
-    while let Some((_, own)) = next_own_token(app, &AskedKey::new(key), asked, &mut row) {
-        if own == key {
-            return true;
-        }
-    }
-    false
+    use wz_session_core::peer_tables::TokenRow;
+    // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
+    let mut on_key = unsafe { tokens_on(keys, key) };
+    on_key.any(|token| match token {
+        TokenRow::Own(place) => own_token_at(app, place, asked),
+        TokenRow::Peer { .. } => false,
+    })
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -6188,9 +6198,9 @@ mod tests {
                 "demo/6/3",
             ]
         );
-        // One of the session's own alone on its key; and two rows for each of four tokens, on the two
-        // keys that two rows say.
-        assert_eq!(TOKEN_ROWS_READ.get() - before, 9);
+        // Each of the session's own once by the walk; one of them alone on its key; and two rows for
+        // each of four tokens, on the two keys that two rows say.
+        assert_eq!(TOKEN_ROWS_READ.get() - before, 2 + 9);
 
         let gone =
             held.state
@@ -6207,8 +6217,8 @@ mod tests {
         assert_eq!(read, 8, "its key is said by the peer alone");
         assert_eq!(
             TOKEN_ROWS_READ.get() - before,
-            5,
-            "the own one left, and one key of two rows"
+            1 + 5,
+            "the own one left, by the walk and on its key, and one key of two rows"
         );
     }
 
