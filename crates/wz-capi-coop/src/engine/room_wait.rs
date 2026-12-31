@@ -216,7 +216,7 @@ pub(super) struct SendWait {
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
     /// Whether it was dropped on every face as one, not each link asked ([`Self::dropped_as_one`]).
-    #[cfg(wz_drops_whole)]
+    #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
     as_one: core::cell::Cell<bool>,
     /// Whether every link is owed the message, as one that may not be dropped is
     /// ([`Self::owed`]).
@@ -507,7 +507,7 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
-            #[cfg(wz_drops_whole)]
+            #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
             as_one: core::cell::Cell::new(false),
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             owes: !droppable,
@@ -759,7 +759,7 @@ impl SendWait {
 
     /// The put is dropped on every face behind a send on one of them
     /// (`held-publish-drop = every-face`), the links not asked for room each.
-    #[cfg(wz_drops_whole)]
+    #[cfg(all(wz_drops_whole, not(wz_one_lock)))]
     pub(super) fn drop_as_one(&self) {
         self.as_one.set(true);
     }

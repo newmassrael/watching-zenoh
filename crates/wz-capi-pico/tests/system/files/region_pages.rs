@@ -1655,6 +1655,81 @@ fn an_advanced_subscribers_declaration_writes_few_pages() {
     );
 }
 
+/// An advanced publisher with a cache beside one with none writes no page of their session's block
+/// the first did not, its first sample kept: its object and the front of the caches' memory lie on the
+/// page of the first one's object. Turned red by the two on pages of their own, a page of 4 KiB for
+/// each session whose publisher keeps a cache.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "advanced"
+))]
+#[test]
+fn a_first_cache_lies_on_the_page_of_its_publisher() {
+    use wz_capi_pico::advanced::{
+        ze_advanced_publisher_loan, ze_advanced_publisher_options_default,
+        ze_advanced_publisher_put, ze_declare_advanced_publisher, ze_owned_advanced_publisher_t,
+    };
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_first_cache_lies_on_the_page_of_its_publisher),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    let (start, end) = joined.listener.reservation.expect("the listener's block");
+    // SAFETY: the handles are this test's, made and used on this thread; a publisher declared is
+    // left to its session, which ends it.
+    let publish = |cached: bool| unsafe {
+        let mut options = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.cache.is_enabled = cached;
+        let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+        assert_eq!(
+            ze_declare_advanced_publisher(
+                wz_capi_pico::z_session_loan(&joined.listener.session),
+                &mut publisher,
+                wz_capi_pico::z_view_keyexpr_loan(&view(c"probe/kept")),
+                &options,
+            ),
+            Z_OK
+        );
+        let mut payload = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_bytes_copy_from_str(&mut payload, c"kept".as_ptr()),
+            Z_OK
+        );
+        assert_eq!(
+            ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(&publisher),
+                wz_capi_pico::z_bytes_move(&mut payload),
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+    };
+    publish(false);
+    at_rest();
+    let plain = present_pages(start, end);
+    publish(true);
+    at_rest();
+    let kept = present_pages(start, end);
+    joined.close();
+    let (before, after) = (held_runs(&plain), held_runs(&kept));
+    assert!(
+        kept.iter().zip(&plain).all(|(now, was)| *was || !*now),
+        "the pages held with a publisher of no cache, {before}, and with one of a cache, {after}"
+    );
+}
+
 /// Undeclaring publishers none of which put anything writes no page of their session's block the
 /// session did not hold, more of them declared than have their filters' words where the open writes.
 /// Turned red by an undeclaration that writes a word of every publisher that stands

@@ -26,7 +26,11 @@ fn world(value: HeldPublishDrop, peers: usize) -> (World, Vec<Arc<Mutex<Vec<u8>>
     policy
         .select_held_publish_drop(value)
         .expect("the test build's domain holds every value");
-    let world = World::new(peers, client_config().limits, policy, true);
+    hearing(World::new(peers, client_config().limits, policy, true))
+}
+
+/// `world`, with what each of its peers hears.
+fn hearing(world: World) -> (World, Vec<Arc<Mutex<Vec<u8>>>>) {
     let heard = world.peers.iter().map(|peer| hears(&peer.engine)).collect();
     world.settles("the declarations to cross", |_| true);
     (world, heard)
@@ -161,19 +165,38 @@ fn lost(world: &World) -> usize {
 #[test]
 fn a_droppable_put_a_peer_took_is_sent_and_lost_on_the_full_link_alone() {
     for value in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
-        let (world, heard) = world(value, 2);
-        fill(&world, &[1]);
-        let said = puts(&world, CongestionControl::Drop);
-        assert!(said.iter().all(Result::is_ok), "{value:?}: {said:?}");
-        let every: Vec<u8> = (0..PUTS).collect();
-        assert_eq!(*heard[0].lock().unwrap(), every, "{value:?}");
-        let lost_there = lost(&world);
-        assert_ne!(lost_there, 0, "CONTROL: {value:?}: the link is full");
-        empty(&world);
-        world.settles("what the full link kept", |_| true);
-        let kept = every.len() - lost_there;
-        assert_eq!(*heard[1].lock().unwrap(), every[..kept], "{value:?}");
-        assert_eq!(lost(&world), lost_there, "{value:?}");
+        is_sent_where_one_link_took_it(world(value, 2), &format!("{value:?}"));
+    }
+}
+
+/// Every droppable put of `world`, whose second link is full, is answered as sent, heard by the first
+/// peer, and counted lost where the second link kept none of it.
+fn is_sent_where_one_link_took_it((world, heard): (World, Vec<Arc<Mutex<Vec<u8>>>>), case: &str) {
+    fill(&world, &[1]);
+    let said = puts(&world, CongestionControl::Drop);
+    assert!(said.iter().all(Result::is_ok), "{case}: {said:?}");
+    let every: Vec<u8> = (0..PUTS).collect();
+    assert_eq!(*heard[0].lock().unwrap(), every, "{case}");
+    let lost_there = lost(&world);
+    assert_ne!(lost_there, 0, "CONTROL: {case}: the link is full");
+    empty(&world);
+    world.settles("what the full link kept", |_| true);
+    let kept = every.len() - lost_there;
+    assert_eq!(*heard[1].lock().unwrap(), every[..kept], "{case}");
+    assert_eq!(lost(&world), lost_there, "{case}");
+}
+
+/// A put of a node its program drives, which its router sends, is answered and counted as one of a
+/// session that is none: told dropped where no link took it, whatever `peer-drop-told` says, and sent
+/// where one did. Turned red by a droppable put the node's router offers to no face apart, which is
+/// answered as sent whatever became of it (`Session::route_own_put`).
+#[cfg(feature = "router")]
+#[test]
+fn a_droppable_put_of_a_node_its_program_drives_is_told_as_any_other() {
+    let node = |peers| hearing(World::of_a_node(peers, SessionPolicy::defaults()));
+    is_sent_where_one_link_took_it(node(2), "a node");
+    for peers in [1, 2] {
+        is_told_where_no_link_took_it(node(peers), &format!("a node, {peers} links"));
     }
 }
 
@@ -189,29 +212,34 @@ fn a_droppable_put_no_link_took_is_told_and_counted_on_each() {
         (HeldPublishDrop::EveryFace, 2),
     ] {
         let case = format!("{value:?}, {peers} links");
-        let (world, heard) = world(value, peers);
-        fill(&world, &(0..peers).collect::<Vec<_>>());
-        let said = puts(&world, CongestionControl::Drop);
-        let told: Vec<u8> = (0..PUTS)
-            .zip(&said)
-            .filter(|(_, said)| said.is_err())
-            .map(|(at, said)| {
-                assert_eq!(*said, Err(FanoutError::HeldConduit), "{case}");
-                at
-            })
-            .collect();
-        assert!(!told.is_empty(), "CONTROL: {case}: no link has room");
-        let lost_there = lost(&world);
-        empty(&world);
-        world.settles("what the links kept", |_| true);
-        let mut unheard = 0;
-        for heard in &heard {
-            let heard = heard.lock().unwrap();
-            assert!(told.iter().all(|at| !heard.contains(at)), "{case}");
-            unheard += usize::from(PUTS) - heard.len();
-        }
-        assert_eq!(lost_there, unheard, "{case}");
+        is_told_where_no_link_took_it(world(value, peers), &case);
     }
+}
+
+/// Every droppable put of `world` that its links, all full, took none of is told dropped, heard by no
+/// peer and counted on each.
+fn is_told_where_no_link_took_it((world, heard): (World, Vec<Arc<Mutex<Vec<u8>>>>), case: &str) {
+    fill(&world, &(0..heard.len()).collect::<Vec<_>>());
+    let said = puts(&world, CongestionControl::Drop);
+    let told: Vec<u8> = (0..PUTS)
+        .zip(&said)
+        .filter(|(_, said)| said.is_err())
+        .map(|(at, said)| {
+            assert_eq!(*said, Err(FanoutError::HeldConduit), "{case}");
+            at
+        })
+        .collect();
+    assert!(!told.is_empty(), "CONTROL: {case}: no link has room");
+    let lost_there = lost(&world);
+    empty(&world);
+    world.settles("what the links kept", |_| true);
+    let mut unheard = 0;
+    for heard in &heard {
+        let heard = heard.lock().unwrap();
+        assert!(told.iter().all(|at| !heard.contains(at)), "{case}");
+        unheard += usize::from(PUTS) - heard.len();
+    }
+    assert_eq!(lost_there, unheard, "{case}");
 }
 
 /// A blocking put that found a link full is refused at once: beside another peer that took it each

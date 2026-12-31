@@ -3,10 +3,13 @@
 
 //! The directories of the build in the C a library compiles: the Rust of the library is compiled
 //! with its paths remapped (`--remap-path-prefix`, in its flags or in an argument file they name, as
-//! the packaging rule of `scripts/lib/build_normalization.py` writes it), its C compiled with the
-//! directories of that map as the C compiler's own, so the C's debug information, which the linker
-//! copies into the library's symbols, names them by the tokens the Rust's does. The map is the Rust
-//! flags' one decision; the C follows it.
+//! the packaging rule of `scripts/lib/build_normalization.py` writes it), and its C is mapped by the
+//! directories of that map, so the C's debug information, which the linker copies into the library's
+//! symbols, names them by the tokens the Rust's does. The map is the Rust flags' one decision; the C
+//! follows it: by the C compiler's own option where it has one, and by the objects it wrote, named
+//! again, where the compiler is MSVC's ([`crate::names_by_token`]).
+
+use std::path::PathBuf;
 
 /// The remaps (FROM, TO) of the rustc flags `encoded` (cargo's `CARGO_ENCODED_RUSTFLAGS`: the flags
 /// joined by 0x1F), in their order: `--remap-path-prefix=FROM=TO`, the option and its value as two
@@ -38,39 +41,57 @@ pub fn rust_path_remaps(
     maps
 }
 
-/// The C compiler's flags that map each directory of `maps` (the maps whose FROM `is_dir` holds a
-/// directory; a file's map is the Rust compiler's alone), in their order: MSVC's `/pathmap:FROM=TO`
-/// on an MSVC target (`msvc`), which `clang-cl` takes as `-ffile-prefix-map`, and
-/// `-ffile-prefix-map=FROM=TO` elsewhere, the map of the file macro and of the debug information in one.
-pub fn c_path_map_flags(
-    maps: &[(String, String)],
-    msvc: bool,
-    is_dir: impl Fn(&str) -> bool,
-) -> Vec<String> {
+/// The C compiler's flags that map each directory of `maps`, in their order:
+/// `-ffile-prefix-map=FROM=TO`, the map of the file macro and of the debug information in one.
+pub fn c_path_map_flags(maps: &[(String, String)]) -> Vec<String> {
     maps.iter()
-        .filter(|(from, _)| is_dir(from))
-        .map(|(from, to)| {
-            if msvc {
-                format!("/pathmap:{from}={to}")
-            } else {
-                format!("-ffile-prefix-map={from}={to}")
-            }
-        })
+        .map(|(from, to)| format!("-ffile-prefix-map={from}={to}"))
         .collect()
 }
 
-/// [`c_path_map_flags`] of the target the running build script compiles for, from the rustc flags
-/// cargo hands it (`CARGO_ENCODED_RUSTFLAGS`, which a build script that calls this reruns on) and
-/// the target's environment (`CARGO_CFG_TARGET_ENV`).
+/// The maps of directories of the rustc flags cargo hands the running build script
+/// (`CARGO_ENCODED_RUSTFLAGS`); a file's map is the Rust compiler's alone.
+fn target_directory_maps() -> Vec<(String, String)> {
+    let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    let mut maps = rust_path_remaps(&flags, |file| std::fs::read_to_string(file).ok());
+    maps.retain(|(from, _)| std::path::Path::new(from).is_dir());
+    maps
+}
+
+fn target_is_msvc() -> bool {
+    std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+}
+
+/// [`c_path_map_flags`] of the target the running build script compiles for, which reruns on the
+/// flags it reads (`CARGO_ENCODED_RUSTFLAGS`); none for an MSVC target, whose libraries are named by
+/// [`target_c_names_by_token`].
 pub fn target_c_path_map_flags() -> Vec<String> {
-    let var = |name: &str| std::env::var(name).unwrap_or_default();
-    c_path_map_flags(
-        &rust_path_remaps(&var("CARGO_ENCODED_RUSTFLAGS"), |file| {
-            std::fs::read_to_string(file).ok()
-        }),
-        var("CARGO_CFG_TARGET_ENV") == "msvc",
-        |dir| std::path::Path::new(dir).is_dir(),
-    )
+    if target_is_msvc() {
+        return Vec::new();
+    }
+    c_path_map_flags(&target_directory_maps())
+}
+
+/// Names the directories of the build in the static libraries `archives` the running build script
+/// has MSVC compile, before the library's link reads them ([`crate::names_by_token`]). On another
+/// target, or where the Rust is mapped by nothing, they are not opened. A library that cannot be
+/// read or named stops the build.
+pub fn target_c_names_by_token(archives: &[PathBuf]) {
+    let maps = target_directory_maps();
+    if !target_is_msvc() || maps.is_empty() {
+        return;
+    }
+    for path in archives {
+        let named = std::fs::read(path)
+            .map_err(|err| err.to_string())
+            .and_then(|mut library| {
+                crate::names_by_token(&mut library, &maps)?;
+                std::fs::write(path, library).map_err(|err| err.to_string())
+            });
+        if let Err(why) = named {
+            panic!("{}: {why}", path.display());
+        }
+    }
 }
 
 /// `flag` as one word of the flags string CMake is handed (`CMAKE_C_FLAGS`), which it splits where
@@ -117,37 +138,27 @@ mod tests {
         assert!(rust_path_remaps("--remap-path-prefix", read).is_empty());
     }
 
-    /// The directories alone, in the compiler's spelling. Turned red by flags that carry a file's
-    /// map, reorder the maps, or spell MSVC's map as GCC's or the reverse.
+    /// Turned red by flags that reorder the maps: the compiler takes the last that holds a path.
     #[test]
-    fn the_c_maps_the_directories_in_its_compilers_spelling() {
-        let maps = [
-            pair("/w", "_checkout"),
-            pair("/w/a.rs", "_0123456789ab"),
-            pair("C:\\w\\target", "_target"),
-        ];
-        let is_dir = |path: &str| !path.ends_with(".rs");
+    fn the_c_maps_the_directories_in_their_order() {
+        let maps = [pair("/w", "_checkout"), pair("/w/target", "_target")];
         assert_eq!(
-            c_path_map_flags(&maps, true, is_dir),
-            ["/pathmap:/w=_checkout", "/pathmap:C:\\w\\target=_target"]
-        );
-        assert_eq!(
-            c_path_map_flags(&maps, false, is_dir),
+            c_path_map_flags(&maps),
             [
                 "-ffile-prefix-map=/w=_checkout",
-                "-ffile-prefix-map=C:\\w\\target=_target"
+                "-ffile-prefix-map=/w/target=_target"
             ]
         );
-        assert!(c_path_map_flags(&maps, true, |_| false).is_empty());
     }
 
     /// Turned red by a word that quotes every flag or leaves a blank in one unquoted.
     #[test]
     fn a_cmake_word_with_a_blank_is_quoted() {
-        assert_eq!(cmake_flags_word("/pathmap:C:\\w=_x"), "/pathmap:C:\\w=_x");
+        let flag = |from: &str| format!("-ffile-prefix-map={from}=_x");
+        assert_eq!(cmake_flags_word(&flag("/w")), flag("/w"));
         assert_eq!(
-            cmake_flags_word("/pathmap:C:\\a b=_x"),
-            "\"/pathmap:C:\\a b=_x\""
+            cmake_flags_word(&flag("/a b")),
+            "\"-ffile-prefix-map=/a b=_x\""
         );
     }
 }

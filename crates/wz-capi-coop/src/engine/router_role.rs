@@ -34,6 +34,7 @@
 
 mod becomes;
 mod own_put;
+pub(in crate::engine) use own_put::OwnWay;
 
 use super::push::PutOn;
 use super::*;
@@ -1738,7 +1739,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_held(held);
             return;
         };
-        let reply = inbound.record().stating_link_peer(link_peer);
+        // Handed in one call, and nothing here reads the payload after it: the router moved the reply to
+        // the session's face, as upstream's dispatcher moves it to its session
+        // (`zenoh/src/api/session.rs` @ `fn send_response(&self, msg: &mut Response) {`).
+        let reply = inbound
+            .record()
+            .stating_link_peer(link_peer)
+            .in_its_last_call();
         // The router recorded its routing as it handed the reply to the session's face, as
         // upstream's dispatcher does (`zenoh/src/net/routing/dispatcher/queries.rs` @
         // `interception_point::ROUTE,`), so the session's arrival records its receive alone, as
@@ -2120,10 +2127,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         release: super::query::Release,
     ) {
-        use super::let_go_later::LetGoLater;
-        use super::query::Release;
         // A turn holds nothing of the query, and no link's replies.
-        if release == Release::Turn || self.leaves(LetGoLater::Routed(rid, release)) {
+        if release == super::query::Release::Turn {
+            return;
+        }
+        #[cfg(feature = "app-transport")]
+        if self.leaves(super::let_go_later::LetGoLater::Routed(rid, release)) {
             return;
         }
         let turn = self.end_hold(ROUTED_QUERY, rid, release, false);
@@ -2225,6 +2234,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         true
                     }
                 }
+            };
+            // Nothing here reads the payload once the last room's calls are made.
+            #[cfg(feature = "transport-shm")]
+            let record = SampleRef {
+                last_call: if whole {
+                    wz_session_core::sink::LastCall::ToCome
+                } else {
+                    wz_session_core::sink::LastCall::Unsaid
+                },
+                ..record
             };
             self.call_pinned(
                 &mut calls,
