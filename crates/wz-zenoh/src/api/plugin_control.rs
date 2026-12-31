@@ -70,7 +70,7 @@ impl BitOrAssign for PluginReportLevel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Default, Deserialize)]
 pub struct PluginReport {
     level: PluginReportLevel,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     messages: Vec<Cow<'static, str>>,
 }
 
