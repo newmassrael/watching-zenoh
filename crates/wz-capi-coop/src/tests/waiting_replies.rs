@@ -868,6 +868,80 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
     }
 }
 
+/// The frames a full link did not write as it ended are counted lost once each, whether its peer ended
+/// the stream or reset it, and a reply the session holds behind them for want of room, which no frame
+/// took, is a message lost and no frame. CONTROL: the puts alone, which leave the same frames. Turned
+/// red by a held reply written to a link that has ended, whose frame is counted.
+#[cfg(all(
+    wz_runtime_link_owes,
+    feature = "listen",
+    feature = "push",
+    feature = "session-counts"
+))]
+#[test]
+fn a_reply_held_for_a_link_that_ends_is_no_frame_lost() {
+    use super::queryable::reply_kept;
+    use super::sim::{leave_stream_beside, Leaves};
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    /// More puts than the link holds.
+    const FILLS: usize = 4_096;
+
+    /// The frames and the messages lost by a session whose link ends as `leaves` says, full of puts and
+    /// with a reply behind them where `replies`.
+    fn ends(seed: u64, leaves: Leaves, replies: bool) -> (u64, u64) {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let waits = |tx_queue| TxQueueConf {
+            wait_before_close_us: WAIT_US,
+            ..tx_queue
+        };
+        let (engine, _) = answering_as(true, &waits, 0, &sim, &[STAND_IN_AT]);
+        let row = keeps_a_query(&sim, &engine, &router);
+        let counts = || {
+            engine
+                .session_counts()
+                .expect("an open session reads its counts")
+        };
+        assert_eq!(counts().frames_lost, 0, "CONTROL: seed {seed:#x}");
+        sim.withhold_room(STAND_IN_AT);
+        let put = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop);
+        for _ in 0..FILLS {
+            let _ =
+                engine.publish_on_wire_all("demo/fill", &WireKey::literal(), &[0x5a; 600], &put);
+            if counts().messages_lost != 0 {
+                break;
+            }
+        }
+        assert_ne!(counts().messages_lost, 0, "CONTROL: seed {seed:#x}: full");
+        if replies {
+            reply_kept(&engine, row, "demo/held/a", &[0x5a; 200]).expect("the reply is held");
+        }
+        leave_stream_beside(STAND_IN_AT, leaves);
+        sim.steps_with_time(&engine, 1, "the link to end", || engine.faces_up() == 0);
+        sim.steps_with_time(&engine, 1, "what it was owed to go", || {
+            !engine.owes_answers()
+        });
+        let ended = counts();
+        (ended.frames_lost, ended.messages_lost)
+    }
+    each_seed(|seed| {
+        let of = |leaves| [false, true].map(|replies| ends(seed, leaves, replies));
+        let (ended, reset) = (of(Leaves::End), of(Leaves::Reset));
+        assert_eq!(
+            ended, reset,
+            "seed {seed:#x}: (frames, messages) by a put, with a reply"
+        );
+        assert_eq!(ended[0].0, ended[1].0, "seed {seed:#x}: {ended:?}");
+        assert!(ended[1].1 > ended[0].1, "seed {seed:#x}: {ended:?}");
+    });
+}
+
 /// The replies held for a link the session dialled, and the Final behind them, are in what that dial
 /// counts lost over its lives, once each, as the link the dial brings up next says: a build that
 /// keeps no totals of the session tells a program of them there. The CONTROLS are that none is counted
