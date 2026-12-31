@@ -4528,9 +4528,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cold]
     #[inline(never)]
     fn join_met(&self) {
-        // The step's own JOIN, due later, is let go of and what waited behind this one goes.
-        self.join_or_owe();
-        self.arm_row();
+        if self.join_or_owe() {
+            // The step's own JOIN, due later, is let go of and what waited behind this one goes.
+            self.arm_row();
+        } else {
+            self.arm_for_room();
+        }
     }
 
     /// Whether what the group owes waits for its room (`RowCells::for_room`).
@@ -6719,6 +6722,15 @@ impl<
             .nth(1)
             .is_none()
             .then_some(sender)
+    }
+
+    /// Whether the node tagged `sender` stands at any address. Under the session's lock.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    pub(super) fn stands(&self, sender: u64) -> bool {
+        self.member_table().is_some_and(|table| {
+            (0..table.rows())
+                .any(|row| table.member_at(row).is_some() && table.sender_at(row) == sender)
+        })
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.

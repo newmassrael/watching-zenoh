@@ -1213,7 +1213,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         let kept = rows.bind(id, row).is_ok();
         debug_assert!(kept, "the row it left is free");
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(wz_token_lists)]
         if let Some(row) = rows.find_mut(id) {
             list_token(self.place, kind, row);
         }

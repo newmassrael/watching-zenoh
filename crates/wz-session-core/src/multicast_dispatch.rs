@@ -3285,7 +3285,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
     /// one was met since that may not have heard it.
     pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
-        self.stands_from(now_ms);
         self.owes_join.left(now_ms, to_all);
     }
 

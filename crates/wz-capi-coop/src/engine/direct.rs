@@ -3038,6 +3038,26 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
+    /// The node `lost` names left the group, where it stands at no other address: what it gave of its
+    /// answers came before, and no more of them does.
+    // Out of line: a departure is never a record's path.
+    #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn lose_answer(&mut self, lost: &wz_session_core::multicast_peer_lost::MulticastPeerLost) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        let Some(mut held) = self.engine.live() else {
+            return;
+        };
+        let group = self.group.as_ref();
+        if !group.is_some_and(|group| group.notes.stands(lost.sender)) {
+            tables_mut(&mut held.0.app).lose_member(at, lost.sender, lost.peer.as_slice());
+        }
+        self.engine.end_held(held);
+    }
+
     /// Do what the machine of the node `of` names has the session do for the lines of what the node
     /// declared, in its order.
     // Out of line: no record of a node that goes on has it do anything here.
@@ -3045,7 +3065,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     #[inline(never)]
     fn node_lines(&mut self, of: NodeDuties, every: bool) {
-        let member = wz_session_core::wire_id::sender_tag(of.sender);
+        let member = of.sender;
         for duty in of.duties {
             self.member_lines(member, duty, every);
             // It hears this session from the JOIN it is owed on, as a node met does.
@@ -5041,6 +5061,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "group")]
         let asks = matches!(event, IterationEvent::MulticastAskDue);
+        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
+        let lost = match &event {
+            IterationEvent::MulticastPeerLost(lost) => Some(*lost),
+            _ => None,
+        };
         // Dispatched under the step's hold, which the dispatch lets go of before it calls out. One
         // no plane reads (`passed_over`) takes no session and calls nothing: the lock stays held
         // across it, so the member named ahead of each datagram's records costs no let-go and no
@@ -5060,6 +5085,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if asks {
             self.ask_returned();
+        }
+        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
+        if let Some(lost) = &lost {
+            self.lose_answer(lost);
         }
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold();
