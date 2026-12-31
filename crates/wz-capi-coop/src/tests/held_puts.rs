@@ -610,6 +610,103 @@ fn puts_that_wait_as_the_session_closes_are_refused_and_told() {
     });
 }
 
+/// A put a subscriber of the session makes as it is handed a put of the run is none of that run's: a
+/// link with no room for it drops it by its own congestion control, and it comes back for nothing. So
+/// for a run's put handed over as its bytes and for one handed over as its buffer of shared memory. The
+/// CONTROL is the run's own put after it, which does come back for that link. Turned red by a put handed
+/// to the session's own subscribers once the run was told how it ended.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn a_put_of_an_own_subscriber_is_none_of_the_run_that_called_it() {
+    use super::sim::SESSION_HOST;
+    use wz_capi_port::{ListenerAsk, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
+
+    const OWN: &str = "demo/own";
+    each_seed(|seed| {
+        for by_buffer in [false, true] {
+            let world = Dialled::opened(seed, |sim, config| {
+                sim.open_delivering_on(SESSION_HOST, config)
+            });
+            let (sim, engine) = (&world.sim, &world.engine);
+            let nested: Arc<Mutex<Vec<Told>>> = Arc::default();
+            let (told, session) = (nested.clone(), EngineHold::downgrade(engine));
+            engine
+                .declare_entity_on_wire(
+                    OWN,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::SessionLocal,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let Some(engine) = session.upgrade() else {
+                                return;
+                            };
+                            let droppable = PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_congestion_control(CongestionControl::Drop);
+                            let wire = WireKey::literal();
+                            for _ in 0..MANY {
+                                let sent = engine.publish_on_wire_all(
+                                    "demo/other",
+                                    &wire,
+                                    &[0; LONG],
+                                    &droppable,
+                                );
+                                told.lock().unwrap().push(sent);
+                            }
+                        }),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            let waits: Vec<_> = core::iter::once(b"own".to_vec())
+                .chain(payloads(MANY, LONG))
+                .collect();
+            let mut program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+            let (remote, session) = (program.put, EngineHold::downgrade(engine));
+            program.put = Box::new(move |payload| {
+                if payload != b"own" {
+                    return remote(payload);
+                }
+                let engine = session.upgrade().expect("the session of the run");
+                let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+                #[cfg(feature = "transport-shm")]
+                if by_buffer {
+                    use wz_shm_host::shm_buffer::IssuedBuffer;
+                    let mut buffer = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+                    buffer.write(payload);
+                    return engine.publish_shm_on_wire_all(
+                        OWN,
+                        &WireKey::literal(),
+                        IssuedBuffer::into_send_handle(Arc::new(buffer)),
+                        &own,
+                    );
+                }
+                let _ = by_buffer;
+                engine.publish_on_wire_all(OWN, &WireKey::literal(), payload, &own)
+            });
+            let node = program.node();
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
+            let row = unsafe { asked(sim, engine, &world.kept, &node) };
+            sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
+            engine.release_query(row);
+            world.steps();
+            assert!(program.came_back() >= 1, "CONTROL: the link filled");
+            let made = nested.lock().unwrap().clone();
+            assert_eq!(made.len(), usize::from(MANY), "handed once");
+            assert!(
+                !made.iter().any(is_back),
+                "by its buffer {by_buffer}, seed {seed:#x}: {made:?}"
+            );
+            sim.give_room(STAND_IN_AT);
+            sim.rest(engine);
+            program.assert_all_sent(&waits);
+            assert!(world.heard() == waits[1..], "by its buffer {by_buffer}");
+        }
+    });
+}
+
 /// The host whose last number is `last`.
 #[cfg(feature = "listen")]
 const fn host(last: u8) -> IpAddr {
