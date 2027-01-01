@@ -7794,7 +7794,7 @@ fn owing(stand: &[u64], over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
 /// whoever asks: cut short where it owed, answered where it said its Final before, and once, however
 /// often its leaving is read. One that has its tag since owes none. The CONTROL is the get before
 /// it leaves: owed still. Turned red by a bound that counts who left (`SessionTables::end_left`), by a
-/// leaving that takes a Final whoever said one, or by a row's next member taken as asked
+/// leaving that takes a Final whoever said one, or by a tag's next node taken as asked
 /// (`SessionTables::member_left`).
 #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
@@ -7808,8 +7808,7 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
     ];
     for &kind in kinds {
         // Who said its Final, whether the one that leaves is that one, and the end of the get.
-        let ends = [(SECOND, GetFate::Lost), (FIRST, GetFate::Standing)];
-        for ((leaves, ends), met) in ends.into_iter().flat_map(|of| [(of, false), (of, true)]) {
+        for (leaves, ends) in [(SECOND, GetFate::Lost), (FIRST, GetFate::Standing)] {
             let mut tables = keys_open(latched_tables());
             let get = asked_of_members(&mut tables, kind, ASKED_AT, &[FIRST, SECOND]);
             tables.end_member(get, ASKED_AT, FIRST);
@@ -7821,15 +7820,10 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
                 row.expect("ended or not, not taken yet").fate()
             };
             assert_eq!(fate(&tables), GetFate::Standing, "CONTROL: both stand");
-            let after: &[u64] = if met {
-                // A third node has the tag of the one that left since.
-                tables.member_met(ASKED_AT, leaves);
-                &[leaves, stays]
-            } else {
-                &[stays]
-            };
+            tables.member_left(ASKED_AT, leaves);
+            // A third node has the tag of the one that left since.
             for _ in 0..2 {
-                tables.end_left(ASKED_AT, |over| owing(after, over));
+                tables.end_left(ASKED_AT, |over| owing(&[leaves, stays], over));
                 assert_eq!(fate(&tables), ends, "{kind:?}, {leaves} left");
             }
             if ends == GetFate::Standing {
@@ -7974,6 +7968,25 @@ fn a_final_of_a_member_that_owes_none_is_told_apart() {
     assert_eq!(owed, [true, false, false, true, true]);
     let mut without = keys_open(latched_tables());
     assert!(without.end_member(get, ASKED_AT, SAYS));
+}
+
+/// A member of a list of its own, beside whose tag a mark stands, is noted by its tag as any is: what
+/// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
+/// the tag (`get_legs::member_nth`).
+#[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
+#[test]
+fn a_member_of_another_list_owes_no_more_past_its_final() {
+    use crate::get_legs::LegColumn;
+    use crate::wire_id::HOLDS_NO_LIST;
+    for said in [2, 2 | HOLDS_NO_LIST] {
+        let mut tables = keys_open(latched_tables());
+        let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[1, 2, 3]);
+        tables.end_member(get, ASKED_AT, said);
+        let row = tables.kept_pending_get(get).expect("the get stands");
+        let owes =
+            [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| row.owed().member_owes(ASKED_AT, member));
+        assert_eq!(owes, [true, false, true, false].map(Some), "{said:#x}");
+    }
 }
 
 /// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it

@@ -47,7 +47,7 @@ pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
 /// word is the first one taken, so a get asked of no group reads it alone.
 ///
 /// The words the debts leave are shared evenly between them: a bit for each of the first tags of the
-/// group's nodes (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), set while the node owes. A
+/// group's nodes (`crate::multicast_dispatch::MulticastDispatcher::sender_at`), set while the node owes. A
 /// node says one Final however many addresses it stands at, and one past the bits is told apart from none.
 ///
 /// Where each node that was asked is tagged within the first half of the bits of a word, the other half
@@ -226,10 +226,11 @@ fn group_owes_on(groups: &mut [u32], at: usize) -> bool {
     finals > 0
 }
 
-/// Which of a group's nodes the tag `node` names, past every one for a link's peer, tagged 0.
+/// Which of a group's nodes the tag `node` names, whatever marks lie beside it (`crate::wire_id::sender_tag`),
+/// past every one for a link's peer, tagged 0.
 #[cfg(feature = "session-multicast")]
 fn member_nth(node: u64) -> u64 {
-    node.wrapping_sub(1)
+    crate::wire_id::sender_tag(node).wrapping_sub(1)
 }
 
 /// The bit of the node tagged `node` in its word ([`member_word`]).
@@ -751,7 +752,7 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     fn is_empty(&self) -> bool;
 
     /// Whether the node tagged `node` of the group at place `at`
-    /// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`) owes the get its Final: `None` for one
+    /// (`crate::multicast_dispatch::MulticastDispatcher::sender_at`) owes the get its Final: `None` for one
     /// told apart from no other, a link's peer, tagged 0, among them.
     #[cfg(feature = "session-multicast")]
     fn member_owes(&self, at: usize, node: u64) -> Option<bool>;

@@ -3093,10 +3093,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
         }
         let found = here.filter(|idx| self.standing_at(*idx).is_some());
-        // A full table hears a node at the address it is met at last: the one it was heard from least
-        // lately makes room.
+        // A full table hears a node at the address it is met at last, and so does one that holds as many of
+        // it as it may: the one it was heard from least lately makes room.
         let has_room = found.is_some() || self.has_room();
-        let leaves = (!has_room && self.running && admits)
+        let crowded = || found.is_none() && self.addresses_of(&zid) >= ADDRESSES_OF_A_NODE;
+        let leaves = ((!has_room || crowded()) && self.running && admits)
             .then(|| self.heard_first_at(&zid))
             .flatten();
         let has_room = has_room || leaves.is_some();

@@ -374,12 +374,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         Some(duties)
     }
 
-    /// A free seat for a node about to be met in row `own`: that row's, or the first of no node. There is
-    /// one: each node has one row's, and no address of one lies in `own`.
+    /// A free seat for a node about to be met in row `own`: the first of no node. There is one: each node has
+    /// one row's, and no address of one lies in `own`. So it is a row no further than the nodes that are
+    /// held, however many rows their addresses took, and so is the node's tag ([`Self::sender_at`]), which a
+    /// get has few bits for (`crate::get_legs::OwedLegs`).
     fn seats(&mut self, own: usize) -> usize {
-        let free = |row: &usize| self.peers.get(*row).is_some_and(|slot| !slot.seat.taken);
-        let mut rows = core::iter::once(own).chain(0..self.peers.len());
-        let home = rows.find(free).unwrap_or(own);
+        let free = self.peers.iter().position(|slot| !slot.seat.taken);
+        let home = free.unwrap_or(own);
         if let Some(slot) = self.peers.get_mut(home) {
             slot.seat = NodeSeat::free();
             slot.seat.taken = true;
@@ -794,6 +795,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn stands_beside(&self, home: usize, row: usize) -> bool {
         let mut rows = self.rows_of(home);
         rows.any(|(at, slot)| at != row && slot.stands())
+    }
+
+    /// How many addresses the node `zid` stands at.
+    pub(super) fn addresses_of(&self, zid: &SessionZid) -> usize {
+        self.home_of(zid).map_or(0, |home| {
+            self.rows_of(home).filter(|(_, slot)| slot.stands()).count()
+        })
     }
 
     /// The row the node `zid` was heard from least lately of those it stands at: `None` of one that stands
@@ -1292,7 +1300,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         if !next.is(NextAsk::SET) {
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
-            let most_ms = NextAsk::apart_ms(self.members, beat_ms);
+            let most_ms = NextAsk::apart_ms(self.members as usize, beat_ms);
             let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             let met_ms = self.owes_join.met_by_ms();
@@ -2244,6 +2252,41 @@ mod tests {
         let other = joins(&mut d, (ZID_B, SRC_A), None, 0, 2_000);
         let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
         assert_eq!(other.outcome, full, "CONTROL: another node");
+    }
+
+    /// A node that opens its transport anew again and again within a lease, at a port of its own each time,
+    /// holds so many rows of its group and no more: the address it was heard at least lately goes, one it
+    /// speaks at all along stands, and a node met past them is tagged as the second that is held. Turned red
+    /// by each address held to its lease's end (`MulticastDispatcher::meet_join_seated`), or by a node
+    /// tagged by the row of its address (`MulticastDispatcher::seats`).
+    #[test]
+    fn a_node_that_opens_anew_again_and_again_holds_a_few_rows() {
+        const ROWS: usize = 4 * ADDRESSES_OF_A_NODE;
+        let mut d = stands::<ROWS>();
+        let at = |nth: usize| SocketAddr::new(SRC_A.ip(), 40_100 + nth as u16);
+        for nth in 0..ROWS {
+            let now_ms = 1_001 + nth as u64;
+            let speaks = joins(&mut d, (ZID_A, SRC_A), None, 1, now_ms);
+            assert_eq!(speaks.outcome, JoinOutcome::Refreshed, "{nth}");
+            let met = joins(&mut d, (ZID_A, at(nth)), None, 1, now_ms);
+            assert_eq!(met.outcome, JoinOutcome::Admitted, "{nth}");
+            let held = (nth + 2).min(ADDRESSES_OF_A_NODE);
+            assert_eq!((d.active_peers(), d.members_met()), (held, 1), "{nth}");
+            let left = met.left.map(|lost| lost.reason);
+            let gone = nth + 2 > ADDRESSES_OF_A_NODE;
+            let moved = gone.then_some(MulticastPeerLostReason::Replaced);
+            assert_eq!(left, moved, "{nth}");
+        }
+        let last = ROWS + 1 - ADDRESSES_OF_A_NODE;
+        assert!((0..ROWS).all(|nth| d.row_of(at(nth)).is_some() == (nth >= last)));
+        let met = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_100);
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        let tags = [SRC_A, at(last), SRC_B].map(|src| d.row_of(src).map(|row| d.sender_at(row)));
+        assert_eq!(
+            tags,
+            [1, 1, 2].map(Some),
+            "heard all along, and as the nodes stand"
+        );
     }
 
     /// The row of a node that is no member is another's once no row is free, and what was held of the

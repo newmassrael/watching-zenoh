@@ -9843,7 +9843,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::owe_leg`] of the group at place `at`, whose `members` that stand, by the tags of
-    /// their nodes (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), owe the get `finals` Finals between them. One that comes later was
+    /// their nodes (`crate::multicast_dispatch::MulticastDispatcher::sender_at`), owe the get `finals` Finals between them. One that comes later was
     /// asked nothing and owes nothing.
     #[cfg(feature = "session-multicast")]
     pub fn owe_members(
@@ -10228,11 +10228,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// A node is met in the group at place `at` that stood at no address of it, tagged `node`: it owes none
-    /// of the gets asked before, whatever the one that had its tag left owed. What the group owes them
-    /// without that one is [`Self::end_left`]'s.
+    /// The node tagged `node` of the group at place `at` left it, and says no Final there, or is in a life
+    /// that was asked nothing: whoever has its tag from here on owes none of the gets asked before. What the
+    /// group owes them without it is [`Self::end_left`]'s.
     #[cfg(feature = "session-multicast")]
-    pub fn member_met(&mut self, at: usize, node: u64) {
+    pub fn member_left(&mut self, at: usize, node: u64) {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             let _ = self.end_member(handle, at, node);

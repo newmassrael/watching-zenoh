@@ -2768,17 +2768,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
-    /// The tag of the node that sent the records handed under `sender`, which a get keeps what each node
-    /// of a group owes and lost by; 0 for a link's peer and for one of no tag, which may owe as any of its
-    /// group does.
-    #[cfg(all(feature = "group", feature = "query"))]
-    fn node_of(&self, sender: u64) -> u64 {
-        let group = self.group.as_ref();
-        group
-            .and_then(|group| group.notes.node_tag(sender))
-            .unwrap_or(0)
-    }
-
     /// How the answers to the session's requests name them where the record being handed came from:
     /// as the session drew their ids on a link, and in the session's own names on a group, whose
     /// members hear the answers to each other's too (`RequestNames`).
@@ -2975,10 +2964,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
-        #[cfg(feature = "group")]
-        let node = self.node_of(sender);
-        #[cfg(not(feature = "group"))]
-        let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
@@ -3113,11 +3098,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
             held.0.engine.node_came();
         }
-        // Under the hold the group's table changed under: a get asked from here on asks who stands.
+        // Under the hold the group's table changed under: whoever has the tag of a node that left has it past
+        // that, and a get asked from here on asks who stands.
         #[cfg(all(feature = "group", feature = "query"))]
-        if let (Some(group), IterationEvent::MulticastPeerArrived(arrived)) = (&self.group, &event)
-        {
-            let (at, notes) = (self.records.face.at(), &group.notes);
+        if let Some(group) = &self.group {
+            let at = self.records.face.at();
             let tables = tables_mut(&mut held.0.app);
             if let Some((member, may_go_on)) = group.notes.came_anew(&event) {
                 let _asks = tables.member_began_anew(at, member, may_go_on);
@@ -3856,7 +3841,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                             #[cfg(wz_group_senders)]
                             sender,
                             #[cfg(all(feature = "group", feature = "advanced"))]
-                            node: self.node_of(record.sender()),
+                            node: record.sender(),
                             #[cfg(feature = "group")]
                             names,
                         };

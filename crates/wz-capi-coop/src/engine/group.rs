@@ -7424,7 +7424,7 @@ impl<
             let first = ahead.all(|at| table.sender_at(at) != sender);
             (first && !over(sender, node.zid.as_slice_apart())).then_some(())
         };
-        (0..table.rows()).filter(owes).count()
+        (0..table.rows()).filter_map(owes).count()
     }
 
     /// The tag of the node `event` tells of that owes no Final asked of it before: it left, standing at
@@ -7467,14 +7467,6 @@ impl<
             (0..table.rows())
                 .any(|row| table.member_at(row).is_some() && table.sender_at(row) == sender)
         })
-    }
-
-    /// The tag of the node of the member tagged `sender`, which a get's debt is kept by
-    /// (`MulticastDispatcher::node_tag`). Under the session's lock.
-    #[cfg(feature = "query")]
-    pub(super) fn node_tag(&self, sender: u64) -> Option<u64> {
-        let (row, table) = self.member_of(sender)?;
-        table.node_tag(row)
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
