@@ -40,7 +40,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// No rest is told apart from what else the ring owes ([`Self::owes_held`]), which every step
     /// of the link writes.
-    pub(super) fn leaves_rest(&self) -> bool {
+    pub(super) fn rest_leads(&self) -> bool {
         false
     }
 
@@ -224,6 +224,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 return Wrote { done: false, took };
             }
         }
+    }
+
+    /// The record `slot` names: a slot's name says nothing more, as no write waits.
+    #[inline(always)]
+    pub(super) fn record_of(slot: TxSlot) -> (TxSlot, bool) {
+        (slot, false)
     }
 
     /// Write `frame`, published under `mark` and leading the ring, as far as the stream takes it

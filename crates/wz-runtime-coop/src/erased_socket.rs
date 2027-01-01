@@ -1555,6 +1555,9 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`), or for the
     /// datagram socket to take another (`DatagramSocket::wait_to_send`).
+    // Out of line where a program's transport is one of the place's types: each wait of a link would
+    // carry the wait of every type.
+    #[cfg_attr(feature = "app-link", inline(never))]
     pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.wait_writable)(self.place(), timeout_us) })
@@ -1676,6 +1679,8 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// What the stack counts of the stream's peer (`StreamSocket::peer_counts`); `None` for a socket
     /// with no stream.
+    // Out of line as `Self::wait_writable` is.
+    #[cfg_attr(feature = "app-link", inline(never))]
     pub fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.peer_counts)(self.place()) })

@@ -3093,8 +3093,9 @@ impl PlaceState {
             _ => (None, None),
         };
         let (answer, waited_us) = io.lend.reserve(io.wire, want, what, wait);
-        // A send that ends in its call has its whole wait at each write (`PlaceState::chain`).
-        if let Some(deadline) = within.filter(|_| W::KEEPS_CHAINS) {
+        // In a send that ends in its call each fragment of a message that may not be dropped has the
+        // whole wait (`PlaceState::chain`); one that may waits no longer than that in all.
+        if let Some(deadline) = within.filter(|ask| W::KEEPS_CHAINS || ask.droppable()) {
             deadline.spend(waited_us);
         }
         self.claimed = answer == Reserved::Claimed;
@@ -3548,9 +3549,10 @@ impl PlaceState {
                 }
                 break;
             }
-            // Where a send ends in its call each fragment has the message's whole wait, as each
-            // write of zenoh-pico's chain has its socket's whole timeout: no ask spent any of it
-            // (`RingLend::lend`) but the wait behind a kept datagram.
+            // Where a send ends in its call each fragment of a message that may not be dropped has
+            // the message's whole wait, as each write of zenoh-pico's chain has its socket's whole
+            // timeout: no ask spent any of it (`PlaceState::claim_up_to`) but the wait behind a kept
+            // datagram. A fragment adds nothing to what one that may be dropped waits in all.
             if KEEPS || cfg!(wz_place_keeps) {
                 deadline.next_fragment();
             }
@@ -6588,7 +6590,11 @@ mod tests {
         feature = "transport-fragmentation",
         any(feature = "tx-kept-chain", not(wz_place_keeps))
     ))]
-    struct EndsInCall<'s>(&'s Socket);
+    struct EndsInCall<'s> {
+        socket: &'s Socket,
+        /// What each ask for a frame's room waited, of what it may.
+        waited_us: u64,
+    }
 
     #[cfg(all(
         feature = "transport-fragmentation",
@@ -6598,48 +6604,53 @@ mod tests {
         const KEEPS_CHAINS: bool = false;
 
         fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
-            self.0.offer(datagram, priority, reliable)
+            self.socket.offer(datagram, priority, reliable)
         }
 
         fn wait_room(&self, wait_us: u64) -> Waited {
-            self.0.wait_room(wait_us)
+            self.socket.wait_room(wait_us)
         }
 
         fn ended(&self) -> bool {
-            self.0.ended()
+            self.socket.ended()
         }
 
         fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
-            self.0.frame_room(priority, reliable, wait)
+            RoomAnswer {
+                waited_us: self.waited_us.min(wait.wait_us()),
+                ..self.socket.frame_room(priority, reliable, wait)
+            }
         }
     }
 
-    /// Each fragment of a chain asks its link for room within the message's whole wait on a wire
-    /// whose sends end in their call, as each write of zenoh-pico's chain has its socket's whole
-    /// timeout. The CONTROL is the same chain on a wire whose senders come back, where a fragment
+    /// Each fragment of a chain that may not be dropped asks its link for room within the message's
+    /// whole wait on a wire whose sends end in their call, as each write of zenoh-pico's chain has
+    /// its socket's whole timeout, and the fragments of one that may be dropped within what is left
+    /// of one wait. The CONTROL is the same chain on a wire whose senders come back, where a fragment
     /// sent extends the wait of the next. Turned red by a chain that extends its deadline whatever
-    /// its wire's `PlaceWire::KEEPS_CHAINS`.
+    /// its wire's `PlaceWire::KEEPS_CHAINS`, by a droppable one whose every fragment has the whole
+    /// wait, or by one that spends a blocking message's.
     #[cfg(all(feature = "transport-fragmentation", not(wz_place_keeps)))]
     #[test]
-    fn each_fragment_of_a_send_that_ends_in_its_call_has_the_whole_wait() {
+    fn the_fragments_of_a_droppable_send_that_ends_in_its_call_share_its_one_wait() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let conf = TxQueueConf {
             max_wait_before_drop_fragments_us: 1_000_000,
             ..waits(1_000)
         };
-        let asked = |in_call: bool| {
+        let asked = |in_call: bool, droppable: bool| {
             let socket = Socket::with_room(64);
             let mut place = place(24, false);
-            let (body, deadline) = (body(LONG), PushDeadline::new(true, &conf));
+            let (body, deadline) = (body(LONG), PushDeadline::new(droppable, &conf));
             let body = WireWriter::new(&body);
             let sent = if in_call {
-                place.push_riding(
-                    &EndsInCall(&socket),
-                    message(true, true),
-                    body,
-                    ALONE,
-                    &mut { deadline },
-                )
+                let wire = EndsInCall {
+                    socket: &socket,
+                    waited_us: 400,
+                };
+                place.push_riding(&wire, message(true, droppable), body, ALONE, &mut {
+                    deadline
+                })
             } else {
                 place.push_riding(&socket, message(true, true), body, ALONE, &mut { deadline })
             };
@@ -6648,14 +6659,21 @@ mod tests {
             asked
         };
         let whole = RoomWait::Drop { wait_us: 1_000 };
-        let comes_back = asked(false);
+        let comes_back = asked(false, true);
         assert!(comes_back.len() > 2, "CONTROL: the message is a chain");
         assert_eq!(comes_back[0], whole, "CONTROL: the message's wait");
         assert!(
             comes_back[1..].iter().all(|wait| *wait != whole),
             "CONTROL: each fragment sent extends the wait"
         );
-        assert_eq!(asked(true), vec![whole; comes_back.len()]);
+        let left = (0..comes_back.len() as u64).map(|sent| RoomWait::Drop {
+            wait_us: 1_000u64.saturating_sub(400 * sent),
+        });
+        assert_eq!(asked(true, true), left.collect::<Vec<_>>());
+        let blocks = asked(true, false);
+        assert_eq!(blocks.len(), comes_back.len(), "CONTROL: the same chain");
+        assert_eq!(blocks[0], PushDeadline::new(false, &conf).ask());
+        assert!(blocks.iter().all(|wait| *wait == blocks[0]));
     }
 
     /// A chain cut for want of room is kept for no one on a wire whose sends end in their call,
@@ -6688,7 +6706,10 @@ mod tests {
             .rooms
             .borrow_mut()
             .extend([LinkRoom::Free, LinkRoom::Congested]);
-        let wire = EndsInCall(&socket);
+        let wire = EndsInCall {
+            socket: &socket,
+            waited_us: 0,
+        };
         let mut place = place(24, false);
         // A send that ends in its call is made by no sender that comes back.
         let mut send = |bytes: &'static [u8]| {

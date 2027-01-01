@@ -129,6 +129,8 @@ const TIMES_OVER: usize = 8;
 
 #[test]
 fn each_record_replays_to_the_verdict_of_its_run() {
+    // Every record that does not is named at once: each is made again by a live run of its own.
+    let mut wrong = Vec::new();
     for kept in records() {
         let (tester, case) = (&kept.tester, &kept.case);
         let record = Record::parse(&kept.text);
@@ -137,14 +139,20 @@ fn each_record_replays_to_the_verdict_of_its_run() {
         match replayed(tester, case, &record, &mut log) {
             Outcome::Judged { verdict, .. } => {
                 let octets: usize = log.iter().map(String::len).sum();
-                let (verdict, log) = (verdict.name(), log.join("\n"));
-                assert_eq!(verdict, kept.expected, "{case} on {tester}:\n{log}");
+                if verdict.name() != kept.expected {
+                    let (verdict, log) = (verdict.name(), log.join("\n"));
+                    let expected = &kept.expected;
+                    wrong.push(format!(
+                        "{case} on {tester} is {verdict}, not {expected}:\n{log}"
+                    ));
+                }
                 let holds = octets * TIMES_OVER <= MOST_LOG_OCTETS;
                 assert!(holds, "{case} on {tester} wrote {octets} octets");
             }
-            other => panic!("{case} on {tester} has no verdict: {other:?}"),
+            other => wrong.push(format!("{case} on {tester} has no verdict: {other:?}")),
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A test case is added to the suite with a record of a run that passed.

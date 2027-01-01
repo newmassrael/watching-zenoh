@@ -4531,7 +4531,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cold]
     fn takes_close(&self) -> bool {
         !self.error.held()
-            && !self.leaves_rest()
+            && !self.rest_leads()
             && self
                 .stream()
                 .and_then(|state| state.lost.get())
@@ -6132,6 +6132,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return self.hand_over(slot, at, reliability, priority, last, carried);
         }
         let ring = tx.ring_moves();
+        let (slot, _) = Self::record_of(slot);
         let parked = ring.park(
             slot,
             start,
@@ -6239,8 +6240,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Publish the frame `at` of the reservation lent as `slot`, sealed where it lies by the framing,
-    /// and write what the ring has published as far as the stream takes it. One of the link's `last`
-    /// waits for no room (`Self::write_frame`).
+    /// and write what the ring has published as far as the stream takes it. One of the link's `last`,
+    /// and one that may be dropped, waits for no room (`Self::write_frame`).
     /// A KeepAlive behind a frame lent or published before it is answered sent and not written:
     /// that frame speaks the line once written, as upstream's tracker is reset by every batch its
     /// tx task writes (`keep_alive_tracker.reset();`) and zenoh-pico sends none in a period it
@@ -6258,6 +6259,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         carried: Carried,
     ) -> LinkSendOutcome {
         let (start, len) = (at.start, at.end.wrapping_sub(at.start));
+        let (slot, droppable) = Self::record_of(slot);
         #[cfg(feature = "quic")]
         if self.carries_apart(reliability) {
             return self.send_apart(slot, start, len);
@@ -6288,7 +6290,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.seal(bytes, at, end)
             },
             |frame| {
-                self.write_frame(&tx, frame, lane_mark(priority), last)
+                self.write_frame(&tx, frame, lane_mark(priority), last || droppable)
                     .unwrap_or_else(|e| {
                         failed = Some(e);
                         0
@@ -6296,7 +6298,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             },
         );
         if let (None, Some(through)) = (failed, &through) {
-            if !WRITES_IN_CALL || through.taken != Some(0) || self.leaves_rest() {
+            if !WRITES_IN_CALL || through.taken != Some(0) || self.rest_leads() {
                 // A frame the stream took whole was sent, whatever fails behind it or beside it: its
                 // sender is told of its own frame alone, and the link's failure is met by the next.
                 let whole = through.taken == Some(through.published);
@@ -6349,10 +6351,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // reservation refused is let go, and may have led the ring: what was published behind it
         // leads now, and is written with the rest. A frame's rest is written on by the KeepAlive it
         // speaks for, which is owed still while the stream leaves some of it.
-        if !spoken || self.leaves_rest() || tx.ring_moves().parked() {
+        if !spoken || self.rest_leads() || tx.ring_moves().parked() {
             self.write_owed(tx);
         }
-        if spoken && self.leaves_rest() {
+        if spoken && self.rest_leads() {
             self.took_nothing()
         } else if spoken {
             LinkSendOutcome::Sent
@@ -6377,7 +6379,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
         let tx = self.tx.hold();
-        tx.ring_moves().abort(slot);
+        tx.ring_moves().abort(Self::record_of(slot).0);
         // A datagram link's ring holds no write of its socket's to lead.
         if self.datagram().is_some() {
             return;
@@ -8053,6 +8055,8 @@ mod tests {
         /// What every wait for room leaves the writes that do not wait taking, the peer reading
         /// that much by the end of the whole wait; `None` leaves them as they were.
         trickle: Cell<Option<usize>>,
+        /// How long such a wait takes; `None` is all of it.
+        trickle_us: Cell<Option<u64>>,
         /// How long a wait that finds room says it took, in microseconds.
         room_took_us: Cell<u64>,
         /// The most one frame of its link takes, as the link last told it; `None` before.
@@ -8197,8 +8201,12 @@ mod tests {
                 }
             }
             if let Some(takes) = self.trickle.get() {
+                let took_us = self.trickle_us.get().unwrap_or(timeout_us);
+                if took_us > timeout_us {
+                    return (false, timeout_us);
+                }
                 self.takes.set(Some(takes));
-                return (true, timeout_us);
+                return (true, took_us);
             }
             if let Some(takes) = self.room_after_wait.take() {
                 self.takes.set(Some(takes));
@@ -13559,6 +13567,112 @@ mod tests {
                 waits.len() >= 5 && waits.iter().all(|wait| *wait == WAIT_US),
                 "{waits:?}"
             );
+        }
+
+        /// Lend `link` a frame of `bytes` a sender that may drop it asked within `wait_us`, and hand it
+        /// over, the stream taking `takes` of it.
+        fn send_droppable(
+            link: &StreamFlow,
+            bytes: &[u8],
+            wait_us: u64,
+            takes: Option<usize>,
+        ) -> LinkSendOutcome {
+            let wait = RoomWait::Drop { wait_us };
+            let (answer, lent) = link.room_for(true, TxLane::of(Priority::DEFAULT), wait);
+            assert_eq!(answer.room, LinkRoom::Free);
+            let lent = lent.expect("a record");
+            let start = lent.grant.headroom;
+            assert!(start + bytes.len() <= lent.len);
+            // SAFETY: the record was lent just now to this call alone, `lent.len` bytes from
+            // `lent.base`, and the bytes behind its headroom are inside it.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), lent.base.add(start), bytes.len());
+            }
+            link.pipe().takes.set(takes);
+            link.tx_slot_send(
+                lent.grant.slot,
+                start,
+                bytes.len(),
+                Reliability::Reliable,
+                Priority::DEFAULT,
+            )
+        }
+
+        /// A frame that may be dropped waits for nothing in its write: its sender's wait was the ask
+        /// its room was lent for. What its stream does not take, a part or all of it, is answered sent
+        /// and stands first in the ring, and the frame behind it, one that may not be dropped, has its
+        /// whole wait and goes behind it whole. CONTROL: the same frame lent with no ask waits. Turned
+        /// red by a droppable frame that waits in its write, by one let go there, or by one that
+        /// spends the next frame's wait.
+        #[test]
+        fn a_droppable_frame_waits_for_nothing_in_its_write() {
+            for taken in [0, 3] {
+                let link = shaped(WAIT_US);
+                let sent = send_droppable(&link, b"first", 1_000, Some(taken));
+                assert_eq!(sent, LinkSendOutcome::Sent, "{taken}");
+                let waits = link.pipe().room_waits.borrow().clone();
+                assert!(waits.iter().all(|wait| *wait == 0), "{taken}: {waits:?}");
+                assert!(link.leaves_rest() && !ring_is_free(&link), "{taken}: kept");
+                let lane = TxLane::of(Priority::DEFAULT);
+                let block = RoomWait::Block { wait_us: WAIT_US };
+                link.pipe().room_waits.borrow_mut().clear();
+                link.pipe().room_after_wait.set(Some(usize::MAX));
+                let (answer, _) = link.room_for(false, lane, block);
+                assert_eq!(answer.room, LinkRoom::Free, "{taken}");
+                assert_eq!(link.pipe().room_waits.borrow()[0], WAIT_US, "{taken}");
+                assert_eq!(send_lent(&link, b"next", None), LinkSendOutcome::Sent);
+                assert_eq!(
+                    link.pipe().writes.borrow().concat(),
+                    [batch(b"first"), batch(b"next")].concat(),
+                    "{taken}"
+                );
+            }
+
+            let link = shaped(WAIT_US);
+            let _ = send_lent(&link, b"first", Some(3));
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+        }
+
+        /// A record lent for a frame that may be dropped is given back as any is. Turned red by an
+        /// abort that reads the name of the slot without what it says of the frame.
+        #[test]
+        fn a_record_lent_for_a_droppable_frame_is_given_back() {
+            let link = shaped(WAIT_US);
+            let wait = RoomWait::Drop { wait_us: 0 };
+            let (_, lent) = link.room_for(true, TxLane::of(Priority::DEFAULT), wait);
+            let lent = lent.expect("a record");
+            assert!(!ring_is_free(&link), "CONTROL: lent");
+            link.tx_slot_abort(lent.grant.slot);
+            assert!(ring_is_free(&link));
+            assert_eq!(send_lent(&link, b"next", None), LinkSendOutcome::Sent);
+        }
+
+        /// A sender of a message that may be dropped waits for the room a rest holds no longer than its
+        /// own wait in all, however the stream goes on taking the rest: what it did not write of it the
+        /// next ask writes on. Turned red by a byte taken that gives such a sender its wait again.
+        #[test]
+        fn a_droppable_message_waits_for_a_rest_its_own_wait_in_all() {
+            const DROP_US: u64 = 3 * SERVICE_WAIT_US;
+            let link = shaped(WAIT_US);
+            let long = [b'x'; 24];
+            assert_eq!(
+                send_droppable(&link, &long, 0, Some(1)),
+                LinkSendOutcome::Sent
+            );
+            link.pipe().trickle.set(Some(1));
+            link.pipe().trickle_us.set(Some(SERVICE_WAIT_US));
+            link.pipe().room_waits.borrow_mut().clear();
+            let wait = RoomWait::Drop { wait_us: DROP_US };
+            let (answer, lent) = link.room_for(true, TxLane::of(Priority::DEFAULT), wait);
+            assert_eq!(answer.room, LinkRoom::Congested);
+            assert!(lent.is_none() && link.leaves_rest());
+            let waits = link.pipe().room_waits.borrow().clone();
+            assert!(waits.len() > 1, "CONTROL: the stream took some: {waits:?}");
+            assert!(
+                waits.windows(2).all(|two| two[1] < two[0]) && waits[0] == DROP_US,
+                "one wait, less each time: {waits:?}"
+            );
+            assert_eq!(answer.waited_us, DROP_US);
         }
 
         /// The Close of a link goes behind the rest of a frame, and never into it: written once the
