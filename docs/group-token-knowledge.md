@@ -152,6 +152,13 @@ what it declared alive again as the member is heard (row 2).
     alone, so an end would be read as that of this session's own ask where another node's had the same.
     It has two names: a wz node of release 0.2.0 takes an ask of the one for its own and asks nothing
     itself, so that one is given only where the ask is for all of a kind and this session answers it as well.
+16. **An answer longer than one datagram goes a datagram at a time.** A member's stack holds a few of them
+    for its session and drops the rest, and an answer written at once is cut at the same place each time
+    it is asked for again: the member would ask for ever and never hear the end. So each datagram of an
+    answer waits for the group to read the one before it, and each member that answers draws for itself how
+    long, as the members one ask is answered by begin together and hear nothing of each other's answers.
+    An answer goes on behind the last datagram that left. What is asked while it goes on is answered from
+    its beginning once it is done, as the member that asks may have lost what was said by then.
 
 ## What stays open
 
