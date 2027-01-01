@@ -1006,7 +1006,7 @@ mod searches {
     /// stood as another thread took the session and runs no more: as it begins, where a full link has it
     /// wait, and as it is counted. It is heard, or counted lost once. CONTROL: in some order it was not
     /// heard, and on a link that has room in some it was. Turned red by a take of the session that no time bounds on the
-    /// put's way (`Session::live_to_publish`, `Session::count_dropped_on`).
+    /// put's way (`Session::live_in_turn`, `Session::count_dropped_on`).
     #[cfg(all(feature = "send-wait", wz_lays_puts))]
     #[test]
     fn a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {

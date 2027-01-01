@@ -164,7 +164,7 @@ fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
 /// it stood as another thread took the session and runs no more: on a group that has room, and on a full
 /// one. It leaves, or is counted lost once. CONTROL: in some order it did not leave, and from a group
 /// that has room in some it did. Turned red by a take of the session that no time bounds on the put's way
-/// (`Session::live_to_publish`, `Session::count_missed_on`).
+/// (`Session::live_in_turn`, `Session::count_missed_on`).
 #[cfg(feature = "send-wait")]
 #[test]
 fn a_put_on_the_group_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {
