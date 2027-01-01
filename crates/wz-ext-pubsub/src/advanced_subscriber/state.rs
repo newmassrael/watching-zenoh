@@ -6575,10 +6575,16 @@ impl State {
                 .went
                 .set(SourceState::LONE_GET, state.noted().is_none());
         }
-        let by_ms = if state.attempt.step() == 0 && !state.waited(source) {
-            by_ms
-        } else {
-            no_later(by_ms, state.owed_by)
+        let waited = state.waited(source);
+        let by_ms = match state.attempt.step() {
+            0 if !waited => by_ms,
+            // What the history's words that brought nothing new had it wait past that is its own.
+            0 => {
+                let by_ms = no_later(by_ms, state.owed_by);
+                let silent = now_ms.saturating_add(u64::from(silence_ms));
+                no_later(by_ms, no_sooner(silent, self.heard_by as u32))
+            }
+            _ => no_later(by_ms, state.owed_by),
         };
         (state.owed_by, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
         // One more get of a source beside others that are out is no word of theirs.
