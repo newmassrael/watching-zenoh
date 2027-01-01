@@ -138,8 +138,8 @@ what it declared alive again as the member is heard (row 2).
     JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
 15. **The id of each of them says whose it is.** The group hears every answer under the id of its ask
     alone, so an end would be read as that of this session's own ask where another node's had the same.
-    Of two names a member takes an ask of the one for its own and asks nothing itself, which is given only
-    where the ask is for all of a kind and this session answers it as well.
+    It has two names: a wz node of release 0.2.0 takes an ask of the one for its own and asks nothing
+    itself, so that one is given only where the ask is for all of a kind and this session answers it as well.
 
 ## What stays open
 

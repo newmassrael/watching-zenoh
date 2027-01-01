@@ -20,13 +20,13 @@ use wz_session_core_test_support as fx;
 use super::group_stack::{member_config, Network, Turns, GROUP};
 #[cfg(feature = "liveliness-get")]
 use super::group_wire::asks_what_stands;
+use super::group_wire::{asks_by_a_number, hand_in_from, params, vle, walk_datagram, Ask};
 #[cfg(all(
     feature = "connectivity",
     feature = "filter-listeners",
     feature = "push"
 ))]
 use super::group_wire::{beacon, hand_in};
-use super::group_wire::{hand_in_from, params, vle, walk_datagram, Ask};
 
 mod life;
 
@@ -764,17 +764,22 @@ const DEAF: [Deaf; 4] = [
 
 impl Deaf {
     /// By when a node that answers is asked in the hearing of it, the lease being `lease_ms`: by the first
-    /// of the asks of a beat it is not deaf to, and behind them all by one of the beats that follow where
-    /// it answered before (`answers`). No ask follows the last one of a node never heard to answer
-    /// (`docs/group-token-knowledge.md`, rule 5).
+    /// of the asks of a beat it is not deaf to, and behind them all by the first of those that follow one,
+    /// two and four leases apart and then every eight, where it answered before (`answers`). No ask follows
+    /// the last one of a node never heard to answer (`docs/group-token-knowledge.md`, row 10).
     fn heard_by(self, lease_ms: u64, answers: bool) -> Option<u64> {
         let asks = [0, 1, 3, 9].map(|nth| nth * lease_ms / 8);
-        let (first, behind) = match self {
-            Self::For(ms) => (asks.into_iter().find(|at| *at >= ms), ms),
-            Self::FirstAsk => (Some(asks[1]), 0),
+        let later = [1, 2, 4].into_iter().chain(core::iter::repeat(8));
+        let later = later.scan(asks[3], |at, leases| {
+            *at += leases * lease_ms;
+            Some(*at)
+        });
+        let mut all = (asks.into_iter()).chain(later.take_while(|_| answers));
+        let heard = match self {
+            Self::For(ms) => all.find(|at| *at >= ms),
+            Self::FirstAsk => Some(asks[1]),
         };
-        let later = answers.then_some(behind + lease_ms * 3 / 4);
-        Some(first.or(later)? + SOON_MS)
+        Some(heard? + SOON_MS)
     }
 
     /// From when a node hears every ask.
@@ -2452,7 +2457,8 @@ mod at_addresses {
 struct HeardOf {
     read: usize,
     life: Option<u32>,
-    /// How many declarations and retractions that named no Interest were heard.
+    /// How many declarations and retractions that named no Interest were heard, those of an ask's own key
+    /// aside.
     changes: u32,
     /// How many more the last JOIN counted.
     unsaid: u32,
@@ -2491,7 +2497,11 @@ impl HeardOf {
                 Some(NetworkMessage::Declare(declare)) if declare.interest_id.is_some() => {
                     self.answers += 1;
                 }
-                Some(NetworkMessage::Declare(_)) => self.changes += 1,
+                Some(NetworkMessage::Declare(_)) => self.changes = self.changes.wrapping_add(1),
+                // The number it names its key by was said just ahead, and is taken back just behind.
+                Some(NetworkMessage::Interest(asked)) if asks_by_a_number(&asked) => {
+                    self.changes = self.changes.wrapping_sub(2);
+                }
                 _ => {}
             });
         }
@@ -2606,8 +2616,13 @@ fn the_frames_of_a_join_after_the_link_was_lost_are_numbered_on() {
         said.collect::<Vec<_>>()
     };
     let numbers = |said: &[Vec<u8>]| {
-        let frames = said.iter().filter(|datagram| datagram[0] == RELIABLE);
-        frames.map(|datagram| datagram[1]).collect::<Vec<_>>()
+        // An ask's frame lies behind a JOIN in its datagram.
+        let frames = said.iter().map(|datagram| {
+            let join = wz_session_core::join_decode::read_join(datagram);
+            &datagram[join.map_or(0, |(_, len)| len)..]
+        });
+        let frames = frames.filter(|frame| frame.first() == Some(&RELIABLE));
+        frames.map(|frame| frame[1]).collect::<Vec<_>>()
     };
     let before = said(0);
     let last = *numbers(&before).last().expect("CONTROL: the token's frame");

@@ -164,9 +164,13 @@ fn asks_of(network: &Network, member: u8) -> usize {
     asks_like(network, member, asks_what_stands)
 }
 
-/// How many times `member` asked the group for any of what its members declared and hold.
+/// How many times `member` asked the group for any of what its members declared and hold, the ask for
+/// their keys aside, which goes ahead of those of one turn in the frame of the first.
 fn asks_that_stand_of(network: &Network, member: u8) -> usize {
-    asks_like(network, member, |asked| asked.c())
+    asks_like(network, member, |asked| {
+        let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f);
+        asked.c() && body.is_some_and(|body| body.su() || body.qu() || body.to())
+    })
 }
 
 /// How many of the Interests `member` sent the group are `like` so.
@@ -607,8 +611,6 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// the member, the count stated and the words said, with those since its JOIN before.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
-    use wz_session_core::interest_build::interest_body;
-    use wz_session_core::wireexpr_resolve::id_and_suffix;
     let mut wrong = Vec::new();
     let mut of: std::collections::HashMap<u8, (u32, Vec<String>)> =
         std::collections::HashMap::new();
@@ -632,16 +634,12 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
                     since.push(format!("{:.60}", format!("{:?}", declare.body)));
                 }
             }
-            Some(NetworkMessage::Interest(asked)) => {
-                let body =
-                    interest_body(&asked.header_c_or_f).filter(|body| body.to() && asked.c());
-                let key = body.and_then(|body| body.keyexpr.as_option());
-                let key = key.map(|key| id_and_suffix(&key.body));
-                if matches!(key, Some((number, None)) if number != 0) {
-                    // Its number, said just ahead of it and taken back just behind.
-                    *said = said.wrapping_sub(2);
-                    since.push("asks".to_owned());
-                }
+            Some(NetworkMessage::Interest(asked))
+                if super::group_wire::asks_by_a_number(&asked) =>
+            {
+                // Its number, said just ahead of it and taken back just behind.
+                *said = said.wrapping_sub(2);
+                since.push("asks".to_owned());
             }
             _ => {}
         });

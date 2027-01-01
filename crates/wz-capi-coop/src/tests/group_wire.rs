@@ -148,6 +148,26 @@ pub(super) fn asks_what_stands(
     asked.c() && of_all
 }
 
+/// Whether `asked` names its key by a number its sender declared ahead of it, which a session takes back
+/// behind it: neither of the two is a change of what it declares (`docs/group-token-knowledge.md`, rule 10).
+#[cfg(all(
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    any(
+        all(feature = "interest-answer", feature = "push"),
+        all(feature = "query", feature = "queryable")
+    )
+))]
+pub(super) fn asks_by_a_number(
+    asked: &wz_session_core::transport_profile::owned::InterestOwned,
+) -> bool {
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+    let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f);
+    let key = body.and_then(|body| body.keyexpr.as_option());
+    asked.c()
+        && matches!(key.map(|key| id_and_suffix(&key.body)), Some((number, None)) if number != 0)
+}
+
 /// An Interest that asks a member to say what it holds.
 #[cfg(feature = "liveliness")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

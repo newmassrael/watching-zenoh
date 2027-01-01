@@ -296,7 +296,11 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
                 }
                 world.turns.for_ms(100);
                 for ask in asked(&world) {
-                    assert!(!stays || !ask.is_for(key), "{ask:?}, {case}");
+                    // One for its keys alone ends nothing of what it subscribes to.
+                    assert!(
+                        !(stays && ask.subscribers && ask.is_for(key)),
+                        "{ask:?}, {case}"
+                    );
                     node.says(fx::answering(fx::declare(fx::decl_final()), ask.id));
                     answered += usize::from(ask.subscribers);
                 }
