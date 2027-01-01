@@ -329,16 +329,16 @@ fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
             let _own = verbatim.then(|| hear(&session, "lab/@own/one"));
             world.turns.for_ms(3_000);
             world.forget();
-            let mut node = Node {
+            // The ask is behind the JOIN at once, as one told apart from it is told what stands unasked.
+            hand_in(&world.network, 1, NODE, &beacon_past(NODE, None, [0; 2]));
+            let node = Node {
                 world: &world,
-                next: 0,
+                next: 1,
             };
-            node.joins();
             let id = wz_session_core::multicast_dispatch::group_ask_id(&params(NODE).zid, 7);
             let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
             let ask = build_interest_exact(id.into(), kinds, true, false, Some((0, Some("**"))));
             let frame = frames::encode_frame_with_interest(0, ask.expect("an ask"), true);
-            node.next += 1;
             hand_in(&world.network, 1, NODE, &frame);
             let (mut answered, mut unasked) = (Vec::new(), Vec::new());
             for _ in 0..30 {
