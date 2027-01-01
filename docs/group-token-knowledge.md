@@ -84,7 +84,9 @@ what it declared alive again as the member is heard (row 2).
     is lost is hidden by them. For the same reason what was heard ahead of a JOIN and is read behind it is
     counted by that JOIN alone.
     - Another number is another life. What the member said up to its last JOIN is told gone at once, with
-      no lease waited for. What it said since that JOIN may be of either life, and is asked for.
+      no lease waited for. What it said since that JOIN may be of either life, and is asked for. A number
+      it gave a key since then names none until it answers: what it sends by it is dropped and counted, as
+      by the other life's key it would be told under one it was not sent on.
     - The number of the life before is of a JOIN that came late, and says nothing.
     - A count past the one heard is a hole, as row 1 has it: the member is asked for. With the same count
       a missing number took no declaration with it, and nothing is asked, but where an answer to a
@@ -111,8 +113,9 @@ what it declared alive again as the member is heard (row 2).
       ask of rule 2 is made with it: rule 6 has its harm.
     - The end of the ask for the keys ends no row. It says that the keys were said, and nothing of what
       is said behind it.
-    - A session with no list asks for no keys by this, nor does one each of whose members said its list
-      or showed it.
+    - A session with no list has no such doubt, nor does one each of whose members said its list or
+      showed it. Every ask of rows 1 to 3 is for the keys all the same, ahead of the rest or with it: a
+      member says a number of its own once, and where that was lost no other word of it says it again.
 
 ## What stays open
 

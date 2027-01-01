@@ -81,7 +81,7 @@ mod written {
     #[derive(Clone, Copy, Debug)]
     pub enum GroupAsk<'a> {
         /// For every subscriber and queryable its members hold now, and their key expressions where
-        /// the members declare them (`keyexprs`).
+        /// no ask ahead of it is for them (`keyexprs`).
         Entities {
             /// The Interest's id.
             id: u64,

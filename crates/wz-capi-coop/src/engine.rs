@@ -16476,8 +16476,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 };
                 told = Some(own);
             }
-            // Each key they number is said by the end of an answer to the rest, where nothing is asked ahead.
-            let keyexprs = group.declarations().declares_keyexprs() || keys && !tokens;
+            // The word of a key a member numbers is lost as any other is, and only an answer says it again:
+            // here, but where the ask ahead is for the keys.
+            let keyexprs = !(keys && tokens);
             if !group.ask_returned(push, id, keyexprs) {
                 return None;
             }

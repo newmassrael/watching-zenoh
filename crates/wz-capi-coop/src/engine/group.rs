@@ -3883,7 +3883,7 @@ impl<
 
     /// Ask the group by `interest_id` for all its members declared and hold but tokens, as what one of
     /// them declared may have gone unheard (`MulticastDispatcher::takes_ask`) and as this session joins: every
-    /// kind a loss takes back, and the keyexprs where the members declare them, which they answer ahead
+    /// kind a loss takes back, and the keyexprs where no ask ahead is for them, which they answer ahead
     /// of what is named by them. One
     /// Interest, so one datagram. Not the declarations to come, which a member says unasked: one that
     /// held the ask for them would say its own once more to a session that may be gone, and that no
