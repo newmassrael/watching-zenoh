@@ -385,7 +385,7 @@ fn close_beside_a_put_that_stands(
                 warnings::keep();
                 stand_back_after(at, 2_000 * CLOSE_US);
                 let answered = sends(0xb, congestion);
-                (answered, warnings::never_left(), stood_back())
+                (answered, warnings::never_left(1), stood_back())
             });
             // Until the put stands or is done.
             Parker::new().park_timeout_ns(1);
@@ -398,7 +398,7 @@ fn close_beside_a_put_that_stands(
                 took_us,
                 answered: answered.into_iter().chain(second.flatten()).collect(),
                 heard: Vec::new(),
-                said: said + warnings::never_left(),
+                said: said + warnings::never_left(1),
             })
         })?;
         Some(CameTo {

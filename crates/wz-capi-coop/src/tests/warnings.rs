@@ -83,7 +83,7 @@ pub(super) fn take_of_links() -> Vec<String> {
 }
 
 /// How many messages the warnings of the session's links this thread wrote since it last asked say
-/// never left.
+/// never left as the session closed, each of `least` bytes or more.
 #[cfg(all(
     feature = "link-facts",
     feature = "model",
@@ -91,15 +91,26 @@ pub(super) fn take_of_links() -> Vec<String> {
     feature = "push",
     feature = "threads"
 ))]
-pub(super) fn never_left() -> usize {
+pub(super) fn never_left(least: usize) -> usize {
     let said = take_of_links();
     let counts = said
         .iter()
         .filter_map(|line| line.split_once(" never left"));
     counts
-        .map(|(told, _)| {
-            let count = told.split(' ').find_map(|word| word.parse::<usize>().ok());
-            count.unwrap_or_else(|| panic!("how many never left: {told}"))
+        .map(|(told, why)| {
+            let mut numbers = told
+                .split(' ')
+                .filter_map(|word| word.parse::<usize>().ok());
+            let count = numbers
+                .next()
+                .unwrap_or_else(|| panic!("how many never left: {told}"));
+            let bytes = numbers.next().unwrap_or(0);
+            assert!(bytes >= count * least, "the bytes of {count}: {told}");
+            assert!(
+                why.starts_with(": the close of their session ended first"),
+                "why {told} never left{why}"
+            );
+            count
         })
         .sum()
 }

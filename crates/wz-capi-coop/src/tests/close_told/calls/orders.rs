@@ -452,12 +452,15 @@ impl Act for Stood {
             meanwhile,
             at,
         } = self;
-        let Scene {
-            router,
-            engine,
-            names,
-        } = scene;
+        let Scene { router, engine, .. } = scene;
         let read = matches!(over, Over::TcpRead).then(|| ReadTask::started(&engine));
+        const PAYLOAD: &[u8] = b"stands";
+        // The bytes of a declaration are counted by who may write it alone.
+        let least = match meanwhile {
+            Meanwhile::Token => 0,
+            _ => PAYLOAD.len(),
+        };
+        let never_left = || warnings::never_left(least);
         let heard = || router.seen(|seen| Call::Put.heard(seen) + Call::Token.heard(seen));
         let before = heard();
         sim.waits_sleep();
@@ -465,7 +468,7 @@ impl Act for Stood {
             let options = PublishOptions::put()
                 .with_locality(Locality::Remote)
                 .with_congestion_control(congestion);
-            let made = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"stands", &options);
+            let made = engine.publish_on_wire_all(KEY, &WireKey::literal(), PAYLOAD, &options);
             usize::from(made.is_ok())
         };
         warnings::keep();
@@ -476,16 +479,24 @@ impl Act for Stood {
                     warnings::keep();
                     stand_back_after(at, 2_000 * CLOSE_US);
                     let answered = put(congestion);
-                    (answered, warnings::never_left(), stood_back())
+                    (answered, never_left(), stood_back())
                 });
                 // Until the put stands or is done.
                 Parker::new().park_timeout_ns(1);
                 let second = match meanwhile {
                     Meanwhile::Nothing => 0,
                     Meanwhile::Put => put(CongestionControl::Drop),
-                    Meanwhile::Token => {
-                        usize::from(Call::Token.make(&*engine, names) == Told::Taken)
-                    }
+                    // One the link has no room for is refused to a client, which then holds none.
+                    Meanwhile::Token => usize::from(
+                        engine
+                            .declare_entity_on_wire(
+                                KEY,
+                                WireKey::literal(),
+                                None,
+                                wz_capi_port::ListenerAsk::token(()),
+                            )
+                            .is_ok(),
+                    ),
                 };
                 let began = now_ns();
                 SessionDrive::close(&*engine);
@@ -495,7 +506,7 @@ impl Act for Stood {
                     took_us,
                     answered: answered + second,
                     heard: 0,
-                    said: said + warnings::never_left(),
+                    said: said + never_left(),
                 })
             })
         };
@@ -510,7 +521,7 @@ impl Act for Stood {
         sim.turns_to_rest();
         came_to.map(|came_to| CameTo {
             heard: heard() - before,
-            said: came_to.said + warnings::never_left(),
+            said: came_to.said + never_left(),
             ..came_to
         })
     }

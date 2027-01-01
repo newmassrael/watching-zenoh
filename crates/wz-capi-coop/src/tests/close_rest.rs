@@ -876,7 +876,7 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
             let (messages, bytes) = said_left(&told);
             let lived = matches!(ends, WaitEnds::Linger);
-            let unacknowledged = told[0].split_once("their link ended first; ");
+            let unacknowledged = told[0].split_once("the close of their session ended first; ");
             assert_eq!(unacknowledged.is_some(), lived, "{of}");
             if let Some((_, line)) = unacknowledged {
                 let left = u64::from(said_unacknowledged(&[line.to_owned()]));
