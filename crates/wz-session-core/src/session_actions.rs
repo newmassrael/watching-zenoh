@@ -14496,6 +14496,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn flush_window(&self, spent_us: u64, at_most_us: u64) -> WindowSent {
         let mut wait = BatchWait::of_queue(&self.params.tx_queue, spent_us).within(at_most_us);
         let sent = self.flush_open(true, &mut wait).sent;
+        // A flush writes what the window filled before as it writes the batch that is open.
+        #[cfg(wz_link_parks)]
+        let sent = match self.parked_leave(&wait, at_most_us) {
+            true => sent,
+            false => sent.with(WindowSent::kept(true)),
+        };
         if !sent.loses() {
             return sent;
         }
@@ -14507,6 +14513,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             sent.with(WindowSent::lost(true))
         }
+    }
+
+    /// Whether the link wrote the batches of the window its ring holds
+    /// (`crate::send_place::BatchLend::offer_parked`), which are the window's as the open one is: waited
+    /// for with no conduit held, for what is left of `wait` and `at_most_us` in all. The ring does not
+    /// say which of them may be dropped, so the wait is that of one that may not. A link whose session
+    /// waits for what it owes, or whose writer does, leaves no rest to wait for here.
+    #[cfg(all(feature = "transport-batching", wz_link_parks))]
+    fn parked_leave(&self, wait: &BatchWait, at_most_us: u64) -> bool {
+        use crate::link::{LinkRoom, RoomWait};
+        let Some(link) = self.link.tx.hold() else {
+            return true;
+        };
+        if !link.leaves_rest() {
+            return true;
+        }
+        let wait_us = wait.left_blocking_us();
+        // A whole wait again with each byte the peer takes, as a put of it waits, where nothing bounds
+        // the step.
+        let wait = match at_most_us {
+            u64::MAX => RoomWait::Block { wait_us },
+            _ => RoomWait::Drop { wait_us },
+        };
+        link.wait_for_room(Priority::DEFAULT, wait).room != LinkRoom::Congested
     }
 
     /// The answer of a flush or a stop whose caller asks no more than whether what the window held

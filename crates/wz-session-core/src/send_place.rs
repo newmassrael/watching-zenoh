@@ -199,6 +199,12 @@ impl BatchWait {
         self.spent_us
     }
 
+    /// What is left of the wait of a batch that holds a message that may not be dropped.
+    #[cfg(all(feature = "transport-batching", wz_link_parks))]
+    pub(crate) const fn left_blocking_us(&self) -> u64 {
+        self.blocks_us.saturating_sub(self.spent_us)
+    }
+
     /// How a push of `deadline` waits for the batch its message is of, or for those in front of it.
     /// The room of a wire that waits in the push (`waits`) is waited for there; behind any other the
     /// push that finds none leaves the batch as it was and its sender waits with the place let go of,
@@ -409,6 +415,13 @@ pub trait PlaceWire {
     fn let_wait(&self, wait_us: u64) -> Option<u64> {
         let _ = wait_us;
         None
+    }
+
+    /// Whether an offer waits in the link for the room it lacks, as long as its sender may: a batch is
+    /// then kept (`BatchLend::offer_kept`) only for a sender that gives none up, and not for what of its
+    /// wait another offer would spend.
+    fn offers_wait(&self) -> bool {
+        false
     }
 
     /// Whether a sender may come back for the chain its link found no room for, which the place
@@ -2204,7 +2217,8 @@ impl PlaceState {
         // One offer in the loop: a lender whose offer finds the socket full only where the batch is
         // kept (a link's) has the offer inlined here, and the wait compiled out with it.
         let offered = loop {
-            let may_keep = ahead && (!until.gives_up || until.wait_us != 0);
+            let waits_again = until.wait_us != 0 && !io.wire.offers_wait();
+            let may_keep = ahead && (!until.gives_up || waits_again);
             #[cfg(wz_place_keeps)]
             let keeps = may_keep || self.keeps_refused;
             #[cfg(not(wz_place_keeps))]
