@@ -26,6 +26,7 @@ use crate::abi::{z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_sender::{take_sender, zext_moved_e2e_sender_t};
+use crate::ext_interface::zext_interface_admits_transfers;
 use crate::ffi::{guard_val, guarded, value_into};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
@@ -390,6 +391,15 @@ pub unsafe extern "C" fn zext_transfer_sender_put(
                 result.put(&zext_transfer_result_t::default());
             }
             return Z_ERR_NULL;
+        }
+        // Asked of the core, which knows what its session was opened without.
+        let admitted = crate::ffi::step(|| zext_interface_admits_transfers(publisher));
+        if admitted != Z_OK {
+            clear_refusal(refusal);
+            if let Some(result) = &result {
+                result.put(&zext_transfer_result_t::default());
+            }
+            return admitted;
         }
         let pieces = PiecePuts::new();
         let put = |frame: &[u8]| -> Result<(), ZResult> {

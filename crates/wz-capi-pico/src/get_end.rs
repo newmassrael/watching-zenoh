@@ -526,6 +526,12 @@ pub unsafe extern "C" fn zext_get(
             refused = code;
             Default::default()
         });
+        #[cfg(all(feature = "open-named", feature = "link-report"))]
+        if !asked.link_report.is_null()
+            && crate::behaviours::withheld(zs, crate::behaviours::LINK_RULES)
+        {
+            refused = crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
         // Read once nothing else refused the options, so a get refused for them writes no count.
         #[cfg(feature = "link-report")]
         let report = if refused == Z_OK && !asked.link_report.is_null() {

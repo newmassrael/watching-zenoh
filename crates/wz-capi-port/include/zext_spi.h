@@ -363,6 +363,32 @@ zext_interface_session_facts(const z_loaned_session_t *session,
                              zext_session_facts_t *out);
 #endif
 
+/* Whether a session takes what the functions of the replay cache and of the
+ * transfer sender do, asked before they do it: Z_OK, or ZEXT_ERR_BEHAVIOUR_UNNAMED for a
+ * session opened by zext_open_named without that behaviour (histories,
+ * transfers). A NULL or closed loan is answered Z_OK, as the function itself
+ * refuses it. The publisher's form answers inside a callback of a link what
+ * every function that cannot wait answers there. */
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_admits_histories(const z_loaned_session_t *session);
+#endif
+#if defined(ZEXT_FEATURE_TRANSFER_SENDER) && ZEXT_FEATURE_TRANSFER_SENDER == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_admits_transfers(const z_loaned_publisher_t *publisher);
+#endif
+/* zext_interface_admits_histories for the transfers of an endpoint that binds to
+ * the session. */
+#if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && \
+    ZEXT_FEATURE_TRANSFER_ENDPOINT == 1 && \
+    defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
+    ZEXT_FEATURE_PUBLICATION_OPTIONS == 1 && defined(ZEXT_FEATURE_LINK_PEER) && \
+    ZEXT_FEATURE_LINK_PEER == 1 && defined(Z_FEATURE_CONNECTIVITY) && \
+    Z_FEATURE_CONNECTIVITY == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_admits_bindings(const z_loaned_session_t *session);
+#endif
+
 /* z_declare_queryable, but as a history cache's (a replay publisher's): the
  * queryable's row is one the session's open kept for caches
  * (MAX_HISTORY_QUERYABLES) while the session's share of them has one, and

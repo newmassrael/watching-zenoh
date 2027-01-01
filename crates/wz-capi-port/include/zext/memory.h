@@ -1139,21 +1139,24 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * once and not again as the token comes: about one round trip where the node
  * keeps no cache, and query_timeout_ms only where it says nothing. A sample
  * that came over another link waits for none of it. Since revision
- * @abi-revision(value-ahead-of-its-token). Where a node's samples ordered by
- * time were heard before it had any token, its first token is not waited for
- * so: a value sent ahead of that one is delivered at once, and no older one of
- * its cache is after it, which is counted as below. Every publisher of this
- * library tells a link its token before any value. A publisher whose samples
- * are ordered by time, each stamped by another session than its own, is known
- * by its link alone. So one that hands on, through a router, values with the
- * time they came with has no older ones delivered once a later value of that
- * time's session was. Those its cache answers with that are older than the
- * first one delivered of that session are counted, each once
- * (zext_advanced_subscriber_get_losses); fewer of them where the bytes it holds
- * samples back in ran full since. Those past that one are not, as no time tells
- * a sample that was lost from one that was delivered: such a loss goes untold.
- * Its samples are heard whole where it numbers them (sample_miss_detection), or
- * is linked to the subscriber's session with no router between.
+ * @abi-revision(value-ahead-of-its-token). A node whose samples are ordered by
+ * time is asked so once of each link it comes over, had it a token before or
+ * not, since revision @abi-revision(stamped-value-ahead-of-its-token): before,
+ * only where none of them was heard until then. A member of a group is at the end of no link: where its samples ordered
+ * by time were heard before it had any token, a value it sends ahead of its
+ * first one is delivered at once, and no older one of its cache is after it,
+ * which is counted as below. Every publisher of this library tells a link its
+ * token before any value. A publisher whose samples are ordered by time, each
+ * stamped by another session than its own, is known by its link alone. So one
+ * that hands on, through a router, values with the time they came with has no
+ * older ones delivered once a later value of that time's session was. Those its
+ * cache answers with that are older than the first one delivered of that session
+ * are counted, each once (zext_advanced_subscriber_get_losses); fewer of them
+ * where the bytes it holds samples back in ran full since. Those past that one
+ * are not, as no time tells a sample that was lost from one that was delivered:
+ * such a loss goes untold. Its samples are heard whole where it numbers them
+ * (sample_miss_detection), or is linked to the subscriber's session with no
+ * router between.
  *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live

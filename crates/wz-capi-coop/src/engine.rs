@@ -9757,11 +9757,12 @@ struct DeclareLeft {
 /// under the writes the decision is told the faces by.
 struct RowDeclared<'k, 's, Abi: EngineCallbacks> {
     key: &'k str,
-    /// As the caller states it, which is what a refusal before the hold is told by: only a caller
-    /// that reads a refusal at the key and at the entity alike has the policy rule it.
+    /// As the caller states it until the decision rules it, which is what a refusal before the hold
+    /// is told by: only a caller that reads a refusal at the key and at the entity alike has the
+    /// policy rule it.
     stated: KeyStated,
     /// The kind of the entity whose key's statement the session's `entity-key-declaration` rules
-    /// (`KeyStated::ruled`), where it does.
+    /// (`KeyStated::rule`), where it does.
     ruled: Option<wz_session_core::row_callback::ListenerKind>,
     /// The links the entity is limited to: its row keeps them, and only the faces they admit
     /// are told it, and no group but where they reach the groups (`link_sets`). The key its own
@@ -11453,7 +11454,7 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 }
 
 /// [`link_peer_of`] as a sample states it: with whether that node may still tell what it declared
-/// as the link came up (`LinkPeer::untold`), which only an advanced subscriber asks.
+/// as the link came up (`LinkPeer::untold_link`), which only an advanced subscriber asks.
 #[cfg(all(wz_samples_say_peer, feature = "push"))]
 fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
@@ -11466,14 +11467,23 @@ fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
-    let untold = may_still_declare(core.engine.config.whatami, place, true);
+    let untold = if may_still_declare(core.engine.config.whatami, place, true) {
+        #[cfg(feature = "listen")]
+        let came = place.facts.came(wz_capi_port::Comers::Later);
+        // The one link there is came last.
+        #[cfg(not(feature = "listen"))]
+        let came = core.engine.get_room.nodes_came();
+        came
+    } else {
+        0
+    };
     #[cfg(not(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     )))]
-    let untold = false;
-    Some(wz_session_core::sink::LinkPeer { zid, untold })
+    let untold = 0;
+    Some(wz_session_core::sink::LinkPeer::over(zid, untold))
 }
 
 /// The pool of the links' receive buffers as a read asks it, off the session's lock, which buffer a
@@ -25265,6 +25275,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_read_leaves,
                 feature = "router",
                 feature = "multicast-beside-unicast"
+            ),
+            all(
+                debug_assertions,
+                wz_lays_puts,
+                wz_drops_whole,
+                wz_behind_waiters,
+                feature = "link-facts",
+                feature = "listen",
+                feature = "local-queryable",
+                feature = "model",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "std",
+                feature = "threads"
             )
         )
     ))]
@@ -27222,7 +27247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         DeclareRefusal,
     > {
         let longest = self.longest_key;
-        let (key, links) = (asked.key, asked.links);
+        let key = asked.key;
         // An entity no peer could be told of is refused by name, as the session's one send of its
         // declaration would refuse it.
         if cfg!(not(feature = "declare")) {
@@ -27243,10 +27268,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is taken, and so is a rule this build reads not. Judged here, where every kind's
         // declaration passes.
         if !closing
-            && ((links.is_restricted() && {
+            && ((asked.links.is_restricted() && {
                 cold_path();
                 self.refuses_links()
-            }) || link_sets::refuses_rule(links))
+            }) || link_sets::refuses_rule(asked.links))
         {
             cold_path();
             return Err(asked.refused(
@@ -27276,9 +27301,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let taken_back = &mut *back.borrow_mut().taken;
             let RowDeclared {
                 key,
-                ref stated,
+                ref mut stated,
                 ruled,
-                links,
+                ref links,
                 ref mut entity,
             } = *place;
             // Whether a liveliness subscriber is handed the tokens the session knows first, once its
@@ -27290,14 +27315,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 cold_path();
                 return Err(DeclareRefusal::Unlinked);
             }
-            let by_policy;
-            let stated = match ruled {
-                None => stated,
-                Some(kind) => {
-                    by_policy = stated.ruled(core.engine.policy.entity_key_declaration(), kind);
-                    &by_policy
-                }
-            };
+            // Where it stands: a second statement would lie under every write of the decision.
+            if let Some(kind) = ruled {
+                stated.rule(core.engine.policy.entity_key_declaration(), kind);
+            }
+            let stated = &*stated;
             // What the row's making reads of the session, read before the tables are taken.
             let exposed = exposed_by(&core.engine.policy);
             // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -27308,7 +27330,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 false => None,
                 true => {
                     cold_path();
-                    Some(core.engine.entity_links(links))
+                    Some(core.engine.entity_links(*links))
                 }
             };
             // The key step and the row in one take of the tables, every kind written by the
@@ -36178,11 +36200,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|_| moved)
             .filter_map(|(_, place)| {
                 let count = place.facts.came(of);
-                // The count wraps, so a node came after another where it is less than half of it on.
-                let after = count.wrapping_sub(since);
-                let comes = count != 0 && after != 0 && after <= u32::MAX / 2;
+                let comes = count != 0 && wz_capi_port::came_after(count, since);
                 let facts = FaceRec::facts(place).filter(|_| comes)?;
-                Some((after, count, facts.peer))
+                Some((count.wrapping_sub(since), count, facts.peer))
             })
             .min_by_key(|(after, ..)| *after);
         match next {
@@ -36264,12 +36284,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !peer.is_some_and(|peer| names_node(peer.as_slice_apart(), node)) {
                 continue;
             }
-            // The count wraps, so a node came after another where it is less than half of it on.
             let count = place.facts.came(wz_capi_port::Comers::Later);
-            let asked = since.is_none_or(|since| {
-                let after = count.wrapping_sub(since);
-                count != 0 && (after == 0 || after > u32::MAX / 2)
-            });
+            let asked =
+                since.is_none_or(|since| count != 0 && !wz_capi_port::came_after(count, since));
             heard = Some(if asked {
                 tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {

@@ -49,6 +49,9 @@ pub(crate) struct PicoSessionExt {
     /// session's, as its config states (`crate::session::SessionFlags`); a publisher keeps it in
     /// its own word.
     pub(crate) stamps: bool,
+    /// The behaviours the session is opened without, a bit each (`crate::behaviours`).
+    #[cfg(feature = "open-named")]
+    pub(crate) unnamed: u32,
     /// Every time this session gives, through `z_timestamp_new`: the last one given, which the
     /// session's clock learns. Kept in the value the session's engine holds, where its advanced
     /// publishers and a publisher that timestamps its writes reach it.
@@ -163,6 +166,9 @@ pub(crate) struct ExtParts<'a> {
     /// reports as the transport's link.
     #[cfg(feature = "admin-space")]
     pub(crate) transport: crate::admin_space::TransportEnd,
+    /// The behaviours the session is opened without (`crate::behaviours`).
+    #[cfg(feature = "open-named")]
+    pub(crate) unnamed: u32,
     /// The place of the session's value, which is made there with the session's tables.
     pub(crate) value: NonNull<crate::session_value::SessionValue>,
 }
@@ -196,6 +202,8 @@ impl PicoSessionExt {
             e2e,
             #[cfg(feature = "admin-space")]
             transport,
+            #[cfg(feature = "open-named")]
+            unnamed,
             value,
         } = parts;
         // SAFETY: the caller's: the place is the session's own, which stands while the engine the
@@ -247,6 +255,8 @@ impl PicoSessionExt {
                 #[cfg(feature = "advanced")]
                     time_grammar: _,
                 entity_keys: _,
+                #[cfg(feature = "open-named")]
+                    unnamed: _,
             } = ext;
         };
         let at = at.as_ptr();
@@ -254,6 +264,8 @@ impl PicoSessionExt {
         unsafe {
             addr_of_mut!((*at).mode).write(mode);
             addr_of_mut!((*at).stamps).write(stamps);
+            #[cfg(feature = "open-named")]
+            addr_of_mut!((*at).unnamed).write(unnamed);
             #[cfg(feature = "advanced")]
             addr_of_mut!((*at).clock).write(NodeClockHold {});
             addr_of_mut!((*at).time).write(time);
@@ -398,6 +410,8 @@ mod heapless_tests {
                         link_sets: crate::link_table::LinkSets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
+                        #[cfg(feature = "open-named")]
+                        unnamed: 0,
                         value: NonNull::from(&value),
                     },
                 )
