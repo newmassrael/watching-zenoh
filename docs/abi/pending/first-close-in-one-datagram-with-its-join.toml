@@ -9,7 +9,9 @@ starts and has none to end: it sends no such Close. It says its first Join again
 1,550 ms later all the same, as every session does, so a member that lost the first hears the session by the
 next it gets and not at the next interval. The Join by which a session answers a member it met
 follows that rule too: it is said again 200, 600 and 1,400 ms later, one such run however many members are met,
-and the Join of a member the session knows is answered by none.
+and the Join of a member the session knows is answered by none. So is the Join by which a session ends a silence
+of its lease, as where its thread was kept from running or its socket took nothing for that long: the members let
+go of the session meanwhile, and one that lost that Join heard nothing of it for up to an interval.
 '''
 change = "meaning"
 reason = '''decided under the owner's standing instruction of 2026-12-31: a node that starts again at the address it had is heard at once by a member that numbers it on from the session before, and a Close that comes late ends no session it did not come from. A host that gives a session by chance the port of one before it is left as it was: a zenoh node then drops what the session sends until its frames outnumber those of the one before. The Joins that follow the first go whatever the port: the first is the only word that makes a member hear a session, and one lost left the session unheard for up to an interval.'''

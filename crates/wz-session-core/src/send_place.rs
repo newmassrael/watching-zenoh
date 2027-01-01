@@ -605,7 +605,8 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     }
 
     /// Whether [`Self::offer`] may answer [`PlaceOffer::Full`]: where the build's one lender never
-    /// does, the wait of a batch that holds its sender's message alone is not read.
+    /// does, the wait of a batch that holds its sender's message alone is not read. Says nothing of
+    /// [`Self::offer_kept`], which every lender may answer so.
     const OFFERS_FULL: bool = true;
 
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on

@@ -3808,7 +3808,12 @@ impl<'a> OutboundMessage<'a> {
         )
     }
 
-    /// An interest: on the Control band, as zenoh's interests ride.
+    /// An interest: on the Control band, as zenoh's interests ride, and waiting for room whatever
+    /// its own QoS says. zenoh-pico sends its interests so, and writes no `ext_qos` on most of them
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+    /// A message with none reads as droppable, which would leave a liveliness get's ask to the
+    /// short wait of a put that may be lost.
     pub fn interest(
         qos: crate::sample::QosLevel,
         reliable: bool,
@@ -3816,7 +3821,11 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::made(
-            Outbound::control(qos, reliable, size),
+            Outbound::control(
+                qos.with_congestion(crate::qos::CongestionControl::Block),
+                reliable,
+                size,
+            ),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
             LossAnswer::ToClient,
             body,
@@ -6534,12 +6543,19 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
-            MessageLabel::Interest,
-        );
-        control(
             OutboundMessage::oam(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Oam,
+        );
+        // An interest waits for room, though the QoS it is handed says it may be dropped.
+        let interest =
+            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body));
+        assert_eq!(
+            interest.outbound,
+            Outbound::control(qos.with_congestion(CongestionControl::Block), true, none)
+        );
+        assert_eq!(
+            *interest.count.class(),
+            NetworkStatsClass::control(MessageLabel::Interest)
         );
         for message in [
             OutboundMessage::query(qos, true, none, data, crate::tx_buf::WireWriter::new(&body)),
