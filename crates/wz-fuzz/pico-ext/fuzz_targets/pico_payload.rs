@@ -151,7 +151,11 @@ fuzz_target!(|data: &[u8]| {
     };
     let _ = unsafe { take_string("message_payload_new", &mut refusal) };
     let schema_held = unsafe { zext_internal_payload_schema_check(&schema) };
-    if index >= unsafe { zext_message_catalog_len(catalog_loan) } {
+    let mut messages = 0usize;
+    // SAFETY: `catalog_loan` is a live loaned catalog; `messages` is writable.
+    let asked = unsafe { zext_message_catalog_get_len(catalog_loan, &mut messages) };
+    assert_eq!(asked, Z_OK, "message_catalog_get_len");
+    if index >= messages {
         assert_eq!(
             rc, Z_EINVAL,
             "message_payload_new: a message the catalog has not answered {rc}"

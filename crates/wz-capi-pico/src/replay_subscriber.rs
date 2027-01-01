@@ -1164,9 +1164,12 @@ enum Heard<'a> {
 /// # Safety
 /// The key of a `ZEXT_DECLARATION_DECLARED` is null or `keyexpr_len` readable bytes.
 unsafe fn heard<'a>(event: &'a zext_declaration_event_t, replay_key: &[u8]) -> Heard<'a> {
-    let zid = event
-        .zid
-        .get(..usize::from(event.zid_len).min(ZID_MAX))
+    // A reply names its publisher with the id's trailing zero bytes cut.
+    let id = &event.node.id;
+    let zid = id
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .and_then(|last| id.get(..=last))
         .unwrap_or_default();
     match event.kind {
         ZEXT_DECLARATION_DECLARED => {
@@ -1910,12 +1913,11 @@ mod tests {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind,
             entity: ZEXT_ENTITY_QUERYABLE,
-            zid_len: 2,
-            reserved: [0; 4],
+            reserved: [0; 5],
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),
-            zid: [7; ZID_MAX],
+            node: crate::zid::z_id_t::from_wire(&[7, 7]),
             phase: 0,
         };
         let declared = event(ZEXT_DECLARATION_DECLARED, 3, Some(key));

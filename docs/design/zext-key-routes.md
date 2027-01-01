@@ -176,7 +176,7 @@ typedef struct zext_key_set_entity_t {
 ```
 
 - **The set is the entity's, not its key's.** The config numbers its sets from 1 (set `n` is
-  `sets[n - 1]`, at most 255), and each entity row of the closed key set (item 4) names its set
+  `sets[n - 1]`, at most 65,535), and each entity row of the closed key set (item 4) names its set
   by that number. An entity declared on a session opened from the config by a call that states
   no set (the upstream twin, or a declaring door whose options state none) takes the set its own
   row names, the row of its kind on exactly its key, found as the key gate finds the entity a
@@ -193,7 +193,7 @@ typedef struct zext_key_set_entity_t {
   No copy and no heap, which the form without `std` and without a heap needs.
 - A count of 0 takes the table back; a second call replaces the first. Each set is judged at the
   call: `Z_ERR_NULL` for a NULL config or a NULL array with sets; `Z_EINVAL` for a set of no
-  slot and for more than 255 sets; a refused call leaves the config as it was. `z_open` refuses
+  slot and for more than 65,535 sets; a refused call leaves the config as it was. `z_open` refuses
   with `_Z_ERR_CONFIG_INVALID_VALUE`, before anything is dialled, a config that states sets or
   an entity naming one whose session resolves `entity-link-restriction` off, an entity naming a
   set past the table, and sets with no closed key set. `zext_config_set_key_set` of a build

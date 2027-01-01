@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `zext_encoding_get_parts`: an encoding read as its id, its text and its schema, apart and in
-//! place; and `zext_encoding_name`: the text of its id alone, a C string.
+//! place; and `zext_encoding_get_name`: the text of its id alone, a C string.
 //!
 //! zenoh-pico renders an encoding only as an owned string `id;schema`
 //! (`vendor/zenoh-pico/src/api/encoding.c` @
@@ -212,7 +212,9 @@ unsafe fn parts_past_the_whole(
 /// # Safety
 /// `encoding` is a live loaned encoding, and not null.
 #[no_mangle]
-pub unsafe extern "C" fn zext_encoding_name(encoding: *const z_loaned_encoding_t) -> *const c_char {
+pub unsafe extern "C" fn zext_encoding_get_name(
+    encoding: *const z_loaned_encoding_t,
+) -> *const c_char {
     // SAFETY: the caller's: a live loan. Taken as a reference, it is not asked whether it is null.
     let read = unsafe { id_and_schema(&*encoding) };
     usize::try_from(read.id)
@@ -367,7 +369,7 @@ mod tests {
     fn an_encodings_name_is_the_text_of_its_id() {
         // SAFETY: a name the door gave.
         let name = |encoding: *const z_loaned_encoding_t| unsafe {
-            core::ffi::CStr::from_ptr(zext_encoding_name(encoding)).to_bytes()
+            core::ffi::CStr::from_ptr(zext_encoding_get_name(encoding)).to_bytes()
         };
         assert_eq!(
             name(crate::encoding::z_encoding_text_plain()),
@@ -400,7 +402,7 @@ mod tests {
                 schema: None,
             };
             assert_eq!(store_encoding(&mut owned, bare), Z_OK);
-            assert!(zext_encoding_name(z_encoding_loan(&owned)).is_null());
+            assert!(zext_encoding_get_name(z_encoding_loan(&owned)).is_null());
         }
     }
 

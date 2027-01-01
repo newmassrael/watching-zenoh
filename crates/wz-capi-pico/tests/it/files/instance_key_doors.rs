@@ -22,7 +22,7 @@ use wz_capi_pico::instance_key::*;
 #[cfg(feature = "proto-text")]
 use wz_capi_pico::proto_file::zext_proto_file_t;
 use wz_capi_pico::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW,
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_NODATA,
 };
 use wz_capi_pico::{
@@ -324,16 +324,19 @@ fn a_sample_of_no_instance_is_dropped_counted_and_reported_once_per_interval() {
         assert_eq!(kept.last, ZEXT_INSTANCE_KEY_LAST_NOT_KEPT);
 
         let mut report = zext_instance_key_t::default();
-        assert!(!zext_instance_keyer_flush(
-            zext_instance_keyer_loan(&k),
-            5_999,
-            &mut report
-        ));
-        assert!(zext_instance_keyer_flush(
-            zext_instance_keyer_loan(&k),
-            6_000,
-            &mut report
-        ));
+        assert_eq!(
+            zext_instance_keyer_flush(zext_instance_keyer_loan(&k), 5_999, &mut report),
+            ZEXT_ERR_NOT_FOUND,
+            "a millisecond short of the interval"
+        );
+        assert_eq!(
+            zext_instance_keyer_flush(std::ptr::null(), 6_000, &mut report),
+            Z_ERR_NULL
+        );
+        assert_eq!(
+            zext_instance_keyer_flush(zext_instance_keyer_loan(&k), 6_000, &mut report),
+            Z_OK
+        );
         assert_eq!(
             (report.status, report.reported, report.dropped),
             (ZEXT_INSTANCE_KEY_UNDECODABLE, true, 3),

@@ -2027,9 +2027,9 @@ C_REFUSED_IDENTITY = ("identity: a C session is handed its key and certificate b
 C_REFUSED_ALLOW = "allow: a C session's closed key set carries no allowance of a peer"
 C_REFUSED_TTL = "endpoint multicast: the group locator of a C session's config states no ttl"
 
-# zext_link_settings_t of zext/links.h: its bytes, where the width a link offers and the keepalives
-# a group sends in a lease lie, and the code of each width (ZEXT_SN_RESOLUTION_*).
-LINK_SETTINGS_BYTES, LINK_SN_RESOLUTION_AT, LINK_GROUP_KEEP_ALIVE_AT = 128, 8, 124
+# Where crates/wz-capi-pico holds the layout of zext_link_settings_t (zext/links.h), the same on every
+# target, and the code of each width a link offers (ZEXT_SN_RESOLUTION_*).
+LINK_SETTINGS_SOURCE = "crates/wz-capi-pico/src/link_settings.rs"
 LINK_SN_RESOLUTION_CODES = {"bits-8": 1, "bits-16": 2, "bits-32": 3, "bits-64": 4}
 
 # zext_config_plan_t of zext/memory.h: the violations it holds the words of, the bytes of a limit's
@@ -2137,16 +2137,29 @@ def c_session(data: dict, decl: dict) -> dict:
     }
 
 
+def link_settings_layout() -> dict[str, int]:
+    """Where each member of zext_link_settings_t lies, and its bytes under `size`, as the library's own
+    build asserts them (LINK_SETTINGS_SOURCE)."""
+    source = (ROOT / LINK_SETTINGS_SOURCE).read_text(encoding="utf-8")
+    at = {member: int(offset) for member, offset in
+          re.findall(r"offset_of!\(zext_link_settings_t, (\w+)\) == (\d+)\)", source)}
+    size = re.findall(r"size_of::<zext_link_settings_t>\(\) == (\d+)\)", source)
+    if len(size) != 1 or not {"sn_resolution", "group_keep_alive"} <= at.keys():
+        raise ValueError(f"{LINK_SETTINGS_SOURCE} asserts no whole layout of zext_link_settings_t")
+    return at | {"size": int(size[0])}
+
+
 def link_settings(link: dict) -> ctypes.Array:
     """The zext_link_settings_t of a link of the node's C session, as the bytes the library reads: its
     size, the width the link offers and a group's keepalives where the endpoint states them, and
     every other member zero, which is the session's."""
-    raw = (ctypes.c_uint8 * LINK_SETTINGS_BYTES)()
-    ctypes.c_size_t.from_buffer(raw, 0).value = LINK_SETTINGS_BYTES
+    layout = link_settings_layout()
+    raw = (ctypes.c_uint8 * layout["size"])()
+    ctypes.c_size_t.from_buffer(raw, 0).value = layout["size"]
     if link["sn_resolution"] is not None:
-        raw[LINK_SN_RESOLUTION_AT] = LINK_SN_RESOLUTION_CODES[link["sn_resolution"]]
+        raw[layout["sn_resolution"]] = LINK_SN_RESOLUTION_CODES[link["sn_resolution"]]
     if link["keep_alive"] is not None:
-        ctypes.c_uint32.from_buffer(raw, LINK_GROUP_KEEP_ALIVE_AT).value = link["keep_alive"]
+        ctypes.c_uint32.from_buffer(raw, layout["group_keep_alive"]).value = link["keep_alive"]
     return raw
 
 
@@ -2489,7 +2502,7 @@ def c_key_set_lines(table: dict, low: str) -> list[str]:
         names[what] = f"{low}_key_{what}" if values else "NULL"
         if values:
             lines += c_array(f"static const uint32_t {low}_key_{what}[{len(values)}]", [str(v) for v in values])
-    entities = [f"{{ZEXT_ENTITY_{kind.upper().replace('-', '_')}, 0, 0, {key_id}}}"
+    entities = [f"{{.key = {key_id}u, .kind = ZEXT_ENTITY_{kind.upper().replace('-', '_')}}}"
                 for kind, key_id, _ in table["entities"]]
     names["entities"] = f"{low}_key_entities" if entities else "NULL"
     if entities:
@@ -3764,13 +3777,16 @@ document_bytes = 8
     paced["endpoint"][0]["sn_resolution"] = "bits-16"
     stated = link_settings(linked["links"][0])
     counted = link_settings(linked["links"][1])
+    layout, word = link_settings_layout(), ctypes.sizeof(ctypes.c_size_t)
+    width_at, count_at = layout["sn_resolution"], layout["group_keep_alive"]
     expect("a link's settings are zext_link_settings_t's bytes: its size, the width's code, a group's "
            "keepalives, and zero for the session's",
-           bytes(stated)[LINK_SN_RESOLUTION_AT] == 2
-           and int.from_bytes(bytes(stated)[:ctypes.sizeof(ctypes.c_size_t)], sys.byteorder) == 128
-           and bytes(counted)[LINK_SN_RESOLUTION_AT] == 0
-           and int.from_bytes(bytes(counted)[LINK_GROUP_KEEP_ALIVE_AT:], sys.byteorder) == 6
-           and not any(bytes(counted)[ctypes.sizeof(ctypes.c_size_t):LINK_GROUP_KEEP_ALIVE_AT]))
+           {at for at, byte in enumerate(bytes(stated)) if byte and at >= word} == {width_at}
+           and bytes(stated)[width_at] == 2
+           and int.from_bytes(bytes(stated)[:word], sys.byteorder) == len(stated) == layout["size"]
+           and {at for at, byte in enumerate(bytes(counted)) if byte and at >= word}
+           <= set(range(count_at, count_at + 4))
+           and int.from_bytes(bytes(counted)[count_at:count_at + 4], sys.byteorder) == 6)
     unknown_width = wz_config.read_decl_toml(SAMPLE)
     unknown_width["endpoint"][0]["sn_resolution"] = "bits-12"
     dial_keep_alive = wz_config.read_decl_toml(SAMPLE)
@@ -3810,7 +3826,7 @@ document_bytes = 8
     expect("a closed node's header carries its key set, refused by a build without one",
            "#error \"the node states a closed key set" in closed_c
            and "static const zext_key_set_entity_t wz_node_n_key_entities[1] = {" in closed_c
-           and "{ZEXT_ENTITY_QUERYABLE, 0, 0, 0}," in closed_c and '"lab/doc/a";' in closed_c)
+           and "{.key = 0u, .kind = ZEXT_ENTITY_QUERYABLE}," in closed_c and '"lab/doc/a";' in closed_c)
     linked_c = emit_c("n", linked, given, sha, ("library", "libwz.so", "1" * 64))
     expect("a header states each link's settings beside its endpoint, in one order, and none for a node "
            "that states none",

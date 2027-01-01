@@ -760,13 +760,14 @@ const _: () = {
     feature = "switch-doors"
 ))]
 fn has_no_use(options: &zext_put_options_t, kind: WriteKind) -> bool {
-    match kind {
-        WriteKind::Put => false,
+    let (reads_chooser, reads_links) = match kind {
+        WriteKind::Put => (true, true),
         #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-        WriteKind::Delete => options.destination_by != 0,
+        WriteKind::Delete => (false, true),
         #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-        WriteKind::Publisher => options.destination_by != 0 || options.links.slots != 0,
-    }
+        WriteKind::Publisher => (false, false),
+    };
+    (!reads_chooser && options.destination_by != 0) || (!reads_links && options.links.slots != 0)
 }
 
 /// Whether `options` set a member whose capability this build lacks: the QoS, the node, the

@@ -24,12 +24,14 @@ use wz_capi_pico::closures::{
     zext_closure_supervision, zext_closure_supervision_move, zext_owned_closure_supervision_t,
     zext_supervision_expiry_t as Lent,
 };
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_OK};
+use wz_capi_pico::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK,
+};
 use wz_capi_pico::supervision::{
     zext_supervision_check, zext_supervision_expiry_t, zext_supervision_feed,
     zext_supervision_get_healthy, zext_supervision_get_state, zext_supervision_set_callback,
-    zext_supervision_start, zext_supervision_stop, ZEXT_SUPERVISION_ARMED,
-    ZEXT_SUPERVISION_DISARMED, ZEXT_SUPERVISION_EXPIRED, ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT,
+    zext_supervision_start, zext_supervision_state_t, zext_supervision_stop,
+    ZEXT_SUPERVISION_ARMED, ZEXT_SUPERVISION_DISARMED, ZEXT_SUPERVISION_EXPIRED,
 };
 use wz_session_core::caps::SUPERVISION_CHECKPOINTS;
 use wz_session_core::wrapping_ticks::MAX_TIMEOUT_TICKS;
@@ -66,6 +68,22 @@ unsafe extern "C" fn dropped(context: *mut c_void) {
 }
 
 /// The hook over `seen`, as a closure the door takes.
+/// What the door says of `checkpoint`, read over a value no state has.
+fn state(checkpoint: u8) -> (ZResult, zext_supervision_state_t) {
+    let mut out = 9;
+    // SAFETY: a writable state.
+    let code = unsafe { zext_supervision_get_state(checkpoint, &mut out) };
+    (code, out)
+}
+
+/// What the door says of the node, read over `true`.
+fn healthy() -> (ZResult, bool) {
+    let mut out = true;
+    // SAFETY: a writable flag.
+    let code = unsafe { zext_supervision_get_healthy(&mut out) };
+    (code, out)
+}
+
 fn closure(seen: &'static Seen) -> zext_owned_closure_supervision_t {
     let mut owned = zext_owned_closure_supervision_t {
         context: std::ptr::null_mut(),
@@ -103,13 +121,13 @@ fn arms() {
     }
 
     // ARM 1: nothing supervised is not healthy.
-    assert!(!zext_supervision_get_healthy());
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_DISARMED);
+    assert_eq!(healthy(), (ZEXT_ERR_NOT_FOUND, false));
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_DISARMED));
 
     // ARM 2: a supervised checkpoint that is fed is healthy, and a check finds nothing.
     assert_eq!(zext_supervision_start(0, 100), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_ARMED);
-    assert!(zext_supervision_get_healthy());
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_ARMED));
+    assert_eq!(healthy(), (Z_OK, true));
     assert_eq!(zext_supervision_feed(0), Z_OK);
     assert_eq!(zext_supervision_check(), Z_OK);
     assert_eq!(seen.calls.load(Ordering::SeqCst), 0);
@@ -120,8 +138,8 @@ fn arms() {
     assert_eq!(zext_supervision_check(), Z_OK);
     assert_eq!(seen.calls.load(Ordering::SeqCst), 1);
     assert_eq!(seen.checkpoint.load(Ordering::SeqCst), 0);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_EXPIRED);
-    assert!(!zext_supervision_get_healthy());
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_EXPIRED));
+    assert_eq!(healthy(), (Z_OK, false));
     assert_eq!(zext_supervision_check(), Z_OK);
     assert_eq!(
         seen.calls.load(Ordering::SeqCst),
@@ -139,11 +157,11 @@ fn arms() {
     // ARM 5: under `latch` a late feed does not hide the missed deadline; stopping and starting
     // supervises it again.
     assert_eq!(zext_supervision_feed(0), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_EXPIRED);
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_EXPIRED));
     assert_eq!(zext_supervision_stop(0), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_DISARMED);
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_DISARMED));
     assert_eq!(zext_supervision_start(0, 100), Z_OK);
-    assert!(zext_supervision_get_healthy());
+    assert_eq!(healthy(), (Z_OK, true));
 
     // ARM 6: the doors refuse what they cannot use.
     assert_eq!(
@@ -164,9 +182,21 @@ fn arms() {
         Z_EINVAL
     );
     assert_eq!(
-        zext_supervision_get_state(SUPERVISION_CHECKPOINTS as u8),
-        ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT
+        state(SUPERVISION_CHECKPOINTS as u8),
+        (Z_EINVAL, 0),
+        "a refused read writes zero"
     );
+    // SAFETY: a null out, which both doors refuse.
+    unsafe {
+        assert_eq!(
+            zext_supervision_get_state(0, std::ptr::null_mut()),
+            Z_ERR_NULL
+        );
+        assert_eq!(
+            zext_supervision_get_healthy(std::ptr::null_mut()),
+            Z_ERR_NULL
+        );
+    }
     assert_eq!(zext_supervision_stop(0), Z_OK);
     assert_eq!(
         zext_supervision_start(0, 0),
@@ -181,9 +211,9 @@ fn arms() {
         Z_EINVAL,
         "a timeout past half the counter is refused"
     );
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_DISARMED);
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_DISARMED));
     assert_eq!(zext_supervision_start(0, MAX_TIMEOUT_TICKS), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_ARMED);
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_ARMED));
     assert_eq!(zext_supervision_stop(0), Z_OK);
 
     // ARM 8: with the hook cleared, a missed deadline still expires the checkpoint and leaves the
@@ -197,8 +227,8 @@ fn arms() {
     assert_eq!(zext_supervision_start(0, 100), Z_OK);
     wz_host_sync::sleep_ms(250);
     assert_eq!(zext_supervision_check(), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_EXPIRED);
-    assert!(!zext_supervision_get_healthy());
+    assert_eq!(state(0), (Z_OK, ZEXT_SUPERVISION_EXPIRED));
+    assert_eq!(healthy(), (Z_OK, false));
     assert_eq!(
         seen.calls.load(Ordering::SeqCst),
         1,

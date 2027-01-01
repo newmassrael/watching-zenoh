@@ -1,0 +1,14 @@
+summary = '''
+`zext_peer_slot_row_t` and `zext_declaration_event_t` name a node as `z_id_t node`, all zero where the event's peer is not
+known, in place of `zid` and `zid_len`, which are gone. A row stays 24 bytes and an event 56 on a 64-bit target and
+48 on a 32-bit one; `slot`, `kind`, `entity` and `phase` moved. `zext_config_set_peer_slots` answers `Z_EINVAL` for a row
+whose node is all zero. `table_format` of `zext_open_table_t` is 2, and a table of format 1, made by a library of an
+earlier major, is refused with `ZEXT_ERR_UNSUPPORTED`: its rows are those of the structs before. Make the table
+again with `zext_open_table_from_config`. A program that names `zid` of a row or an event does not compile.
+'''
+change = "break"
+reason = '''
+a node is named by the one type of a zenoh id, with no length beside it that could differ from it. Decided by the owner's
+delegate on 2027-01-01 for the final shape of the interface.
+'''
+approved_by = "the owner's delegate, 2027-01-01"

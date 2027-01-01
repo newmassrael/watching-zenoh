@@ -19,7 +19,7 @@
 //!   that intersects it, and the retraction of each such declaration, judged by the key it was
 //!   declared on;
 //! * with `remote-declaration-watch` each event names the peer, as the zenoh id its link's
-//!   handshake gave (`zid` and `zid_len`); without it `zid_len` is 0, the peer unknown;
+//!   handshake gave (`node`); without it `node` is all zero, the peer unknown;
 //! * with `declarations-synced-event` a listener is told once per establishment of a link that
 //!   the peer has sent everything it held when the link came up (`ZEXT_DECLARATION_SYNCED`);
 //!   without it that event is never told;
@@ -46,7 +46,6 @@ use core::ffi::{c_char, c_void};
 
 use wz_capi_port::CCall;
 use wz_session_core::decl_watch::{DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey};
-use wz_session_core::session_zid::ZID_MAX;
 
 pub use crate::closures::{
     zext_closure_declaration_event, zext_closure_declaration_event_callback_t,
@@ -61,6 +60,7 @@ use crate::ffi::{guarded, CClosure, InCallback};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
+use crate::zid::z_id_t;
 
 /// What a declaration event says.
 pub type zext_declaration_event_kind_t = u8;
@@ -103,11 +103,9 @@ pub struct zext_declaration_event_t {
     /// The id the peer declared the entity under, which its undeclaration names again; 0 for
     /// `ZEXT_DECLARATION_SYNCED`; how many events were lost for `ZEXT_DECLARATION_LOST`.
     pub id: u64,
-    /// The peer's zenoh id in the layout of `z_id_t`, zero past `zid_len`.
-    pub zid: [u8; ZID_MAX],
-    /// How many bytes of `zid` name the peer; 0 when the peer is not known (a build without
-    /// `remote-declaration-watch`, or a link that no longer held its identity).
-    pub zid_len: u8,
+    /// The peer, all zero when it is not known (a build without `remote-declaration-watch`, or a
+    /// link that no longer held its identity).
+    pub node: z_id_t,
     /// `ZEXT_DECLARATION_DECLARED`, `_UNDECLARED`, `_SYNCED` or `_LOST`.
     pub kind: zext_declaration_event_kind_t,
     /// The kind of entity the listener was declared for: `ZEXT_ENTITY_SUBSCRIBER`, `_QUERYABLE`
@@ -118,7 +116,7 @@ pub struct zext_declaration_event_t {
     /// loss.
     pub phase: zext_declaration_phase_t,
     /// Zero.
-    pub reserved: [u8; 4],
+    pub reserved: [u8; 5],
 }
 
 // The layout `zext/routing.h` declares, with no padding on either word.
@@ -128,12 +126,11 @@ const _: () = {
     assert!(offset_of!(zext_declaration_event_t, keyexpr) == 8);
     assert!(offset_of!(zext_declaration_event_t, keyexpr_len) == 8 + WORD);
     assert!(offset_of!(zext_declaration_event_t, id) == 8 + 2 * WORD);
-    assert!(offset_of!(zext_declaration_event_t, zid) == 16 + 2 * WORD);
-    assert!(offset_of!(zext_declaration_event_t, zid_len) == 32 + 2 * WORD);
-    assert!(offset_of!(zext_declaration_event_t, kind) == 33 + 2 * WORD);
-    assert!(offset_of!(zext_declaration_event_t, entity) == 34 + 2 * WORD);
-    assert!(offset_of!(zext_declaration_event_t, phase) == 35 + 2 * WORD);
-    assert!(offset_of!(zext_declaration_event_t, reserved) == 36 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, node) == 16 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, kind) == 32 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, entity) == 33 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, phase) == 34 + 2 * WORD);
+    assert!(offset_of!(zext_declaration_event_t, reserved) == 35 + 2 * WORD);
     assert!(size_of::<zext_declaration_event_t>() == 40 + 2 * WORD);
 };
 
@@ -263,21 +260,19 @@ fn record_of(entity: zext_entity_kind_t, event: &DeclWatchEvent<'_>) -> zext_dec
         Some(key) => (key.as_ptr().cast::<c_char>(), key.len()),
         None => (core::ptr::null(), 0),
     };
-    let (zid, zid_len) = match event.peer_zid() {
-        Some(zid) => (zid.to_padded(), zid.as_slice_apart().len() as u8),
-        None => ([0u8; ZID_MAX], 0),
-    };
+    let node = event.peer_zid().map_or(z_id_t::empty(), |zid| z_id_t {
+        id: zid.to_padded(),
+    });
     zext_declaration_event_t {
         struct_size: core::mem::size_of::<zext_declaration_event_t>(),
         reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         kind,
         entity,
-        zid_len,
-        reserved: [0; 4],
+        reserved: [0; 5],
         id: event.declaration_id().or(event.lost()).unwrap_or(0),
         keyexpr,
         keyexpr_len,
-        zid,
+        node,
         phase: phase_code(event),
     }
 }
@@ -661,12 +656,10 @@ mod tests {
         assert_eq!(record.id, 41);
         assert_eq!(record.keyexpr, key.as_ptr().cast::<c_char>());
         assert_eq!(record.keyexpr_len, key.len());
-        assert_eq!(usize::from(record.zid_len), PEER.len());
-        assert_eq!(&record.zid[..PEER.len()], &PEER[..]);
-        assert!(record.zid[PEER.len()..].iter().all(|b| *b == 0));
+        assert_eq!(record.node, z_id_t::from_wire(&PEER));
         assert_eq!(
             (record.reserved, record.struct_size),
-            ([0; 4], core::mem::size_of::<zext_declaration_event_t>()),
+            ([0; 5], core::mem::size_of::<zext_declaration_event_t>()),
             "the struct states the bytes the library filled"
         );
     }
@@ -744,8 +737,7 @@ mod tests {
         assert_eq!(undeclared.id, 7);
         assert!(undeclared.keyexpr.is_null());
         assert_eq!(undeclared.keyexpr_len, 0);
-        assert_eq!(undeclared.zid_len, 0, "no peer is named");
-        assert_eq!(undeclared.zid, [0u8; ZID_MAX]);
+        assert_eq!(undeclared.node, z_id_t::empty(), "no peer is named");
 
         let synced = record_of(
             ZEXT_ENTITY_LIVELINESS_TOKEN,
@@ -755,7 +747,7 @@ mod tests {
         assert_eq!(synced.entity, ZEXT_ENTITY_LIVELINESS_TOKEN);
         assert_eq!(synced.id, 0, "a sync is about no one declaration");
         assert!(synced.keyexpr.is_null());
-        assert_eq!(usize::from(synced.zid_len), PEER.len());
+        assert_eq!(synced.node, z_id_t::from_wire(&PEER));
 
         let not_a_zid = record_of(
             ZEXT_ENTITY_LIVELINESS_TOKEN,
@@ -764,7 +756,8 @@ mod tests {
             },
         );
         assert_eq!(
-            not_a_zid.zid_len, 0,
+            not_a_zid.node,
+            z_id_t::empty(),
             "bytes that are no zenoh id name no peer"
         );
     }
@@ -783,8 +776,7 @@ mod tests {
         assert_eq!(lost.id, 5, "the count of events lost");
         assert!(lost.keyexpr.is_null());
         assert_eq!(lost.keyexpr_len, 0);
-        assert_eq!(lost.zid_len, 0, "a loss names no peer");
-        assert_eq!(lost.zid, [0u8; ZID_MAX]);
+        assert_eq!(lost.node, z_id_t::empty(), "a loss names no peer");
         assert_eq!(
             lost.phase, ZEXT_DECLARATION_PHASE_UNSTATED,
             "a loss may span both"

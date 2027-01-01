@@ -603,20 +603,23 @@ fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
     functions
 }
 
-/// The `wz_capi_c_*` doors the register of the library's own ABI numbers, and those the
-/// pending records of its family add, which the landing numbers into it
-/// (`scripts/lib/abi_register.py`, the catalog of its check 4).
+/// The `wz_capi_c_*` doors the library's own ABI has: those its register numbers and holds
+/// for not retired, and those the pending records of its family add, less those they retire,
+/// which the landing numbers into it (`scripts/lib/abi_register.py`, the catalog of its
+/// check 4).
 fn registered_doors() -> BTreeSet<String> {
     let path = wz_codegen_build::data("docs/abi/capi-c/register.toml");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let mut doors: BTreeSet<String> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("name = \""))
-        .filter_map(|rest| rest.strip_suffix('"'))
-        .map(str::to_owned)
-        .collect();
-    doors.extend(pending_additions());
+    let mut doors = doors_of_a_register(&text);
+    let (added, retired) = pending_doors();
+    doors.extend(added);
+    let unnumbered: Vec<&String> = retired.difference(&doors).collect();
+    assert!(
+        unnumbered.is_empty(),
+        "a pending record retires a door the register does not number: {unnumbered:?}"
+    );
+    doors.retain(|door| !retired.contains(door));
     assert!(
         doors.len() > 100 && doors.iter().all(|door| door.starts_with(WZ_DOOR)),
         "{}: {} symbol row(s) read, not the register of the `{WZ_DOOR}*` doors",
@@ -626,15 +629,28 @@ fn registered_doors() -> BTreeSet<String> {
     doors
 }
 
-/// The doors the pending records of the family add (`docs/abi/pending`,
-/// [`doors_a_record_adds`]). A tree with no pending record adds none and holds no
-/// `pending` directory, so the declaration names the register's root.
-fn pending_additions() -> BTreeSet<String> {
+/// The doors a register's text numbers: each of its `[[symbol]]` rows that states no revision
+/// it was retired in.
+fn doors_of_a_register(text: &str) -> BTreeSet<String> {
+    text.split("\n[[symbol]]\n")
+        .skip(1)
+        .map(|row| row.split("\n[[").next().unwrap_or(row))
+        .filter(|row| !row.lines().any(|line| line.starts_with("retired = ")))
+        .filter_map(|row| row.lines().find_map(|line| line.strip_prefix("name = \"")))
+        .filter_map(|rest| rest.strip_suffix('"'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The doors the pending records of the family add, and those they retire
+/// (`docs/abi/pending`, [`doors_a_record_lists`]). A tree with no pending record has none of
+/// either and holds no `pending` directory, so the declaration names the register's root.
+fn pending_doors() -> (BTreeSet<String>, BTreeSet<String>) {
     let dir = wz_codegen_build::data_dir("docs/abi").join("pending");
+    let (mut added, mut retired) = (BTreeSet::new(), BTreeSet::new());
     let Ok(records) = std::fs::read_dir(&dir) else {
-        return BTreeSet::new();
+        return (added, retired);
     };
-    let mut doors = BTreeSet::new();
     for record in records {
         let path = record
             .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
@@ -644,18 +660,19 @@ fn pending_additions() -> BTreeSet<String> {
         }
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        doors.extend(doors_a_record_adds(&text));
+        added.extend(doors_a_record_lists(&text, "adds"));
+        retired.extend(doors_a_record_lists(&text, "retires"));
     }
-    doors
+    (added, retired)
 }
 
-/// The doors a pending record adds: each entry of its `adds` list, on one line
+/// The doors a pending record lists under `key`: each entry of the list, on one line
 /// or over several, that names a door, in a record of `family = "capi-c"`.
-fn doors_a_record_adds(record: &str) -> BTreeSet<String> {
+fn doors_a_record_lists(record: &str, key: &str) -> BTreeSet<String> {
     let of_the_family = record
         .lines()
         .any(|line| line.trim() == "family = \"capi-c\"");
-    let Some((_, list)) = record.split_once("\nadds = [") else {
+    let Some((_, list)) = record.split_once(&format!("\n{key} = [")) else {
         return BTreeSet::new();
     };
     if !of_the_family {
@@ -674,7 +691,11 @@ fn doors_a_record_adds(record: &str) -> BTreeSet<String> {
 /// of another family, or with no list, adds none.
 #[test]
 fn a_pending_record_s_doors_are_read_from_a_list_of_either_shape() {
-    let doors = |record: &str| doors_a_record_adds(record).into_iter().collect::<Vec<_>>();
+    let doors = |record: &str| {
+        doors_a_record_lists(record, "adds")
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     let family = "change = \"addition\"\nfamily = \"capi-c\"\n";
     assert_eq!(
         doors(&format!(
@@ -690,6 +711,24 @@ fn a_pending_record_s_doors_are_read_from_a_list_of_either_shape() {
     );
     assert!(doors(family).is_empty());
     assert!(doors("change = \"addition\"\nadds = [\"wz_capi_c_a\"]\n").is_empty());
+
+    let both =
+        format!("{family}retires = [\"wz_capi_c_old\"]\nadds = [\n    \"wz_capi_c_a\",\n]\n");
+    assert_eq!(doors(&both), ["wz_capi_c_a"], "a retired door is not added");
+    assert!(doors_a_record_lists(&both, "retires")
+        .into_iter()
+        .eq(["wz_capi_c_old"]));
+}
+
+/// A register's retired row names no door of the library, and the row after it does.
+#[test]
+fn a_retired_row_of_the_register_is_no_door() {
+    let register = "released_majors = [1]\n\n[[revision]]\nrevision = 2\nsummary = '''\n\
+         name = \"wz_capi_c_told\"\n'''\n\n[[symbol]]\nname = \"wz_capi_c_old\"\nsince = 1\n\
+         retired = 2\n\n[[symbol]]\nname = \"wz_capi_c_new\"\nsince = 2\n";
+    assert!(doors_of_a_register(register)
+        .into_iter()
+        .eq(["wz_capi_c_new"]));
 }
 
 /// The reader's own control: what it makes of the shapes a `cfg` takes in the

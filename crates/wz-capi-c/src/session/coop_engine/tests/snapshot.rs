@@ -77,7 +77,12 @@ fn a_snapshot_records_the_messages_the_session_received() {
     let mut length = 0usize;
     // SAFETY: the session is live, the record writable for its length, and the length a local.
     unsafe {
-        assert_eq!(wz_capi_c_snapshot_poll(z_session_loan(&*session)), 1);
+        let mut taken = false;
+        assert_eq!(
+            wz_capi_c_snapshot_poll(z_session_loan(&*session), &mut taken),
+            Z_OK
+        );
+        assert!(taken, "the first poll takes one");
         assert_eq!(
             wz_capi_c_snapshot_read(record.as_mut_ptr(), record.len(), &mut length),
             Z_OK

@@ -242,12 +242,18 @@ pub extern "C" fn zext_event_advance(upto: u64) -> ZResult {
     })
 }
 
-/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`, and `0`
-/// when there is no log, which refused nothing: the door has no code to answer, and the doors that
-/// have one say why there is none.
+/// Write to `out` how many events a full log refused under `drop-newest`, which stops at
+/// 4294967295; `0` under `overwrite-oldest`. `ZEXT_ERR_PROCESS_NOT_OPEN` or
+/// `ZEXT_ERR_PROCESS_RELEASED` when there is no log, `Z_ERR_NULL` for a null `out`; zeroed on every
+/// error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn zext_event_get_dropped() -> u32 {
-    events::dropped().unwrap_or(0)
+pub unsafe extern "C" fn zext_event_get_dropped(out: *mut u64) -> ZResult {
+    crate::ffi::guarded(|| {
+        crate::ffi::value_into(out, events::dropped().map(u64::from).map_err(refused))
+    })
 }
 
 #[cfg(test)]
