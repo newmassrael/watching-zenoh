@@ -681,6 +681,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let at = face.at();
         let tx = &actions.link.tx;
         tx.sends_nowhere(|| {
+            // What was staged for the link was ahead of all it was not handed yet, and stays for the next
+            // link of a session that stands.
+            if closes {
+                actions.lose_staged();
+            }
             // Declarations first, as they would have left.
             #[cfg(not(wz_told_at_once))]
             if closes {
