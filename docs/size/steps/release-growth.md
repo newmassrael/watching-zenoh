@@ -51,6 +51,21 @@ its neighbour. A body inlined into a caller counts in the caller.
 "Everything else" was not split further: a body inlined into a caller was not attributed to its own
 source.
 
+The Windows x64 DLL was read the same way apart (functions in `.text`, 0.2.0 against b02cb8c61ec,
++177,367 in all):
+
+| family | growth | the bodies named |
+|---|---:|---|
+| open config and open table | +37,627 | `open_table/*` about 35,000, `zext_open_table_from_config` 10,186 |
+| group | +31,830 | |
+| sending and waiting for room | +24,831 | `pump_wait` +10,570 and `sleep_on_what_is_named` +3,810 against `seat_wait` -8,198 and `lead_read` -6,038; `push/put.rs` +4,477 |
+| tokens and declarations | +16,531 | |
+| links | +15,901 | `posted/rooms.rs` +10,062, Windows alone: `Port::sleep_for` 7,034, `wait_beside` 1,561 |
+| history | +15,447 | |
+| queries | +8,613 | |
+| codec | +2,423 | |
+| other | +24,164 | `engine.rs` +9,098, `engine/direct.rs` +7,080 |
+
 ## 3. Targets
 
 Each image of section 1 at or under its 0.2.0 value, with no more instructions, no deeper stack and
@@ -59,6 +74,21 @@ built for size (instructions of the seven operations +4 to +11 per cent) and col
 Merging copies of one generic instance is worth 2,678 B at most.
 
 ## 4. The bodies to replace
+
+**Order.** On the delivered Windows DLL the open table is the largest family, so it comes first; the
+group is the largest on Linux (+38,906 MT) and passes the table on Windows too once the node machine
+lands, its reading being of another image. So:
+
+1. **The open table (R1).** zenoh-pico has no twin: it opens a session from a config. It is an
+   extension, off in wz's own DLL form (`pico-ship-dll` of `deploy/image_forms.toml` names neither
+   capability, both are off by default, and only `open-table-tool` brings `open-table` in). The
+   delivered figure is of a pinning repository's form, whose record of the build names both. The maker
+   of tables (`open-table-tool`, 17,395 B of Linux MT symbols, `zext_open_table_from_config` 10,186 on
+   Windows) is for the program that builds a device's image, not for the library a device carries, by
+   its own statement: leaving it out of that form takes those bytes with no change of code. What the
+   reader of a table costs after that is R1's, whose new form is not known.
+2. **The group (R4 and the node machine).** Its design is the one of the next paragraph.
+3. **The waits for room (R2)**, with `posted/rooms.rs`, Windows alone.
 
 R4 has a design: [group-by-the-links-bodies.md](group-by-the-links-bodies.md), with zenoh-pico read
 by line, and its section 7 for what the group grew since. For R1 to R3 zenoh-pico's bodies have not
