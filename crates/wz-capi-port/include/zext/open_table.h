@@ -22,8 +22,9 @@ extern "C" {
 /* ================================================ a table of what a config states
  *
  * What a config states, written once as constant bytes, so that the program
- * that opens a session reads no config text: zext_open_table_from_config makes
- * them from a config, and a small C program of the build prints them as a const
+ * that opens a session reads no config text: a library of its own, built for a
+ * host, makes them from a config document, and a small program of the build
+ * prints them as a const
  * array. They hold no pointer and are the same on every target, little-endian,
  * so one array in flash serves every device that runs the program.
  *
