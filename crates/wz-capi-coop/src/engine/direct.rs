@@ -34998,13 +34998,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// each other, a face whose slot a read's step holds with the seat free is passed over: that
     /// read lets it go once its step is done (`Self::read_ends`), and a close from a callback
     /// inside the step would otherwise wait for its own thread.
-    // Out of line where a reader's stand-up reaches it beside the close.
     ///
     /// A walk asked while this one sat (`seat::LEFT_WALK`) is made here once it stood up, as that one
     /// found the seat taken and a row this walk was past already.
+    // Out of line where a reader's stand-up reaches it beside the close.
     #[cfg_attr(feature = "threads", inline(never))]
     pub(super) fn let_go_link(&self, read_us: u64, wait: &mut HoldersWait) -> bool {
-        loop {
+        let mut walks = true;
+        while core::mem::take(&mut walks) {
             // Paired with the fence of a reader's stand-up (`seat::Seated`), and of a read's end
             // where reads lead (`Self::read_ends`): either this sit finds the seat free, or that
             // reader reads the session closed.
@@ -35026,11 +35027,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The seat's drop has a fence between the seat free and this read, as the asker has one
             // between its mark and its try of the seat.
             #[cfg(wz_close_hands_on)]
-            if self.seat.is_left(super::seat::LEFT_WALK) {
-                continue;
+            {
+                walks = self.seat.is_left(super::seat::LEFT_WALK);
             }
-            return true;
         }
+        true
     }
 
     /// [`Self::let_go_link`] at the close, which gave the peers of its links `left_us`

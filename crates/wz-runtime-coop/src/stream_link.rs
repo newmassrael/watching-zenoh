@@ -15382,7 +15382,7 @@ mod tests {
     /// the link to end.
     #[cfg(feature = "link-loss-count")]
     #[test]
-    fn a_link_given_up_counts_what_it_holds_unwritten() {
+    fn a_link_that_failed_to_write_counts_what_it_holds_once_given_up() {
         use wz_session_core::link::LostFrames;
 
         let link = trying();

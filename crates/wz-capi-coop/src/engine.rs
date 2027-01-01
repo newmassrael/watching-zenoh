@@ -33897,6 +33897,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = left_us;
+        #[cfg(all(feature = "threads", not(any(feature = "listen", feature = "group"))))]
+        let _ = waits;
         // On one thread a close after this one, one from a callback let go of below among them, has
         // no call to wait for, and what this one leaves is a read's, whose frame lies below it.
         #[cfg(not(feature = "threads"))]
