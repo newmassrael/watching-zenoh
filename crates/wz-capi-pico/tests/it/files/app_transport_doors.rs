@@ -21,6 +21,10 @@
 //! sessions' scenarios are searched by runs that PCT's priorities draw from one seed; the
 //! scenarios whose subject is the threads around one door, under every schedule with at most two
 //! preemptions.
+//!
+//! A build of one thread (`single-thread`) has neither the read tasks that answer a dial here while
+//! `z_open` waits for them nor a thread for the program's transport to tell from; the scenes of
+//! `src/sim_world.rs` step both sessions of a pair there, a stream's and a datagram's.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(feature = "link-udp")]
@@ -29,6 +33,7 @@
     feature = "peer",
     feature = "query",
     feature = "queryable",
+    feature = "multi-thread",
     feature = "model"
 ))]
 
