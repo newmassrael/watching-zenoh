@@ -6832,13 +6832,14 @@
 
 # A droppable put that states an admission retry, its links' places held by other sends, in the form
 # whose places are each link's own and whose counts a program reads.
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf" = "wz-capi-coop|hook|tests::unasked::a_retried_put_dropped_behind_each_links_holder|"
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf admission-retry" = ""
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf link-facts" = ""
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf listen" = ""
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf query" = ""
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf transport-stats" = ""
-"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:9a57cdcf tx-lend-only" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf" = "wz-capi-coop|hook|tests::unasked::a_retried_put_dropped_behind_each_links_holder|"
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf admission-retry" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf link-facts" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf listen" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf query" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf queryable" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf transport-stats" = ""
+"wz-capi-coop:tests::unasked::a_retried_put_dropped_behind_each_links_holder:f7ea6aaf tx-lend-only" = ""
 
 # A peer that announces no dictionary of key ids beside a session that vouches for it
 # (`tests::vouched_peer::`): each kind of message that names a key, both ways, so the build carries
