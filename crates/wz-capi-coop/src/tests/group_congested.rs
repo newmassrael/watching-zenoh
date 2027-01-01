@@ -647,6 +647,70 @@ fn a_groups_window_the_host_refuses_answers_as_the_put_in_it() {
     });
 }
 
+/// The end of a group's window speaks for every put the window took: where the socket has room again
+/// within a blocking put's wait they leave in one datagram and the end is written, and where it has none
+/// the end is not written once that wait is over, each of them counted lost once. The CONTROLs are that
+/// each put was answered as sent at once, and that the group goes on after.
+#[cfg(all(feature = "push", feature = "session-counts"))]
+#[test]
+fn a_groups_window_of_blocking_puts_leaves_whole_or_is_told_lost() {
+    use wz_capi_port::{BatchStep, SessionApi};
+    const PUTS: u64 = 6;
+    let blocking = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block);
+    each_seed(|seed| {
+        for (full_us, waits_us, left) in [
+            (FULL_FOR, FULL_FOR, true),
+            (2 * CLOSE_WAIT, CLOSE_WAIT, false),
+        ] {
+            for step in [BatchStep::Flush, BatchStep::Stop] {
+                let case = format!("full for {full_us} us, {step:?}, seed {seed:#x}");
+                let (sim, member) = open_filling(seed, |_| {});
+                for _ in 0..8 {
+                    let _ = SessionDrive::step_once(&*member, 0);
+                }
+                let put = || {
+                    let key = WireKey::literal();
+                    member.publish_on_wire_all("demo/group/full", &key, b"held", &blocking)
+                };
+                let lost = || {
+                    SessionApi::session_counts(&*member).map_or(0, |counts| counts.messages_lost)
+                };
+                assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: {case}");
+                let (before, sent) = (lost(), sim.sent_to_group(GROUP_AT));
+                let clock = sim.clock();
+                let started = clock.now_us();
+                sim.fill_group_for(GROUP_AT, full_us);
+                for _ in 0..PUTS {
+                    assert_eq!(put(), Ok(0), "CONTROL: the window holds it, {case}");
+                }
+                assert_eq!(clock.now_us(), started, "CONTROL: {case}");
+
+                let written = member.batch_step(step).written;
+                let took_us = clock.now_us() - started;
+                assert_eq!(written, left, "after {took_us} us, {case}");
+                assert!(
+                    (waits_us..waits_us + LOOKS).contains(&took_us),
+                    "{took_us} us, {case}"
+                );
+                let went = sim.sent_to_group(GROUP_AT) - sent;
+                assert_eq!(went, usize::from(left), "{case}");
+                assert_eq!(lost() - before, if left { 0 } else { PUTS }, "{case}");
+
+                sim.drain_group(GROUP_AT);
+                assert!(
+                    member.batch_step(BatchStep::Stop).written,
+                    "told once, {case}"
+                );
+                assert_eq!(put(), Ok(0), "CONTROL: {case}");
+                assert_eq!(lost() - before, if left { 0 } else { PUTS }, "{case}");
+                SessionDrive::close(&*member);
+            }
+        }
+    });
+}
+
 /// A window of a group whose socket is full waits as a link's does: a put that may be dropped is
 /// dropped alone behind the batch of one that may not, and the stop waits until the socket has room, and
 /// every put answered as sent leaves. Turned red by a group's batch given up at its socket's first
