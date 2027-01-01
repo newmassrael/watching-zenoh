@@ -595,7 +595,7 @@ fn a_programs_get_is_over_at_its_timeout() {
     unsafe {
         let world = World::moving(STEP_MS);
         let serving = world.listening();
-        let cache = Cache::full(Caches::Advanced, &world, &serving);
+        let mut cache = advanced_on(&serving, KEY, KEPT, BYTES);
         let asking = world.dialling();
         world.turns_to_rest();
         world.cap_sends(Late::PLAIN.takes);
@@ -610,7 +610,8 @@ fn a_programs_get_is_over_at_its_timeout() {
         );
         world.take_sends_whole();
         world.turns_to_rest();
-        cache.let_go();
+        let moved = ze_advanced_publisher_move(&mut cache);
+        assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
         world.end([asking, serving]);
     }
 }

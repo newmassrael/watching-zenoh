@@ -771,7 +771,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Have `node` stand for the link the query `row` names came by
     /// ([`AfterLink`](crate::AfterLink)): while it does, the puts through the write filter `filter` left to
     /// the node (`WriteAsks::left_to_nodes`) pass that link over, and one its run makes goes there alone and answers
-    /// `FanoutError::ComesBack` where the link has no room, for which the node runs again. It runs once
+    /// `FanoutError::ComesBack` where the link has no room and `FanoutError::NotBegun` where it is not
+    /// asked, for which the node runs again. It runs once
     /// the answer is over as well, whenever [`Self::link_again`] asks, and a last time as its link goes.
     /// Refused, as [`AfterRefused::NoLink`](crate::AfterRefused::NoLink) for a query no link the
     /// session puts on brought, nothing stands. The provided answer is that, of an engine that passes no

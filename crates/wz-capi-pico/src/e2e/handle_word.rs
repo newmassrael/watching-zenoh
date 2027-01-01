@@ -66,7 +66,7 @@ pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Thr
 /// `make` writes a whole `T` at the place it is handed before it returns.
 #[cfg(feature = "transfer-endpoint")]
 pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> Option<*mut c_void> {
-    let place = wz_session_core::bounded::heap_box(MaybeUninit::<ThreadsMutex<T>>::uninit).ok()?;
+    let place = wz_heap::heap_box(MaybeUninit::<ThreadsMutex<T>>::uninit).ok()?;
     let at = core::ptr::NonNull::from(Box::leak(place)).cast::<ThreadsMutex<T>>();
     // SAFETY: `at` is a box of its own, valid for writes of a `ThreadsMutex<T>` and aligned for it,
     // and nothing else reaches it; its value is written by `make` (the caller's contract) before the

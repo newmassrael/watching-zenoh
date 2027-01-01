@@ -145,27 +145,12 @@ const _: () = assert!(
     "the keyexpr matcher's backing is not the storage profile's"
 );
 
-/// Error returned by [`BoundedVec::push`] when the fixed backing has
-/// reached its declared capacity `N`. Carries the rejected value back
-/// to the caller so it can be recovered, retried, or logged -- never
-/// silently dropped.
-pub struct CapacityFull<T>(pub T);
-
-impl<T> fmt::Debug for CapacityFull<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The rejected value `T` is not required to be `Debug`, so the
-        // formatter stays value-agnostic.
-        f.write_str("CapacityFull")
-    }
-}
-
-impl<T> fmt::Display for CapacityFull<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("bounded collection at declared capacity")
-    }
-}
-
-impl<T> core::error::Error for CapacityFull<T> {}
+pub use wz_heap::CapacityFull;
+#[cfg(feature = "alloc")]
+pub use wz_heap::{
+    heap_box, heap_c_string, heap_copy, heap_rows, heap_text_copy, insert_heap_row,
+    push_heap_bytes, push_heap_row, push_heap_row_or_back, push_heap_text,
+};
 
 /// An integer a row keeps a key's length in ([`Storage::KeyLen`]).
 pub trait KeyLength: Copy + core::fmt::Debug + 'static {
@@ -2025,179 +2010,11 @@ pub fn push_bytes<const N: usize>(
     Ok(())
 }
 
-/// Append `s` to `bytes` on the heap with one copy, all or nothing: refused, `bytes` is left as
-/// it was. The room is asked of the heap with `try_reserve`, so a full heap is a refusal the caller
-/// answers, where `Vec::extend_from_slice` would end the program; every heap text and byte buffer
-/// of the crate that a door appends to appends through this.
-#[cfg(feature = "alloc")]
-// Out of line: each heap text and buffer a door appends to inlined the reserve and the copy.
-#[inline(never)]
-pub fn push_heap_bytes(bytes: &mut Vec<u8>, s: &[u8]) -> Result<(), CapacityFull<()>> {
-    bytes.try_reserve(s.len()).map_err(|_| CapacityFull(()))?;
-    let len = bytes.len();
-    // SAFETY: room for `s.len()` bytes past the length was reserved above; the bytes are written
-    // there and the length set after them, and `u8` needs no drop.
-    unsafe {
-        core::ptr::copy_nonoverlapping(s.as_ptr(), bytes.as_mut_ptr().add(len), s.len());
-        bytes.set_len(len.saturating_add(s.len()));
-    }
-    Ok(())
-}
-
-/// [`push_heap_bytes`] for a heap text: `s` appended whole, or refused with `text` as it was.
-#[cfg(feature = "alloc")]
-pub fn push_heap_text(text: &mut String, s: &str) -> Result<(), CapacityFull<()>> {
-    // SAFETY: what is appended is a whole `str`, so the text stays UTF-8, and `push_heap_bytes`
-    // writes all of it or none.
-    push_heap_bytes(unsafe { text.as_mut_vec() }, s.as_bytes())
-}
-
-/// A copy of `s` on the heap of its own, or `None` when the heap has no room for it.
-#[cfg(feature = "alloc")]
-// Out of line: every text and buffer a door copies inlined an empty one and its refusal.
-#[inline(never)]
-pub fn heap_copy(s: &[u8]) -> Option<Vec<u8>> {
-    let mut copy = Vec::new();
-    push_heap_bytes(&mut copy, s).ok()?;
-    Some(copy)
-}
-
-/// [`heap_copy`] of a text: a heap text of its own holding `s`, or `None` when the heap has no
-/// room for it.
-#[cfg(feature = "alloc")]
-pub fn heap_text_copy(s: &str) -> Option<String> {
-    // SAFETY: the bytes of a whole `str`, all of them.
-    heap_copy(s.as_bytes()).map(|copy| unsafe { String::from_utf8_unchecked(copy) })
-}
-
 /// Overwrite `text`, and all the room it was given, and leave it empty: a secret's last holder's
 /// act on it, before its memory is given back.
 #[cfg(feature = "alloc")]
 pub fn wipe_text(text: &mut String) {
     zeroize::Zeroize::zeroize(text);
-}
-
-/// Append `value` to `rows` on the heap, or drop it when the heap has no room for one more row.
-/// The room is asked with `try_reserve` and the row written into it, so the append has no path that
-/// ends the program, where `Vec::push` growing would; every heap sequence of the crate that a door
-/// grows by a row grows through this, or through [`push_heap_row_or_back`].
-// A refused row is dropped here, where it stands: handed back, each type's body kept a second way
-// out for the whole row, and each caller a place for it and a drop of it.
-#[cfg(feature = "alloc")]
-pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<()>> {
-    rows.try_reserve(1).map_err(|_| CapacityFull(()))?;
-    // SAFETY: room for one more row was reserved above.
-    unsafe { write_next_row(rows, value) };
-    Ok(())
-}
-
-/// [`push_heap_row`] for a caller that has an act to make on a row the heap has no room for, such
-/// as the wipe of a secret: the row is handed back.
-#[cfg(feature = "alloc")]
-pub fn push_heap_row_or_back<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<T>> {
-    if rows.try_reserve(1).is_err() {
-        return Err(CapacityFull(value));
-    }
-    // SAFETY: room for one more row was reserved above.
-    unsafe { write_next_row(rows, value) };
-    Ok(())
-}
-
-/// Write `value` past the last of `rows`, in the room reserved for it.
-///
-/// # Safety
-/// `rows` has room for one more row than it holds.
-#[cfg(feature = "alloc")]
-#[inline(always)]
-unsafe fn write_next_row<T>(rows: &mut Vec<T>, value: T) {
-    let len = rows.len();
-    // SAFETY: the caller's contract: the cell at the length is within the allocation and holds no
-    // row, and the length covers it once it is written.
-    unsafe {
-        rows.as_mut_ptr().add(len).write(value);
-        rows.set_len(len.saturating_add(1));
-    }
-}
-
-/// `text` as a C string on the heap, its NUL laid in the one block it takes: `None` where the heap
-/// has no room for it, or where `text` holds a NUL, which ends a C string.
-#[cfg(feature = "alloc")]
-pub fn heap_c_string(text: &[u8]) -> Option<alloc::ffi::CString> {
-    let mut held = heap_rows(text.len().saturating_add(1)).ok()?;
-    push_heap_bytes(&mut held, text).ok()?;
-    push_heap_bytes(&mut held, &[0]).ok()?;
-    alloc::ffi::CString::from_vec_with_nul(held).ok()
-}
-
-/// Place `value` at `at` in `rows` on the heap, the rows from `at` moved one down, or hand it
-/// back when the heap has no room for one more row or `at` is past the last row. A sorted heap
-/// sequence takes a row in its place through this, where `Vec::insert` would end the program on
-/// a refusal and assert the index.
-#[cfg(feature = "alloc")]
-pub fn insert_heap_row<T>(rows: &mut Vec<T>, at: usize, value: T) -> Result<(), CapacityFull<T>> {
-    let len = rows.len();
-    if at > len || rows.try_reserve(1).is_err() {
-        return Err(CapacityFull(value));
-    }
-    // SAFETY: `at <= len` and room for one more row was reserved above, so the rows from `at` are
-    // moved within the allocation to free the cell at `at`, which `value` is written into, and
-    // the length then covers the one row more.
-    unsafe {
-        let cell = rows.as_mut_ptr().add(at);
-        core::ptr::copy(cell, cell.add(1), len.wrapping_sub(at));
-        core::ptr::write(cell, value);
-        rows.set_len(len.saturating_add(1));
-    }
-    Ok(())
-}
-
-/// No rows yet and room for `rows` of them, so as many pushes ask the heap for nothing:
-/// `Vec::with_capacity` with no path that ends the program.
-#[cfg(feature = "alloc")]
-pub fn heap_rows<T>(rows: usize) -> Result<Vec<T>, CapacityFull<()>> {
-    let block = rows_block(core::alloc::Layout::new::<T>(), rows).ok_or(CapacityFull(()))?;
-    // SAFETY: the block is the global heap's, of `rows` rows of `T`'s own layout, or an aligned
-    // address of none where those rows are of no bytes; none of them is written, as the length says.
-    Ok(unsafe { Vec::from_raw_parts(block.cast::<T>().as_ptr(), 0, rows) })
-}
-
-/// A block of the heap for `rows` rows, each laid out as `row`, the layout of a type: `None` where
-/// the heap refuses it or the rows are more than an address space holds, and an address that is
-/// aligned and of no block where they are of no bytes.
-// The layout is a value and this stands out of line, so every type's rows are asked for by one body.
-#[cfg(feature = "alloc")]
-#[inline(never)]
-fn rows_block(row: core::alloc::Layout, rows: usize) -> Option<NonNull<u8>> {
-    // A type's size is a multiple of its alignment, so its rows lie side by side with no gap.
-    let bytes = row.size().checked_mul(rows)?;
-    let layout = core::alloc::Layout::from_size_align(bytes, row.align()).ok()?;
-    if bytes == 0 {
-        return Some(row.dangling_ptr());
-    }
-    wz_heap::take_block(layout, false)
-}
-
-/// What `make` answers in a box of its own: `Box::new` with no path that ends the program. The
-/// box's place is taken first, so a refusal runs no `make` and what it answers is written where it
-/// stays.
-#[cfg(feature = "alloc")]
-#[inline]
-pub fn heap_box<T>(make: impl FnOnce() -> T) -> Result<alloc::boxed::Box<T>, CapacityFull<()>> {
-    let layout = core::alloc::Layout::new::<T>();
-    let place = if layout.size() == 0 {
-        NonNull::dangling()
-    } else {
-        wz_heap::take_block(layout, false)
-            .ok_or(CapacityFull(()))?
-            .cast::<T>()
-    };
-    // SAFETY: the place is a `T`'s, aligned and held by nothing else, written here before the box
-    // reads it; a block is the global allocator's at that layout, as a box's is, and a value of no
-    // bytes has none.
-    unsafe {
-        place.as_ptr().write(make());
-        Ok(alloc::boxed::Box::from_raw(place.as_ptr()))
-    }
 }
 
 impl<const N: usize> TextBacking for heapless::String<N> {
@@ -6260,9 +6077,7 @@ mod tests {
         assert!(core::ptr::eq(rows_of(&wide).as_ptr(), wide.as_ptr()));
     }
 
-    /// Room for rows is taken once and holds every row asked for, and more rows than the address
-    /// space holds are refused with no end to the program.
-    #[cfg(feature = "alloc")]
+    /// Each byte of a place is made zero, and a place of none has none.
     #[test]
     fn a_zeroed_room_is_every_byte_of_its_place_at_zero() {
         let mut place = MaybeUninit::new([7u8; 9]);
@@ -6272,35 +6087,6 @@ mod tests {
         // SAFETY: the room is the place's bytes, each written.
         assert_eq!(unsafe { place.assume_init() }, [3; 9]);
         assert!(zeroed_room(&mut MaybeUninit::<[u8; 0]>::uninit()).is_empty());
-    }
-
-    #[test]
-    fn room_for_rows_is_taken_whole_or_refused() {
-        let mut rows = heap_rows::<u16>(3).expect("room for three");
-        let taken = rows.capacity();
-        rows.extend([1, 2, 3]);
-        assert_eq!((rows.as_slice(), rows.capacity()), (&[1, 2, 3][..], taken));
-        assert!(heap_rows::<u16>(usize::MAX).is_err());
-        assert!(heap_rows::<u16>(usize::MAX / 2).is_err());
-        #[repr(align(64))]
-        struct Wide([u8; 64]);
-        let mut wide = heap_rows::<Wide>(2).expect("room for two");
-        assert_eq!((wide.as_ptr().align_offset(64), wide.capacity()), (0, 2));
-        wide.push(Wide([9; 64]));
-        assert!(wide.iter().all(|row| row.0 == [9; 64]));
-    }
-
-    /// A box made in its place holds what was made, drops it once, and one of no bytes takes no
-    /// block.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_box_made_in_its_place_is_a_box() {
-        let held = alloc::rc::Rc::new(7u32);
-        let boxed = heap_box(|| held.clone()).expect("room for a word");
-        assert_eq!((**boxed, alloc::rc::Rc::strong_count(&held)), (7, 2));
-        drop(boxed);
-        assert_eq!(alloc::rc::Rc::strong_count(&held), 1);
-        heap_box(|| ()).expect("nothing to have room for");
     }
 
     /// The bodies every column shares reach a row from the first row they are handed alone, never

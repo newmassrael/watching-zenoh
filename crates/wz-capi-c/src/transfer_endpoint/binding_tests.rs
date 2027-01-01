@@ -973,6 +973,7 @@ fn a_put_is_settled_by_what_the_fan_out_answered() {
         FanoutError::Expired,
         FanoutError::NoRoom,
         FanoutError::ComesBack,
+        FanoutError::NotBegun,
     ] {
         assert_eq!(outcome_of(Err(full)), Outcome::Later);
     }
