@@ -4153,6 +4153,28 @@
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 connectivity" = ""
 "wz-capi-coop:tests::handshake_faults:::6eaadac3 link-dtls" = ""
 
+# The tag two ends know the Close of their datagram link by, in the build of the one lock its senders
+# take in turn (`threads`) and in the build of one thread. NOT YET MEASURED.
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 -default" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 connectivity" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 datagram-close-tag" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 push" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 query" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 queryable" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 std" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 threads" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::1e32df05 udp-listen" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 -default" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 connectivity" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 datagram-close-tag" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 push" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 query" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 queryable" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 std" = ""
+"wz-capi-coop:tests::handshake_faults::link_tag:::3492e3d2 udp-listen" = ""
+
 # The tag two ends know the Close of their datagram link by (`datagram-close-tag`), over `udp/` in the
 # simulated world, which brings a datagram again in a build with a query.
 "wz-capi-coop:tests::handshake_faults::link_tag:::53651e11" = "wz-capi-coop|hook|tests::handshake_faults::link_tag::|"
