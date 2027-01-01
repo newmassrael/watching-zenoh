@@ -28418,7 +28418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let turn = owed.turn;
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         if keeps
-            && !owed.owes()
+            && owed.head.is_none()
             && read.is_some_and(|record| held.0.hand().end_one_for(face, record))
         {
             held.0

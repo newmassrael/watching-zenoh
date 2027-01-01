@@ -4940,7 +4940,7 @@ pub(super) struct OwedAnswer {
 /// Interest while one is owed, and stops only where one more could not be kept: the peer's
 /// Interests do not stop its data.
 ///
-/// Laid out as declared (`repr(C)`), the two marks each step reads first (`peer_row`, "Lines").
+/// Laid out as declared (`repr(C)`), the marks each step reads first (`peer_row`, "Lines").
 #[cfg(feature = "interest-answer")]
 #[derive(Default)]
 #[repr(C)]
@@ -4948,6 +4948,9 @@ pub(super) struct OwedAnswers {
     pub(super) full: bool,
     /// Whether the frame the face reads put off answers its end writes ([`PutOff`]).
     pub(super) put_off: PutOff,
+    /// Whether a frame of the answers written waits for the link's room, which the next step sends
+    /// ([`ResponseSink::end_burst`](wz_session_core::response_sink::ResponseSink::end_burst)).
+    pub(super) left: bool,
     /// What is left of the turn the last step of the answers was ([`AnswerTurn`]).
     pub(super) turn: AnswerTurn,
     pub(super) head: Option<OwedAnswer>,
@@ -4955,9 +4958,9 @@ pub(super) struct OwedAnswers {
 
 #[cfg(feature = "interest-answer")]
 impl OwedAnswers {
-    /// Whether an answer is owed.
+    /// Whether an answer is owed, or the frame of one written is.
     pub(super) fn owes(&self) -> bool {
-        self.head.is_some()
+        self.head.is_some() || self.left
     }
 
     /// Whether the read stops before its next record: an answer is owed and no other Interest
