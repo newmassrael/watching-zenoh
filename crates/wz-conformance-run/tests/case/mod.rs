@@ -13,7 +13,7 @@ use std::time::Duration;
 use sce_rust_runtime::json::Value;
 use sce_rust_runtime::test::{
     canonical, CodecRefusal, Codecs, ComponentContext, ComponentMachine, Configuration, Crossing,
-    Endpoint, Message, ModuleParameters, TestCase, TracePayload, TraceRefusal,
+    Endpoint, Message, ModuleParameters, Queued, TestCase, TracePayload, TraceRefusal,
 };
 use wz_conformance_run::{
     execute, At, Cancel, Channel, Clock, ComponentEnd, Executable, LogRecord, Outcome, Over,
@@ -62,7 +62,8 @@ fn inputs(
 }
 
 /// The lower tester's component: it greets the upper tester, sends on the test link once it is
-/// answered, and judges what the implementation answers there. Its timer runs from the start, and
+/// answered, and judges what the implementation answers there, octets its codec does not read among
+/// it. Its timer runs from the start, and
 /// it goes on after its time as if nothing had been.
 #[derive(Default)]
 struct Lower {
@@ -82,6 +83,11 @@ impl ComponentMachine for Lower {
         if context.snapshot_present("ut") {
             context.receive("ut");
             context.send("wire", frame(&batch(&[5])));
+        } else if context.with_snapshot("wire", |head| matches!(head, Some(Queued::Unreadable(_))))
+        {
+            context.receive_any("wire");
+            context.setverdict(Verdict::Fail, "octets that are no answer");
+            self.ended = true;
         } else if context.snapshot_present("wire") {
             let answer = context.receive("wire");
             let conforms = answer.value_as::<Vec<u8>>() == Some(&batch(&[CONFORMS]));
@@ -123,6 +129,7 @@ fn case(end: ComponentEnd, address: SocketAddr) -> Executable {
         suite: "suite".to_string(),
         test_case: TestCase {
             name: "case".to_string(),
+            description: None,
             configuration: Configuration {
                 mtc_type: "Lower".to_string(),
                 ports_of_type: of_type(&["ut", "wire"]),
@@ -132,6 +139,7 @@ fn case(end: ComponentEnd, address: SocketAddr) -> Executable {
             },
             machines: Arc::new(|_| Some(Box::new(Lower::default()))),
             module_parameters: Vec::new(),
+            system_ports: Vec::new(),
             inputs,
             codecs: Codecs { decode, encode },
         },

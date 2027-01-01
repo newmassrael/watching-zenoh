@@ -4095,8 +4095,9 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
 
 /// Tell the group `group`, its face's place and which of the session's groups it is, through `tell`,
 /// which answers whether it had room for one, each declaration that stands, reaches it and it is not
-/// held as told, in the order a peer is told them: whether none is left. It is held as told each it
-/// took (`SessionTables::settle_owed`), and the first it did not is where the next walk begins.
+/// held as told: whether none is left. What the session offers goes first and its asks last, which a
+/// member answers. It is held as told each it took (`SessionTables::settle_owed`), and the first it did
+/// not is where the next walk begins.
 #[cfg(all(feature = "group", not(wz_told_at_once)))]
 #[inline(never)]
 pub(super) fn tell_group_held<Abi: EngineCallbacks>(
@@ -4104,18 +4105,23 @@ pub(super) fn tell_group_held<Abi: EngineCallbacks>(
     (at, group): (usize, super::group::NthGroup),
     tell: &mut dyn FnMut(&Delta<'_>) -> bool,
 ) -> bool {
-    let mut from = 0;
+    let mut reads = [ToldPasses::TOKEN_ASKS, ToldPasses::FILTER_ASKS].into_iter();
+    let (mut read, mut from) = (ToldPasses::OFFERS, 0);
     loop {
         let mut said: Option<Delta<'_>> = None;
         let Some(row) = tables.next_declared(
             &mut from,
-            ToldPasses::EVERY,
+            read,
             |on| link_sets::reaches_group(on.links(), group),
             Telling::AsMade,
             |table, handle| !tables.holds(table, handle, at),
             &mut said,
         ) else {
-            return true;
+            let Some(next) = reads.next() else {
+                return true;
+            };
+            (read, from) = (next, 0);
+            continue;
         };
         let Some(change) = said.filter(groups_hold) else {
             continue;

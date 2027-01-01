@@ -1458,6 +1458,13 @@ pub trait BoxedLinkDriver {
         let _ = lease_ms;
     }
 
+    /// The link's close listens for nothing of its peer once the peer's stack has every byte
+    /// ([`Self::set_lease`]): the link carried nothing its session's program would miss. Told before the
+    /// close begins, under the link's send place. A driver whose close listens to no peer has nothing to
+    /// leave out. A driver that WRAPS another must forward this.
+    #[cfg(feature = "alloc")]
+    fn listen_no_more(&self) {}
+
     /// How long, in milliseconds up to `now_ms` on the session's clock, the link has owed its
     /// stream bytes and seen it take none, counted from the first of these questions that found it
     /// so: naught where it owes nothing or the stream took some since the last. A session that
@@ -4513,6 +4520,8 @@ impl LostCause {
     /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
     /// side found, what the peer sent that it could not take, a certificate that ran out, and its own
     /// close however it ended, by their own kinds.
+    // Out of line: a link's end is read by it twice in one body and again behind that body.
+    #[cfg_attr(feature = "call-cause", inline(never))]
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),

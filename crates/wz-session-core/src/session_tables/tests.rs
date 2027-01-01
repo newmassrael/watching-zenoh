@@ -6897,11 +6897,13 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
         }
         assert_eq!(tables.answer_leg(get, 3), Some(LegEnded::Owed));
         let heard = if lost {
-            FaceHeard::InPart
+            FaceHeard::Holed
         } else {
             FaceHeard::Whole
         };
         assert_eq!(tables.heard_of_face(column, 3, LINK), heard);
+        // Of one that owes its end that is what is told.
+        assert_eq!(tables.heard_of_face(column, 5, LINK), FaceHeard::InPart);
         assert_eq!(tables.answer_leg(get, 5), Some(LegEnded::Over));
         assert_eq!(
             tables.kept_pending_get(get).map(|row| row.fate()),
@@ -7541,7 +7543,7 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
 /// told apart is taken to owe while its group does, and the members of a group asked in another get's
 /// row owe that one. Turned red by a member's Final or its coming that marks no row
 /// (`SessionTables::end_member`, `SessionTables::owe_members`), by a mark of one member read as
-/// another's, or by one past the bits read as one of them (`get_legs::member_bit`).
+/// another's, or by one past the bits read as one of them (`get_legs::member_word`).
 #[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
 #[test]
 fn a_members_loss_cuts_the_gets_it_owes_alone() {
@@ -7836,7 +7838,7 @@ fn a_final_of_a_member_that_owes_none_is_told_apart() {
 
 /// A member of a list of its own, beside whose tag a mark stands, is noted by its row as any is: what
 /// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
-/// the row (`get_legs::member_bit`).
+/// the row (`get_legs::member_row`).
 #[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
 #[test]
 fn a_member_of_another_list_owes_no_more_past_its_final() {

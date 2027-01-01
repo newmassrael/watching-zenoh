@@ -159,7 +159,7 @@ impl Lines {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use sce_rust_runtime::test::Endpoint;
+    use sce_rust_runtime::test::{Endpoint, MessageContent};
     use wz_conformance_lt::fault::{Fault, Unsent};
 
     use super::*;
@@ -188,6 +188,7 @@ mod tests {
     fn message(kind: &str, port: &str) -> TestLogEvent {
         let (component, port) = ("mtc".to_string(), port.to_string());
         let (message_type, value) = ("Frame".to_string(), Value::Null);
+        let content = MessageContent::Value(Value::Null);
         match kind {
             "sent" => TestLogEvent::MessageSent {
                 component,
@@ -199,13 +200,13 @@ mod tests {
                 component,
                 port,
                 message_type,
-                value,
+                content,
             },
             _ => TestLogEvent::MessageReceived {
                 component,
                 port,
                 message_type,
-                value,
+                content,
             },
         }
     }

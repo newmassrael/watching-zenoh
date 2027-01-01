@@ -818,11 +818,18 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
- * A session begins in each group with one Close ahead of its first Join, which
- * ends what the members hold of a session before it at the same address, so a
- * node that starts again there is heard at once. A zenoh node that Close does not
- * reach drops what the session sends until its frames outnumber those of the
- * session before.
+ * A session that sends to a group from a port its endpoint names (#bind=), or
+ * over a link of the program, begins there with one Close and its first Join in
+ * one datagram, which ends what the members hold of a session before it at the
+ * same address, so a node that starts again there is heard at once. A zenoh node
+ * the Close does not reach drops what the session sends until its frames
+ * outnumber those of the session before. A member that reads the Close late may
+ * hold it for the end of this session: it hears the session again within about as
+ * long as the Close was late, up to 800 ms, by Joins said close together in the
+ * first 1,550 ms, and its tokens are told gone and there again. A session whose
+ * sending port the host chose, as of every other endpoint, sends neither: where
+ * the host gives it the port of a session before by chance, a zenoh node drops
+ * its first frames as if no Close had reached it.
  *
  * With the policy group-link-once on (config.h), a value a node says both on a
  * link and to a group is handed on once. A value that came while a callback of
@@ -1284,14 +1291,18 @@ typedef struct zext_session_counts_t {
                                 - a reply on a key its get does not ask for, or
                                   on a text that is no key expression, to a get
                                   that takes the replies on its own key alone;
-                                - a kind the library does not read, with what
+                                - a kind the protocol assigns and the library
+                                  does not read, with what
                                   followed it in its frame, one for all of it;
                                 - a put or a delete on a text that is no key
                                   expression, as "a//b": no subscriber meets it;
-                                - one that does not decode, of a group's member
+                                - one that does not decode, or whose id the
+                                  protocol assigns to no message (0x08 to 0x18),
+                                  of a group's member
                                   or sent in fragments, with what followed it,
-                                  one for all of it (in a link's frame it ends
-                                  the link, and is not counted).
+                                  one for all of it (in a link's frame what came
+                                  before it is handed on, and it ends
+                                  the link and is not counted).
                                 NOT counted: what the program's own settings
                                 leave out (a reply a get's consolidation leaves
                                 out, what an access rule or a filter refuses); a

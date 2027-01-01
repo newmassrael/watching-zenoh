@@ -1570,7 +1570,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     }
 
     /// Whether the place holds a batch open for the messages after it.
-    #[cfg(all(feature = "app-link", wz_bands_share_ring))]
+    #[cfg(any(all(feature = "app-link", wz_bands_share_ring), wz_counts_own_frames))]
     pub(crate) fn holds_batch(&self) -> bool {
         self.state.len != 0
     }

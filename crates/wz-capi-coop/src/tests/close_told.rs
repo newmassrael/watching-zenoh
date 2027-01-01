@@ -224,12 +224,17 @@ fn a_close_beside_one_that_panicked_ends() {
 
 /// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside
 /// `beside` of another thread, ends at the answer, with its Close read. The peer keeps its socket past
-/// its session, as zenoh-pico's does, so no end of its stream ends the close in the answer's place.
+/// its session, as zenoh-pico's does, so no end of its stream ends the close in the answer's place. With
+/// `at_the_look`, `beside` was at its look at the stream before the close began, and reads on once the
+/// peer answered.
 #[cfg(all(feature = "close-tells-peers", feature = "query"))]
-fn asked_beside(beside: fn(&IpEngine)) {
+fn asked_beside(beside: fn(&IpEngine), at_the_look: bool) {
+    use core::sync::atomic::{AtomicBool, Ordering};
     use std::cell::Cell;
     use std::net::SocketAddr;
     use std::rc::Rc;
+    use std::sync::Arc;
+    use wz_host_sync::yield_now;
     use wz_session_core::WhatAmI;
     /// Far below the linger a close that hears no answer waits.
     const HEARD_WITHIN_MS: u64 = 100;
@@ -274,8 +279,30 @@ fn asked_beside(beside: fn(&IpEngine)) {
             waited.set(waited.get() + 1);
             super::sim::turn_beside();
         });
+        let (reads, answered) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        // The answer may be there before the write of the question returns.
+        let answers = Arc::clone(&answered);
+        sim.beside_stream_writes(move || {
+            super::sim::answer_inside_the_write();
+            answers.store(true, Ordering::Relaxed);
+        });
+        if at_the_look {
+            let (reads, answered) = (Arc::clone(&reads), Arc::clone(&answered));
+            sim.beside_the_next_look(move || {
+                reads.store(true, Ordering::Relaxed);
+                while !answered.load(Ordering::Relaxed) {
+                    yield_now();
+                }
+            });
+        }
         scope(|threads| {
             let other = threads.spawn(|| beside(&engine));
+            while at_the_look && !reads.load(Ordering::Relaxed) {
+                yield_now();
+            }
             SessionDrive::close(&*engine);
             other.join();
         });
@@ -293,7 +320,7 @@ fn asked_beside(beside: fn(&IpEngine)) {
 #[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
-    asked_beside(put);
+    asked_beside(put, false);
 }
 
 /// Beside a step of the read: no turn of either thread passes over the answer. Turned red by a link
@@ -301,11 +328,28 @@ fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
 #[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_that_asks_its_peer_beside_a_step_hears_the_answer() {
-    asked_beside(|engine| {
-        let _ = SessionDrive::step_once(engine, 0);
-    });
+    asked_beside(
+        |engine| {
+            let _ = SessionDrive::step_once(engine, 0);
+        },
+        false,
+    );
 }
 
+/// Beside a step that slept on the stream as the session closed, and reads the answer the close waits for:
+/// it leaves it on the link, where the close's reader hears it. Turned red by a closed session that
+/// takes the answer at the front of what it reads (`DirectSink::leaves_answer`): the close waits its
+/// whole linger for one that does not come again.
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[test]
+fn a_read_the_close_came_beside_leaves_it_the_answer() {
+    asked_beside(
+        |engine| {
+            let _ = SessionDrive::step_once(engine, 1_000);
+        },
+        true,
+    );
+}
 /// A step of the read that sends the keep-alive its link is due.
 #[test]
 fn a_close_beside_a_step_is_told_to_the_peer() {

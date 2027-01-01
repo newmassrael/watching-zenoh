@@ -2879,7 +2879,17 @@ def selftest() -> int:
                 expect(f"an item refused {'already' if refused else 'by a gate'} is told what has ended, and what was not waited for",
                        [(g.name, text) for g, text in got] == ([("first", "why")] if "1" in first else [])
                        and said == ["not waited for, as the item is refused: gate waits"] and unknown == [], (got, said, unknown))
-            begun = Gates(tree, start, merged, (gate("unread", "exit 2"), gate("no", "sleep 0.2; exit 1")))
+            go = Path(held, "go")
+            begun = Gates(tree, start, merged, (gate("unread", "exit 2"), gate("no", f"until [ -e {go} ]; do sleep 0.01; done; exit 1")))
+
+            def lets_go() -> None:
+                # What did not judge is taken from the queue before the other ends.
+                begun.running[0].waits.join()
+                while not begun.ending.empty():
+                    time.sleep(0.01)
+                go.touch()
+
+            threading.Thread(target=lets_go, daemon=True).start()
             got, said, unknown = begun.told(Stages(still))
             begun.end()
             expect("a gate that did not judge refuses nothing, and ends no wait",
@@ -3276,11 +3286,13 @@ def selftest() -> int:
             ln.startswith("land preflight: took ") and re.search(r"\bmerge \d+\.0\b.*\bgate 1x \d+\.0", ln)
             for ln in out.getvalue().splitlines()), out.getvalue())
         late = root / ".git" / "fx-late"
-        both = (gate("no", "exit 1"), gate("late", f"sleep 1; : >{late}; exit 1"))
+        answered = root / ".git" / "fx-answered"
+        both = (gate("no", "exit 1"), gate("late", f"until [ -e {answered} ]; do sleep 0.01; done; : >{late}; exit 1"))
         said_of: list[str] = []
         for alone in (False, True):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as told_all:
                 run_check(root, None, False, False, judged, start, both, alone=alone)
+            answered.touch()
             said_of.append(told_all.getvalue())
         # Red when a submission a gate refuses is held until the others end, or a lane is not told all of them at once.
         expect("a submission is answered at its first refusal, and a tip judged alone is told every one",
