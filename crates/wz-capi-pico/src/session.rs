@@ -1424,11 +1424,22 @@ unsafe fn release_handle(val: *mut c_void) {
     // The handle is dropped where it lies, in the engine's arena, so the engine is held past it.
     let engine = engine_held(handle).clone();
     SessionPlace::let_go(val as *mut SessionPlace);
-    // The C contexts of the session's connectivity listeners are released no later than the session
-    // is, closed or not, which is when pico clears the session's listener maps.
-    #[cfg(feature = "connectivity")]
-    EngineHold::as_ref(&engine).close_face_watchers();
+    let_go_at_close(&engine);
     drop(engine);
+}
+
+/// Let go of the closures of the program's that end with the session of `engine`, closed or about to
+/// go: its connectivity listeners', which pico clears in `z_close` as a closed session delivers
+/// nothing, and its history clock, as it stamps no sample more. Each `drop(context)` runs here, or in
+/// the last call of its closure where one runs still.
+#[inline(always)]
+fn let_go_at_close(#[allow(unused_variables)] engine: &EngineHold) {
+    #[cfg(feature = "connectivity")]
+    EngineHold::as_ref(engine).close_face_watchers();
+    #[cfg(feature = "advanced")]
+    if let Ok(value) = crate::session_value::SessionValue::of(engine) {
+        value.time().let_go_of_history_clock();
+    }
 }
 
 crate::abi::impl_type_facts!(
@@ -1612,13 +1623,13 @@ unsafe fn open_of(
     }
 }
 
-/// Run [`z_open`]'s path for the plan `of` states, as far as its session's memory, which gives none
-/// and refuses it (`crate::config_plan`): the code it answered.
+/// Run [`z_open`]'s path for the measure `of` states, as far as its session's memory, which gives
+/// none and refuses it (`crate::open_measure`): the code it answered.
 ///
 /// # Safety
 /// The config `of` lends is live and unchanged for the call.
-#[cfg(feature = "config-plan")]
-pub(crate) unsafe fn plan_open(of: OpenOf) -> ZResult {
+#[cfg(wz_open_measured)]
+pub(crate) unsafe fn measure_open(of: OpenOf) -> ZResult {
     // An open refused its memory writes no session, so none is handed to write.
     open_of(
         core::ptr::null_mut(),
@@ -1836,7 +1847,7 @@ pub(crate) struct JudgedOpen<'t, 'cfg> {
     #[cfg(feature = "object-pool-region")]
     region: Option<crate::session_region::SessionRegion>,
     #[cfg(feature = "key-set-closed")]
-    key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
+    key_set: Option<&'t wz_session_core::key_catalogue::KeyCatalogue<'static>>,
     /// The sets of links the session numbers, taken by the open.
     #[cfg(feature = "entity-link-table")]
     link_sets: core::cell::Cell<crate::link_table::LinkSets>,
@@ -1860,10 +1871,15 @@ pub(crate) struct JudgedOpen<'t, 'cfg> {
 }
 
 impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
-    /// What the open of `cfg` runs on, whose `reading` admitted it, or the code of what is refused as it is
-    /// made: a lookup asked by a number that is none, and a heap with no room for the sets of links.
+    /// What the open of `cfg` runs on, whose `reading` admitted it, written at `place`, or the code of
+    /// what is refused before anything is: a lookup asked by a number that is none, and a heap with
+    /// no room for the sets of links.
     #[inline(always)]
-    fn of(cfg: &'t ConfigState, reading: &'t OpenReading<'t, 'cfg>) -> Result<Self, ZResult> {
+    fn of<'a>(
+        cfg: &'t ConfigState,
+        reading: &'t OpenReading<'t, 'cfg>,
+        place: ValuePlace<'a, Self>,
+    ) -> Result<ValueWritten<'a, Self>, ZResult> {
         #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
         let _ = reading.scouts;
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
@@ -1875,14 +1891,24 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
         // on the one its endpoint states (`crate::link_settings::SessionStacks`).
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         let transport = transport.filter(|_| stacks != crate::link_settings::SessionStacks::System);
-        Ok(Self {
+        // What may be refused, made first: the rest is written where it stays, over no copy of it.
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        let look = if reading.scouts {
+            Some(crate::scout::look_stated(cfg)?)
+        } else {
+            None
+        };
+        #[cfg(feature = "entity-link-table")]
+        let link_sets = crate::link_table::LinkSets::of_config(
+            cfg,
+            #[cfg(feature = "named-link-sets")]
+            reading.group,
+        )
+        .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        Ok(place.write(Self {
             reading,
             #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-            look: if reading.scouts {
-                Some(crate::scout::look_stated(cfg)?)
-            } else {
-                None
-            },
+            look,
             owned_address: cfg.policies.document_owned_address(),
             waits: cfg.policies.document_waits(),
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -1898,16 +1924,9 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
             #[cfg(feature = "object-pool-region")]
             region: cfg.region,
             #[cfg(feature = "key-set-closed")]
-            key_set: cfg.key_set,
+            key_set: cfg.key_set.as_ref(),
             #[cfg(feature = "entity-link-table")]
-            link_sets: core::cell::Cell::new(
-                crate::link_table::LinkSets::of_config(
-                    cfg,
-                    #[cfg(feature = "named-link-sets")]
-                    reading.group,
-                )
-                .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?,
-            ),
+            link_sets: core::cell::Cell::new(link_sets),
             #[cfg(feature = "peer-slots")]
             peer_slots: cfg.peer_slots,
             #[cfg(feature = "listen-set")]
@@ -1922,7 +1941,7 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
                 feature = "transport-link-quic"
             ))]
             material: crate::tls_config::MaterialKeys::of(cfg),
-        })
+        }))
     }
 }
 
@@ -1982,7 +2001,7 @@ fn judge<'a, 't, 'r: 't, 'cfg>(
         feature = "transport-link-quic"
     )))]
     let _ = purpose;
-    Ok(place.write(JudgedOpen::of(cfg, reading)?))
+    JudgedOpen::of(cfg, reading, place)
 }
 
 /// What the tables of a config state for its open, each admitted for the config's endpoints, its
@@ -7237,7 +7256,8 @@ mod config_region_tests {
             stated.limits == opening_limits(),
             "CONTROL: a config that states no limit"
         );
-        let judged = match JudgedOpen::of(&cfg, reading) {
+        let mut judged = core::mem::MaybeUninit::uninit();
+        let judged = match JudgedOpen::of(&cfg, reading, ValuePlace::new(&mut judged)) {
             Ok(judged) => judged,
             Err(code) => panic!("{entries:?}: refused with {code}"),
         };
@@ -8599,7 +8619,13 @@ unsafe fn prepare_stated<'a>(
             Ok(ValuePlace::new(place_within(place)).write(prepared))
         }
         // Read where the answer holds it: a refusal is never moved out of it to be read.
-        Err(ref refused) => Err(stated.opening.purpose.refused(refused)),
+        Err(ref refused) => {
+            #[cfg(feature = "object-pool-region")]
+            if let Some(code) = (stated.region_claim.as_ref()).and_then(|claim| claim.short()) {
+                return Err(code);
+            }
+            Err(stated.opening.purpose.refused(refused))
+        }
     }
 }
 
@@ -8654,7 +8680,7 @@ struct OpenStated<'t, 'cfg> {
     drive_thread: Option<crate::drive_mode::DriveThread>,
     /// The program's region the session's memory is asked of, taken for this open until it ends.
     #[cfg(feature = "object-pool-region")]
-    _region_claim: Option<crate::session_region::RegionClaim>,
+    region_claim: Option<crate::session_region::RegionClaim>,
 }
 
 /// What the session of the open judged is made of beside its engine's input, written at `places`:
@@ -8789,8 +8815,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     };
     // A config that names a region of the program's memory has the arena reserved there in place
     // of the build's memory, the region taken for this open until it ends (`crate::session_region`):
-    // one held by another open or a session refuses this one before anything is bound or dialled,
-    // as a memory with none to give does.
+    // one held by another open or a session refuses this one before anything is bound or dialled.
     #[cfg(feature = "object-pool-region")]
     let (storage, region_claim) = match judged
         .region
@@ -8805,7 +8830,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
             },
             Some(claim),
         ),
-        Some(None) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        Some(None) => return Err(crate::session_region::region_held()),
     };
     let storage = wz_capi_coop::arena::OpenStorage {
         memory: purpose.memory(storage.memory),
@@ -8911,7 +8936,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         drive_thread,
         #[cfg(feature = "object-pool-region")]
-        _region_claim: region_claim,
+        region_claim,
     });
     Ok((making, stated))
 }
@@ -8948,7 +8973,7 @@ unsafe fn assemble_stated<'a>(
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         drive_thread,
         #[cfg(feature = "object-pool-region")]
-            _region_claim: _,
+            region_claim: _,
     } = stated;
     use wz_session_core::policy::LinkActivation;
     let reading = judged.reading;
@@ -8958,7 +8983,7 @@ unsafe fn assemble_stated<'a>(
     // The config's closed key set, which every declaration from here on is asked of.
     #[cfg(feature = "key-set-closed")]
     if let Some(catalogue) = judged.key_set {
-        prepared.hold_key_set(catalogue);
+        prepared.hold_key_set(*catalogue);
     }
     // The engine is made with its links held back: the step that opens them runs once the session
     // is in its place, from a frame that holds none of this one's (`open_placed`).
@@ -9935,16 +9960,18 @@ mod host_channel_tests {
             drained: None,
             drop: None,
             datagram_facts: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let mut this = abi::zext_owned_transport_t {
             handle: core::ptr::null_mut(),
         };
         // The storage is the transport's for the test process: its last hold may go anywhere.
-        let storage = Box::leak(Box::new(abi::zext_transport_storage_t::new()));
+        let storage = wz_host_test_support::program_storage::ProgramStorage::leaked(
+            abi::zext_transport_storage_size,
+        );
         // SAFETY: a writable slot, a storage nothing else is given and a whole table.
         assert_eq!(
-            unsafe { abi::zext_transport_new(&mut this, storage, &calls) },
+            unsafe { abi::zext_transport_new_in(&mut this, storage.at(), storage.bytes(), &calls) },
             crate::result::Z_OK
         );
         // SAFETY: the hold the door made, taken from its slot once.
@@ -10719,11 +10746,7 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
-        // The session was closed: its connectivity listeners are let go of, which runs their
-        // closures' `drop(context)` now and not when the session handle is dropped. A closed session
-        // delivers nothing, and pico clears its listener maps in `z_close`.
-        #[cfg(feature = "connectivity")]
-        engine_ref(handle).close_face_watchers();
+        let_go_at_close(engine_held(handle));
         Z_OK
     })
 }

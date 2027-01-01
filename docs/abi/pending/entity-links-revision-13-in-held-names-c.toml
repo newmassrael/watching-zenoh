@@ -1,0 +1,11 @@
+family = "capi-c"
+change = "correction"
+corrects = 13
+summary = '''
+It moved to 13 for the two doors that state the links of a liveliness entity
+(`wz_capi_c_liveliness_declare_token_ext`, `wz_capi_c_liveliness_declare_subscriber_ext`), two
+new symbols taking the struct revision 12 states an entity's links in, in a build with
+`switch-doors`, which now names the liveliness capability as it names query and queryable.
+'''
+reason = '''decided under the owner's standing instruction of 2026-12-31: the words name a struct no header holds under that name any more, since each struct a program states options in is named _options_t'''
+approved_by = "the owner's delegate, 2026-12-31"

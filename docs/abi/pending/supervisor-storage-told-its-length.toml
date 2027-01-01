@@ -1,0 +1,11 @@
+summary = '''
+`zext_stream_supervisor_new_in` takes the storage a supervisor lies in with its length, and
+`zext_stream_supervisor_storage_size` answers the bytes to give for as many streams and as long a last value.
+The storage may start at any address and hold anything, a length short of the answer is refused with
+`Z_EINVAL`, and the storage is the program's to free once the supervisor is dropped.
+`zext_stream_supervisor_new` is gone, with the array of rows and the area of values it took and
+`zext_stream_slot_t`: a library whose row had grown wrote past the array of a program built before.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

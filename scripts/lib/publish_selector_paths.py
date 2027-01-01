@@ -18,9 +18,7 @@ the append-only ledger it is.
 
 A path a selector names is a name a consumer keeps: in a saved selector, in the
 `selector_path` of a document it stored. A fact once published (a path, the kind
-it is read at, a word of a closed label) is therefore never taken back; a field
-that moves is renamed (`dissect_schema::RENAMED`) and its former name still
-resolves. The Rust test `dissect_schema::tests::every_published_fact_still_holds`
+it is read at, a word of a closed label) is therefore never taken back. The Rust test `dissect_schema::tests::every_published_fact_still_holds`
 holds the shape to every line, and prints each fact the shape declares that is
 not published yet as `PUBLISH\\t<fact>`.
 
@@ -157,7 +155,7 @@ def main(argv: list[str]) -> int:
         for fact in gone:
             print(f"publish_selector_paths: FAIL -- {argv[1]} published {fact!r} and the "
                   "ledger no longer holds it. A published fact is never taken back: "
-                  "rename the field (dissect_schema::RENAMED) instead.", file=sys.stderr)
+                  "declare the field under the name it was published by.", file=sys.stderr)
         if gone:
             return 1
         print(f"publish_selector_paths: every fact {argv[1]} published is still published "

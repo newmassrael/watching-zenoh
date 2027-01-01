@@ -19,7 +19,7 @@ use crate::link_facts::{zext_session_get_links, zext_session_links_t};
 use crate::pubsub::{z_publisher_options_default, z_publisher_options_t, z_sample_payload};
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
-    zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_put,
+    zext_replay_publisher_move, zext_replay_publisher_new_in, zext_replay_publisher_put,
     zext_replay_publisher_serve, zext_replay_publisher_storage_size, zext_replay_serve_options_t,
     zext_replay_shape_t, ZEXT_REPLAY_SEND_EVENT,
 };
@@ -285,12 +285,12 @@ impl Door {
                 assert_eq!(sized, Z_OK);
                 let mut storage = vec![0_u8; size];
                 let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
-                let made = zext_replay_publisher_new(
+                let made = zext_replay_publisher_new_in(
                     &mut cache,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     z_session_loan(session),
                     publisher,
-                    storage.as_mut_ptr(),
-                    storage.len(),
                     &shape,
                     no_reason,
                 );

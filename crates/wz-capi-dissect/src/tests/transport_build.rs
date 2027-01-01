@@ -14,7 +14,7 @@
 use super::*;
 
 /// Drive the door the way C does.
-pub(super) fn call(description: &str, framing: c_int) -> Result<String, c_int> {
+pub(super) fn call(description: &str, framing: u8) -> Result<String, c_int> {
     let text = CString::new(description).expect("no interior NUL");
     let mut out: *mut c_char = core::ptr::null_mut();
     let rc = unsafe { wz_dissect_transport_build(text.as_ptr(), framing, &mut out) };
@@ -211,7 +211,7 @@ fn the_prefix_of_each_framing_is_its_width() {
 #[test]
 fn a_callers_bug_is_a_code_and_a_refused_description_is_a_diagnosis() {
     let ok = r#"{"message":"keep_alive"}"#;
-    for framing in [3, -1, 99] {
+    for framing in [3, 99, u8::MAX] {
         assert_eq!(
             call(ok, framing),
             Err(WZ_DISSECT_ERR_INVALID_ARG),

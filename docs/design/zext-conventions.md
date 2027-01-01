@@ -27,11 +27,13 @@ extra `-I` (H2).
 | `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
 | `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1); the numbers in the `zext/revision.h` it includes, generated from the register `docs/abi/capi-pico/register.toml` |
-| `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and `zext_time_base`'s types (L3, C1, C2) |
+| `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and the types of `zext_time_base`, of the entropy source and of the calendar clock (L3, C1, C2) |
+| `zext/open_table.h` | the constant bytes a session is opened from: their head and its flags |
 | `zext/config.h` | config policy, profile and document doors |
 | `zext/session.h` | the drive and the step of a session, open and close with declarations |
 | `zext/links.h` | link sets, link settings, link events, link facts |
 | `zext/transport.h` | the program's own transport (a vtable) |
+| `zext/report.h` | what became of a write or of a get: its outcome, and the report of each send link by link |
 | `zext/routing.h` | the declare verbs with their extension struct, the declaration listener, get, key sets and ids |
 | `zext/publication.h` | the put and delete verbs with their extension struct, the segment sender, publisher settings, encoding parts |
 | `zext/memory.h` | object pool, placed channels, TLS memory, session memory, history storage, session region |
@@ -130,8 +132,12 @@ program ask a question it cannot act on.
 **Rule.** Every sized struct's first member is `size_t struct_size`, which
 the program sets to `sizeof` the struct it compiled with. A door reads no
 further than `struct_size` and writes no further than it. A
-`struct_size` short of the struct's revision-1 form is refused with
-`Z_EINVAL`. A longer one whose tail beyond the library's struct holds a
+`struct_size` short of the struct's base is refused with `Z_EINVAL`: the
+bytes the whole struct has when the ABI major starts, a table of calls too
+(an optional call is NULL, not left out), a number written once for each struct
+(`crates/wz-capi-port/src/struct_bases.rs`) and never read from the layout,
+which a member a revision of the major adds moves. `abi_register.py --check`
+holds each to the headers' layout (check 6i). A longer one whose tail beyond the library's struct holds a
 non-zero byte is refused too: that tail is a member the library does not
 know. This is the rule of `zext.h`'s SIZED STRUCTS preamble
 (`docs/design/zext-abi-extensibility.md`, `crates/wz-capi-pico/src/sized.rs`),
@@ -155,7 +161,9 @@ tail (`openat2`, `clone3`).
 ### V3a. `reserved_size` after `struct_size`
 
 **Rule.** When a sized struct holds a `uint64_t`, or any other member that is
-8-aligned on every target, the member right after `struct_size` is
+8-aligned on every target, and the pointers and `size_t` members between
+`struct_size` and the first of those are even in number, the member right
+after `struct_size` is
 
 ```c
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -166,15 +174,38 @@ tail (`openat2`, `clone3`).
 and its Rust mirror is `pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()]`,
 zero bytes on a 64-bit target, held by const offset assertions. Every later
 member then sits at one offset on every target. The hole is not filled by
-widening a meaningful member to `size_t`, and members are not reordered only
-to hide it. A struct with no 8-aligned member has no such member; its holes
-are `reserved*` bytes of a fixed width (S1).
+widening a meaningful member to `size_t`. A struct with no 8-aligned member,
+or with an odd number of words after `struct_size`, which V3b puts before the
+first, has no hole there and no such member; `abi_register.py --check` refuses it
+(check 6h). One struct has it for another reason: `zext_open_table_t`, which holds no pointer and is stored, so
+its bytes are the same on every target.
 
 **Rationale.** On x86 Windows `size_t` is 4 bytes and `uint64_t` is
 8-aligned in a struct, so a `size_t` first member leaves a 4-byte hole there
 and nowhere else. No member of one fixed width fills a hole that exists on one
 target only, and an implicit hole breaks S1. Naming it once, with one
 spelling, lets the gate (G2) and every reader treat it alike.
+
+### V3b. One order of members
+
+**Rule.** The members of a sized struct after `struct_size` lie from the widest
+to the narrowest: pointers and `size_t`, then 64, 32 and 16 bits, then arrays
+of bytes, then single bytes. What is left to the struct's alignment is ONE
+member at its end, `reserved`, zero, as long as the alignment asks on each
+pointer width: `uint8_t reserved[sizeof(size_t) - 1]` after one byte, and in an
+`#if SIZE_MAX > 0xFFFFFFFFu` where a 32-bit target needs none. No other member is
+named as reserved: one the library uses, in storage it lends or a row a program
+holds, is named for what it keeps. Within a width the members a program must
+state come first and those of one subject lie together. The structs of one
+family (the four writes' options) have one order and one size. A new major
+lays every struct out again by this rule; within a major a member is appended
+(V3), into the reserved bytes where it fits them.
+
+`abi_register.py --check` lays every struct of the headers out on each pointer
+width and refuses one that lies otherwise (check 6h).
+
+**Rationale.** Ordered so, a struct has no hole inside, needs no reserved member
+there, and is no larger than its members on either pointer width.
 
 ### V4. `zext_version_info` is always exported
 
@@ -339,7 +370,7 @@ reader cannot tell whether "invalid" meant "bad argument" or "absent".
 
 **Precedent.** POSIX `EINVAL`; zenoh-pico's own doors.
 
-### E3. One table, bands reserved
+### E3. One table, in bands
 
 **Rule.** All `ZEXT_ERR_*` codes live in one table in `zext/errors.h`, with
 no feature guard. The library's own codes use -9 to -64, outside
@@ -350,21 +381,28 @@ zenoh-pico's key expression canon statuses
 (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
 `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`), which
 `z_keyexpr_is_canon` and the canonizing doors answer as a `z_result_t`.
-Each domain gets a reserved band of eight within that range, written at the
-top of the table, and a new code takes the next value in its domain's band:
+A code above 0 of the library's own lies from 64 up. Each domain has a band
+within -64 to -9, written at the top of the table, and a new code takes the
+next free value of one of its domain's bands. The bands help the reader and
+are no promise: a domain whose bands are full goes on from any free value,
+and a program tells codes apart by name, never by band:
 
 | Band | Domain |
 |---|---|
 | -1 to -8 | zenoh-pico's key expression canon statuses; never a code of the library |
-| -9 to -16 | what any door answers (`POLICY_OFF`, `UNSUPPORTED`, `NOT_FOUND`) |
-| -17 to -24 | a session's open, scout, drive and step |
+| -9 to -16 | what any door answers (`POLICY_OFF`, `UNSUPPORTED`, `NOT_FOUND`), full |
+| -17 to -24 | a session's open, scout, drive and step, full |
 | -25 to -32 | the program's transport (`LINK_*`) |
 | -33 to -40 | a closed key set (`KEY_*`) |
 | -41 to -48 | a catalog message's payload (`PAYLOAD_*`) |
-| -49 to -64 | not given out yet |
+| -49 to -52 | the library's log (`LOG_*`) |
+| -53 to -56 | a session's open, scout, drive and step, continued |
+| -57 to -60 | the process's instruments (`PROCESS_*`) |
+| -61 to -64 | what any door answers, continued |
 
 The unit test `result::tests` of `wz-capi-pico` holds the table: every
-band inside -64 to -9 and none overlapping, every code inside its band, every
+band of the table's top inside -64 to -9, none overlapping and no value
+between two of them, every code inside its section's band, every
 constant the library returns named by a header, and every code name the
 headers and the package README use defined.
 
@@ -516,7 +554,11 @@ context)` builds it, and the door that takes it takes the moved form. Its
 `call` is `void call(const T *event, void *context)`: context last, as in
 zenoh-pico. A callback that runs only inside the call that takes it (a
 visitor, such as `zext_segment_piece_fn`) is a function pointer plus a
-context, with the context also last. A vtable (`zext_transport_t`,
+context, with the context also last. A callback the library calls again and
+again for an answer (`zext_clock_read_fn`, `zext_snapshot_source_fn`) is told
+no event, so it has no closure type: the door that registers it takes `read`,
+`drop` and `context`, in that order, and owns the three as a closure from the
+call on, also when it refuses them. A vtable (`zext_transport_t`,
 `zext_time_base_t`) passes its context first, as the receiver. A type never
 mixes the two orders.
 
@@ -718,6 +760,13 @@ all off (`zext_declaration_token_t` and `Z_FEATURE_LIVELINESS`).
 **Rule.** Every public header compiles on its own after `zenoh-pico.h`, in
 C99 and C++. The header check (each sub-header alone, all features on and
 off) is a gate step.
+
+A header includes a sibling for what a program that calls its functions needs
+of that sibling: the handle it lends, the options it fills in. A type two
+domains share that brings nothing else of either lives in a header of its own
+(`zext/open_table.h`, `zext/report.h`) or with the shared forms
+(`zext/handles.h`), so `zext/config.h` brings no declaration of
+`zext/session.h` for one flags type.
 
 ### H3. The SPI lives in `zext_spi.h`
 

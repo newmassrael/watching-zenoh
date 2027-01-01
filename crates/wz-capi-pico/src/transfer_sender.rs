@@ -32,7 +32,7 @@ use crate::piece_put::PiecePuts;
 use crate::pubsub::z_loaned_publisher_t;
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
 pub type zext_transfer_rollover_t = u8;
@@ -66,26 +66,24 @@ pub struct zext_moved_transfer_sender_t {
 pub struct zext_transfer_sender_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The number the first message carries.
-    pub first_transfer: u64,
     /// The protection's stream the frames count on.
     pub stream: usize,
+    /// The number the first message carries.
+    pub first_transfer: u64,
     /// A `ZEXT_TRANSFER_ROLLOVER_*` value.
     pub rollover: zext_transfer_rollover_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
+    pub reserved: [u8; 7],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_transfer_sender_options_t, first_transfer) == 8);
-    assert!(offset_of!(zext_transfer_sender_options_t, stream) == 16);
-    assert!(offset_of!(zext_transfer_sender_options_t, rollover) == 16 + W);
-    assert!(offset_of!(zext_transfer_sender_options_t, reserved) == 17 + W);
+    assert!(offset_of!(zext_transfer_sender_options_t, stream) == W);
+    assert!(offset_of!(zext_transfer_sender_options_t, first_transfer) == 2 * W);
+    assert!(offset_of!(zext_transfer_sender_options_t, rollover) == 8 + 2 * W);
+    assert!(offset_of!(zext_transfer_sender_options_t, reserved) == 9 + 2 * W);
     assert!(size_of::<zext_transfer_sender_options_t>() == 16 + 2 * W);
 };
 
@@ -93,20 +91,17 @@ impl Default for zext_transfer_sender_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             first_transfer: 0,
             stream: 0,
             rollover: ZEXT_TRANSFER_ROLLOVER_REFUSE,
-            reserved: [0; core::mem::size_of::<usize>() - 1],
+            reserved: [0; 7],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (the first
 // number 0 on stream 0, refusing), which the door reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_sender_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_sender_options_t, reserved: [reserved]);
 
 /// How far one put or split went.
 #[repr(C)]
@@ -147,9 +142,7 @@ impl Default for zext_transfer_result_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_result_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_result_t);
 
 /// What [`zext_transfer_sender_split`] hands each protected frame to, with the context last: anything
 /// but `Z_OK` stops the transfer, and the split returns it.
@@ -167,7 +160,7 @@ fn word(this_: *const zext_loaned_transfer_sender_t) -> *const *mut c_void {
     this_.cast::<*mut c_void>()
 }
 
-/// The program's result struct, or none for a null pointer; `Z_EINVAL` for one short of its struct.
+/// The program's result struct, or none for a null pointer; `Z_EINVAL` for one short of its base.
 ///
 /// # Safety
 /// `result` is null or a struct of `struct_size` writable bytes.
@@ -285,12 +278,7 @@ unsafe fn sender_options(
     } else {
         crate::sized_in::read_in(options)?
     };
-    if options
-        .reserved_size
-        .iter()
-        .chain(&options.reserved)
-        .any(|byte| *byte != 0)
-    {
+    if options.reserved != [0; 7] {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     Ok(options)
@@ -371,7 +359,7 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
 /// the transfer started; the code of the put that failed, after `result.sent` frames; the code of the
 /// first frame a peer missed that another took, every frame sent (`crate::piece_put`); `Z_ERR_NULL`
 /// for a null sender or publisher, the gravestone, or a null message with a length. A `result` short
-/// of its struct is refused with `Z_EINVAL` before anything is sent, nothing written to it.
+/// of its base is refused with `Z_EINVAL` before anything is sent, nothing written to it.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `publisher` is null or a loaned publisher; `message` is
@@ -656,9 +644,10 @@ mod tests {
     use crate::e2e_sender::{zext_e2e_sender_move, zext_e2e_sender_new, zext_owned_e2e_sender_t};
 
     /// The default is written by its own row through the one writer, no further than the
-    /// program's `struct_size`: the first transfer 0, stream 0, refusing past the largest number.
-    /// Turned red by a default door that writes its struct itself or by another door's row, or a
-    /// default that writes the whole struct whatever its size.
+    /// program's `struct_size`: the first transfer 0, stream 0, refusing past the largest number;
+    /// and the door reads the options no further, a reserved byte set refused. Turned red by a
+    /// default door that writes its struct itself or by another door's row, a default that writes
+    /// the whole struct whatever its size, or a reading that leaves a reserved byte unread.
     #[test]
     fn the_options_are_defaulted_by_their_row_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
@@ -667,6 +656,12 @@ mod tests {
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_transfer_sender_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds::<zext_transfer_sender_options_t>(
+            &zext_transfer_sender_options_t::default(),
+            Z_OK,
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            |at| unsafe { sender_options(at) }.map_or_else(|code| code, |_| Z_OK),
         );
     }
 
@@ -1238,27 +1233,6 @@ mod tests {
             };
             zext_internal_transfer_sender_null(&mut owned);
             assert!(owned.handle.is_null());
-        }
-    }
-
-    /// Every reserved byte this target has is refused set, and the defaults are taken. Turned red
-    /// by a reading that leaves `reserved` or `reserved_size` unread.
-    #[test]
-    fn a_reserved_byte_set_is_refused() {
-        let read = |options: &zext_transfer_sender_options_t| {
-            // SAFETY: a live struct of this build's size.
-            unsafe { sender_options(options) }.map_or_else(|code| code, |_| Z_OK)
-        };
-        let defaults = zext_transfer_sender_options_t::default();
-        assert_eq!(read(&defaults), Z_OK);
-        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
-            let mut set = defaults;
-            if let Some(byte) = set.reserved_size.get_mut(at) {
-                *byte = 1;
-            } else {
-                set.reserved[at - defaults.reserved_size.len()] = 1;
-            }
-            assert_eq!(read(&set), crate::result::ZEXT_ERR_UNSUPPORTED, "byte {at}");
         }
     }
 }

@@ -464,7 +464,7 @@ mod cut_without_close {
     /// How many times a peer opened under `stated` dials a node, the link it opened once cut with
     /// no Close and the node left listening longer than the redial period (a second) and the first
     /// wait of the connect schedule; and how many links it holds then.
-    unsafe fn dials_after_a_cut(stated: &[(&CStr, &CStr)]) -> (usize, u16) {
+    unsafe fn dials_after_a_cut(stated: &[(&CStr, &CStr)]) -> (usize, u32) {
         let world = World::new();
         let streams = Streams::new();
         let b = open(&world, &streams, B_PORT, None, B, &[]).expect("the node opens");

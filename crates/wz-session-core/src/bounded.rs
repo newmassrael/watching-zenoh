@@ -2054,6 +2054,8 @@ pub fn push_heap_text(text: &mut String, s: &str) -> Result<(), CapacityFull<()>
 
 /// A copy of `s` on the heap of its own, or `None` when the heap has no room for it.
 #[cfg(feature = "alloc")]
+// Out of line: every text and buffer a door copies inlined an empty one and its refusal.
+#[inline(never)]
 pub fn heap_copy(s: &[u8]) -> Option<Vec<u8>> {
     let mut copy = Vec::new();
     push_heap_bytes(&mut copy, s).ok()?;
@@ -2064,9 +2066,8 @@ pub fn heap_copy(s: &[u8]) -> Option<Vec<u8>> {
 /// room for it.
 #[cfg(feature = "alloc")]
 pub fn heap_text_copy(s: &str) -> Option<String> {
-    let mut copy = String::new();
-    push_heap_text(&mut copy, s).ok()?;
-    Some(copy)
+    // SAFETY: the bytes of a whole `str`, all of them.
+    heap_copy(s.as_bytes()).map(|copy| unsafe { String::from_utf8_unchecked(copy) })
 }
 
 /// Overwrite `text`, and all the room it was given, and leave it empty: a secret's last holder's

@@ -90,6 +90,7 @@ mod session_memory_door;
 mod session_step_beside_a_read;
 mod session_step_report;
 mod session_task_door;
+mod storage_of_the_programs;
 mod stream_supervision_doors;
 mod three_peers_dial_once;
 mod time_base_accept;

@@ -14,12 +14,11 @@
 # written from the message.
 #
 # `dissect_schema::tests::every_published_fact_still_holds` holds the shape to
-# every line, under the path's CURRENT name (`dissect_schema::RENAMED`), and
-# lists the facts the shape declares that are not here yet, to be appended in
+# every line, and lists the facts the shape declares that are not here yet, to be appended in
 # the commit that declares them by `scripts/lib/publish_selector_paths.py
 # --append`. A line is never edited or removed (`--check <ref>` refuses a line
-# a ref published and this file lost): a field that moves is renamed, and a
-# field whose kind changes takes a new name.
+# a ref published and this file lost): a field whose kind changes takes a new
+# name.
 #
 # First written at field document revision 56, the first to carry
 # `selector_path` on every node. A body whose encoding its carrier does not

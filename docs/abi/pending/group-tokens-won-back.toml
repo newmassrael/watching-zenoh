@@ -1,0 +1,12 @@
+summary = '''
+A liveliness subscriber hears more of the tokens of a multicast group's members after a loss. A token a
+member declared or took back in a datagram the group lost is asked for in a group whose other nodes might
+leave it for the ask of every token too, by one that ends none of them; before, no ask was made there and
+the token stayed as it was last heard. Beside a zenoh node that might leave for any ask, a member that comes
+back past its lease in the same life, after frames of it were lost, has its tokens told alive again unasked,
+one it took back in those frames too, until it ends: before, they stayed told gone. The text above
+`z_liveliness_token_options_t` names the tokens that stay unknown.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a node that is there is not left told gone, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

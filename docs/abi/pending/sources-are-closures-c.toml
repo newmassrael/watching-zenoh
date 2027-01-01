@@ -1,0 +1,23 @@
+family = "capi-c"
+summary = '''
+A clock source and a resource source are handed over as closures. `wz_capi_c_clock_source_register` takes
+`(out_handle, read, drop, context)` and `wz_capi_c_snapshot_set_source` takes `(read, drop, context)`;
+the owner approved this change on 2026-12-31. `drop` may be NULL, and runs once with the context, after
+the last read has returned: when the clock is unregistered or its registry let go of, when another source
+takes the place of a source or it is cleared, and before the door returns when it refuses the clock or
+`read` is NULL. `wz_capi_c_clock_source_unregister` does not wait for a read that runs, and a clock may
+unregister itself, and a source clear itself, from inside its read.
+
+The two reads (`wz_capi_c_clock_read_fn`, `wz_capi_c_snapshot_source_fn`) take the context last and
+return `z_result_t`; the owner approved this change on 2026-12-31.
+
+The bits of a resource reading's `available` have a type, `wz_capi_c_snapshot_parts_t`, of `uint16_t` in
+place of `uint8_t`; the owner approved this change on 2026-12-31. `wz_capi_c_resource_reading_t` is 32
+bytes on every target, `reserved_size` filling `struct_size` to 8 on a 32-bit one; the second byte of
+`available` comes from `reserved`, and `reserved2` is named `reserved`. A reading with a reserved byte
+that is not zero, or a bit of `available` the library does not know, is taken as no answer. A program is
+built again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

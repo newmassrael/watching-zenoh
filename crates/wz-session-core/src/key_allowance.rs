@@ -268,7 +268,7 @@ pub(crate) mod tests {
         let a = ClassId::new(0).unwrap();
         let b = ClassId::new(1).unwrap();
         let allowed = |class, key| TABLE.allows(class, PeerOp::Publish, KeyId::new(key));
-        let rows = |class| -> [bool; 10] { core::array::from_fn(|k| allowed(class, k as u16)) };
+        let rows = |class| -> [bool; 10] { core::array::from_fn(|k| allowed(class, k as u32)) };
         let yes = true;
         let no = false;
         assert_eq!(

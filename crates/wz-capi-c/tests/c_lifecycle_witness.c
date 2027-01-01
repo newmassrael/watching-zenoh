@@ -37,7 +37,7 @@ static int fail(const char *what, int rc) {
 static const char *or_dash(const char *word) { return word != NULL ? word : "-"; }
 
 static int make(const char *certificate, const char *private_key) {
-    wz_capi_c_identity_t id;
+    wz_capi_c_identity_t id = {.struct_size = sizeof id};
     z_result_t rc = wz_capi_c_identity_make(certificate, private_key, &id);
     if (rc != Z_OK) {
         fprintf(stderr, "FAIL identity: %s: %s\n", or_dash(id.file), or_dash(id.reason));
@@ -51,13 +51,10 @@ static int ask(const char *config_path, const char *verb, const char *of, const 
     char key[WZ_CAPI_C_LIFECYCLE_KEY_MAX];
     const char *refusal = NULL;
     wz_capi_c_lifecycle_words_t words = {
+        .struct_size = sizeof words,
         .verb = verb,
         .of = of,
         .about = about,
-        .whatami = NULL,
-        .has_generation = false,
-        .generation = 0,
-        .mode = NULL,
     };
     z_result_t rc = wz_capi_c_lifecycle_key(&words, key, sizeof key, &refusal);
     if (rc != Z_OK) {
@@ -104,7 +101,7 @@ static int ask(const char *config_path, const char *verb, const char *of, const 
             const z_loaned_sample_t *sample = z_reply_ok(z_loan(reply));
             z_owned_slice_t payload;
             z_bytes_to_slice(z_sample_payload(sample), &payload);
-            wz_capi_c_lifecycle_read_t read;
+            wz_capi_c_lifecycle_read_t read = {.struct_size = sizeof read};
             rc = wz_capi_c_lifecycle_read(z_slice_data(z_loan(payload)),
                                           z_slice_len(z_loan(payload)), &read);
             z_drop(z_move(payload));

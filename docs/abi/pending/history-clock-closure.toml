@@ -1,0 +1,10 @@
+summary = '''
+`zext_session_set_history_clock` takes `drop` between `read` and `context`; the owner approved this change on
+2026-12-31. `drop` may be NULL, and runs once with the context, after the last read has returned: when another
+clock takes the place of a clock, when it is cleared, when its session closes, and before the door returns when
+it sets no clock. The door waits for no read, and a clock may be replaced or cleared from inside its own. A call
+that states no `drop` does not compile.
+'''
+change = "break"
+reason = '''a program that registers a clock has to know when its context is its own again, which a drop run after the last read says and a pair of a function and a pointer cannot.'''
+approved_by = "the owner, 2026-12-31"

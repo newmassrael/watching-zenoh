@@ -58,10 +58,10 @@ impl<H> TimeBaseClock<H> {
     /// # Safety
     ///
     /// As `TimeBaseHold::time`: every reading of the clock and of its copies happens before the
-    /// last hold of the time base is dropped, or after that drop returned. An engine opened with
-    /// the clock and with the hold of the same time base ([`clock_moves`]) keeps it: every copy of
-    /// the clock lies in the session's state or in a thread that holds the engine, and the state
-    /// lets go of the word's watch, a hold, after every other part of it.
+    /// last hold of the time base is dropped, whose memory is then the program's to free. An engine
+    /// opened with the clock and with the hold of the same time base ([`clock_moves`]) keeps it:
+    /// every copy of the clock lies in the session's state or in a thread that holds the engine, and
+    /// the state lets go of the word's watch, a hold, after every other part of it.
     pub unsafe fn of(time_base: Option<&TimeBaseHold>, host: H) -> Self {
         match time_base {
             // SAFETY: the caller's.

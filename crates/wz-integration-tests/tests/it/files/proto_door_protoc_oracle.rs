@@ -104,7 +104,7 @@
 //!
 //! ## And the reading door
 //!
-//! `wz_dissect_e2e_open_body` reads a protected frame's body by its schema. The
+//! `wz_dissect_e2e_open` reads a protected frame's body by its schema. The
 //! value corpus is reused the other way round: `protoc --encode` writes each
 //! message from its text format, the wrap door puts a header around those bytes,
 //! and the reading door's listing of the body is written back out as text
@@ -124,9 +124,9 @@ use std::process::Command;
 use wz_integration_tests::bounded::{BoundedChild as _, BoundedOutput as _, CHILD_RUN_BOUND};
 
 use wz_capi_dissect::{
-    wz_dissect_declarations_diagnose, wz_dissect_declarations_from_proto, wz_dissect_e2e_open_body,
+    wz_dissect_declarations_diagnose, wz_dissect_declarations_from_proto, wz_dissect_e2e_open,
     wz_dissect_e2e_wrap, wz_dissect_proto_describe, wz_dissect_proto_encode,
-    wz_dissect_string_free, WzDissectProtoFile, WZ_DISSECT_OK,
+    wz_dissect_string_free, WzDissectProtoBinding, WzDissectProtoFile, WZ_DISSECT_OK,
 };
 use wz_session_core::json5::{self, Json5Value};
 
@@ -751,18 +751,15 @@ fn call_door(root: &str, files: &[(String, String)]) -> Door {
             text_len: text.len(),
         })
         .collect();
+    let pair = WzDissectProtoBinding {
+        key_pattern: key.as_ptr(),
+        root_message: root.as_ptr(),
+    };
     let mut out: *mut c_char = std::ptr::null_mut();
     // SAFETY: every pointer is to a live local; the strings are NUL-terminated
     // and the buffers are as long as the lengths say.
     let rc = unsafe {
-        wz_dissect_declarations_from_proto(
-            key.as_ptr(),
-            root.as_ptr(),
-            entries.as_ptr(),
-            entries.len(),
-            0,
-            &mut out,
-        )
+        wz_dissect_declarations_from_proto(&pair, 1, entries.as_ptr(), entries.len(), 0, &mut out)
     };
     assert_eq!(rc, WZ_DISSECT_OK, "the door answers every well-formed call");
     // SAFETY: OK came with a string this library owns.
@@ -773,7 +770,9 @@ fn call_door(root: &str, files: &[(String, String)]) -> Door {
     // SAFETY: `out` came from the door and is freed once.
     unsafe { wz_dissect_string_free(out) };
     Door {
-        ok: doc.contains("\"ok\":true"),
+        // The one pair declared: a pair refused alone leaves the text empty and
+        // is a row of `refused`.
+        ok: doc.contains("\"ok\":true") && doc.contains("\"refused\":[]"),
         declarations: json_string(&doc, "declarations").unwrap_or_default(),
         installed: json_count(&doc, "installed").unwrap_or_default(),
         file: json_string(&doc, "file"),
@@ -3448,7 +3447,7 @@ fn the_value_corpus_names_each_case_once_and_covers_each_arm() {
     }
 }
 
-// ---- the reading door: `wz_dissect_e2e_open_body`, judged by `protoc` ---------
+// ---- the reading door: `wz_dissect_e2e_open`, judged by `protoc` ---------
 //
 // The reading door reads a protected frame's body by its schema and lists the
 // fields with their values typed. Its unit tests hold it to the writer of this
@@ -3531,9 +3530,10 @@ fn read_with_the_door(root: &str, files: &[(&str, &str)], frame: &[u8]) -> Json5
     let mut out: *mut c_char = std::ptr::null_mut();
     // SAFETY: every pointer is to a live local and the frame is as long as said.
     let rc = unsafe {
-        wz_dissect_e2e_open_body(
+        wz_dissect_e2e_open(
             profile.as_ptr(),
             body.as_ptr(),
+            std::ptr::null(),
             frame.as_ptr(),
             frame.len(),
             &mut out,
@@ -3693,7 +3693,7 @@ fn listed_numbers(listing: &[Json5Value]) -> Vec<u64> {
     numbers
 }
 
-/// THE ADJUDICATOR FOR THE READING DOOR: what `wz_dissect_e2e_open_body` reads
+/// THE ADJUDICATOR FOR THE READING DOOR: what `wz_dissect_e2e_open` reads
 /// out of the bytes `protoc --encode` wrote for each message of the value
 /// corpus is, written back as text format, a message `protoc --encode` writes
 /// the same bytes for.

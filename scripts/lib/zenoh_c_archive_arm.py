@@ -312,10 +312,10 @@ CAPABILITY_FEATURES = frozenset({
     # The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`): two wz-own doors that read
     # the types' footprints and move none; off in the default and in every arm.
     "layout-doors",
-    # The config surface (`wz_capi_c_config_honoured*`, `wz_capi_c_config_disposition`): three
+    # The config surface (`wz_capi_c_config_honoured*`, `wz_capi_c_config_get_disposition`): three
     # wz-own doors over the reader's tables, no zenoh-c type; off in the default and in every arm.
     "config-surface",
-    # The statements of a call beyond the zenoh-c options (`wz_capi_c_*_ext`): seven wz-own doors
+    # The statements of a call beyond the zenoh-c options (`src/switch_doors.rs`): seven wz-own doors
     # and the structs they take, no zenoh-c type; off in the default and in every arm.
     "switch-doors",
     # The sender of a declared segment profile (`wz_capi_c_segment_*`): wz-own doors and the
@@ -341,8 +341,8 @@ CAPABILITY_FEATURES = frozenset({
     # take, no zenoh-c type; a config holds it beside its document, which no footprint carries.
     # Off in the default and in every arm.
     "time-base",
-    # A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_transport`), how
-    # a session is driven (`wz_capi_c_config_drive`) and one step of it on the program's thread
+    # A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_set_transport`), how
+    # a session is driven (`wz_capi_c_config_set_drive`) and one step of it on the program's thread
     # (`wz_capi_c_session_step`): wz-own doors and the structs they take, no zenoh-c type, a config
     # holding its choice beside its document. Off in the default and in every arm.
     "app-transport",
@@ -436,7 +436,7 @@ CAPABILITY_FEATURES = frozenset({
     "link-takeover",
     # Each link that comes up after an advanced publisher's declaration kept from its puts until
     # its cache answered a query over it: a behaviour of the publisher, read from a member of the
-    # wz-own statement `wz_capi_c_declare_advanced_publisher_ext` takes, which every build lays
+    # wz-own statement `wz_capi_c_declare_advanced_publisher` takes, which every build lays
     # out alike, so no footprint moves. Off in the default and in every arm, as zenoh-c gates no
     # link.
     "link-history-gate",

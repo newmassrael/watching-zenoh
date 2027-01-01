@@ -1,0 +1,12 @@
+summary = '''
+The members of `wz_capi_c_resource_reading_t` and `wz_capi_c_transfer_endpoint_event_t` lie from the
+widest to the narrowest after `struct_size`, with one reserved member at the end:
+`heap_in_use` and `heap_high_water` before `available`, and `whole` and `whole_len` before `id`.
+`wz_capi_c_transfer_binding_options_t` has no reserved member and is 8 bytes on a 32-bit target, where it
+was 16. A `struct_size` of the event that ends before the struct does is refused, where one that ended before
+`key` was taken. The other sizes are as they were.
+'''
+change = "break"
+family = "capi-c"
+reason = '''decided under the owner's standing instruction of 2026-12-31.'''
+approved_by = "the owner's delegate, 2026-12-31"
