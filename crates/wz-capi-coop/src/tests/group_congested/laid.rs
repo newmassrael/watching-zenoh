@@ -289,7 +289,11 @@ fn beside_a_close(
             });
             let (own, closed) = held.expect("the group's row holds its send part");
             let ((own, stood), closed) = (own.join(), closed.join());
-            (own, stood || closed)
+            let stood = match stands {
+                Stands::Put => stood,
+                Stands::Close => closed,
+            };
+            (own, stood)
         });
         let heard = read_all(&mut reader);
         let last = heard.last().map(|said| said[0] & 0x1f);

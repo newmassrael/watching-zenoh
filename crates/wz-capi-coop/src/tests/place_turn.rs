@@ -533,7 +533,7 @@ mod searches {
                         });
                         let (own, closed) = made.take().expect("made with the place held");
                         let ((own, stood), closed) = (own.join(), closed.join());
-                        (own, stood || closed)
+                        (own, if close_stands { closed } else { stood })
                     });
                     let case =
                         format!("library {by_the_library}, {close_stands} {points}: {own:?}");
