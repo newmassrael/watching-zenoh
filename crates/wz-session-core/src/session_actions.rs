@@ -7999,7 +7999,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// nothing. Called under the lock the sends of the session are made under.
     #[cfg(feature = "alloc")]
     #[inline(always)]
-    pub fn with_wait_left<T>(&self, left_us: Option<u64>, send: impl FnOnce() -> T) -> T {
+    pub fn with_wait_left<Sent>(&self, left_us: Option<u64>, send: impl FnOnce() -> Sent) -> Sent {
         #[cfg(wz_sender_word)]
         if R::SENDS_END_IN_CALL {
             let say = |word| {
