@@ -4371,12 +4371,12 @@ fn what_a_node_said_before_it_was_met_is_read_in_its_order() {
 /// it had, as zenoh-pico does at each declaration that names a key by a number it was not told
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `_Z_ERROR_RETURN(_Z_ERR_KEYEXPR_UNKNOWN);`), hears
 /// each value put and each query while it stands, and is answered each time it asks: what is said to it
-/// goes behind a JOIN, however lately the last left. The JOINs are no more than its openings; those of
-/// a member that says nothing lie [`JOIN_APART_MS`] apart but for the node's asks; and none leaves once
-/// the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each interval of
-/// a member that says nothing. Turned red by a message that takes no JOIN ahead
+/// goes behind a JOIN, however lately the last left. Each member's JOINs are no more than the node's
+/// openings and its asks, a silent member's too, each opening being at a new address; and none leaves
+/// once the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each
+/// interval of a member that says nothing. Turned red by a message that takes no JOIN ahead
 /// (`MulticastDispatcher::tells_owed_join`), by an answer kept for the JOIN's time
-/// (`DirectSink::answer_member`), or by a JOIN at once for each opening (`JoinDebt::owe`). Run under
+/// (`DirectSink::answer_member`), or by more JOINs than one for each opening and ask. Run under
 /// each seed of `SEEDS`.
 #[cfg(all(
     feature = "interest-answer",
@@ -4461,9 +4461,9 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
                 }
             }
             let said = [0, 1].map(|at| joins()[at] - before[at]);
-            let most = [if says { OPENINGS.into() } else { apart }, apart + asked];
+            let most = usize::from(OPENINGS) + asked;
             assert!(
-                said[0] <= most[0] && said[1] <= most[1],
+                said[0] <= most && said[1] <= most,
                 "{said:?}, says {says}, seed {seed:#x}"
             );
             assert!(said[1] >= apart / 2, "CONTROL: {said:?}, seed {seed:#x}");

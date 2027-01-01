@@ -1566,10 +1566,17 @@ pub const JOIN_BEGUN_MS: u64 = 50;
 /// How many beacons are due by [`JOIN_BEGUN_MS`]: the last of them is 1,550 ms behind the Close.
 pub const JOINS_BEGUN: u8 = 5;
 
-/// How many JOINs in a row answer members never met before at once. A node that starts anew with
-/// each open has another id, and mostly another port, each time, which nothing tells from a new
-/// node: past this many with no rest between them, one more is answered as one met again.
+/// How many JOINs in a row answer members met at an address no member stood at, at once. A node
+/// that starts anew with each open has another id, and mostly another port, each time, which nothing
+/// tells from a new node: past this many with none given back ([`JOIN_SOON_BACK_MS`]), one more is
+/// answered as one that opens again where it was.
 const JOIN_SOON_MOST: u8 = 128;
+
+/// How long without a JOIN that answered gives back one of [`JOIN_SOON_MOST`], in milliseconds.
+/// zenoh-pico that opens its socket again and again, some fifty times a second, is so answered at
+/// once each time, and however many nodes come without end have a hundred such JOINs a second past
+/// the first, beside the ten of [`JOIN_APART_MS`].
+const JOIN_SOON_BACK_MS: u32 = 10;
 
 /// The least, in milliseconds, between two asks for what a node did not answer in a lease, whose own
 /// length is the least where that is more: zenoh-pico's interval between two JOINs. One that answers
@@ -1909,9 +1916,10 @@ const _: () = {
 };
 
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
-/// One never met before is answered at once, whenever the last answer left: its first ask ends
-/// with no answer where the members it would ask are not known to it yet. One met again, at an
-/// address or under an id already known, waits [`JOIN_AGAIN_MS`] after the last answer, twice as
+/// One met at an address no member stood at is answered at once, whatever its id, whenever the last
+/// answer left: it heard none of them, and its first ask ends with no answer where the members it
+/// would ask are not known to it yet. One that opens again where it was, under its id or another,
+/// waits [`JOIN_AGAIN_MS`] after the last answer, twice as
 /// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that: so where the
 /// session says nothing meanwhile. What it says next, it says behind that JOIN, as the member would
 /// drop it, and so at most one leaves for each time a member is met.
@@ -2002,6 +2010,18 @@ impl JoinDebt {
         }
     }
 
+    /// Give back one of [`JOIN_SOON_MOST`] for each [`JOIN_SOON_BACK_MS`] since the last JOIN that
+    /// answered.
+    fn give_back(&mut self, now_ms: u64) {
+        // `from_ms` lies [`JOIN_AGAIN_MS`] past that JOIN. Divided in 32 bits, which a 32-bit
+        // target does with no call.
+        const FULL_MS: u64 = JOIN_SOON_MOST as u64 * JOIN_SOON_BACK_MS as u64;
+        let last_ms = self.from_ms.saturating_sub(JOIN_AGAIN_MS);
+        let since_ms = now_ms.saturating_sub(last_ms).min(FULL_MS) as u32;
+        let back = (since_ms / JOIN_SOON_BACK_MS) as u8;
+        self.soon_left = self.soon_left.saturating_add(back).min(JOIN_SOON_MOST);
+    }
+
     /// One leaves that answers members met again: the next waits longer.
     fn widen(&mut self) {
         self.apart_ms = self.apart_ms.saturating_mul(2).min(Self::APART_MS);
@@ -2017,6 +2037,9 @@ impl JoinDebt {
             return;
         }
         self.rest(now_ms);
+        if !again {
+            self.give_back(now_ms);
+        }
         let again = again || self.soon_left == 0;
         let waits = again && now_ms < self.due_ms();
         let owes = if waits { Self::LATER } else { Self::NOW };
@@ -4714,8 +4737,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 #[cfg(feature = "group-key-form")]
                 self.naming.moved();
                 if !self.owes_join.answered_by(next, now_ms) {
-                    // One that comes back past its lease is no such: a lease lies between two.
-                    self.owes_join.owe(now_ms, beside || left.is_some());
+                    // One met at an address no member stood at is new there, whatever its id: a
+                    // socket opened anew heard no JOIN sent before it. Only one that took another's
+                    // address opens again where it was.
+                    self.owes_join.owe(now_ms, left.is_some());
                 }
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
@@ -10027,7 +10052,10 @@ mod tests {
         assert!(d.take_owed_join());
         assert_eq!(d.join_due_ms(), u64::MAX, "taken");
 
-        d.ingest_join(ZID_B, SRC_C, next(0), 1_012);
+        // It opens again where it was: heard once, then its numbers anew.
+        let heard = d.admit_member_head(SRC_B, frame_head(true, 0), 1_012);
+        assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+        d.ingest_join(ZID_B, SRC_B, next(0), 1_012);
         assert_eq!(d.tells_owed_join(), Some(true), "a message takes it ahead");
         assert!(!d.take_owed_join(), "not yet");
         assert_eq!(d.join_due_ms(), 1_011 + JOIN_AGAIN_MS, "met again");
@@ -10048,6 +10076,10 @@ mod tests {
         assert_eq!(d.join_due_ms(), 0, "opened anew, long after the last");
         d.note_joined(3_010, false);
         assert_eq!(d.join_due_ms(), 0, "what is owed at once stays so");
+        d.note_joined(3_010, true);
+        let moved = d.ingest_join(ZID_B, SRC_C, next(0), 3_011);
+        assert_eq!(moved, JoinOutcome::Admitted);
+        assert_eq!(d.join_due_ms(), 0, "its id known, at a new address");
     }
 
     /// Nodes that open again and again at one address, under the id they had or another each time, or
@@ -10296,14 +10328,15 @@ mod tests {
     }
 
     /// The JOINs of a group beside nodes that each open anew fifty times a second, at another address
-    /// each time: a member that says nothing says one an interval of [`JOIN_APART_MS`], and one that
-    /// speaks one more for each message at the most, and never more than there were openings. The
-    /// CONTROL is that they answer at all. Turned red by one at once for each opening
-    /// (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
+    /// each time: a member answers each at once while it has one of [`JOIN_SOON_MOST`] left, one
+    /// given back each [`JOIN_SOON_BACK_MS`], so past them it says no more than that rate beside one
+    /// an interval of [`JOIN_APART_MS`] and one for each message, and never more than there were
+    /// openings. The CONTROL is that they answer at all. Turned red by one at once for each opening
+    /// with no bound (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
     /// (`MulticastDispatcher::meet_join_seated`). Its counts are read with `--nocapture`.
     #[test]
     fn a_group_beside_nodes_that_open_all_the_while_says_few_joins() {
-        const LASTS_MS: u64 = 1_000;
+        const LASTS_MS: u64 = 3_000;
         const OPENS_MS: u64 = 20;
         for count in [8, 32, 100u8] {
             for openers in [1, 4u8] {
@@ -10358,12 +10391,14 @@ mod tests {
                     let each = joins.div_ceil(nodes.len());
                     std::println!(
                         "{count} members, {openers} that open, a message each {says_ms:?} ms: \
-                         {joins} JOINs a second, {each} each, of {openings} openings"
+                         {joins} JOINs in {LASTS_MS} ms, {each} each, of {openings} openings"
                     );
                     let apart = (LASTS_MS / JOIN_APART_MS) as usize + 7;
                     let messages = says_ms.map_or(0, |says_ms| (LASTS_MS / says_ms) as usize);
+                    let at_once = usize::from(JOIN_SOON_MOST)
+                        + (LASTS_MS / u64::from(JOIN_SOON_BACK_MS)) as usize;
                     assert!(
-                        each <= openings.min(apart + messages),
+                        each <= openings.min(at_once + apart + messages),
                         "{count} {openers} {says_ms:?}"
                     );
                     assert!(each >= apart / 2, "CONTROL: {each}");
@@ -10402,6 +10437,94 @@ mod tests {
             })
             .collect();
         assert_eq!(apart, [5, 10, 20, 40, 80, 100]);
+    }
+
+    /// A node that opens its socket again and again under one id, each time at a port no member stood
+    /// at, as zenoh-pico does some fifty times a second, is answered at once each time, far past
+    /// [`JOIN_SOON_MOST`] openings. The one before stands while it opens, as it does for its lease,
+    /// so each is met under a known id. Turned red by such a node held back as one that opens again
+    /// where it was (`MulticastDispatcher::meet_join_seated`), or by a budget none is given back to
+    /// (`JoinDebt::give_back`).
+    #[test]
+    fn a_node_known_by_its_id_is_answered_at_once_at_each_new_address() {
+        let mut d = running_dispatcher::<4>(60_000);
+        let mut now_ms = 10_000;
+        d.note_joined(now_ms, true);
+        let at = |nth: u16| SocketAddr::from(([10, 0, 0, 9], 9_000 + nth));
+        for nth in 0..400_u16 {
+            now_ms += [19, 11, 31, 10, 22][usize::from(nth % 5)];
+            let met = d.ingest_join(ZID_A, at(nth), sn0(), now_ms);
+            assert_eq!(met, JoinOutcome::Admitted, "{nth}");
+            assert_eq!(d.join_due_ms(), 0, "opening {nth}");
+            d.note_joined(now_ms, true);
+            if nth >= 1 {
+                assert!(d.close_by_src(at(nth - 1)), "CONTROL: {nth}");
+            }
+        }
+    }
+
+    /// One node that opens again where it was, again and again, widens the one debt the session
+    /// keeps for all of them; another that opens its socket again meanwhile, at a new port under its
+    /// id, is answered at once all the same, and so is the first once it does. The CONTROL is the
+    /// wait the debt is at. Turned red by a node at a new address held to that wait
+    /// (`JoinDebt::owe`).
+    #[test]
+    fn a_node_at_a_new_address_is_answered_at_once_beside_one_opening_again_where_it_was() {
+        let mut d = running_dispatcher::<8>(60_000);
+        let mut now_ms = 10_000;
+        d.note_joined(now_ms, true);
+        d.ingest_join(ZID_B, SRC_B, sn0(), now_ms);
+        d.note_joined(now_ms, true);
+        let opens = |d: &mut MulticastDispatcher<8>, now_ms| {
+            d.ingest_join(ZID_A, SRC_A, sn0(), now_ms);
+            d.admit_member_head(SRC_A, frame_head(true, 0), now_ms);
+        };
+        opens(&mut d, now_ms);
+        for _ in 0..6 {
+            d.note_joined(d.join_due_ms().max(now_ms), true);
+            now_ms += 20;
+            opens(&mut d, now_ms);
+        }
+        assert!(d.join_due_ms() > now_ms, "CONTROL: it waits");
+        d.ingest_join(ZID_B, SRC_C, sn0(), now_ms);
+        assert_eq!(d.join_due_ms(), 0, "the second node, moved");
+        d.note_joined(now_ms, true);
+        let moved = SocketAddr::from(([10, 0, 0, 9], 9_999));
+        d.ingest_join(ZID_A, moved, sn0(), now_ms + 1);
+        assert_eq!(d.join_due_ms(), 0, "the first, moved");
+    }
+
+    /// Nodes never met before that come every millisecond, each under its own id and port, have no
+    /// more JOINs than [`JOIN_SOON_MOST`] and one each [`JOIN_SOON_BACK_MS`] past them, beside the few
+    /// of the widening interval. The CONTROL is that each is admitted and the count goes on. Turned red
+    /// by a budget given back for less than that long, or by none kept.
+    #[test]
+    fn new_nodes_that_come_without_end_have_no_more_joins_than_the_rate_allows() {
+        const LASTS_MS: u64 = 3_000;
+        let mut d = running_dispatcher::<4>(60_000);
+        let start_ms = 10_000;
+        d.note_joined(start_ms, true);
+        let mut joins = 0;
+        for nth in 0..LASTS_MS as u16 {
+            let now_ms = start_ms + 1 + u64::from(nth);
+            let src = SocketAddr::from(([10, 0, 1, 1], 1_000 + nth));
+            let mut id = [0x5A; 16];
+            id[..2].copy_from_slice(&nth.to_le_bytes());
+            let met = d.ingest_join(SessionZid::from_array(id), src, sn0(), now_ms);
+            assert_eq!(met, JoinOutcome::Admitted, "{nth}");
+            if d.join_due_ms() <= now_ms {
+                d.note_joined(now_ms, true);
+                joins += 1;
+            }
+            assert!(d.close_by_src(src));
+        }
+        let most = u64::from(JOIN_SOON_MOST);
+        let refilled = LASTS_MS / u64::from(JOIN_SOON_BACK_MS);
+        assert!(
+            (most + refilled - most / 2..=most + refilled + LASTS_MS / JOIN_APART_MS)
+                .contains(&joins),
+            "{joins} JOINs"
+        );
     }
 
     /// A member that begins again at its address, which its JOIN says by a number no higher than its
