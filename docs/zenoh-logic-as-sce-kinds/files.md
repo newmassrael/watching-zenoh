@@ -1006,6 +1006,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/forms.rs` | S9 | |
 | `crates/wz-heap/src/kept.rs` | S9 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
+| `crates/wz-heap/src/lent.rs` | S9 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-heap/src/test_heap.rs` | excluded: test | The allocator of a unit test binary, which counts and refuses allocations a test asks it to; compiled only under `#[cfg(any(test, feature = "test-doors"))]` (`lib.rs`). |
 | `crates/wz-heap/src/tlsf.rs` | S3 | |
