@@ -10,6 +10,9 @@ use super::*;
     feature = "rx-control"
 ))]
 use sce_forge_runtime::codec::SceReader;
+// Of this module's own: it tells an id of neither message space in every build that pulls records,
+// those that read no kind among them.
+use wz_codecs::wire_const;
 
 /// The records of `payload`, a frame's, each read where it lies as soon as its kind is read, judged
 /// by the owned rule, and handed to `each`, until `each` takes no more, a transport message begins,
