@@ -136,35 +136,24 @@ pub fn endpoint_config(endpoint: &str) -> &str {
 /// The locator of an endpoint: its text before its first `?` or `#`, as zenoh-pico's link names
 /// the locator it opens ([`crate::endpoint::EndpointView::locator`]), read without the parts after it.
 pub fn endpoint_locator(endpoint: &str) -> &str {
-    split_tail(endpoint).0
+    let at = endpoint
+        .bytes()
+        .position(|byte| byte == LOCATOR_METADATA_SEPARATOR || byte == LOCATOR_CONFIG_SEPARATOR);
+    // A separator is a whole character, so the cut lies between two.
+    at.and_then(|at| endpoint.get(..at)).unwrap_or(endpoint)
 }
 
-/// `text` before its first `?` or `#`, the metadata a `?` before every `#` opens up to the first
-/// `#`, the config after the first `#`, and whether either separator was met: the one cut of an
-/// endpoint's tail, for an endpoint's text ([`crate::endpoint::read_endpoint`]) and a locator's
-/// body alike.
-pub(crate) fn split_tail(text: &str) -> (&str, &str, &str, bool) {
-    let Some(at) = text
-        .bytes()
-        .position(|byte| byte == LOCATOR_METADATA_SEPARATOR || byte == LOCATOR_CONFIG_SEPARATOR)
-    else {
-        return (text, "", "", false);
-    };
-    // SAFETY: the byte at `at` is an ASCII separator, a whole character, so `at` lies on a
-    // character boundary of `text`, and so does the end of that byte, at most its end.
-    let (head, separator, after) = unsafe {
-        (
-            text.get_unchecked(..at),
-            *text.as_bytes().get_unchecked(at),
-            text.get_unchecked(at.wrapping_add(1)..),
-        )
-    };
-    if separator == LOCATOR_CONFIG_SEPARATOR {
-        return (head, "", after, true);
+/// What stands in `text` behind `locator`, its text before its first `?` or `#`
+/// ([`endpoint_locator`]): the metadata a `?` before every `#` opens up to the first `#`, and the
+/// config after the first `#`. The one cut of an endpoint's tail, for an endpoint's text
+/// ([`crate::endpoint::read_endpoint`]) and a locator's body alike.
+pub(crate) fn tail_of<'a>(text: &'a str, locator: &str) -> (&'a str, &'a str) {
+    let tail = text.get(locator.len()..).unwrap_or("");
+    let after = tail.get(1..).unwrap_or("");
+    if tail.as_bytes().first() == Some(&LOCATOR_CONFIG_SEPARATOR) {
+        return ("", after);
     }
-    let (metadata, config) =
-        split_once_byte(after, LOCATOR_CONFIG_SEPARATOR).unwrap_or((after, ""));
-    (head, metadata, config, true)
+    split_once_byte(after, LOCATOR_CONFIG_SEPARATOR).unwrap_or((after, ""))
 }
 
 /// R311y469 — the three spans of a locator BODY (everything after the
@@ -202,7 +191,8 @@ pub(crate) struct LocatorParts<'a> {
 /// which agrees with zenoh byte-for-byte on every string zenoh accepts and
 /// keeps `address` / `config` equal to its accessors on the rest.
 pub(crate) fn split_locator_parts(body: &str) -> LocatorParts<'_> {
-    let (address, metadata, config, _) = split_tail(body);
+    let address = endpoint_locator(body);
+    let (metadata, config) = tail_of(body, address);
     LocatorParts {
         address,
         metadata,
