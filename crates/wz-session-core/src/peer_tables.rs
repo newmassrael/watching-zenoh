@@ -929,6 +929,8 @@ pub enum TokenRow {
         id: u64,
         /// Whether it was told gone: its row stands for no token that is alive.
         gone: bool,
+        /// Whether its peer is held to declare it by its own word (`RowSaid::known`).
+        known: bool,
     },
 }
 
@@ -936,7 +938,8 @@ pub enum TokenRow {
 /// keys `keys` makes, and its own.
 ///
 /// # Safety
-/// No row of the session's tables is written, or let go of, while the rows are read.
+/// No row of the session's tables is let go of, nor its key written, while the rows are read, and what
+/// one says of its declaration is written at most between the reads of two.
 #[cfg(wz_token_lists)]
 pub unsafe fn tokens_on(keys: &crate::key_arena::LentKeys, key: &str) -> TokenRows {
     // SAFETY: the caller's.
@@ -999,6 +1002,7 @@ impl Iterator for TokenRows {
                     face: usize::from(posting.face),
                     id,
                     gone: row.said.is_gone(),
+                    known: row.said.known(crate::declare::remote::DeclKind::Token),
                 });
             }
         }
@@ -3256,6 +3260,7 @@ mod lent_tests {
                                     face,
                                     id,
                                     gone: false,
+                                    known: true,
                                 } => (face, id),
                                 other => panic!("order {order}: {other:?}"),
                             })
