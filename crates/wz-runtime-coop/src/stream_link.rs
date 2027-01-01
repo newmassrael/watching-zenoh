@@ -16891,6 +16891,70 @@ mod tests {
             }
         }
 
+        /// A link told that its close listens for nothing of its peer waits for that peer as any other while
+        /// it owes it something: a Close the stream had no room for is written once it has some, and
+        /// while the peer's stack has yet to take it the link stands, each within the lease the peer said.
+        /// The CONTROLs are the same close of a link told nothing, and the end once every byte is taken.
+        /// Turned red by a link that is through with its peer before the peer's stack has every byte
+        /// (`StreamFlow::done_by_us`), or by one that forgets the lease as it is told
+        /// (`StreamState::listen_no_more`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_told_to_listen_no_more_gives_its_peer_what_it_owes_first() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            use wz_session_core::link::LostCause;
+            for (listens, room_comes) in
+                [(true, true), (false, true), (true, false), (false, false)]
+            {
+                let case = std::format!("listens: {listens}, room comes: {room_comes}");
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = carried(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                let due_us = 5 + leased_us(&link, &actions);
+                if !listens {
+                    wz_session_core::link::BoxedLinkDriver::listen_no_more(&*link);
+                }
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held: 0,
+                }));
+                pipe(&link).takes.set(Some(0));
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us }, "{case}");
+                if !room_comes {
+                    assert_eq!(
+                        link.close_turn(due_us - 1),
+                        CloseTurn::Owes { due_us },
+                        "{case}"
+                    );
+                    assert_eq!(link.close_turn(due_us), CloseTurn::Ended, "{case}");
+                    assert_eq!(link.lost(), Some(LostCause::CloseExpired), "{case}");
+                    continue;
+                }
+                pipe(&link).takes.set(None);
+                let _ = link.close_turn(5);
+                let wire = pipe(&link).writes.borrow().concat();
+                assert_eq!(
+                    frames_of(&wire)
+                        .last()
+                        .and_then(|frame| frame.first())
+                        .map(|head| head & 0x1f),
+                    Some(wz_session_core::wire_const::T_MID_CLOSE),
+                    "{case}: {wire:?}"
+                );
+                assert_eq!(link.read_out_turn(5), CloseTurn::Reads { due_us }, "{case}");
+                assert_eq!(link.lost(), None, "{case}");
+                pipe(&link).acknowledged.set(true);
+                let through = match listens {
+                    true => CloseTurn::Reads { due_us },
+                    false => CloseTurn::Ended,
+                };
+                assert_eq!(link.read_out_turn(5), through, "{case}");
+            }
+        }
+
         /// A peer that never ends its stream holds the close, once its stack has every byte, for the
         /// lease it said and no longer: the reader's turn at that length lets go,
         /// the link ended in order. While the stack holds bytes for it the length does not begin, and
