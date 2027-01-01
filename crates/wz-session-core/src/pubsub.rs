@@ -824,6 +824,19 @@ pub struct SubInterestRefusals {
     pub owed_answers: u32,
 }
 
+/// What became of an Interest of a group's member that is to be kept owed
+/// (`TableViewMut::owe_member_interest`).
+#[cfg(wz_owes_interest)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwedAsk {
+    /// It is kept, or owed nothing.
+    Kept,
+    /// One that asks the same under its id is kept already, for both.
+    Stood,
+    /// No row keeps it.
+    NoRoom,
+}
+
 /// A linked peer's CURRENT Interest as an answer written from the session's own tables reads it
 /// (`SubscriberPeer::take_link_interest`): its id, the kinds of declaration it asks for, whether
 /// it asks them aggregated, its key and what its aggregated declarations are told by.
@@ -4174,7 +4187,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// whichever member asked it, is kept as that one, as the group is answered by the id alone; one
     /// that asks otherwise is kept beside it. An Interest that asks for nothing that stands
     /// (`crate::interest_build::asks_what_stands`), or whose key names nothing declared, is owed
-    /// nothing. Whether what it is owed is kept.
+    /// nothing.
     #[cfg(wz_owes_interest)]
     pub fn owe_member_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
@@ -4182,7 +4195,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
         out: crate::wireexpr_resolve::KeyexprOut<'_>,
-    ) -> bool {
+    ) -> OwedAsk {
         let (table, keys) = self.parts();
         let SubscriberPeer {
             naming, interests, ..
@@ -4190,7 +4203,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         let body = crate::interest_build::interest_body(&interest.header_c_or_f);
         let asks = crate::interest_build::asks_what_stands(interest);
         let Some(body) = body.filter(|_| asks) else {
-            return true;
+            return OwedAsk::Kept;
         };
         let key = match body.keyexpr.as_option() {
             Some(wire) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
@@ -4200,7 +4213,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
                 out,
             ) {
                 Ok(Some(key)) => LinkKey::Key(key),
-                Ok(None) => return true,
+                Ok(None) => return OwedAsk::Kept,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => LinkKey::PastBound,
             },
             None => LinkKey::Every,
@@ -5947,16 +5960,22 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Keep `read`, a group member's Interest, owed (`TableViewMut::owe_member_interest`), which asks for
-    /// the key expressions where `keyexprs`: whether it is kept.
-    fn owe_member(&mut self, keys: &P::Keys, read: &LinkInterest<'_>, keyexprs: bool) -> bool {
+    /// the key expressions where `keyexprs`.
+    fn owe_member(&mut self, keys: &P::Keys, read: &LinkInterest<'_>, keyexprs: bool) -> OwedAsk {
         let mut owed = OwedCurrent::of(read, None);
         if keyexprs {
             owed.asks |= OwedCurrent::KEYEXPRS;
         }
-        let kept = self.rows_ref(keys).into_rows().any(|row| {
+        let stands = self.rows_ref(keys).into_rows().any(|row| {
             row.interest_id == read.id && row.owed.asks == owed.asks && row.keyed_as(read.key)
         });
-        kept || self.keep_owed(keys, read, owed)
+        if stands {
+            OwedAsk::Stood
+        } else if self.keep_owed(keys, read, owed) {
+            OwedAsk::Kept
+        } else {
+            OwedAsk::NoRoom
+        }
     }
 
     /// `TableViewMut::answer_owed_members`.

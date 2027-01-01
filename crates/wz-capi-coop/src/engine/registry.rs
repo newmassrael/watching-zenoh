@@ -4363,13 +4363,13 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// Keep what the Interest `record` asks for of what stands, a member's of the group whose face is `face`,
     /// owed in the rows of the group's side (`TableViewMut::owe_member_interest`): what
     /// [`Self::member_ask`] would answer, for [`Self::answer_owed_members`] to answer once the member
-    /// heard a JOIN. Whether what it is owed is kept.
+    /// heard a JOIN.
     #[cfg(all(feature = "group", feature = "interest-answer"))]
     pub(super) fn owe_member_ask(
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) -> bool {
+    ) -> wz_session_core::pubsub::OwedAsk {
         use wz_session_core::wireexpr_resolve::ComposeRoom;
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -4378,7 +4378,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         );
         let Some((set, interest)) = looked.zip(record.interest()) else {
-            return true;
+            return wz_session_core::pubsub::OwedAsk::Kept;
         };
         let app: &mut App<Abi> = &mut self.state.app;
         set.peer.subscribers_mut().owe_member_interest(

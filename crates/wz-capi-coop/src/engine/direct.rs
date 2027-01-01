@@ -3321,7 +3321,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if joins {
             notes.owe_join();
         }
-        if held.0.hand().owe_member_ask(self.records.face, record) {
+        let owed = held.0.hand().owe_member_ask(self.records.face, record);
+        if owed != wz_session_core::pubsub::OwedAsk::NoRoom {
             notes.keep_asked();
         } else {
             notes.count_reply_drop();
@@ -4112,9 +4113,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         if !waits && (once || !current) {
                             return;
                         }
-                        if held.0.hand().owe_member_ask(face, record) {
-                            // With the others of its frame, whose asker takes one answer to them all
-                            // for as good as one to each.
+                        use wz_session_core::pubsub::OwedAsk;
+                        let mut owed = held.0.hand().owe_member_ask(face, record);
+                        // Asked twice in one frame, it is answered twice (`repeated-current-interest`).
+                        if owed == OwedAsk::Stood && !waits && group.keeps.get() {
+                            notes.answers_kept(tx, true);
+                            answer_awaited(&mut held.0, notes, tx, true);
+                            owed = held.0.hand().owe_member_ask(face, record);
+                        }
+                        if owed != OwedAsk::NoRoom {
+                            // With the others of its frame: one datagram answers them all.
                             (waits, kept) = (true, !waits);
                             notes.keep_asked();
                         } else if !waits {
