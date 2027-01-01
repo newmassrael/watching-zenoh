@@ -11429,6 +11429,13 @@ mod woken {
     fn a_datagram_handed_in_wakes_a_read_that_waits_on_the_group() {
         let (member, stack, transport) = open_alone(host::Clock, u32::MAX);
         let link = stack.link.lock().unwrap().expect("the group was joined");
+        // A session opens with its Close and JOIN, the JOIN once more by itself, and the beacons
+        // close behind them, each due by itself: the reads that send them end at those dues, and
+        // the read this test times begins behind the last.
+        let opening = 2 + usize::from(wz_session_core::multicast_dispatch::JOINS_BEGUN);
+        while stack.sent.lock().unwrap().len() < opening {
+            SessionDrive::read(&*member, false).expect("the session is open");
+        }
         let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();
