@@ -154,6 +154,15 @@ impl Lapsed {
     };
 }
 
+/// The one member a JOIN ends, if any.
+#[derive(Clone, Copy)]
+pub(super) enum JoinEnds {
+    /// The one that stood at its address, of another node, which ended as said; or none.
+    Ended(Lapsed),
+    /// The member of the JOIN's own node in this row, for the room it is met in.
+    Oldest(usize),
+}
+
 /// The end of an answer a node said, as `group_member.scxml` reads it (`member_answer_schema.scxml`).
 pub type AnswerEnd = GroupMemberAnswerEndRef;
 
@@ -686,8 +695,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Meet the JOIN of a member that stands or is to: `found` the row it stands in, `here` the row of the
-    /// JOIN's address where its node is known there, and `left` what the going of another node that had the
-    /// address came to: that address is free, so none of this node's makes room for it. What it says of its
+    /// JOIN's address where its node is known there, and `ends` the member the JOIN ends. What it says of its
     /// node's life is read under either rule; under zenoh's the numbers held of a member stand but where
     /// that life is another, a JOIN of its being no more than a message heard from it.
     pub(super) fn meet_node(
@@ -697,14 +705,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             JoinBaseline,
             Option<[sn::MulticastRxPair; crate::qos::Priority::NUM]>,
         ),
-        (here, left): (Option<usize>, Lapsed),
-        leaves: Option<usize>,
+        (here, ends): (Option<usize>, JoinEnds),
         room: impl FnOnce() -> bool,
         on_evict: OnEvict<'_, W::Chains>,
     ) -> JoinMet {
         let &HeardJoin {
             zid, src, now_ms, ..
         } = join;
+        let (left, leaves) = match ends {
+            JoinEnds::Ended(left) => (left, None),
+            JoinEnds::Oldest(leaves) => (Lapsed::NONE, Some(leaves)),
+        };
         let sent = next_reliable(&baseline, qos_next_sns.as_ref());
         let ring = sn::mask_from_res(baseline.sn_res);
         let found = here.filter(|row| self.standing_at(*row).is_some());
@@ -2484,7 +2495,7 @@ mod tests {
     /// A node that stands at as many addresses as it may and is met at one another node stands at ends that
     /// node, told by the JOIN, and none of its own, and has the address at its next JOIN: one JOIN ends one
     /// member, so each is told. Turned red by an address of its own let go of by the same JOIN, which hid the
-    /// other's end (`MulticastDispatcher::meet_join_seated`), or by one address more than it may have.
+    /// other's end (`MulticastDispatcher::meet_join_behind`), or by one address more than it may have.
     #[test]
     fn a_node_at_as_many_addresses_as_it_may_hides_the_end_of_none() {
         let mut d = kept::<{ 4 * ADDRESSES_OF_A_NODE }>();

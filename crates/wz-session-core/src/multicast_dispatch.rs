@@ -132,7 +132,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 mod nodes;
 pub use nodes::{AnswerEnd, HeadMet, Lapsed, TokenSaid};
-use nodes::{Departs, Ear, NodeSeat};
+use nodes::{Departs, Ear, JoinEnds, NodeSeat};
 
 // The bits [`Untold`] holds are set and cleared by a read-modify-write, which a core with no
 // compare-and-swap (`thumbv6m`) has not, so its byte is portable-atomic's there.
@@ -3102,12 +3102,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         let found = here.filter(|idx| self.standing_at(*idx).is_some());
         // A full table hears a node at the address it is met at last, and so does one that holds as many of
-        // it as it may: the one it was heard from least lately makes room.
-        let has_room = found.is_some() || self.has_room();
-        let crowded = || found.is_none() && self.addresses_of(&zid) >= ADDRESSES_OF_A_NODE;
-        let leaves = ((!has_room || crowded()) && self.running && admits)
+        // it as it may: the one it was heard from least lately makes room. A JOIN ends one member, which its
+        // caller tells: where it ended the one whose address it came from, the next finds the room.
+        let comes = found.is_none() && self.running && admits;
+        let crowded = comes && self.addresses_of(&zid) >= ADDRESSES_OF_A_NODE;
+        let has_room = (found.is_some() || self.has_room()) && !crowded;
+        let leaves = (comes && !has_room && left == Lapsed::NONE)
             .then(|| self.heard_first_at(&zid))
             .flatten();
+        let ends = leaves.map_or(JoinEnds::Ended(left), JoinEnds::Oldest);
         let has_room = has_room || leaves.is_some();
         if judges_rejoin && self.running && !has_room {
             self.count_refusal();
@@ -3131,8 +3134,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let met = self.meet_node(
             &join,
             (baseline, qos_next_sns),
-            (here, left),
-            leaves,
+            (here, ends),
             room,
             OnEvict::new(&mut on_evict),
         );

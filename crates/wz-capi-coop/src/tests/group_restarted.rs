@@ -1107,7 +1107,7 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
 /// A node that stands at as many addresses as it may and is met at another's ends that other, whose token
 /// is told gone at once, and holds on what it said itself; the address is its own from its next JOIN. The
 /// CONTROL is the token that stands till then. Turned red by the JOIN that ends the other told as the end of
-/// an address of the node's own (`MulticastDispatcher::meet_join_seated`).
+/// an address of the node's own (`MulticastDispatcher::meet_join_behind`).
 #[test]
 fn a_node_at_as_many_addresses_as_it_may_ends_the_one_whose_address_it_takes() {
     const OTHER: u8 = 13;
