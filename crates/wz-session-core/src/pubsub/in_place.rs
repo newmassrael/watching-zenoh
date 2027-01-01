@@ -180,7 +180,7 @@ fn sample_of<'s, E>(
         #[cfg(feature = "pubsub-ts-stack")]
         routed: true,
         // The session's tables do not know the face's peer: its engine states it.
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         link_peer: None,
         // The payload and the attachment are the link's, lent for the call: none is a shared
         // value a keeper could take a reference to.

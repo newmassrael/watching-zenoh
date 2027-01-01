@@ -958,7 +958,7 @@ pub struct Sample {
     /// The node at the far end of the link the sample came over, as its record stated it
     /// ([`SampleRef::stated_link_peer`](crate::sink::SampleRef::stated_link_peer)): a sample kept
     /// and handed on later still names it.
-    #[cfg(feature = "link-peer")]
+    #[cfg(feature = "sample-link-peer")]
     pub link_peer: Option<crate::session_zid::SessionZid>,
     /// Reliability classification from the link/transport layer.
     /// Defaults to [`Reliability::Reliable`] (zenoh-pico
@@ -989,7 +989,7 @@ impl Sample {
             ts_stack: self.ts_stack.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
             routed: self.routed,
-            #[cfg(feature = "link-peer")]
+            #[cfg(feature = "sample-link-peer")]
             link_peer: self.link_peer.map(crate::sink::LinkPeer::told),
             payload_shared: Some(&self.payload),
             attachment_shared: self.attachment.as_ref(),
@@ -1026,7 +1026,7 @@ impl Sample {
             sample.ts_stack = record.ts_stack.cloned();
             sample.routed = record.routed;
         }
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         {
             sample.link_peer = record.stated_link_peer();
         }
@@ -1057,7 +1057,7 @@ impl Sample {
             ts_stack: None,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: false,
-            #[cfg(feature = "link-peer")]
+            #[cfg(feature = "sample-link-peer")]
             link_peer: None,
             reliability: Reliability::default(),
         }
@@ -1080,7 +1080,7 @@ impl Sample {
             ts_stack: None,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: false,
-            #[cfg(feature = "link-peer")]
+            #[cfg(feature = "sample-link-peer")]
             link_peer: None,
             reliability: Reliability::default(),
         }

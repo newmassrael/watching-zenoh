@@ -67,10 +67,10 @@ use wz_capi_pico::transfer_receiver::*;
 use wz_capi_pico::transfer_sender::{
     zext_internal_transfer_sender_check, zext_internal_transfer_sender_null,
     zext_owned_transfer_sender_t, zext_transfer_result_t, zext_transfer_sender_drop,
-    zext_transfer_sender_get_frame_size, zext_transfer_sender_get_next, zext_transfer_sender_loan,
-    zext_transfer_sender_loan_mut, zext_transfer_sender_move, zext_transfer_sender_new,
-    zext_transfer_sender_options_t, zext_transfer_sender_set_next, zext_transfer_sender_split,
-    ZEXT_TRANSFER_ROLLOVER_RESTART,
+    zext_transfer_sender_get_frame_size, zext_transfer_sender_get_next_number,
+    zext_transfer_sender_loan, zext_transfer_sender_loan_mut, zext_transfer_sender_move,
+    zext_transfer_sender_new, zext_transfer_sender_options_t, zext_transfer_sender_set_next,
+    zext_transfer_sender_split, ZEXT_TRANSFER_ROLLOVER_RESTART,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -461,8 +461,9 @@ fn new_transfer_sender(
         );
         let mut next = u64::MAX;
         // SAFETY: a live sender; `next` is writable.
-        let read =
-            unsafe { zext_transfer_sender_get_next(zext_transfer_sender_loan(&this), &mut next) };
+        let read = unsafe {
+            zext_transfer_sender_get_next_number(zext_transfer_sender_loan(&this), &mut next)
+        };
         assert!(
             read == Z_OK && next == 0,
             "transfer_sender_new: a new sender's next number read {read}, {next}"
@@ -560,7 +561,7 @@ fn set_next(tx: &mut zext_owned_transfer_sender_t, rest: &[u8]) {
     let (made, rc, read) = unsafe {
         let made = zext_internal_transfer_sender_check(tx);
         let rc = zext_transfer_sender_set_next(zext_transfer_sender_loan_mut(tx), value);
-        let read = zext_transfer_sender_get_next(zext_transfer_sender_loan(tx), &mut next);
+        let read = zext_transfer_sender_get_next_number(zext_transfer_sender_loan(tx), &mut next);
         (made, rc, read)
     };
     let expected = if made { Z_OK } else { Z_ERR_NULL };

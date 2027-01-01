@@ -728,8 +728,8 @@ z_result_t wz_capi_c_e2e_sender_protect(
 /* The value the next frame carries, written to out. WZ_CAPI_C_E_NOT_FOUND
  * when the largest value was sent and the sender does not wrap, Z_ENULL for a
  * null argument; zeroed on every error. */
-z_result_t wz_capi_c_e2e_sender_get_next(const wz_capi_c_loaned_e2e_sender_t *this_,
-                                         uint64_t *out);
+z_result_t wz_capi_c_e2e_sender_get_next_counter(
+    const wz_capi_c_loaned_e2e_sender_t *this_, uint64_t *out);
 
 /* Make `value` the one the next frame carries. A value past the counter
  * field's width is accepted here and refused by the frame, as a start
@@ -876,7 +876,7 @@ z_result_t wz_capi_c_segment_sender_split(
 /* The number the next message carries, written to out.
  * WZ_CAPI_C_E_NOT_FOUND when the largest was sent and the sender does not
  * restart, Z_ENULL for a null argument; zeroed on every error. */
-z_result_t wz_capi_c_segment_sender_get_next(
+z_result_t wz_capi_c_segment_sender_get_next_number(
     const wz_capi_c_loaned_segment_sender_t *this_, uint64_t *out);
 
 /* Make `value` the number the next message carries. A value past the
