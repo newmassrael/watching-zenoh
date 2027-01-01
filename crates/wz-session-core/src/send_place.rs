@@ -3632,7 +3632,7 @@ impl PlaceState {
             && deadline.gives_up_batch(false, self.blocks())
         {
             self.held = false;
-            let _ = self.send_answered(io, &mut BatchUntil::given_up());
+            let _ = self.send_batch(io, Some(&mut BatchUntil::given_up()), 0);
             self.pay_stop(io);
         }
         false
