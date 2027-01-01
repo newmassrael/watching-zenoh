@@ -6,10 +6,10 @@
 //! to send.
 
 use super::*;
-#[cfg(all(feature = "replay-cache", wz_owes_answers))]
-use crate::engine::answered::chain_of;
 #[cfg(feature = "replay-cache")]
 use crate::engine::answered::PutBegins;
+#[cfg(all(feature = "replay-cache", wz_owes_answers))]
+use crate::engine::answered::{chain_of, PutTold};
 #[cfg(all(
     wz_face_places,
     wz_send_waits,
@@ -2173,9 +2173,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return put;
         }
         #[cfg(wz_owes_answers)]
-        let put = match link {
-            Some(run) => self.end_put_to_link(run, put),
-            None => self.end_put_of_a_run(put),
+        let put = match link.map_or_else(
+            || self.end_put_of_a_run(&put),
+            |run| self.end_put_to_link(run, &put),
+        ) {
+            Some(told) => FilteredPut::Sent(told.map(|()| 0)),
+            None => put,
         };
         put
     }
@@ -2183,50 +2186,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the caller of `put`, one of a run that puts to every link, is told once it ended.
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
     #[inline(always)]
-    fn end_put_of_a_run(&self, put: FilteredPut) -> FilteredPut {
+    fn end_put_of_a_run(&self, put: &FilteredPut) -> PutTold {
         if let FilteredPut::Sent(sent) = put {
-            let up = sent != Ok(0) || self.told_link_up();
-            return FilteredPut::Sent(self.answered.end_put(sent, up));
+            let up = *sent != Ok(0) || self.told_link_up();
+            return self.answered.end_put(sent, up);
         }
         let (lost, faces) = (self.answered).drop_put(|faces| self.puts_links_went(faces));
         if let Some(faces) = faces {
             self.leave_puts(&faces, crate::engine::room_wait::COMES_BACK);
         }
-        if lost {
-            FilteredPut::Sent(Err(FanoutError::LinkLost))
-        } else {
-            put
-        }
+        lost.then_some(Err(FanoutError::LinkLost))
     }
 
     /// What the caller of `put`, one made for the link `run` stands for alone, is told once it ended.
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
     #[inline(always)]
-    fn end_put_to_link(&self, run: &LinkRun, put: FilteredPut) -> FilteredPut {
+    fn end_put_to_link(&self, run: &LinkRun, put: &FilteredPut) -> PutTold {
         let sent = if let FilteredPut::Sent(sent) = put {
-            sent
+            sent.is_ok()
         } else {
             run.misses();
-            Ok(0)
+            true
         };
         let told = if run.lacked() {
-            Err(FanoutError::ComesBack)
+            Some(Err(FanoutError::ComesBack))
         } else if !(self.run_link_stands(run) && self.link_sends(run.at().0)) {
             // A link that ended under the put took it into nothing its peer reads, though a session
             // that passes such a link over says it went.
-            Err(FanoutError::LinkLost)
+            Some(Err(FanoutError::LinkLost))
         } else {
-            sent.inspect(|_| run.made())
+            if sent {
+                run.made();
+            }
+            None
         };
         // Not sent now, it goes on with no chain a run before began of it.
         if run.take_chain() {
             let (faces, sender) = chain_of(run);
             self.leave_puts(&faces, sender);
         }
-        match told {
-            Ok(_) => put,
-            lost => FilteredPut::Sent(lost),
-        }
+        told
     }
 
     /// Whether the link `run` stands for stands still.
