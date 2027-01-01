@@ -15,7 +15,6 @@ use wz_session_core::app_link_table::{
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::program_storage::Loose;
-use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid};
@@ -139,7 +138,7 @@ pub(super) struct Kept {
 pub(super) type Probe = (u8, Box<dyn Fn() -> bool + Send>);
 
 impl Network {
-    /// How many JOIN beacons `member` sent on the group.
+    /// How many JOINs `member` sent on the group for the JOIN's own sake or a value's (`super::is_beacon`).
     pub(super) fn beacons_of(&self, member: u8) -> usize {
         self.beacons
             .lock()
@@ -355,11 +354,7 @@ impl AppPort for MemberStack {
         if self.network.full.lock().unwrap().contains(&self.member) {
             return ProgramSend::WouldBlock;
         }
-        // A beacon is sent alone in its datagram; the low five bits of a header are its id.
-        if bytes
-            .first()
-            .is_some_and(|header| header & 0x1f == T_MID_JOIN)
-        {
+        if super::is_beacon(bytes) {
             let mut no_room = self.network.no_room.lock().unwrap();
             if let Some(at) = no_room.iter().position(|member| *member == self.member) {
                 no_room.remove(at);

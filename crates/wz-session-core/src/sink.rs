@@ -98,6 +98,11 @@ pub struct SampleRef<'a> {
     /// forwarded it.
     #[cfg(feature = "link-peer")]
     pub link_peer: Option<crate::session_zid::SessionZid>,
+    /// Whether that node did not say, as the message was read, that it told all it declared as the link came
+    /// up, so word of it may come behind the message. `false` where the engine does not say, and for a
+    /// router, whose word of a node comes before what it passes on.
+    #[cfg(feature = "link-peer")]
+    pub link_untold: bool,
     /// The storage `payload` lies in, when it lies in one a keeper may take a second reference to
     /// rather than copy the bytes out: the range of the frame a received sample arrived in.
     #[cfg(feature = "alloc")]
@@ -277,6 +282,8 @@ impl<'a> SampleRef<'a> {
             ts_stack: None,
             #[cfg(feature = "link-peer")]
             link_peer: None,
+            #[cfg(feature = "link-peer")]
+            link_untold: false,
             #[cfg(feature = "alloc")]
             payload_shared: None,
             #[cfg(feature = "alloc")]
@@ -340,6 +347,22 @@ impl<'a> SampleRef<'a> {
         }
     }
 
+    /// The same sample as one whose link's node may still declare what it held
+    /// ([`Self::is_link_untold`]): unchanged in a build whose samples carry none of it.
+    pub const fn stating_link_untold(self) -> Self {
+        #[cfg(feature = "link-peer")]
+        {
+            Self {
+                link_untold: true,
+                ..self
+            }
+        }
+        #[cfg(not(feature = "link-peer"))]
+        {
+            self
+        }
+    }
+
     /// The same sample as one that came over the link of `peer`, as [`Self::stated_link_peer`]
     /// answered it: unchanged in a build whose samples carry none.
     pub const fn stating_link_peer(self, peer: Option<crate::session_zid::SessionZid>) -> Self {
@@ -354,6 +377,19 @@ impl<'a> SampleRef<'a> {
         {
             let _ = peer;
             self
+        }
+    }
+
+    /// Whether the node the sample's link reaches may still declare what it held as the link came up
+    /// (`link_untold`): no in a build whose samples carry none of it.
+    pub const fn is_link_untold(&self) -> bool {
+        #[cfg(feature = "link-peer")]
+        {
+            self.link_untold
+        }
+        #[cfg(not(feature = "link-peer"))]
+        {
+            false
         }
     }
 

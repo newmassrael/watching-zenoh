@@ -28,8 +28,8 @@ fn number(nth: usize) -> ExprId {
 enum Kind {
     /// It holds the list and declares nothing. It ends an answer to an ask for tokens on a key alone.
     Listed,
-    /// It holds the list and declares a subscriber by a number of it. It answers an ask for the keys
-    /// members number on every key alone.
+    /// It holds the list and declares a subscriber by a number of it, unasked and at an ask for those on
+    /// every key. It ends an answer to an ask for the keys members number on every key alone.
     ListedDeclares,
     /// It numbers its keys itself, and says each that stands ahead of the end of an answer to an ask for
     /// them.
@@ -179,7 +179,7 @@ impl<'w> Silent<'w> {
                 continue;
             }
             answered += 1;
-            if self.kind == Kind::ListedDeclares {
+            if self.kind == Kind::ListedDeclares && ask.entities {
                 let subscriber = fx::declare(fx::decl_subscriber(1, number(1), None));
                 let arrives = arrives();
                 self.named += usize::from(arrives);

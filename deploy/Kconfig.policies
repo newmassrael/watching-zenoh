@@ -4833,7 +4833,8 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  no link whose read could stop before it: of the session's own queryables or
 	  tokens, of a member of a group, or passed on by a router; or where a reply was
 	  longer than the longest message the session rejoins, or named its key by an id
-	  the session holds no key of, and "the answer was cut short" where a datagram link or
+	  the session holds no key of, or came of a node of a group that the session had not
+	  heard join, and "the answer was cut short" where a datagram link or
 	  a group lost a message of a node that still owed the end of its answer, as the node's
 	  next one shows, or a group's message in fragments found no buffer free: nothing says
 	  what it carried, so the replies may be all there are, and "Not linked yet" where

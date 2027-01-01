@@ -270,6 +270,42 @@ fn a_late_publisher_is_detected_and_its_cache_is_recovered() {
     });
 }
 
+/// What a publisher that came back puts ahead of its token waits for what it put while it was away: its
+/// cache is asked as its token would ask it, though nothing recovers a hole. The CONTROL is the history
+/// its first token brings. Turned red by the sample handed on past the older one, which is then told lost.
+#[cfg(all(feature = "advanced", feature = "push"))]
+#[test]
+fn what_a_publisher_that_came_back_puts_ahead_of_its_token_waits_for_its_history() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+        sim.reads_until(
+            &engine,
+            "the router to see the startup get and the Interest",
+            || router.seen(|s| s.queries >= 1 && s.interests >= 1),
+        );
+        router.send(Command::HoldCache(&[0, 1]));
+        sim.rest(&engine);
+        router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
+        wait_for(&sim, &engine, &router, &delivered, &[0, 1]);
+        router.send(Command::UndeclareToken(1));
+        router.send(Command::HoldCache(&[2]));
+        sim.rest(&engine);
+        router.send(Command::PushSequenced("demo/data", &[3], 3));
+        router.send(Command::DeclareToken(2, "demo/data/@adv/pub/2/7/_"));
+        wait_for(&sim, &engine, &router, &delivered, &[0, 1, 2, 3]);
+        assert_eq!(
+            router.seen(|s| s.queries),
+            3,
+            "the token asked nothing more"
+        );
+    });
+}
+
 /// Publishers that appear at once in a session with room for one get have their caches asked all the
 /// same: the histories refused for want of a row are asked for by one get of every publisher's once
 /// the first get is over, the one of a publisher that numbers nothing among them, and what the first

@@ -1264,7 +1264,13 @@ typedef struct zext_session_counts_t {
                              lives, and a link's losses are in it when the
                              program is told the link ended. A member that
                              leaves a group moves nothing: what the group's link
-                             lost is the group's join's, whoever was there */
+                             lost is the group's join's, whoever was there. A
+                             message that may be dropped and was, another thread
+                             having held the session for the whole of its wait,
+                             is in this sum and in no link's: once where no link
+                             was chosen for it yet, and once where the program's
+                             own subscribers were not asked for it, whether or
+                             not one wanted it */
   uint64_t frames_lost;   /* the frames a link did not write, every link; they
                              carried messages of messages_lost, or parts of
                              them */

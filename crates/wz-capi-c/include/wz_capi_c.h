@@ -2948,7 +2948,7 @@ typedef void (*wz_capi_c_transfer_wake_fn)(void *context);
 /* How an endpoint is bound to its session
  * (wz_capi_c_transfer_endpoint_bind): 40 bytes on a 64-bit target, 20 on a
  * 32-bit one, with no padding; the layout of zext_transfer_binding_options_t.
- * Its wake, wake_drop and wake_context since revision
+ * A struct_size of 16 (8), which ends before wake, names none. Its wake, wake_drop and wake_context since revision
  * @abi-revision(transfer-endpoint-wake-c). */
 typedef struct wz_capi_c_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */

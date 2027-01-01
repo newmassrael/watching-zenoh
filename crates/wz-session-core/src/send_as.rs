@@ -3,7 +3,7 @@
 
 //! [`SendAs`], how one publication rides the wire. It holds a priority and two flags and
 //! nothing that allocates, so every build compiles it, where the options of a publish need
-//! `alloc`.
+//! `alloc`. What reads a message's QoS byte needs a storage profile, as `crate::sample` does.
 
 use crate::qos::Priority;
 
@@ -23,6 +23,7 @@ pub struct SendAs {
 impl SendAs {
     /// On `priority`'s conduit, for a sender that states its express flag in the message's own `qos`
     /// alone.
+    #[cfg(feature = "storage-profile")]
     pub const fn by_qos(qos: crate::sample::QosLevel, reliable: bool, priority: Priority) -> Self {
         Self {
             reliable,

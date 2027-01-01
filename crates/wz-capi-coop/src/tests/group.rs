@@ -10275,7 +10275,7 @@ mod mapped {
             // The second's first datagram that is no beacon is the ask it sends as it comes up.
             let ask = sent
                 .iter()
-                .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+                .position(|(from, datagram)| *from == 2 && !crate::tests::is_beacon(datagram))
                 .expect("the second asked");
             let answer = sent
                 .iter()
@@ -11274,10 +11274,12 @@ mod cut {
             let Some(join) = decode_join(datagram) else {
                 continue;
             };
-            if let Some(next) = wire[at + 1..]
-                .iter()
-                .find_map(|later| reliable_sn(later.as_slice()))
-            {
+            // An ask for what stands lies behind a JOIN in one datagram.
+            let behind = |sent: &Vec<u8>| {
+                let join = wz_session_core::join_decode::read_join(sent);
+                reliable_sn(&sent[join.map_or(0, |(_, len)| len)..])
+            };
+            if let Some(next) = wire[at..].iter().find_map(behind) {
                 assert_eq!(
                     join.next_sn_reliable, next,
                     "the JOIN at {at} advertises the next reliable datagram written"
@@ -14488,10 +14490,9 @@ mod member_interest {
         let _asked = subscribe(&session, "demo/answer/a");
         turns.for_ms(OPENING_MS);
         let joins = |since: usize| {
-            said(&network, since, None)
-                .iter()
-                .filter(|said| **said == Said::Join)
-                .count()
+            let sent = network.datagrams.lock().unwrap();
+            let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
+            sent[since..].iter().filter(joins).count()
         };
         let reads = || turns.for_ms(40);
         let since = network.datagrams.lock().unwrap().len();

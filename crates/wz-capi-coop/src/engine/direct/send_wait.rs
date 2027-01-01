@@ -117,7 +117,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_in_program_call() {
             return None;
         }
-        Some(Self::totals_of(&self.lock_called().0).lost_messages)
+        Some(self.totals_of(&self.lock_called().0).lost_messages)
     }
 
     /// Write what the program's open batch holds, the batch left open, where it opened one.

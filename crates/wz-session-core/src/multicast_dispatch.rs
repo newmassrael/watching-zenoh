@@ -845,9 +845,10 @@ const ADDRESSES_OF_A_NODE: usize = 8;
 /// member that is known begins none, so two that hear each other end.
 pub const JOINS_ANSWERED: u8 = 3;
 
-/// How many JOINs in a row answer members never met before at once. A node that starts anew with
-/// each open has another id, and mostly another port, each time, which nothing tells from a new
-/// node: past this many with no rest between them, one more is answered as one met again.
+/// How many JOINs in a row answer members met at an address no member stood at, at once. A node
+/// that starts anew with each open has another id, and mostly another port, each time, which nothing
+/// tells from a new node: past this many with none given back ([`JOIN_SOON_BACK_MS`]), one more is
+/// answered as one that opens again where it was.
 const JOIN_SOON_MOST: u8 = 128;
 
 /// How much longer an ask waits with each member past the second, in milliseconds: more than a datagram
@@ -960,9 +961,10 @@ const _: () = {
 };
 
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
-/// One never met before is answered at once, whenever the last answer left: its first ask ends
-/// with no answer where the members it would ask are not known to it yet. One met again, at an
-/// address or under an id already known, waits [`JOIN_AGAIN_MS`] after the last answer, twice as
+/// One met at an address no member stood at is answered at once, whatever its id, whenever the last
+/// answer left: it heard none of them, and its first ask ends with no answer where the members it
+/// would ask are not known to it yet. One that opens again where it was, under its id or another,
+/// waits [`JOIN_AGAIN_MS`] after the last answer, twice as
 /// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that: so where the
 /// session says nothing meanwhile. What it says next, it says behind that JOIN, as the member would
 /// drop it, and so at most one leaves for each time a member is met.
@@ -1153,6 +1155,18 @@ impl JoinDebt {
         }
     }
 
+    /// Give back one of [`JOIN_SOON_MOST`] for each [`JOIN_SOON_BACK_MS`] since the last JOIN that
+    /// answered.
+    fn give_back(&mut self, now_ms: u64) {
+        // `from_ms` lies [`JOIN_AGAIN_MS`] past that JOIN. Divided in 32 bits, which a 32-bit
+        // target does with no call.
+        const FULL_MS: u64 = JOIN_SOON_MOST as u64 * JOIN_SOON_BACK_MS as u64;
+        let last_ms = self.from_ms.saturating_sub(JOIN_AGAIN_MS);
+        let since_ms = now_ms.saturating_sub(last_ms).min(FULL_MS) as u32;
+        let back = (since_ms / JOIN_SOON_BACK_MS) as u8;
+        self.soon_left = self.soon_left.saturating_add(back).min(JOIN_SOON_MOST);
+    }
+
     /// One leaves that answers members met again: the next waits longer.
     fn widen(&mut self) {
         self.apart_ms = self.apart_ms.saturating_mul(2).min(Self::APART_MS);
@@ -1168,6 +1182,9 @@ impl JoinDebt {
             return;
         }
         self.rest(now_ms);
+        if !again {
+            self.give_back(now_ms);
+        }
         let again = again || self.soon_left == 0;
         let waits = again && now_ms < self.due_ms();
         let owes = if waits { Self::LATER } else { Self::NOW };
@@ -1219,6 +1236,18 @@ const ASK_NTH: InterestId = (1 << ASK_NTH_BITS) - 1;
 pub fn group_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
     let asker = crate::text_hash::hash_apart(0, own.as_slice()) as InterestId;
     GROUP_ASK | asker & !ASK_NTH | nth & ASK_NTH
+}
+
+/// Beside the same parts, in the place of [`GROUP_ASK`]: the bit of the id a session asks its group under
+/// for each key its members number ([`keys_ask_id`]). No entity id reaches it either.
+const GROUP_KEYS_ASK: InterestId = 1 << 30;
+
+/// The id of the ask for each key the members number that goes ahead of the ask `id` of the same session
+/// ([`group_ask_id`]). No member takes that one for its own: what it declares is in no answer to it. So its
+/// id is not one of those, as a session of an earlier release takes each of them that names no key, and
+/// reads the end of an answer as that of all its sender declares.
+pub const fn keys_ask_id(id: InterestId) -> InterestId {
+    id & !GROUP_ASK | GROUP_KEYS_ASK
 }
 
 /// Which session made its group the ask `id`, as its ids say: `None` for an Interest that is no such
@@ -4108,6 +4137,15 @@ pub(crate) fn ingest_multicast_fragment_in_place<
                 .turned_away_head(judged, src, head)
             {
                 on_event.event(crate::driver_loop::IterationEvent::FrameTurnedAway);
+            }
+            // Its first fragment says what it answers (`multicast_rx::tell_unmet_answers`).
+            if crate::session_tables::MAY_TELL_CUT
+                && judged == HeadIngest::UnknownPeer
+                && fragment.markers.first
+            {
+                if let Some(answered) = crate::network_message::reply_to(fragment.payload) {
+                    on_event.event(crate::driver_loop::IterationEvent::AnswerUnread(answered));
+                }
             }
             return;
         }
@@ -7115,6 +7153,14 @@ mod tests {
         assert_ne!(group_asker(ours.into()), None);
         assert_ne!(group_asker(ours.into()), group_asker(theirs.into()));
         assert_eq!(group_ask_id(&ZID_A, 6), ours + 1);
+        let keys = [5, 6].map(|nth| keys_ask_id(group_ask_id(&ZID_A, nth)));
+        assert!(keys
+            .iter()
+            .all(|keys| group_asker((*keys).into()).is_none()));
+        assert!(
+            keys[0] != keys[1] && keys[0] != keys_ask_id(theirs),
+            "apart"
+        );
         let entity = crate::wire_id::RequestNames::entities_from(ZID_A.as_slice(), 0);
         assert_eq!(group_asker(entity.into()), None, "an entity's");
         assert_eq!(group_asker(u64::MAX), None, "of no width an ask has");
@@ -7172,6 +7218,10 @@ mod tests {
         assert_eq!(d.join_due_ms(), 0, "opened anew, long after the last");
         d.note_joined(3_010, false);
         assert_eq!(d.join_due_ms(), 0, "what is owed at once stays so");
+        d.note_joined(3_010, true);
+        let moved = d.ingest_join(ZID_B, SRC_C, next(0), 3_011);
+        assert_eq!(moved, JoinOutcome::Admitted);
+        assert_eq!(d.join_due_ms(), 0, "its id known, at a new address");
     }
 
     /// Nodes that open again and again at one address, under the id they had or another each time, or
@@ -7424,14 +7474,15 @@ mod tests {
     }
 
     /// The JOINs of a group beside nodes that each open anew fifty times a second, at another address
-    /// each time: a member that says nothing says one an interval of [`JOIN_APART_MS`], and one that
-    /// speaks one more for each message at the most, and never more than there were openings. The
-    /// CONTROL is that they answer at all. Turned red by one at once for each opening
-    /// (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
+    /// each time: a member answers each at once while it has one of [`JOIN_SOON_MOST`] left, one
+    /// given back each [`JOIN_SOON_BACK_MS`], so past them it says no more than that rate beside one
+    /// an interval of [`JOIN_APART_MS`] and one for each message, and never more than there were
+    /// openings. The CONTROL is that they answer at all. Turned red by one at once for each opening
+    /// with no bound (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
     /// (`MulticastDispatcher::meet_join_seated`). Its counts are read with `--nocapture`.
     #[test]
     fn a_group_beside_nodes_that_open_all_the_while_says_few_joins() {
-        const LASTS_MS: u64 = 1_000;
+        const LASTS_MS: u64 = 3_000;
         const OPENS_MS: u64 = 20;
         for count in [8, 32, 100u8] {
             for openers in [1, 4u8] {
@@ -7486,12 +7537,14 @@ mod tests {
                     let each = joins.div_ceil(nodes.len());
                     std::println!(
                         "{count} members, {openers} that open, a message each {says_ms:?} ms: \
-                         {joins} JOINs a second, {each} each, of {openings} openings"
+                         {joins} JOINs in {LASTS_MS} ms, {each} each, of {openings} openings"
                     );
                     let apart = (LASTS_MS / JOIN_APART_MS) as usize + 7;
                     let messages = says_ms.map_or(0, |says_ms| (LASTS_MS / says_ms) as usize);
+                    let at_once = usize::from(JOIN_SOON_MOST)
+                        + (LASTS_MS / u64::from(JOIN_SOON_BACK_MS)) as usize;
                     assert!(
-                        each <= openings.min(apart + messages),
+                        each <= openings.min(at_once + apart + messages),
                         "{count} {openers} {says_ms:?}"
                     );
                     assert!(each >= apart / 2, "CONTROL: {each}");

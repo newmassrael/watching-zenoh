@@ -3,7 +3,7 @@
 # never by hand; every file that states a number is generated from it
 # (docs/design/abi-revision-at-landing.md).
 family = "capi-pico"
-released_majors = []
+released_majors = [1]
 
 [[revision]]
 revision = 1
@@ -4207,6 +4207,698 @@ A change of meaning, approved by the owner's delegate, 2026-12-31: decided under
 `Z_OK` with an empty view, as zenoh-pico does. Before, they answered `_Z_ERR_NULL`. A NULL source of
 any other length is refused as before.
 A change of meaning, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31: a NULL of no bytes is the empty value on every other constructor of a counted source, and on zenoh-pico's views too.
+'''
+
+[[revision]]
+revision = 185
+major = 2
+records = ["after-answer-link-in-a-router", "apart-doors-end-their-gets", "apart-doors-tell-their-cause", "apart-endpoint-warns-in-the-log", "ask-of-another-member-taken", "bits-of-sixteen", "bytes-past-a-struct-unsupported", "cause-short-storage", "channel-storage-anywhere", "close-log-tells-three-things", "close-tells-what-it-left", "closed-from-the-call-of-the-close", "datagram-sends-bounded", "declarations-past-the-tables-told", "dropping-put-behind-a-stopped-thread-kept", "dropping-put-waits-once-over-its-links", "entity-ids-of-a-stated-id", "first-close-in-one-datagram-with-its-join", "get-link-report-named", "group-tokens-won-back", "group-write-routed-on-every-link", "heartbeat-on-room", "history-clock-closure", "id-of-no-message-ends-its-link", "interface-major-three", "kept-queries-in-a-line", "key-ids-read-under-every-form", "key-set-of-thirty-two", "keyer-from-descriptor-set-in", "keyer-storage-told-its-length", "link-order-kept-behind-a-query", "link-rules-of-sixteen", "link-sets-by-their-number", "link-settings-by-their-width", "link-slots-fixed", "member-that-begins-holds-no-token", "members-ordered-by-width", "members-typed-as-told", "names-of-the-getters", "node-ids-typed", "one-name-and-one-size-each-type", "one-transport-end", "one-value-by-its-code", "open-and-close-values-a-byte", "open-without-a-wake-refused", "part-of-an-answer-counts", "payload-storage-first", "peer-keys-of-any-length", "put-beside-a-close-sent-or-told", "received-takes-a-meta", "refused-datagram-offered-again", "replay-phase-answers-a-code", "replay-publisher-storage-first", "replay-sample-names-its-node", "replay-subscriber-places-in-storage", "replay-subscriber-storage-told-its-length", "replay-verdict-pointed-at", "reply-off-its-get-counted", "report-of-a-put-that-comes-again", "router-paces-its-declarations", "session-counts-tell-more", "session-region-holds-anything", "session-region-size", "shared-rows-left-for-other-peers", "short-storage-answers", "sources-are-closures", "storage-told-its-length", "storages-anywhere", "structs-whole-on-each-width", "supervision-callback-closure", "supervision-expiry-by-the-word", "supervisor-storage-told-its-length", "tls-memory-storage-size", "token-ask-declares-its-key", "token-get-asks-a-member-met-anew", "transfer-judge-states-a-value", "transfer-options-tell-by-bools", "transfer-send-takes-options", "two-structs-judged-whole", "unnamed-values-answers", "unresolved-query-told-an-error", "unused-link-not-waited-for", "write-options-one-layout"]
+summary = '''
+`zext_interface_after_answer` with `ZEXT_AFTER_ANSWER_LINK` stands for the link of a query in a session that
+routes for other nodes too. Before, it refused every such session's with `ZEXT_ERR_UNSUPPORTED`. It still
+answers that, with link zero, for a query no link brought, one that a session's router handed it among them.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a function serves a session of every role alike, is the judgment of the owner's delegate, not of the owner.
+
+`zext_interface_cancellation_token_new`, of the extension interface (`zext_spi.h`), in a build with
+`replay-cache`: a cancellation token for the gets a function of the additional features asks of its own, which
+takes none of the tokens the program's pools state for itself. A replay subscriber of a library built apart
+from the core asks its queries under one, so `zext_replay_subscriber_drop` ends those in flight there as it does
+in the one library. Before, they stood until their deadline, and held the program's time base as long.
+`zext_pfn_interface_cancellation_token_new_t` is the function's type. The interface stays version 3.0. No
+function of `zext.h` changes, and a program calls none of these. The function is by the judgment of the owner's
+delegate of 2027-01-01, under the owner's standing instruction of 2026-12-31 to take the final form of the ABI.
+
+`zext_interface_call`, of the extension interface (`zext_spi.h`), in a build with `call-cause`: a library of
+the additional features built apart from the core has the core run the body of each function it exports, and
+each call of the core that function makes, as one role of a call, `ZEXT_INTERFACE_CALL_PROGRAM`,
+`ZEXT_INTERFACE_CALL_STEP` or `ZEXT_INTERFACE_CALL_ASIDE`, so `zext_call_get_cause` answers a program of the
+two libraries as it answers one of the one library. Before, a refusal inside such a function was told as the
+program's failure, and the function's own was told not at all. The interface is version 3.0, and
+`zext_pfn_interface_call_t` is the function's type and `zext_interface_call_role_t` (`uint8_t`) the roles'.
+`zext_interface_short_storage` (`zext_pfn_interface_short_storage_t`) answers `Z_EINVAL` for storage of the
+program's that such a function finds too short, and `zext_call_get_cause` then tells `ZEXT_CAUSE_SHORT_STORAGE`
+and the bytes it lacks, as it does of a function of the core. No function of `zext.h` changes, and a program
+calls none of these. The two functions, the roles and the refusals of `zext_interface_call` are by the judgment
+of the owner's delegate of 2027-01-01, under the owner's standing instruction of 2026-12-31 to take the final
+form of the ABI.
+
+`zext_interface_warn`, of the extension interface (`zext_spi.h`), in a build with `log-sink` and
+`transfer-endpoint`: a library of the additional features built apart from the core writes a warning to the
+core's log, which `zext_log_set_callback` hands to the program. By it a transfer endpoint in such a library
+says that a sample of its channel came over a multicast group, of which it receives none; before, that
+warning went to a log no program gives a sink. The interface is version 3.0, and `zext_pfn_interface_warn_t`
+is the function's type. No function of `zext.h` changes, and a program calls none of these. The function and
+its two refusals are by the judgment of the owner's delegate of 2027-01-01.
+
+Where two members of a multicast group or more have what a member may have declared unheard to ask it for at one
+time, one that hears another's ask takes it as its own and does not ask again, tokens included, whatever keys its
+own liveliness subscribers are on: that ask is for every key, and an answer goes to the whole group. Before, an ask
+for tokens was on the key of each subscriber of its asker, and a member took it as its own only where those were the
+keys of its own subscribers.
+A change of meaning, approved by the owner's delegate, 2027-01-01: the answers of every member to every ask grow with the square of the group, and all of it hears each; decided under the owner's standing instruction of 2026-12-31.
+
+The bits of a verdict's `failed` and `has` (`zext_e2e_failed_t`, `zext_e2e_has_t`), of a catalog
+entry's `has` (`zext_message_has_t`) and of a transfer event's `has` (`zext_transfer_has_t`) are
+`uint16_t` in place of `uint8_t`, so that a bit past the eighth has a place. Each struct keeps its
+size: the second byte comes from its reserved bytes, and members beside it move:
+`zext_e2e_verdict_t`'s `timeout` to 9, `failed` to 10, `has` to 12, `unslotted` to 14;
+`zext_message_entry_t`'s `supervision_awaited` after `senders`; `zext_transfer_endpoint_event_t`'s
+`answer` to 83, `has` to 84, `asks` to 86. The bits keep their numbers. A program is built again.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31.
+
+A byte set past this library's struct is `ZEXT_ERR_UNSUPPORTED` at three more places, which passed over
+it: an element of the array of `zext_open`, `zext_open_from` and `zext_close`, the counts of
+`zext_object_pool_storage_size`, `zext_object_pool_reserve` and `zext_object_pool_place`, and the options
+of `zext_replay_publisher_serve`. A longer struct with zeros past this library's is taken.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`ZEXT_CAUSE_SHORT_STORAGE` (75) is the cause `zext_call_get_cause` tells of a call refused because the storage the
+program gave is short; its `native` is how many bytes the storage lacks.
+
+`zext_channel_sample_new_in`, `zext_channel_query_new_in` and `zext_channel_reply_new_in` take storage that starts
+at any address, where storage not aligned to 16 was refused with `Z_EINVAL`. Their `_storage_size` calls answer 15
+bytes more, which hold what the alignment may skip.
+A change of meaning, approved by the owner's delegate, 2026-12-31: that a storage is not refused for the address it starts at, which a program's allocator chooses, is the judgment of the owner's delegate, not of the owner.
+
+The line of level WARN that a close which gave up says in the library's log tells three things apart: the
+messages, and their bytes, that never left this end, which are lost; the bytes the host of a peer that lived
+had not acknowledged, of which it is not known whether they reach it; and beside them what that host did
+acknowledge. No line is said of a peer whose host acknowledged every byte. Before, the line said of every
+living peer that had not ended its stream that it "did not read to the end" and that what it had not read
+may be lost. The codes are the same.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the log says what this end can know and no more, is the judgment of the owner's delegate, not of the owner.
+
+`zext_close` tells a program what the close left, in the struct its options point at: `zext_close_options_t`
+has the member `report`, a `zext_close_report_t *`, NULL for none, after its `count`, and the base of
+`zext_close_options_t` is 48 bytes where a pointer has 64 bits and 28 where it has 32. `zext_close_report_t`
+holds `messages_never_left` and `bytes_never_left`, what was answered 0 and never left this end, counted once
+for each link a message was for; `bytes_unacknowledged`, what left and the host of a peer that lived had not
+acknowledged as the close gave up on it; `unacknowledged_untold`, whether the system counts none of that for
+some link; and `state`, a `zext_close_report_state_t` (`uint8_t`): `ZEXT_CLOSE_REPORT_NONE` where the session
+is not closed, `ZEXT_CLOSE_REPORT_PENDING` where a link of it is let go of later, `ZEXT_CLOSE_REPORT_OVER`
+where the numbers are the close's. Before, the library's log alone told them. The report is written whatever
+`zext_close` answers once it took the options, and a further `zext_close` of a closed session tells them again.
+A report whose `struct_size` is short of the base is refused with `Z_EINVAL`, and any report with
+`ZEXT_ERR_UNSUPPORTED` by a library without `link-facts`, nothing undeclared or closed. The codes of `z_close`
+and `zext_close` are as before. The struct, its states and the member are by the judgment of the owner's
+delegate of 2027-01-01, under the owner's standing instruction of 2026-12-31 to take the final form of the ABI.
+
+`z_session_is_closed` answers true from the call of `z_close` or `zext_close` on, though that close may
+still wait for a callback of the session to return, which may ask this to end by it. Before, it answered
+false until that wait was over. A close `zext_close` stopped short leaves it false, as before.
+`zext_session_get_state` goes on telling `ZEXT_SESSION_CLOSING` until the session ended, and
+`zext/session.h` says so of a close that waits, where it spoke of one that was stopped alone.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a callback can learn that the program is closing its session, as zenoh-pico's can, is the judgment of the owner's delegate, not of the owner.
+
+A send to a multicast group, or on a udp/ link, whose socket has no room for the datagram waits for it
+within the message's own wait, and is a congestion drop when that ends. Before, it waited in the system for
+as long as the interface took nothing, whatever the message's wait was. So it is of a group under
+`multicast-send-hold` `off`; with that policy `on` the datagram is held as before.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a call takes no longer than the wait the program stated, is the judgment of the owner's delegate, not of the owner.
+
+A listener of the peers' declarations is told of a subscriber or a queryable the session had no room to hold
+(`MAX_REMOTE_DECLS`, `SESSION_MAX_REMOTE_DECLS`, `KEY_ARENA_BYTES`): `ZEXT_DECLARATION_LOST` counts it ahead
+of the listener's next event. One declared where the tables already miss some is told so once, after what
+they do hold, by a `ZEXT_DECLARATION_LOST` of phase `ZEXT_DECLARATION_PHASE_INITIAL` that counts at least
+one for each peer some are missed of; `declarations_lost` of `zext_replay_subscriber_counts_t` counts those
+peers. Before, the library's log alone told of it, and a `ZEXT_DECLARATION_LOST` was of events alone and of
+phase `ZEXT_DECLARATION_PHASE_UNSTATED`.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a listener is told that what it was told of is not all there is, is the judgment of the owner's delegate, not of the owner.
+
+A put or a delete that may be dropped (`Z_CONGESTION_CONTROL_DROP`) and that finds its peer, or its group,
+held by another thread's put past its `wait_before_drop`, as where the system stopped that thread amid its
+call, is kept there and answers `Z_OK`; before, it was dropped as its wait ended. A peer or a group keeps 64
+such messages and 64 KiB of them at most, and they leave first, in the order they were made, once that
+thread goes on; one that finds no room among them is dropped, told and counted as before. One kept whose
+link ends first is counted in `messages_lost_this_life`. So it is in libraries whose sessions take their
+memory in the system's pages and send to each link under a lock of its own, on a group only where no access
+rule can govern it; any other drops each as its wait ends, as before.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a thread the system stops amid its own put has nothing to do with the room its peer has, and lost every droppable message the program's other threads put there until it ran again; decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.
+
+A put or a delete that may be dropped (`Z_CONGESTION_CONTROL_DROP`) waits its `wait_before_drop` once over all
+of its links and groups: what it waited at one, for its peer's room or behind another thread's put, is gone
+from its wait at the next. Before, each that had no room or was held had it wait the whole of it anew, so one
+with a group and a link, or with two links, could take twice as long as stated. One that a link took a part of
+already, or that goes to all of its links or to none, waits on for its turn at a link held by another thread
+that keeps no place for it, as before. What one that may not be dropped waits is as before, each link's own.
+A change of meaning, approved by the owner's delegate, 2027-01-01: the wait a configuration states is how long the program's call may take, which the number of its peers does not lengthen; decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.
+
+The entities of a session whose config states its id, or whose id is made of its address (`zid-derivation`),
+are numbered from a place the open draws, as are those of a session in a group: `z_entity_global_id_eid` of
+one, and the numbers its declarations go to its peers by, differ from one open to the next. Before, such a
+session of links alone counted from 1, and one in a group from a place made of its id alone, so a publisher
+of a node that opened again was, to a subscriber, the one before it. A session whose id the open draws
+counts from 1 where it joins no group, as zenoh-pico's does. A library with neither groups nor advanced
+publishers counts from 1 always.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that two lives of one node are told apart by the numbers of their entities, is the judgment of the owner's delegate, not of the owner.
+
+A session that joins a group from a port its endpoint names (`#bind=`), or over a link of the program,
+begins there with one Close and its first Join in one datagram, which ends what the members hold of a
+session before it at that address. A member that reads any Close as the end of its node, and reads this
+one late, hears the session again within as long as it was late: the session says its Join alone right
+behind it, then 50, 100, 200, 400 and 800 ms apart, and its tokens twice more. A session whose sending
+port the host chose, as it does for every endpoint that names none, is at a new address each time it
+starts and has none to end: it sends no such Close. It says its first Join again 50, 150, 350, 750 and
+1,550 ms later all the same, as every session does, so a member that lost the first hears the session by the
+next it gets and not at the next interval. The Join by which a session answers a member it met
+follows that rule too: it is said again 200, 600 and 1,400 ms later, one such run however many members are met,
+and the Join of a member the session knows is answered by none. So is the Join by which a session ends a silence
+of its lease, as where its thread was kept from running or its socket took nothing for that long: the members let
+go of the session meanwhile, and one that lost that Join heard nothing of it for up to an interval.
+A change of meaning, approved by the owner's delegate, 2027-01-01: decided under the owner's standing instruction of 2026-12-31: a node that starts again at the address it had is heard at once by a member that numbers it on from the session before, and a Close that comes late ends no session it did not come from. A host that gives a session by chance the port of one before it is left as it was: a zenoh node then drops what the session sends until its frames outnumber those of the one before. The Joins that follow the first go whatever the port: the first is the only word that makes a member hear a session, and one lost left the session unheard for up to an interval.
+
+`zext_get_options_t`'s `report` is `link_report`, the name `zext_put_options_t` and the options of the
+other writes give the same report, whose own `report` is the outcome of the whole write; on a 32-bit
+target its `reserved_report` is `reserved_link_report`. The struct is laid out as it was: a built
+program runs as before, and one that states the member writes its name anew.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31.
+
+A liveliness subscriber hears more of the tokens of a multicast group's members after a loss. A token a
+member declared or took back in a datagram the group lost is asked for in a group whose other nodes might
+leave it for the ask of every token too, by one that ends none of them; before, no ask was made there and
+the token stayed as it was last heard. Beside a zenoh node that might leave for any ask, a member that comes
+back past its lease in the same life, after frames of it were lost, has its tokens told alive again unasked,
+one it took back in those frames too, until it ends: before, they stayed told gone. The text above
+`z_liveliness_token_options_t` names the tokens that stay unknown.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a node that is there is not left told gone, is the judgment of the owner's delegate, not of the owner.
+
+What `zext/links.h` says of `routed` of `zext_matching_links_t` names the session's groups: under
+`write-filter-scope` `session`, a write of an entity that names no one node goes to every link of its set
+that is up while the session holds a group, since a member's declaration may be lost with nobody told. The
+library answered so already; the header said that no link was routed once the filter's answer was not open.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the header says which links a write goes to, is the judgment of the owner's delegate, not of the owner.
+
+A heartbeat of an advanced publisher that a link had no room for is sent on that link as soon as it has room,
+the publishers that owe it one in turn, and not at the next period. A sporadic heartbeat counts as sent once
+each link took it: before, one a full link refused counted as sent, was never said again, and the last samples
+that link lost were told to nobody. Before, several publishers of one period could find the link's room taken
+by the same one each time. A heartbeat goes behind what its link still holds to write, so it takes no sample's
+room, and on a link that never rests it waits while samples are put there. A group, and every link of a build
+without queryables, is told again at the period alone, as before.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a heartbeat is what tells a subscriber that the last sample was lost, so one that a full link refused and that counted as sent lost samples with nothing told. Decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner; that a group and a build without queryables keep the period alone is a limit the same delegate accepted.
+
+`zext_session_set_history_clock` takes `drop` between `read` and `context`; the owner approved this change on
+2026-12-31. `drop` may be NULL, and runs once with the context, after the last read has returned: when another
+clock takes the place of a clock, when it is cleared, when its session closes, and before the door returns when
+it sets no clock. The door waits for no read, and a clock may be replaced or cleared from inside its own. A call
+that states no `drop` does not compile.
+A break, approved by the owner, 2026-12-31: a program that registers a clock has to know when its context is its own again, which a drop run after the last read says and a pair of a function and a pointer cannot.
+
+A message of a link's frame whose id the protocol assigns to no message (0x08 to 0x18) ends the link: what
+came before it in the frame is handed on, the link's stream is ended with no Close written, and
+`messages_dropped` of the session's counts (`zext_session_counts_t`) does not count it. Before, it and what
+followed it in its frame were let go of as a kind the library does not read, and the link went on. In the
+frame of a group's member, or in a message sent in fragments, it is let go of with what followed it, one for
+all of it, and the link goes on, as before; so does a kind the protocol assigns and the library does not
+read, in any frame. The library's log tells the link's end with two records: an error that names the id and
+the link, and behind it the warning of the link's end.
+A change of meaning, approved by the owner's delegate, 2027-01-01: such an id comes of a stream that is no longer read where its messages begin, or of a peer that does not speak the protocol, and both zenoh and zenoh-pico end the link there; the link went on, and what it carried after was let go of with no end told. Decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.
+
+The interface of a separate additional library is version 3.0: `zext_interface_major_3` and
+`zext_pfn_interface_major_3_t` are where `zext_interface_major_2` and `zext_pfn_interface_major_2_t` were, so a
+library built for another core stops at its link. What the core keeps in the storage a program lends it
+is named for what it is: `next` and `waits` of `zext_after_answer_t` were `reserved_next` and
+`reserved_waits`, and `zext_after_answer_link_t` has `report_or_thread`, `run_of`, `filter`, `place`,
+`state` and `request` where it had `reserved_words` and `reserved`, the pointers first. A put's report is
+`report_or_thread`. Both are as large as they were.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31.
+
+`ZEXT_AFTER_ANSWER_LINE`, a value of `awaits` of the extension interface (`zext_spi.h`), version 3.0: the call
+of `zext_interface_after_answer` exchanges the query its `context` names with the one a kept query names for
+whoever keeps it. By it a replay publisher in a library built apart from the core has a query that comes
+while 32 answers go on wait for its place, as `zext/replay.h` says and as the one library did; before, such a
+library answered it with an error at once. No function is added, and a program hands this value to none. By the
+judgment of the owner's delegate of 2027-01-01.
+
+The key-wire form of a session or a link (`key-wire-form`, `zext_config_set_key_wire_form`) says how the
+session names the keys it sends to a peer of a link, and nothing of how it reads what that peer sends.
+A session that holds a dictionary of key ids reads in it an id that a peer which tells of no dictionary did
+not declare, under every form, until the peer declares another key under one of the ids. Where a message of the peer's was lost before it named a key by an id, the id is read only
+under `shared` or where the config states that the peer holds the dictionary. Before, such an id was read
+there alone whatever was lost, and what it named was dropped under `declared`.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that how a node writes its own keys is no reason to drop what another said, is the judgment of the owner's delegate, not of the owner.
+
+`ends`, `offsets` and `members` of `zext_key_set_t` are `const uint32_t *` in place of `const uint16_t *`,
+and `zext_key_set_entity_t` is 8 bytes in place of 4: `kind`, a `reserved` byte, a `link_set` of `uint16_t`
+and a `key` of `uint32_t`; the owner approved this change on 2026-12-31. A set held at most 65,535 bytes of key
+text, keys, entities and members, and holds 4,294,967,295 of each. A `reserved` that is not zero is
+`ZEXT_ERR_UNSUPPORTED`. A program lays its arrays out anew and is built again.
+A break, approved by the owner, 2026-12-31: the text of about 650 keys of 100 bytes filled the sixteen bits that said where each ends, and a row that stays its size has no later library to widen it.
+
+`zext_instance_keyer_from_descriptor_set_in` is the name of the door that was
+`zext_instance_keyer_from_descriptor_set`: its storage is the program's, as with every other door named so. Its
+arguments and answers are what they were.
+A break, approved by the owner, 2026-12-31: the owner approved this function on 2026-12-31
+
+`zext_instance_keyer_new_in` takes the place of `zext_instance_keyer_new`, and it and
+`zext_instance_keyer_from_descriptor_set` take the storage of the last values with its length as arguments;
+`zext_instance_keyer_storage_size` answers the bytes to give for as many instances under the keyer's options.
+The members `storage` and `storage_len` of `zext_instance_keyer_options_t` are gone. Storage shorter than the
+answer is refused with `Z_EINVAL` and a null `refusal`, where it was `ZEXT_ERR_CONFIG_INVALID_VALUE` with a
+reason.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+What a link brings is handed in the order its peer sent it. Where a query waits, just after the link came up
+or while an answer the session owes the link has no room, what the link brings behind it waits with it: a
+put or a delete to a subscriber, a token to a liveliness subscriber, a reply to its get and the get's end.
+Before, all of that was handed as it came, ahead of the query, so a program that answers from what its
+subscriber was handed could answer with a value the asking node wrote after it asked. Only where the
+session's one place for what waits is full is the oldest that is no query handed before the queries it came
+behind, which the log says. The queries of a group do not wait.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a program reads what one peer sent in the order the peer sent it, is the judgment of the owner's delegate, not of the owner.
+
+The bits of a declaration's `link_rule` (`zext_link_rule_t`) are `uint16_t` in place of `uint8_t`; the
+owner approved this change on 2026-12-31. The options that hold one (`zext_publisher_options_t`,
+`zext_subscriber_options_t`, `zext_queryable_options_t`, `zext_querier_options_t` and
+`zext_liveliness_token_options_t`) keep their size and the places of their members: the second byte
+comes from `reserved_rule`, which starts a byte later and holds six. The bits keep their numbers, and
+one no rule names is `ZEXT_ERR_UNSUPPORTED` as before. A program is built again.
+A break, approved by the owner, 2026-12-31: a rule past the eighth has a place, which a byte that four rules half fill would not leave it for long.
+
+a config numbers up to 65,535 sets of links, every number the `link_set` of a key set's entity holds, where
+`zext_config_set_link_sets` and `zext/link-sets` of a config's document refused more than 255.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a set is named by a `uint16_t`, and a limit of 255 left most of its numbers to no set. Decided by the owner's
+delegate on 2027-01-01 for the final shape of the interface.
+
+`zext_link_settings_t` is 72 bytes, not 112: each of its times is a `uint32_t` of milliseconds, as every length of time a
+program states, and `max_members` and `max_links` are `uint16_t`, so no count past 65535 can be stated and none is
+refused. `retry_most_ms` is named `retry_max_ms`. `initial_sn` stays a `uint64_t`. A program that names `retry_most_ms`
+does not compile, and one built before is refused by its `struct_size`.
+A break, approved by the owner's delegate, 2027-01-01: one width for one meaning: a length of time a program states is 32 bits of milliseconds in every struct but this one, and a
+count takes the width of its range. Decided by the owner's delegate on 2027-01-01 for the final shape of the
+interface.
+
+The numbers of a set's link slots are fixed: 0 to 15 for the endpoints dialled, 16 to 23 for the
+ports, 24 to 31 for the groups and 32 to 63 for the nodes a table of peers names, the last with a
+macro of its own, `ZEXT_LINK_SLOT_NODE(n)`. They moved before with the library's limits, which the
+macros read. `zext_config_set_peer_slots` refuses a slot below 32 with `Z_EINVAL`, in place of an
+open that refused a slot the session numbered a link of its own by, and a library holds at most
+eight groups a session (`MAX_SESSION_GROUPS`, thirty-two before). A program that names a slot by a
+macro is built again; one that wrote a number, or gave a node a slot below 32, writes another.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31.
+
+A member of a multicast group whose first JOIN heard says that it sent nothing yet is read as one that has said
+nothing and holds no token: the session makes no ask of its own for the tokens that stand there, and hears each
+as the member declares it. A node that begins again is such a member. Before, a member let go of and met again was
+asked for those that stand, on the key of each liveliness subscriber, whatever number its JOIN said. A program's own
+liveliness get, and a liveliness subscriber that wants the history, ask the group as before.
+A change of meaning, approved by the owner's delegate, 2027-01-01: the answers of two nodes that count their tokens from one have a third open its transport anew, so an ask for what cannot have gone unheard does harm and tells nothing; decided under the owner's standing instruction of 2026-12-31.
+
+The members of these structs lie from the widest to the narrowest after `struct_size`, and what is left is
+one `reserved` at the end, so none has a reserved member between two others and none is larger than it was.
+A `reserved_size` after `struct_size` is left where a 64-bit member asks for it alone:
+`zext_declaration_t`, which holds none, has `keyexpr` and `data` before `kind`, one `reserved` for its
+`reserved_size` and `reserved_kind`, and is 24 bytes on a 32-bit target where it was 32.
+`zext_link_settings_t` is 112 bytes where it was 136. Laid out again:
+`zext_advanced_publisher_options_t`, `zext_advanced_subscriber_options_t`, `zext_call_cause_t`,
+`zext_channel_options_t`, `zext_channel_counts_t`, `zext_declaration_event_t`, `zext_e2e_verdict_t`,
+`zext_encoding_parts_t`, `zext_endpoint_facts_t`, `zext_entity_links_t`, `zext_event_t`,
+`zext_get_options_t`, `zext_group_options_t`, `zext_instance_key_t`, `zext_link_facts_t`,
+`zext_link_outcome_t`, `zext_link_report_t`, `zext_link_settings_t`, `zext_liveliness_get_options_t`,
+`zext_liveliness_token_state_t`, `zext_log_record_t`, `zext_message_entry_t`, `zext_open_device_t`,
+`zext_path_tasks_t`, `zext_publisher_capacity_t`, `zext_publisher_metadata_t`,
+`zext_publisher_options_t`, `zext_publisher_settings_t`, `zext_replay_sample_t`,
+`zext_replay_subscriber_options_t`, `zext_resource_reading_t`, `zext_session_memory_t`,
+`zext_session_state_t`, `zext_stream_loss_t`, `zext_task_attributes_t`,
+`zext_transfer_binding_options_t`, `zext_transfer_event_t`, `zext_group_binding_t` (`iface` and `iface_len`
+first), `zext_open_table_t` (`flags` before `digest`), `zext_key_set_entity_t` (`key`, `link_set`, `kind`),
+`zext_link_address_t` (`scope_id`, `port`, `address`, `family`), `zext_limit_violation_t` (`stated` and
+`bound` first), `zext_replay_serve_options_t` (`chunk_bytes` before `first_transfer`),
+`zext_e2e_sender_options_t`, `zext_e2e_receiver_options_t` and `zext_transfer_sender_options_t`, which have
+their words before their `uint64_t` and no `reserved_size`. The reserved member of
+`zext_subscriber_options_t`, `zext_queryable_options_t`, `zext_querier_options_t`,
+`zext_liveliness_token_options_t`, `zext_open_options_t`, `zext_close_options_t`, `zext_matching_links_t` and
+`zext_session_facts_t` is named `reserved`, and the storage of a declaration listener after `_handle` is `_row`.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31.
+
+`zext_task_attributes_t`'s `priority_stated`, `zext_entity_settings_t`'s `complete` and
+`zext_session_state_t`'s `busy` are `bool` where they were `uint8_t`; the `source` of a
+`zext_pfn_event_emit_t` is a `zext_event_source_t`; and `zext_session_step_report_t`'s `faces_up` is
+`uint32_t`, over the reserved bytes beside it.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31.
+
+three functions that read one property are named as the others are: `zext_library_get_version_info` was
+`zext_version_info`, `zext_library_get_conformance_digest` was `zext_conformance_digest`, and
+`zext_encoding_get_name` was `zext_encoding_name`, with the pointer type of each. What each answers is as it was.
+A break, approved by the owner's delegate, 2027-01-01: a function that reads a property of an object is `zext_X_get_Y`, and one that reads the library's own names the
+library. Decided by the owner's delegate on 2027-01-01 for the final shape of the interface.
+
+`zext_peer_slot_row_t` and `zext_declaration_event_t` name a node as `z_id_t node`, all zero where the event's peer is not
+known, in place of `zid` and `zid_len`, which are gone. A row stays 24 bytes and an event 56 on a 64-bit target and
+48 on a 32-bit one; `slot`, `kind`, `entity` and `phase` moved. `zext_config_set_peer_slots` answers `Z_EINVAL` for a row
+whose node is all zero. `table_format` of `zext_open_table_t` is 2, and a table of format 1, made by a library of an
+earlier major, is refused with `ZEXT_ERR_UNSUPPORTED`: its rows are those of the structs before. Make the table
+again with `zext_open_table_from_config`. A program that names `zid` of a row or an event does not compile.
+A break, approved by the owner's delegate, 2027-01-01: a node is named by the one type of a zenoh id, with no length beside it that could differ from it. Decided by the owner's
+delegate on 2027-01-01 for the final shape of the interface.
+
+`zext_replay_phase_t`, `zext_transfer_event_kind_t`, `zext_transfer_end_t` and `zext_link_cause_kind_t`
+are retired: `zext_replay_serving_phase_t` or `zext_replay_round_phase_t`,
+`zext_transfer_endpoint_event_kind_t`, `zext_transfer_endpoint_end_t` and `zext_cause_kind_t` are the
+names of these types. And every sized struct a program hands the library is the whole of it: a
+`struct_size` under the struct this major has is `Z_EINVAL`, where the size the struct had when it was
+first made was taken, but for the optional calls and members at the end that a struct's own text names.
+`zext_object_pool_counts_t`'s `cancellation_tokens` is read as stated, and 0 is none. The structs so
+read are `zext_advanced_publisher_options_t`, `zext_advanced_subscriber_options_t`, `zext_call_cause_t`,
+`zext_channel_counts_t`, `zext_channel_options_t`, `zext_close_options_t`, `zext_delete_options_t`,
+`zext_e2e_verdict_t`, `zext_encoding_parts_t`, `zext_endpoint_facts_t`, `zext_get_options_t`,
+`zext_group_options_t`, `zext_instance_key_t`, `zext_instance_keyer_options_t`, `zext_link_report_t`,
+`zext_link_settings_t`, `zext_liveliness_token_options_t`, `zext_liveliness_token_state_t`,
+`zext_message_payload_options_t`, `zext_object_pool_class_t`, `zext_object_pool_counts_t`,
+`zext_object_pool_kind_t`, `zext_open_device_t`, `zext_open_options_t`, `zext_path_tasks_t`,
+`zext_publisher_delete_options_t`, `zext_publisher_options_t`, `zext_publisher_put_options_t`,
+`zext_publisher_settings_t`, `zext_put_options_t`, `zext_querier_options_t`, `zext_queryable_options_t`,
+`zext_replay_publisher_counts_t`, `zext_session_memory_t`, `zext_session_state_t`,
+`zext_subscriber_options_t`, `zext_task_attributes_t`, `zext_transfer_binding_options_t`, and
+`zext_transfer_endpoint_event_t`.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31.
+
+`zext_transport_closed` says that a link of the program's transport is gone, for the cause it is handed, or by
+its peer where the cause is NULL. It takes the place of `zext_transport_failed`, whose cause was required, and
+of the event `ZEXT_LINK_EVENT_CLOSED`: `zext_transport_event` is handed what happens to a link that stands,
+and answers `Z_EINVAL` for 1, which names no event now. `ZEXT_LINK_EVENT_WRITABLE` keeps its number.
+A break, approved by the owner, 2026-12-31: the owner approved this function on 2026-12-31
+
+A door that reads one value answers a code and writes the value to `out`, which holds zero on every error.
+`zext_event_get_dropped` (`uint64_t`), `zext_supervision_get_healthy`, `zext_supervision_get_state`,
+`zext_message_catalog_get_direction`, `zext_message_catalog_get_supervision_start_delay`,
+`zext_stream_supervisor_get_node_errors`, `_get_phase` and `_get_notify`, `zext_transfer_receiver_get_phase`,
+`zext_transfer_sender_get_next`, `zext_segment_sender_get_next`, `zext_e2e_sender_get_next`,
+`zext_e2e_receiver_get_slot_sender` and `zext_instance_keyer_flush` returned the value, or whether there was one.
+`zext_message_catalog_len` is `zext_message_catalog_get_len`. `zext_snapshot_poll` takes an `out_taken`, which may be
+null, and answers `Z_OK` whether or not one was taken. `ZEXT_ERR_NOT_FOUND` says there is no value now: no checkpoint
+supervised, a number spent, a free slot, no report due. `Z_EINVAL` says there is no such checkpoint, message, node or
+stream. The values that stood for "none" are gone: `ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT`, `ZEXT_STREAM_NO_SUPERVISOR`,
+`ZEXT_STREAM_NOTIFY_NO_SUPERVISOR` and `ZEXT_TRANSFER_NO_RECEIVER`. `zext_stream_supervisor_get_stream_errors` and
+`zext_transfer_sender_get_frame_size` write zero on an error, where they left `out` as it was.
+A break, approved by the owner's delegate, 2027-01-01: a value that stands for "there is none" is read as a state by a program that does not know it, and a return that is the
+value says nothing of why there is none. Decided by the owner's delegate on 2027-01-01 for the final shape of the
+interface.
+
+`zext_open_start_t`, `zext_close_failure_t` and `zext_close_pending_t` are `uint8_t`, as every type of a closed set of values.
+`zext_open_options_t` keeps its size, its `start` a byte with the reserved bytes after it. `zext_close_options_t` is 32
+bytes on a 64-bit target and 20 on a 32-bit one, not 40 and 24: `timeout_ms` comes first, then `on_failure`,
+`pending` and two reserved bytes. The values of the constants are as they were.
+A break, approved by the owner's delegate, 2027-01-01: every other type of a closed set of values is one byte, and a struct's members lie widest first. Decided by the owner's
+delegate on 2027-01-01 for the final shape of the interface.
+
+On a POSIX host `z_open` answers `Z_ERR_SYSTEM_GENERIC` where the system gives no descriptor for what wakes the
+session's own waits, as in a process that is out of them, and nothing is bound, joined or dialled; the cause
+read beside the code names the system's number. Before, such a session opened, and for as long as it stood
+looked every millisecond for its links' room and for what its other threads asked. On Windows the same
+refusal is answered already where the system makes no completion port.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a session that opens without its wake spends the processor for its whole life and says so to nobody; the program can close a descriptor and open again. Decided by the coordinator of the work, as one answer on every host, and not by the owner.
+
+A get of an advanced subscriber's own, for a history or a recovery, counts `query_timeout_ms` from the last byte of
+an answer that came over a stream, and no more from the last answer, or the last fragment of one, that came whole.
+An answer that takes its link longer than that is heard. Before, its get ended while it was on its way: the history
+was counted as lost and the value was handed to nobody. An answer that stops coming ends the get as before.
+An answer behind something else its peer sent, a long live sample say, is waited for too, while the stream goes on
+bringing parts of that: up to ten times `query_timeout_ms` from the last answer. Before, such a get ended at
+`query_timeout_ms`. So a cache that never answers keeps the live samples beside it waiting for up to ten times as
+long as before, where the link is slow with them.
+A change of meaning, approved by the owner's delegate, 2027-01-01: the timeout says how long a peer that says nothing is waited for, and one whose answer is coming, or waits its turn on the link, is no such peer; decided under the owner's standing instruction of 2026-12-31.
+
+`zext_message_payload_new_in` takes the place of `zext_message_payload_new`: the storage and its length are
+arguments, as in every function that lays an object in storage of the program's, and no longer members of
+`zext_message_payload_options_t`, whose `storage` and `storage_len` are gone. Storage shorter than
+`zext_message_payload_storage_size` answers is refused with `Z_EINVAL` and a null `refusal`, where it was
+`ZEXT_ERR_CONFIG_INVALID_VALUE` with a reason; so is a payload whose size passes what an object may take.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+A message whose key a peer names by an id with more after it is handed with its key whole whatever the
+length: past `MAX_KEYEXPR_BYTES` the key lies in `KEY_ARENA_BYTES` until the callback returns. Those keys
+hold a thirty-second part of an arena of more than 11,984 bytes between them, past which such a message is
+not handed, and is counted in `messages_dropped`. Before, a key of more than 1,024 bytes was not handed and
+counted so.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a key a peer may send is a key a program may hear, is the judgment of the owner's delegate, not of the owner.
+
+A put or a delete that one thread makes as another closes the session (`z_close`, `zext_close`,
+`z_session_drop`) is answered by what became of it. Where it came before the close took the last messages
+off its links it answers `Z_OK` and is written before the Close. Where the close came first it is kept for
+no link and answers `ZEXT_ERR_SESSION_CLOSED`, or `ZEXT_ERR_TRANSPORT_TX_FAILED` with the outcome
+`ZEXT_SEND_PARTIAL` where another link had taken it already. Before, one that waited for its link's place as
+the close began could answer `Z_OK` and reach nobody, with no count and no line in the log. What a close gives up
+on at its limit is told as before, in its one line of level WARN, such a put among it.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a program that was answered Z_OK took the message for sent, and nothing told it otherwise; zext/session.h says that all that was answered 0 is written before the Close. Decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.
+
+`zext_transport_received` takes a `zext_datagram_meta_t` in place of the locator a datagram came from, and is the
+one function a program hands in what arrived with: `zext_transport_received_meta` is gone. NULL states nothing
+of the bytes, as a stream has nothing to state, and a group's datagram handed so is refused as one with no
+source, or no fact its table states, was.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`messages_lost_this_life`, `messages_lost_every_life` and `frames_lost_this_life` of a link, and
+`messages_lost` and `frames_lost` of a session's counts, leave out a message whose datagram the host
+had no room to take (ENOBUFS, or a full send buffer) where the datagram was offered again and went: it
+is sent, or it is given up when its wait for room ends and counted once. On a host, on Zephyr and in a
+library with groups the call that sends it offers it again, for as long as the message may wait for
+room; a group's link under the policy `multicast-send-hold`, and a datagram link over the program's
+transport, keep it past the call. Without any of these it is counted as it is refused. Before, a unicast
+`udp/` link, and a group's link without the policy `multicast-send-hold`, lost such a datagram at the
+host's first refusal and counted it once, whatever wait its message had.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a datagram the host will take a moment later was lost with the wait its program gave it unspent, and its put answered as sent; decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.
+
+`zext_replay_publisher_get_phase` and `zext_replay_subscriber_get_phase` return `z_result_t` and write the phase to an
+`out` argument: `Z_OK`, or `ZEXT_ERR_NULL` for a NULL or dropped object and for a NULL `out`, which leaves `*out` 0.
+`ZEXT_REPLAY_NO_CACHE` is retired, and `ZEXT_REPLAY_NO_SUBSCRIBER` is retired. A program reads the phase after it
+checked the code; one built against the earlier functions does not compile.
+A break, approved by the owner's delegate, 2027-01-01: a failure is told by the code every other function tells it by, not by a value inside the type of a phase.
+
+`zext_replay_publisher_new_in` takes the place of `zext_replay_publisher_new`: the storage and its length come
+first, as in every function that lays an object in storage of the program's. Storage shorter than
+`zext_replay_publisher_storage_size` answers is refused with `Z_EINVAL` and a null `refusal`, where it was
+`ZEXT_ERR_CONFIG_INVALID_VALUE` with a reason.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`zext_replay_sample_t` names the node a reply came from as `z_id_t node`, all zero where it is not known, as for a
+live sample, in place of the members `zid` and `zid_len`, which are gone. The sample keeps its size, 56 bytes on a
+64-bit target and 36 on a 32-bit one; `from_replay` and `judged` moved. A program reads `sample->node` where it
+read `sample->zid` up to `zid_len`; one that does not does not compile.
+A break, approved by the owner's delegate, 2027-01-01: a node is named by the one type of a zenoh id, with no length beside it.
+
+The place of each publisher's query of a replay subscriber lies in the program's storage:
+`zext_replay_subscriber_storage_size` answers that many bytes more, and `zext_replay_subscriber_new_in` takes none of
+the library's memory for them. The storage is the program's again once the `drop` of the subscriber's closure has run,
+not once `zext_replay_subscriber_drop` returned. That call does not wait for the `drop`, which may run after it returns,
+whenever a callback of the library's for the subscriber is still running then, on another thread too. A program that
+frees or reuses the storage does so in that `drop` or after it ran. A closure given no `drop` is never told, so give it one.
+A change of meaning, approved by the owner's delegate, 2027-01-01: the memory of a subscriber is the program's to give, each publisher's query with it.
+
+`zext_replay_subscriber_new_in` takes the storage a subscriber lies in with its length, and
+`zext_replay_subscriber_storage_size` answers the bytes to give for its options. The storage may start at any
+address and hold anything, a length short of the answer is refused with `Z_EINVAL`, and the storage is the
+program's to free once the `drop` of the subscriber's closure has run. `zext_replay_subscriber_new` is gone, and so are the members
+`slots`, `held` and `held_len` of `zext_replay_subscriber_options_t` and `zext_replay_publisher_slot_t`: a
+library whose row had grown wrote past the array of a program built before. `held_count` says how many live
+samples a subscriber holds, where the length of `held` did.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`verdict` of `zext_replay_sample_t` is a `const zext_e2e_verdict_t *` in place of the struct; the owner
+approved this change on 2026-12-31. It is valid for the call alone, as the frame is, and never NULL: where
+`judged` is false it is the verdict of zeros the sample held before, its `struct_size` set. The sample is 56
+bytes on a 64-bit target and 44 on a 32-bit one, where it was 136 and 120, and the members after `verdict`
+lie nearer its start. A program reads `sample->verdict->status` for `sample->verdict.status`; one that does
+not does not compile.
+A break, approved by the owner, 2026-12-31: a verdict that took a member would have moved every member after it in the sample, which a struct handed to a callback grows at its end alone.
+
+`messages_dropped` of a session's counts (`zext_session_counts_t`) counts, once, each reply on a key its
+get does not ask for, or on a text that is no key expression, to a get that takes the replies on its own
+key alone. It counted none of them: the header named a reply left out by a get's keys among what is not
+counted. A reply a get's consolidation leaves out is counted by no count, as before. It counts, too, each
+put and delete on a text that is no key expression, which no subscriber meets.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a peer that answers off the key it was asked, or puts on a text no subscriber can meet, was let go of with nothing said, so a program could not tell a reply that never came from one it was sent and not handed; every message received is now handed or counted. Decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.
+
+The report of a put answered `ZEXT_ERR_BUSY` in the run behind an answer, which makes it again, says why: it reads
+`ZEXT_SEND_DROPPED` where a link had no room for it, whatever others took it, and `ZEXT_SEND_REFUSED` where no
+link was asked to take it, the put being past the 16th of its run or behind one that comes again. Before, both
+read `ZEXT_SEND_REFUSED`, whose text is that nothing was sent, though links with room had taken the first.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a report that says nothing was sent of a put that some links took is wrong by its own text, and who makes the put again could tell a full link from a spent run only by counting its puts against a number the library keeps to itself. Decided by the owner's delegate and not by the owner.
+
+A session that routes for other nodes does what `declaration-sync-pacing` `on` says: it tells a link that
+comes up, and a node its tree gains, what it holds in turns of `DECLARATION_SYNC_BURST_MESSAGES`, and
+`declaration-sync-final-in-burst` says where the final of them goes. It holds what a link has no room for
+until the link has, so `DECLARATION_SYNC_RETRY_INTERVAL_MS` and `DECLARATION_SYNC_TX_NO_PROGRESS_MS` say
+nothing of it. Before, such a session sent all at once under either value, and a peer that states `on` never
+routed between its clients, which kept them apart: it routes between them now. Under `off` both are as
+before.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a policy holds in a session of every role, is the judgment of the owner's delegate, not of the owner.
+
+Two counts of a session and its links tell what they left out. `messages_dropped` of
+`zext_session_counts_t` counts a message that does not decode, of a group's member or sent in fragments,
+with what followed it; a message of a kind the library does not read, in a library that writes no log too;
+and a token of a group's member away past its lease whose row another took. `frames_lost_this_life` of `zext_link_facts_t` counts the frames of
+messages, and no Close, KeepAlive or message of the handshake that a lost link did not write, which it
+counted before.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a count tells every loss it names, and nothing that is none, is the judgment of the owner's delegate, not of the owner.
+
+A region a config names (`zext_config_set_session_region`) may hold anything: the library reads none of it before
+an open takes it, and keeps the list of the regions it holds itself. It had to be zero from its first address on 16
+on, 64 bytes of it, and was refused with `Z_EINVAL` otherwise. The constants that said so,
+the alignment and the bytes of a region's head, are gone, and the bytes a session takes of a region are fewer by
+what the record no longer takes. `z_open` over a region that shares a byte with one held is refused with
+`Z_EINVAL`; a region that started at another address was taken. `zext_session_region_get_state` answers any
+address, 0 bytes held where no session holds it, an open under way counted as one; memory with no record in it was
+`Z_EINVAL`. `zext_session_region_state_t` is `struct_size` and `held_bytes`: what an open asked is what
+`zext_config_get_session_region_size` answers.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`zext_config_get_session_region_size` answers the bytes of a region that holds the session `z_open` opens from a
+config, wherever the region starts, with nothing opened and the config left as it was; a program learned them only
+from an open a region was too short for, or from a plan. For `zext_config_get_session_region_size` the owner
+approved this function on 2026-12-31.
+
+What one peer may take of a session's shared rows is bounded, so that some are left for the next: of the
+rows past the 16 kept for its link (`MAX_REMOTE_DECLS`, `SESSION_MAX_REMOTE_DECLS`,
+`SESSION_MAX_PEER_KEYEXPR_ALIASES`, `SESSION_MAX_INBOUND_SUB_INTERESTS`), a peer, or a member of a group,
+takes one while it holds fewer than eight times what is left. With the limits a library has where none is
+stated, that is 15,544 declarations of a kind for one peer of a session of several links. The peers' keys
+leave a thirty-second part of `KEY_ARENA_BYTES` to the session's own. Before, the first peer to ask could
+take all of either, and the next peer's declarations, or the session's own, were refused. The peer of a
+session of one link takes every row, as before.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that one peer cannot take what every other needs, is the judgment of the owner's delegate, not of the owner.
+
+Storage the program gave that is short of what is laid in it is `Z_EINVAL` from every function, and
+`ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` says only that the library's own memory has no room. It was
+`ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` from `zext_channel_sample_new_in`, `zext_channel_query_new_in`,
+`zext_channel_reply_new_in`, `zext_scout_in` and `zext_object_pool_place`, and from `z_open` over a session
+region too short for the arena or held by another open or a session.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+A clock source and a resource source are handed over as closures. `zext_clock_source_register` and
+`zext_snapshot_set_source` take `drop` between `read` and `context`; the owner approved this change on
+2026-12-31. `drop` may be NULL, and runs once with the context, after the last read has returned: when
+the clock is unregistered or its registry released, when another source takes the place of a source or
+it is cleared, and before the door returns when it refuses the clock or `read` is NULL. Neither
+`zext_clock_source_unregister` nor `zext_object_pool_release` waits for a read that runs, where both did, so
+the meaning of their return changes too: a program lets go of what the context points to in `drop`, and not
+because either returned. A clock may unregister itself, and a source clear itself, from inside its read.
+
+The bits of a resource reading's `available` (`zext_snapshot_parts_t`) are `uint16_t` in place of
+`uint8_t`; the owner approved this change on 2026-12-31. `zext_resource_reading_t` keeps its 32 bytes and
+the places of its other members: the second byte comes from `reserved`, and `reserved2` is named
+`reserved`. A reading with a reserved byte that is not zero, or a bit of `available` the library does not
+know, is taken as no answer, which the library's log is told once for each source. A program is built again.
+A break, approved by the owner, 2026-12-31: a program that registers a callback has to know when its context is its own again, which a drop run after the last read says and a pair of a function and a pointer cannot; and a reading taken as if a byte the source wrote were not there would say what the source did not.
+
+`zext_time_base_new_in`, `zext_entropy_new_in` and `zext_transport_new_in` take the storage the object lies
+in with its length, and `zext_time_base_storage_size`, `zext_entropy_storage_size` and
+`zext_transport_storage_size` answer the bytes to give. The storage may start at any address and hold
+anything, a length short of the answer is refused with `Z_EINVAL`, and the storage is the program's to free
+once its own handle and every holder the header names let go, whether the table has a `drop` or not, a time
+base's too. `zext_time_base_new`, `zext_entropy_new`
+and `zext_transport_new` are gone, with `zext_time_base_storage_t`, `zext_entropy_storage_t`,
+`zext_transport_storage_t`, their `ZEXT_*_STORAGE_SIZE` and `ZEXT_TIME_BASE_STORAGE_INIT`: they were told no
+length, so a library whose object had grown wrote past the storage of a program built before.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`zext_scout_in`, `zext_object_pool_place`, `zext_config_set_session_region` and the bytes a program lends a
+history (`zext_history_storage_t`) take storage that starts at any address. Storage not aligned to 16, or to 8 for
+a history, was refused with `Z_EINVAL`. `zext_object_pool_storage_size`, `held_bytes` of a
+region's state and `region_bytes` of a plan answer up to 15 bytes more, `zext_history_storage_size` and
+`zext_advanced_subscriber_storage_size` up to 7, which hold what the alignment may skip. A subscriber's storage
+is refused when it is under what `zext_advanced_subscriber_storage_size` answers for one sample of no bytes, and no longer under the publisher's
+larger answer. `ZEXT_HISTORY_STORAGE_ALIGN` keeps its value.
+A change of meaning, approved by the owner's delegate, 2026-12-31: that a storage is not refused for the address it starts at, which a program's allocator chooses, is the judgment of the owner's delegate, not of the owner.
+
+No struct ends in a word of reserved bytes a 32-bit target has no use for: the reserved bytes at the end are as
+many as the pointer width leaves. Smaller there: `zext_advanced_publisher_options_t` and
+`zext_advanced_subscriber_options_t` (28), `zext_channel_options_t` (20), `zext_close_options_t` (24),
+`zext_encoding_parts_t` (40), `zext_history_storage_t` (20), `zext_interface_version_t` (8),
+`zext_link_report_t` (24), `zext_open_device_t` (56), `zext_open_options_t` (16),
+`zext_publisher_metadata_t` (24), `zext_publisher_settings_t` (24), `zext_replay_sample_t` (36),
+`zext_replay_serve_options_t` (24), `zext_send_report_t` (8), `zext_session_facts_t` (24),
+`zext_session_memory_row_t` (28), `zext_session_memory_t` (20), `zext_session_state_t` (8),
+`zext_transfer_put_t` (36), `zext_transport_t` (32) and `zext_version_info_t` (16). Their sizes on a 64-bit
+target are as they were. A `struct_size` short of the whole struct is `Z_EINVAL` for
+`zext_transport_t`, `zext_time_base_t`, `zext_entropy_t`, `zext_log_sink_t` and `zext_datagram_meta_t` too,
+where the members after the last required one could be left out: a call a table has none of is NULL.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31.
+
+`zext_supervision_set_hook` is gone and `zext_supervision_set_callback` takes its place, with
+`zext_pfn_supervision_set_callback_t` for `zext_pfn_supervision_set_hook_t`; the owner approved this change on
+2026-12-31. The callback it replaces is dropped once, after its last call has returned, and the door neither
+waits for that call nor refuses: a callback may replace or clear itself as often as it likes, where a second
+replacement in one call answered `ZEXT_ERR_GENERIC`. A program that names the old door does not compile.
+A break, approved by the owner, 2026-12-31: a door that waited for a call of the callback, or refused inside one, asked its program to know which of its threads was in the library; and a callback is set by a function of one name wherever the library takes one.
+
+The reserved bytes of `zext_supervision_expiry_t` are as many as the pointer width leaves: it is 8 bytes
+on a 32-bit target, where it was 12, and 16 on a 64-bit one as before.
+A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31
+
+`zext_stream_supervisor_new_in` takes the storage a supervisor lies in with its length, and
+`zext_stream_supervisor_storage_size` answers the bytes to give for as many streams and as long a last value.
+The storage may start at any address and hold anything, a length short of the answer is refused with
+`Z_EINVAL`, and the storage is the program's to free once the supervisor is dropped.
+`zext_stream_supervisor_new` is gone, with the array of rows and the area of values it took and
+`zext_stream_slot_t`: a library whose row had grown wrote past the array of a program built before.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`zext_tls_memory_storage_size` answers the bytes to hand `zext_tls_memory_place` for as many TLS sessions held at
+once, wherever the bytes start. For `zext_tls_memory_storage_size` the owner approved this function on 2026-12-31.
+
+A session asks a multicast group for the tokens that stand by a key it declares for that ask alone: it declares the
+key under a number of its own that no list of keys holds, 65535 where that is free, names it by the number and takes
+the number back, in one frame. A member so sees a key declared and taken back that no program of the session
+declared. Before, the ask spelled its key, or named it by a declaration made before it.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a node whose keys are named by a list it was given stops sending for good on an ask that spells its key or names none, and goes on beside this one; decided under the owner's standing instruction of 2026-12-31.
+
+A liveliness get asks a multicast group once more, by the same Interest, where a member that owes it its answer
+is met anew: as it began again, or opened its transport anew. The ask goes behind the next JOIN of the session.
+What a member that answered before says again is not handed. Before, such a get handed no token of that member and
+ended at its deadline with the error "Timeout". A query is asked once as before.
+A change of meaning, approved by the owner's delegate, 2027-01-01: a member that opened its transport anew drops what it is sent until it hears a JOIN, so the ask it was sent before reaches no one; a query asked again would run its queryable twice; decided under the owner's standing instruction of 2026-12-31.
+
+`zext_transfer_endpoint_judge` takes a value beside the reason, read with `ZEXT_TRANSFER_ABORT_REASON_STATED`
+alone: the message is rejected for that value of the protocol's own. It takes the place of
+`zext_transfer_endpoint_reject`, whose answers and samples it gives for the same value.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`decides`, `judges` and `continues` of `zext_transfer_endpoint_options_t` are `bool`, after its members of 32
+bits, and its reserved bytes are five at its end: it is 96 bytes on every target, where it was 104.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+`zext_transfer_endpoint_send` takes a `zext_transfer_send_options_t`, NULL for the defaults that
+`zext_transfer_send_options_default` writes: the key of the message, read where `has_key` is true. It takes the
+place of `zext_transfer_endpoint_send_keyed`, whose answers and samples it gives for the same key.
+A break, approved by the owner, 2026-12-31: the owner approved this function on 2026-12-31
+
+Two structs are judged where they were passed over. At `zext_close` a reserved byte set in an element of
+the array is `ZEXT_ERR_UNSUPPORTED`, as it is at `zext_open`. `zext_replay_publisher_serve` under
+`frame-per-sample` judges the options it is given and uses none: a `struct_size` short of the base is
+`Z_EINVAL`, and a reserved byte set is `ZEXT_ERR_UNSUPPORTED`; it read none of them there.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+A number that no constant of its type names is `Z_EINVAL` in every value a program states, and
+`ZEXT_ERR_UNSUPPORTED` says that the library knows what was asked and lacks it, or knows no such bit. It was
+`ZEXT_ERR_UNSUPPORTED` for `fallback`, `destination_by` and `targets_mode` of a write's options, `fallback` of
+`zext_get`'s and `zext_liveliness_get`'s and `group_entries` of a link report. A bit of `datagram_facts` that no
+`ZEXT_DATAGRAM_FACT_*` names is `ZEXT_ERR_UNSUPPORTED` from `zext_transport_new_in`, where it was `Z_EINVAL`.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31
+
+A node that answers a query whose key it cannot resolve (`query-unanswerable-final`) sends an error reply
+ahead of the final where the peer may have declared the key: the node had no room for the declaration, or
+the link or the group may have lost it. The get's callback is then told of an error where before the get
+ended as one that nobody had an answer for. A key the peer never declared, over a link that loses nothing,
+is answered by the final alone, as before.
+A change of meaning, approved by the owner's delegate, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a get nobody was asked is not told that there was no answer, is the judgment of the owner's delegate, not of the owner.
+
+The close of a session (`z_close`, `zext_close`) waits for no peer whose link carried none of the program's
+messages (no value, declaration or answer, and nothing that takes one back), and asks it nothing, whatever
+`close-confirm` says. Before, such a peer that dialled in and kept its socket, as a zenoh-pico in mode peer
+does, held the close for its whole limit, 10 seconds by default. Where the session had not read all that
+peer sent, the peer may see its link break off in place of the session's Close, as with zenoh-pico.
+A change of meaning, approved by the owner's delegate, 2027-01-01: decided by the coordinator of the work on the rule that a close pays nothing where its question asks for nothing: a peer that was sent nothing of the program's has nothing of the program's left to read.
+
+`zext_put_options_t`, `zext_delete_options_t`, `zext_publisher_put_options_t` and
+`zext_publisher_delete_options_t` have the same members in the same order: `destination`, `attachment`,
+`report`, `link_report`, `targets`, `target_count`, `links`, `qos`, `retry`, `fallback`,
+`targets_mode`, `destination_by` and one `reserved`, 88 bytes on a 64-bit target and 64 on a 32-bit one. A
+member a write has no use of is `ZEXT_ERR_UNSUPPORTED` when it is stated: `destination_by` of any but a
+put, and the `links` of a publisher's write, whose links its declaration states. `zext_link_cause_t` has
+`native` before `kind`, and `zext_transfer_endpoint_event_t` its pointers first and its bytes last, its
+`asks` a `bool`.
+A break, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31.
 '''
 
 [[correction]]

@@ -50,7 +50,7 @@ what it declared alive again as the member is heard (row 2).
    form is chosen for all of them and not by who is known to be there.
 2. **Tokens that stand are asked for in one form.** The key is declared under a number no list of keys
    holds, the Interest names it by that number, and the number is taken back, in one frame
-   (`wz_session_core::group_ask::TokenAsk`). A node that names its keys by a list stops sending for
+   (`wz_session_core::group_ask::KeyedAsk`). A node that names its keys by a list stops sending for
    good on an ask that spells its key or names none. The tests hold each datagram a session sends its
    group to this form.
 3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
@@ -114,17 +114,32 @@ what it declared alive again as the member is heard (row 2).
     since its first word, or since this session asked for its keys and it ended the answer. A number it
     had declared as its own would have been heard by then. What a hole leaves unknown, that ask alone
     tells.
-    - The ask for its keys goes ahead of all else that is asked, and in one frame with the ask of rule 2
-      where that is made: a member that ends either has said each key it numbers. A node that names its
-      keys by a list ends the second alone.
+    - The ask for its keys names no key and nothing beside them, and goes ahead of all else that is asked,
+      in one frame with the first ask made. Where one of them was missed it is made again in the frame of
+      the ask for the tokens on `**`, or of the one for the rest where none is for those: a member that ends
+      either of the two in that frame has said each key it numbers. A node that names its keys by a list ends
+      the second alone.
     - Where no subscriber hears tokens, the first such ask is for the keys and the rest a member declares.
       Once a word of a member that was asked so, or that something is missing of, is dropped again, the
       ask of rule 2 is made with it: rule 6 has its harm.
     - The end of the ask for the keys ends no row. It says that the keys were said, and nothing of what
       is said behind it.
     - A session with no list has no such doubt, nor does one each of whose members said its list or
-      showed it. Every ask of rows 1 to 3 is for the keys all the same, ahead of the rest or with it: a
+      showed it. Every ask of rows 1 to 3 is for the keys all the same, ahead of the rest: a
       member says a number of its own once, and where that was lost no other word of it says it again.
+13. **Subscribers and queryables that stand are asked for in the form of rule 2 too.** At an ask for them
+    on no key a node that names its keys by a list declares what it holds to the whole group by numbers of
+    the list, and a zenoh-pico opens its transport anew at each number it was not told. On `**` by a number
+    it declares nothing. What lies on a key with a chunk that begins with `@` is asked for on the key of
+    each write filter that counts it, and what no ask was for stands until its node says so or its life is
+    over. The end of the ask on `**` is the end of a part of them only where the member ended its answer to
+    each of those on a key apart too, as it is for the tokens.
+14. **The asks of one turn leave behind a JOIN in its datagram.** A zenoh-pico that opened anew lost the
+    JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
+15. **The id of each of them says whose it is.** The group hears every answer under the id of its ask
+    alone, so an end would be read as that of this session's own ask where another node's had the same.
+    Of two names a member takes an ask of the one for its own and asks nothing itself, which is given only
+    where the ask is for all of a kind and this session answers it as well.
 
 ## What stays open
 

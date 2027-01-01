@@ -1038,3 +1038,7 @@ about = "S2: session 2's stack, a query handed by its face's turn so the receive
 [[document]]
 path = "docs/size/steps/token-postings.md"
 about = "From a key to the rows that say it: a list its block heads, in place of the walks a lost link, a snapshot and a member's declaration make (replacement token-postings)"
+
+[[document]]
+path = "docs/size/steps/release-growth.md"
+about = "What the delivered library gained since 0.2.0, by section and family, and what takes it back (replacement release-growth)"

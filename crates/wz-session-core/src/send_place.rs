@@ -315,7 +315,6 @@ struct BatchUntil {
     gives_up: bool,
 }
 
-#[cfg(wz_data_send)]
 impl BatchUntil {
     /// No wait: the batch leaves now or is given up.
     const fn now() -> Self {
@@ -971,15 +970,12 @@ pub enum Rides {
     /// ([`LostMessages::all`]).
     #[cfg(feature = "link-loss-count")]
     Pair = 2 << 1,
-    /// A body that lays out three: a group's ask for the tokens on a key (`group_ask::TokenAsk`).
+    /// A body that lays out three: a group's ask for what stands on a key (`group_ask::KeyedAsk`).
     #[cfg(feature = "link-loss-count")]
     Three = 3 << 1,
-    /// One of four: that ask with the one for tokens said again beside it, or the one for the keys.
+    /// One of four: that ask with the one for tokens said again beside it.
     #[cfg(feature = "link-loss-count")]
     Four = 4 << 1,
-    /// One of five: that ask with both.
-    #[cfg(feature = "link-loss-count")]
-    Five = 5 << 1,
 }
 
 impl Rides {
@@ -2691,6 +2687,48 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         state.push_lean(&mut io, message, body, reserved, deadline)
     }
 
+    /// Lay `ahead`, a message no frame carries, at the front of a batch of its own on the lane of
+    /// `priority` and `reliable`, for the next push on that lane to open its frame behind
+    /// (`PlaceState::push_behind`): one datagram carries both, so a node hears either with the other.
+    /// Whether it lies there: not before what the place holds or keeps, nor where its link has no room
+    /// now, where that push goes as with nothing laid.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn lay_ahead<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        priority: Priority,
+        reliable: bool,
+        ahead: &[u8],
+    ) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        let lane = Lane {
+            priority: state.limits.conduit_of(priority),
+            reliable,
+        };
+        state.lay_ahead(&mut io, lane, ahead)
+    }
+
+    /// Whether the batch holds nothing.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.state.len == 0
+    }
+
+    /// Take back what [`Self::lay_ahead`] laid where no push opened its frame behind it.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn take_back_ahead<W: PlaceWire + ?Sized>(&mut self, wire: &W)
+    where
+        L: BatchLend<W>,
+    {
+        let (state, mut io) = self.io(wire);
+        if state.lies_ahead() {
+            state.take_back_ahead(&mut io);
+        }
+    }
+
     /// [`Self::push`] with no wait for room, whatever `tx_queue` gives the message: what a group
     /// sends from inside the wait its senders wait with (a reply its dispatch answers), which a
     /// full socket drops at once.
@@ -2735,6 +2773,96 @@ impl PlaceState {
             in_window: self.windowed(),
             reserved: false,
         }
+    }
+
+    /// [`SendPlace::lay_ahead`].
+    #[cfg(wz_lays_ahead)]
+    fn lay_ahead<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        lane: Lane,
+        ahead: &[u8],
+    ) -> bool {
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+        if self.kept.is_some() {
+            return false;
+        }
+        // Waited for by the push, as its message may be.
+        let ask = RoomAsk::AtOnce { droppable: true };
+        // The bytes of a whole batch: how long the message behind it is, is not known yet, and a lender
+        // bounds a frame's by a message's.
+        if self.len != 0
+            || self.held()
+            || self.claim(io, lane, BatchKind::Batch, ask) != Reserved::Claimed
+        {
+            return false;
+        }
+        let laid = self.write_at(io, 0, |out| {
+            out.bytes(ahead);
+            Ok(())
+        });
+        let Ok(len) = laid else {
+            self.release(io);
+            return false;
+        };
+        self.len = len;
+        self.lane = lane;
+        true
+    }
+
+    /// Whether the batch is what [`Self::lay_ahead`] laid, and nothing else: no frame or fragment, and
+    /// no datagram kept.
+    #[cfg(wz_lays_ahead)]
+    fn lies_ahead(&self) -> bool {
+        self.len != 0 && self.holds == Holds::Nothing && !self.held()
+    }
+
+    /// Let go of what [`Self::lay_ahead`] laid, and of the lender's bytes with it.
+    #[cfg(wz_lays_ahead)]
+    fn take_back_ahead<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+    ) {
+        self.len = 0;
+        self.release(io);
+    }
+
+    /// Open a frame of `lane` with `body`, which rides it as `rides` says, behind what
+    /// [`Self::lay_ahead`] laid. `false` where the two are not of one lane or do not fit one batch, or the
+    /// codec refuses the message: what was laid is let go of, and the push goes as with nothing laid.
+    // Out of line: a push finds something laid only near a JOIN.
+    #[cfg(wz_lays_ahead)]
+    #[cold]
+    #[inline(never)]
+    fn push_behind<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        lane: Lane,
+        rides: Rides,
+        body: WireWriter<'_>,
+    ) -> bool {
+        let at = self.len;
+        let head = FrameHead {
+            lane,
+            sn: io.sns.next(lane.priority, lane.reliable),
+        };
+        let written = if self.lane == lane && self.claim_holds(io) {
+            self.write_message(io, at, Some(head), body).ok()
+        } else {
+            None
+        };
+        let Some(written) = written else {
+            // Nothing its sender said was lost with it.
+            self.lost = false;
+            self.take_back_ahead(io);
+            return false;
+        };
+        self.len = at.saturating_add(written);
+        self.holds = Holds::Frame;
+        self.opened(rides);
+        #[cfg(any(not(wz_ring_place), test))]
+        io.lend.began();
+        true
     }
 
     /// Send the batch of a window answered as one (`PushDeadline::rides_told`), waiting for nothing.
@@ -2912,6 +3040,10 @@ impl PlaceState {
         deadline: &mut D,
     ) -> Result<Option<PushOutcome>, SendWireError> {
         let reserved = KEEPS && ride.reserved;
+        #[cfg(wz_lays_ahead)]
+        if self.lies_ahead() && self.push_behind(io, lane, rides, body) {
+            return Ok(None);
+        }
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
@@ -4550,6 +4682,91 @@ mod tests {
         );
         assert_eq!(socket.seen(), [frame(false, 9, &[b"a"])]);
         assert_eq!(advertised(&place), (9, 10));
+    }
+
+    /// What is laid ahead leaves in one datagram with the next message of its lane, which takes the
+    /// number it would have; where that is of another lane, the two do not fit one batch, or its codec
+    /// refuses it, what was laid is let go of and the message goes as with nothing laid. The CONTROL is
+    /// the message after each. Turned red by a message sent apart from what lies ahead of it, by one laid
+    /// that leaves with another lane's, or by a number taken by what did not leave
+    /// (`PlaceState::push_behind`).
+    #[test]
+    #[cfg(wz_lays_ahead)]
+    fn what_is_laid_ahead_leaves_with_the_next_message_of_its_lane_or_not_at_all() {
+        const AHEAD: &[u8] = b"ahead";
+        let long: &'static [u8] = &[b'l'; 60];
+        let joined = [AHEAD, &frame(true, 0, &[b"a"])].concat();
+        for (reliable, bytes, first) in [
+            (true, b"a".as_slice(), joined),
+            (false, b"a", frame(false, 0, &[b"a"])),
+            (true, long, frame(true, 0, &[long])),
+        ] {
+            let socket = Socket::with_room(8);
+            let mut place = place(64, false);
+            assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, AHEAD));
+            assert!(!place.is_empty() && socket.seen().is_empty());
+            assert_eq!(advertised(&place), (0, 0), "nothing laid takes a number");
+            let pushed = push(&mut place, &socket, message(reliable, true), bytes);
+            assert_eq!(pushed, PushOutcome::Pushed);
+            assert!(place.is_empty());
+            let pushed = push(&mut place, &socket, message(reliable, true), b"b");
+            assert_eq!(pushed, PushOutcome::Pushed);
+            let next = frame(reliable, 1, &[b"b"]);
+            assert_eq!(socket.seen(), [first, next], "{reliable}, {}", bytes.len());
+        }
+
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, AHEAD));
+        let refuses = |_: &mut Layout<'_>| Err(CodecError::InvalidUtf8);
+        let refused = place.push(
+            &socket,
+            message(true, false),
+            WireWriter::new(&refuses),
+            &waits(0),
+        );
+        assert_eq!(refused, Ok(PushOutcome::Refused(CodecError::InvalidUtf8)));
+        assert!(place.is_empty() && socket.seen().is_empty());
+        let pushed = push(&mut place, &socket, message(true, false), b"a");
+        assert_eq!(pushed, PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+    }
+
+    /// What is laid ahead is laid in the bytes of a whole batch, as the message behind it is not known yet,
+    /// and taken back gives them back. Turned red by bytes claimed for a frame, which a lender bounds by
+    /// the message it was told of last (`PlaceState::lay_ahead`).
+    #[test]
+    #[cfg(wz_lays_ahead)]
+    fn what_is_laid_ahead_has_the_bytes_of_a_whole_batch() {
+        let socket = Socket::with_room(8);
+        let mut place = SendPlace::<_>::new(Lender::new(true), limits(64), false);
+        assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, b"ahead"));
+        assert_eq!(place.lend.wants, [(BatchKind::Batch, 64)]);
+        place.take_back_ahead(&socket);
+        assert_eq!(place.lend.releases, 1);
+        let pushed = push(&mut place, &socket, message(true, false), b"a");
+        assert_eq!(pushed, PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+    }
+
+    /// What no message came behind is taken back, and the next goes alone; nothing is laid twice, nor
+    /// more than a batch holds. Turned red by one that stays for a later message
+    /// (`SendPlace::take_back_ahead`), or by one laid behind another (`PlaceState::lay_ahead`).
+    #[test]
+    #[cfg(wz_lays_ahead)]
+    fn what_is_laid_ahead_is_taken_back_where_nothing_follows_it() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        place.take_back_ahead(&socket);
+        assert!(!place.lay_ahead(&socket, Priority::DEFAULT, true, &[0; 65]));
+        assert!(place.is_empty());
+        assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, b"ahead"));
+        assert!(!place.lay_ahead(&socket, Priority::DEFAULT, true, b"again"));
+        place.take_back_ahead(&socket);
+        assert!(place.is_empty() && socket.seen().is_empty());
+        let pushed = push(&mut place, &socket, message(true, false), b"a");
+        assert_eq!(pushed, PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
     }
 
     /// A body its codec refuses is answered so, nothing of it leaves and it takes no number: the
@@ -8989,12 +9206,7 @@ mod tests {
         }
         #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         {
-            for (rides, messages) in [
-                (Rides::Pair, 2),
-                (Rides::Three, 3),
-                (Rides::Four, 4),
-                (Rides::Five, 5),
-            ] {
+            for (rides, messages) in [(Rides::Pair, 2), (Rides::Three, 3), (Rides::Four, 4)] {
                 assert_eq!(rides.messages(), messages);
                 #[cfg(feature = "transport-batching")]
                 assert!(!rides.is_held());

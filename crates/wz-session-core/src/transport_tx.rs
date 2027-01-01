@@ -2452,6 +2452,46 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
     }
 
+    /// Lay `join`, a JOIN that states what [`Self::advertise`] read, ahead of the next message pushed on
+    /// `priority`'s conduit and the channel of `class`, in one datagram with it
+    /// (`SendPlace::lay_ahead`): whether it lies there. Under a hold of the conduit of its own, as its
+    /// sender holds the group's sends from the read of the numbers to that message's own.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn lay_ahead(&self, priority: Priority, class: FrameClass, join: &[u8]) -> bool {
+        let (budget, ring) = self.own.limits.frame(class);
+        (self.tx.conduits).with_conduit(priority, |batch: &mut BatchTx| {
+            let place = &mut batch.place;
+            place.frame_by(budget, ring);
+            let wire = LinkWire::new(self);
+            place.lay_ahead(&wire, priority, class.is_reliable(), join)
+        })
+    }
+
+    /// Whether nothing of a message stands open in `priority`'s conduit, nor a window its sender says
+    /// again whole: where one does, a JOIN ahead of the next message would part the two. The sender of
+    /// such a window has its first message go behind one (`begins`), where it refuses none yet.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn lays_ahead(&self, priority: Priority, begins: bool) -> bool {
+        #[cfg(wz_told_window)]
+        {
+            let bars = if begins { TOLD_REFUSED } else { WINDOW_TOLD };
+            if self.tx.conduits.windows() & bars != 0 {
+                return false;
+            }
+        }
+        #[cfg(not(wz_told_window))]
+        let _ = begins;
+        (self.tx.conduits).with_conduit(priority, |batch: &mut BatchTx| batch.place.is_empty())
+    }
+
+    /// Take back from `priority`'s conduit what [`Self::lay_ahead`] laid, where no message took it.
+    #[cfg(wz_lays_ahead)]
+    pub(crate) fn take_back_ahead(&self, priority: Priority) {
+        (self.tx.conduits).with_conduit(priority, |batch: &mut BatchTx| {
+            batch.place.take_back_ahead(&LinkWire::new(self));
+        });
+    }
+
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
     /// own link: a link's own message goes through the link's door, data through the conduits'
     /// send places. A KeepAlive and a Close speak for their link (zenoh keepalives each link on its

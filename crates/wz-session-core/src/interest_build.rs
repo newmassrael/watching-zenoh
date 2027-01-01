@@ -1812,6 +1812,39 @@ mod tests {
         assert!(!asks_by_own_number(&view), "for the key of the number");
     }
 
+    /// The ask a session makes its group for every subscriber and queryable is told by its id, on the key
+    /// it names by a number and on none, and with the tokens in the same one. The CONTROLs are the same
+    /// under an id of a session's own count, the ask for one of the two kinds, and one for what is to
+    /// come. Turned red by another ask of the group's taken for its last (`group_entities_asked`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "interest-answer"
+    ))]
+    #[test]
+    fn an_ask_of_a_group_for_its_entities_is_told_on_a_key_and_on_none() {
+        let read = |id, kinds, (current, future), key| {
+            let asked = build_interest_exact(id, kinds, current, future, key);
+            let wire = asked.expect("an Interest").wire();
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+            let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
+            group_entities_asked(&view)
+        };
+        let id = GROUP_ASK | 7;
+        let both = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        let stands = (true, false);
+        for key in [Some((crate::wire_id::ExprId::MAX, None)), None] {
+            assert_eq!(read(id.into(), both, stands, key), Some((id, false)));
+            let all = both | InterestKinds::TOKENS;
+            assert_eq!(read(id.into(), all, stands, key), Some((id, true)));
+            assert_eq!(read(7, both, stands, key), None);
+            for kinds in [InterestKinds::SUBSCRIBERS, InterestKinds::TOKENS] {
+                assert_eq!(read(id.into(), kinds, stands, key), None);
+            }
+            assert_eq!(read(id.into(), both, (false, true), key), None);
+        }
+    }
+
     /// The MODE axis is independent of the kind axis, and all three non-Final
     /// modes are reachable on the new builders. Without this the C/F pair
     /// would be pinned only at the value both liveliness callers happen to

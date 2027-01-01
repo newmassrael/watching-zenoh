@@ -76,7 +76,8 @@ impl Once for () {
 pub type WakeFn = unsafe extern "C" fn(context: *mut c_void);
 
 /// How an endpoint is bound to its session, sized by the program: 40 bytes where a pointer has 64
-/// bits and 20 where it has 32, with no padding.
+/// bits and 20 where it has 32, with no padding. The base is the 16 bytes (8) through `time_base`;
+/// a program that states no more names no wake.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct zext_transfer_binding_options_t {
