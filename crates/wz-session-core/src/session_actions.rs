@@ -2109,7 +2109,7 @@ pub(crate) fn stamp_word(stamp: Option<u64>) -> u64 {
 }
 
 /// The word that holds a reading of the session's clock, which no reading of it makes `NO_STAMP`.
-fn clock_word(now_ms: u64) -> u64 {
+pub(crate) fn clock_word(now_ms: u64) -> u64 {
     debug_assert!(now_ms != NO_STAMP, "a clock does not reach its last count");
     now_ms
 }
@@ -2146,11 +2146,20 @@ pub(crate) fn keepalive_start(word: u64) -> Option<Option<u64>> {
     }
 }
 
+/// Whether `word` holds a stamp later than the one `than` holds, or holds one where that holds none:
+/// one above each is compared, where the word of no stamp is 0 and below every other.
+pub(crate) const fn is_later(word: u64, than: u64) -> bool {
+    word.wrapping_add(1) > than.wrapping_add(1)
+}
+
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
-/// holds none, and no stamp where neither does. One above each word is compared, where the word
-/// of no stamp is 0 and below every other.
+/// holds none, and no stamp where neither does.
 pub(crate) fn later_word(a: u64, b: u64) -> u64 {
-    a.wrapping_add(1).max(b.wrapping_add(1)).wrapping_sub(1)
+    if is_later(b, a) {
+        b
+    } else {
+        a
+    }
 }
 
 /// Where a link's session stands against its establishment, as the session machine moves it: the
@@ -3700,8 +3709,10 @@ pub fn write_kept_put<'o, B>(
 /// message its link's dispatch reads, made once of the head the take kept and the payload the put
 /// brings ([`Self::of`]) and handed down by address, so no leg writes a fact of it again.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[repr(C)]
 pub struct KeptPut<'a, B = ()> {
-    /// What its sender reads beside it at each leg, and no link does.
+    /// What its sender reads beside it at each leg, and no link does. First, whatever it is, so a
+    /// sender may lay what it reads of every leg at one place.
     pub beside: B,
     message: crate::transport_tx::OutboundMessage<'a>,
     /// What a link that judges the Put or counts it reads beside the message.
@@ -25416,6 +25427,25 @@ mod held_answer_tests {
         assert_eq!(holds_answer(ExtChainRole::OpenSyn), replays);
         assert!(!holds_answer(ExtChainRole::InitSyn));
         assert!(!holds_answer(ExtChainRole::OpenAck));
+    }
+}
+
+#[cfg(test)]
+mod stamp_word_tests {
+    use super::{is_later, later_word, word_stamp, NO_STAMP};
+
+    /// The words a link's stamps are compared by order as the stamps they hold do, none below the
+    /// clock's zero. Turned red by comparing the words themselves, of which none's is the greatest.
+    #[test]
+    fn a_stamp_is_later_than_an_earlier_one_and_than_none() {
+        let words = [NO_STAMP, 0, 1, 7, NO_STAMP - 1];
+        for a in words {
+            for b in words {
+                let (at, than) = (word_stamp(a), word_stamp(b));
+                assert_eq!(is_later(a, b), at > than, "{at:?} past {than:?}");
+                assert_eq!(word_stamp(later_word(a, b)), at.max(than));
+            }
+        }
     }
 }
 

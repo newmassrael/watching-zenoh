@@ -20,6 +20,7 @@ use core::sync::atomic::Ordering;
 
 use wz_session_core::get_legs::{LegColumn, LegOwes};
 
+use super::owed::UNASKED;
 use super::*;
 
 /// What a get is told of a peer it leaves out: that it was not asked, but, beside the links whose room it
@@ -95,7 +96,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a face may be left unasked: what a look asks before it takes the session's lock.
     #[inline(always)]
     pub(super) fn leaves_unasked(&self) -> bool {
-        self.unasked.load(Ordering::Acquire)
+        self.looks_owed.any(UNASKED, Ordering::Acquire)
     }
 
     /// Ask each link left unasked whether it has room now: the gets that stand for those that do end
@@ -110,7 +111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let faces = tables_mut(&mut held.0.app).unasked_links();
             if faces.is_empty() {
-                self.unasked.store(false, Ordering::Release);
+                self.looks_owed.set(UNASKED, false);
                 return;
             }
             faces
@@ -137,7 +138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables.links_have_room(come.words());
         // One found without room since the look began is one this looked at, or keeps the word.
         if !tables.unasked_links().owes_but(come.words()) {
-            self.unasked.store(false, Ordering::Release);
+            self.looks_owed.set(UNASKED, false);
         }
         self.end_held(held);
     }
