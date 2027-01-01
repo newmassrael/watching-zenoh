@@ -3,32 +3,38 @@
   "models": [
     {
       "module": "WaitingReads",
-      "decision": "a thread that waits for room inside a callback sleeps on the links it reads on, and the last such thread on every link, crates/wz-capi-coop/src/engine/direct.rs (Session::read_on, read_links_on), engine/room_wait.rs (sleep_for_room), engine/owners.rs (OwnerPool::mark_here)",
+      "decision": "a thread that waits for room inside a callback sleeps on every link it keeps, and an owner that waits gives its other links to the session's seat, crates/wz-capi-coop/src/engine/direct.rs (Session::read_on, read_links_on), engine/room_wait.rs (sleep_for_room), engine/owners.rs (OwnerPool::mark_here, shed)",
       "parts": {
-        "MarksFirst": "TRUE",
-        "LastReadsAll": "TRUE",
+        "ShedsOthers": "TRUE",
+        "ShedRings": "TRUE",
+        "SeatReadsAll": "TRUE",
         "NamesRead": "TRUE",
-        "OwnAlways": "TRUE",
-        "GiveRings": "TRUE"
+        "OwnAlways": "TRUE"
       },
       "no_progress": "how long a call waits for room is its peer's to say, so no call is owed its end: what is stated is that no link is left to nobody meanwhile",
       "runs": [
         {
           "config": "WaitingReads.cfg",
           "expect": "holds",
-          "states": 136446
+          "states": 62389
         },
         {
-          "config": "WaitingReads_without_marks_first.cfg",
+          "config": "WaitingReads_without_sheds_others.cfg",
           "expect": "violates",
           "invariant": "Watched",
-          "without": "MarksFirst"
+          "without": "ShedsOthers"
         },
         {
-          "config": "WaitingReads_without_last_reads_all.cfg",
+          "config": "WaitingReads_without_shed_rings.cfg",
           "expect": "violates",
           "invariant": "Watched",
-          "without": "LastReadsAll"
+          "without": "ShedRings"
+        },
+        {
+          "config": "WaitingReads_without_seat_reads_all.cfg",
+          "expect": "violates",
+          "invariant": "Watched",
+          "without": "SeatReadsAll"
         },
         {
           "config": "WaitingReads_without_names_read.cfg",
@@ -41,12 +47,6 @@
           "expect": "violates",
           "invariant": "Watched",
           "without": "OwnAlways"
-        },
-        {
-          "config": "WaitingReads_without_give_rings.cfg",
-          "expect": "violates",
-          "invariant": "Watched",
-          "without": "GiveRings"
         }
       ]
     }

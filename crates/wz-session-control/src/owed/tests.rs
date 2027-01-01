@@ -13,7 +13,7 @@ use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
-    Absent, DeclaredRow, Going, KeyForm, KeyGoes, OwnDeclaration, Present, TableRows, Undone,
+    Absent, DeclaredRow, Going, KeyForm, KeyGoes, OwnDeclaration, Present, RowGone, TableRows,
     Unpublished,
 };
 
@@ -299,10 +299,10 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     let mut told = Link::with_room(8);
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
-    let Some(Undone::Gone(gone)) = tables.undeclare(row, None, Going::Told, false) else {
-        panic!("declared");
-    };
-    tables.settle(gone);
+    let mut gone = RowGone::of(row);
+    let went = tables.undeclare(row, None, Going::Told, false, &mut gone);
+    assert_eq!(went, Some(Ok(())), "declared");
+    tables.settle(&mut gone);
     let mut untold = Link::with_room(8);
     assert_eq!(write(&mut tables, 1, 8, &mut untold), WriteEnd::Done);
     assert_eq!(untold.written, ["keyexpr"], "never told the entity");
@@ -365,10 +365,10 @@ fn a_retraction_and_that_of_its_key_are_handed_as_one() {
         link.frames = 0;
     }
     let go = |tables: &mut Tables, row| {
-        let Some(Undone::Gone(gone)) = tables.undeclare(row, None, Going::Told, false) else {
-            panic!("declared");
-        };
-        tables.settle(gone);
+        let mut gone = RowGone::of(row);
+        let went = tables.undeclare(row, None, Going::Told, false, &mut gone);
+        assert_eq!(went, Some(Ok(())), "declared");
+        tables.settle(&mut gone);
     };
     go(&mut tables, sub);
     for (at, (link, frames)) in links.iter_mut().zip([2, FRAMES_OF_A_PAIR]).enumerate() {
@@ -449,10 +449,10 @@ fn a_declaration_written_ahead_waits_for_room_behind_the_retractions() {
         WriteEnd::Done
     );
     let told_first = link.written.len();
-    let Some(Undone::Gone(gone)) = tables.undeclare(first, None, Going::Told, false) else {
-        panic!("declared");
-    };
-    tables.settle(gone);
+    let mut gone = RowGone::of(first);
+    let went = tables.undeclare(first, None, Going::Told, false, &mut gone);
+    assert_eq!(went, Some(Ok(())), "declared");
+    tables.settle(&mut gone);
     assert_eq!(
         write_first(&mut tables, 0, second, &mut link),
         WriteEnd::Done
@@ -468,10 +468,10 @@ fn a_declaration_that_went_is_written_nothing_ahead() {
     let (mut tables, _) = tables();
     let second = second_subscriber(&mut tables);
     assert!(tables.owes_row(0, FACE, second), "CONTROL: owed");
-    let Some(Undone::Gone(gone)) = tables.undeclare(second, None, Going::Told, false) else {
-        panic!("declared");
-    };
-    tables.settle(gone);
+    let mut gone = RowGone::of(second);
+    let went = tables.undeclare(second, None, Going::Told, false, &mut gone);
+    assert_eq!(went, Some(Ok(())), "declared");
+    tables.settle(&mut gone);
     let mut link = Link::with_room(8);
     assert_eq!(
         write_first(&mut tables, 0, second, &mut link),

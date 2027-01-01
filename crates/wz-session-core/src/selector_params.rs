@@ -121,9 +121,15 @@ pub const SINCE_PARAM: &str = "_since";
 /// three (`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `_Z_QUERY_PARAMS_KEY_RANGE_LEN`).
 pub const FROM_PARAM: &str = "_from";
 
+/// How many samples a get names so at most, as a history's get has room for no more where nothing else
+/// bounds it: a cache reads no more of them.
+pub const FROM_MOST: usize = 4;
+
 /// The word [`FROM_PARAM`] names the sample by that the id `zid` stamped at `time`, an NTP64 word, or
 /// `None` for an id no session has. No two samples of one id have the same, as an odd factor maps no two
 /// times to one word; those of two ids have by a chance of one in 2^64.
+// Out of line: who asks and who answers read a sample's word by this one body.
+#[inline(never)]
 pub fn from_word(time: u64, zid: &[u8]) -> Option<u64> {
     /// 2^64 over the golden ratio, odd (Knuth, volume 3, section 6.4).
     const SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;

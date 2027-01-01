@@ -1277,7 +1277,7 @@ impl<'a> Linker<'_, 'a> {
 }
 
 /// Add to `files` those of `more` it does not hold.
-fn see(files: &mut Vec<usize>, more: &[usize]) -> Result<(), CapacityFull<usize>> {
+fn see(files: &mut Vec<usize>, more: &[usize]) -> Result<(), CapacityFull<()>> {
     for file in more {
         if !files.contains(file) {
             push_heap_row(files, *file)?;

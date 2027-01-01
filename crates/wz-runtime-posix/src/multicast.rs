@@ -796,6 +796,9 @@ impl<'a> Plan<'a> {
 
     /// Read `cfg` into this unpinned plan as a link's ([`Self::of_link`]), where its caller holds it:
     /// the hop limit of what the link sends, none for the system's.
+    // Out of line, as the joining and the reading of what the link stands on are: what each asks the
+    // host with lies under no socket the link is made of.
+    #[inline(never)]
     fn link_into(&mut self, cfg: &SocketConfig<'a>) -> Result<Option<u8>, PlanError> {
         self.resolve_into(cfg)?;
         // A build without `multicast-locator-keys` states no hop limit and no send address, so the
@@ -1118,6 +1121,7 @@ enum Laid {
 impl Stands {
     /// What a link of `plan` stands on; `None` for one the system's routing sends, which stands on
     /// no interface, and one whose interface the system named none of.
+    #[inline(never)]
     fn of(plan: &Plan<'_>, cfg: &SocketConfig<'_>) -> Option<Self> {
         let own = plan.local.ip();
         if own.is_unspecified() {
@@ -1613,17 +1617,18 @@ pub fn lay_link<S: MulticastSocket>(
     port: u16,
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    lay_link_told(group, port, cfg, Told::OwnGroups, 0)
+    lay_link_told(group, port, cfg, Told::OwnGroups, 0, true)
 }
 
 /// [`lay_link`] whose joined sockets tell what `told` says, for a holder that reads those of
-/// `most` groups beside the link's own.
+/// `most` groups beside the link's own, and whose receives wait where it `waits`.
 fn lay_link_told<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     cfg: &SocketConfig<'_>,
     told: Told,
     most: usize,
+    waits: bool,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
@@ -1657,7 +1662,7 @@ fn lay_link_told<S: MulticastSocket>(
             },
         )?;
     }
-    readies_joined(&plan, &read.socket, &write.socket, cfg, told)?;
+    readies_joined(&plan, &read.socket, &write.socket, cfg, told, waits)?;
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
     if let Some(dscp) = cfg.sends.dscp {
@@ -1668,11 +1673,7 @@ fn lay_link_told<S: MulticastSocket>(
         plan.group = group;
         let read = joined_on::<S>(&plan, plan.link_bind_addr(port), false, cfg.loopback, told)
             .map_err(MulticastError::Socket)?;
-        readies_joined(&plan, &read.socket, &write.socket, cfg, told)?;
-        // Laid for `bind_link` alone, whose holder waits in no receive.
-        read.socket
-            .make_nonblocking()
-            .map_err(MulticastError::Socket)?;
+        readies_joined(&plan, &read.socket, &write.socket, cfg, told, waits)?;
         Ok(read.socket)
     })?;
     #[cfg(not(feature = "host-multicast"))]
@@ -1692,7 +1693,7 @@ fn lay_link_told<S: MulticastSocket>(
 
 /// Have the joined socket `read` of `plan`'s group take what its link's reader keeps, as much as its
 /// locator states or a group needs: what `write`, the link's send socket, sends comes back to it,
-/// and need not wake its reader.
+/// and need not wake its reader. Its receive waits where that reader `waits` in it.
 // Out of line: the socket of the link's group and those of its `#join=` groups are made ready by it.
 #[inline(never)]
 fn readies_joined<S: MulticastSocket>(
@@ -1701,6 +1702,7 @@ fn readies_joined<S: MulticastSocket>(
     write: &S,
     cfg: &SocketConfig<'_>,
     told: Told,
+    waits: bool,
 ) -> Result<(), MulticastError<S::Error>> {
     #[cfg(feature = "group-own-source-filter")]
     if told == Told::OwnGroups || plan.group.is_ipv6() {
@@ -1721,8 +1723,11 @@ fn readies_joined<S: MulticastSocket>(
     if !states_receive_buffer(cfg) {
         widen_receive(read, write);
     }
-    let _ = (plan, read, write, cfg, told);
-    Ok(())
+    let _ = (plan, write, cfg, told);
+    if waits {
+        return Ok(());
+    }
+    read.make_nonblocking().map_err(MulticastError::Socket)
 }
 
 /// The bytes a group's joined socket is asked to hold where its locator states none: two of the
@@ -1818,11 +1823,7 @@ fn bind_link_told<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
     told: Told,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    let link = lay_link_told::<S>(group, port, cfg, told, Beside::<S>::MOST)?;
-    link.read
-        .make_nonblocking()
-        .map_err(MulticastError::Socket)?;
-    Ok(link)
+    lay_link_told(group, port, cfg, told, Beside::<S>::MOST, false)
 }
 
 /// The joined socket of `plan` bound shared at `at`: every group of the plan joined
@@ -1831,6 +1832,7 @@ fn bind_link_told<S: MulticastSocket>(
 /// a link's and a scouting window's joined sockets are made by. A link sends nothing on it, so what
 /// shapes a send is a scouting socket's to set ([`scout_joined`]), as zenoh-pico's listening socket
 /// is given no egress.
+#[inline(never)]
 fn joined_on<S: MulticastSocket>(
     plan: &Plan,
     at: SocketAddr,
