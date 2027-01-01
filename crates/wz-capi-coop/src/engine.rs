@@ -4855,6 +4855,9 @@ pub(crate) struct Takes {
     /// past that (`Session::write_rows_left`).
     pub(crate) last_offers: core::sync::atomic::AtomicUsize,
     pub(crate) last_looks: core::sync::atomic::AtomicUsize,
+    /// The looks a wait for what was sent made at the links and groups (`Session::send_wait`).
+    #[cfg(feature = "send-wait")]
+    pub(crate) sent_looks: core::sync::atomic::AtomicUsize,
     /// The links the session counted what it held for as it let go of them
     /// (`Session::count_what_stays`).
     #[cfg(feature = "link-facts")]
@@ -4991,6 +4994,9 @@ pub(crate) struct Takes {
     /// counted once however many rows it reached.
     #[cfg(feature = "push")]
     pub(crate) pinned_samples: core::sync::atomic::AtomicUsize,
+    /// The received samples whose number was read, in a session that judges them by it (`two_ways`).
+    #[cfg(wz_two_ways)]
+    pub(crate) numbers_read: core::sync::atomic::AtomicUsize,
     /// Of the samples handed one row at a time, those read where their frame lies.
     #[cfg(feature = "push")]
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
@@ -6247,6 +6253,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.changed.notify_all();
     }
 
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    fn stood_up(&self) {
+        self.rooms.pass_ended();
+    }
+
     // A thread another keeps from running may hold the session, and the one that tells here may be its
     // close: the holder tells instead, as it lets go. What a waiter looks for was written before the note
     // was left, so one that looks under the lock after that holder finds it.
@@ -6544,7 +6556,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// [`Self::wait`] for at most `ms` milliseconds of the host's time, and whether they ran out:
     /// it may end early with neither.
-    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    #[cfg(wz_leaders)]
     fn wait_ms(self, changed: &os::monitor::Condvar, ms: u64) -> (Self, bool) {
         self.waited(|guard| changed.wait_timeout_ms(guard, ms))
     }
@@ -6650,6 +6662,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn drop(&mut self) {
         self.let_go(false);
+    }
+}
+
+/// A wait each pass of the session's readers rings for, until it goes (`LinkRooms::watch_passes`).
+#[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+pub(crate) struct PassesWatched<'r, W: LinkWaits>(&'r LinkRooms<W>);
+
+#[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+impl<W: LinkWaits> PassesWatched<'_, W> {
+    /// The count of rings now, read ahead of a look at what the passes write.
+    pub(crate) fn rings(&self) -> u32 {
+        self.0.rings_now()
+    }
+
+    /// Sleep until a pass ended since the caller read `seen` (`Self::rings`), `most_us` at most: whether
+    /// one did.
+    pub(crate) fn rest(&self, seen: u32, most_us: u64) -> bool {
+        self.0
+            .sleep(Some(seen), &mut NamedWaits::new_static(), most_us)
+            .moved
+    }
+}
+
+#[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+impl<W: LinkWaits> Drop for PassesWatched<'_, W> {
+    fn drop(&mut self) {
+        self.0.watched.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -6764,6 +6803,10 @@ pub(crate) struct LinkRooms<W: LinkWaits> {
     /// ordered before that join, which the lock would allow as well.
     #[cfg(wz_behind_waiters)]
     lined: AtomicBool,
+    /// How many waits for what was sent (`Session::send_wait`) a reader's pass rings for as it ends
+    /// (`Self::pass_ended`).
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    watched: crate::atomic::portable::AtomicU32,
 }
 
 /// What the faces that are up name for a wait for their room, each at its face's place, and the
@@ -7652,6 +7695,9 @@ impl<W: LinkWaits> LinkRooms<W> {
             core::ptr::addr_of_mut!((*at).rings).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).lined).write(AtomicBool::new(false));
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            core::ptr::addr_of_mut!((*at).watched)
+                .write(crate::atomic::portable::AtomicU32::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).bell).write(None);
             #[cfg(wz_behind_waiters)]
@@ -7705,7 +7751,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// What a wait for room on the link of the face at place `at` waits on, where it names one.
-    #[cfg(feature = "group")]
+    #[cfg(any(
+        feature = "group",
+        all(feature = "send-wait", wz_windows_wait, wz_window_waits)
+    ))]
     pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
         #[cfg(wz_held_waits)]
         {
@@ -7805,6 +7854,30 @@ impl<W: LinkWaits> LinkRooms<W> {
         self.ring_held(rooms);
     }
 
+    /// Have each pass a reader of the session ends ring (`Self::pass_ended`) until this goes: the caller
+    /// reads the count of rings (`Self::rings_now`) ahead of each look, and sleeps behind one only where
+    /// it still stands (an eventcount).
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    pub(crate) fn watch_passes(&self) -> PassesWatched<'_, W> {
+        self.watched.fetch_add(1, Ordering::Relaxed);
+        // Paired with a pass's (`Self::pass_ended`): either the looks after it find what the pass wrote,
+        // or the pass finds this count and rings.
+        crate::atomic::fence(Ordering::SeqCst);
+        PassesWatched(self)
+    }
+
+    /// A reader's pass ended, or the run of a read task: what it wrote is written and what it held let go
+    /// of. The waits that sleep behind the readers look again.
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    pub(crate) fn pass_ended(&self) {
+        crate::atomic::fence(Ordering::SeqCst);
+        if self.watched.load(Ordering::Relaxed) != 0 {
+            cold_path();
+            self.ring();
+        }
+    }
+
     /// What a send waits for on a face may be there: what held it back went, or its link's stack took
     /// some of what the link owes. The sends that sleep look again. Called once the change is made,
     /// so a send that looked before it does not sleep past it (`RoomTable::rings`).
@@ -7814,6 +7887,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             feature = "queryable",
             wz_runtime_link_owes,
             feature = "group",
+            feature = "send-wait",
             all(test, feature = "model", feature = "listen")
         )
     ))]
@@ -8087,7 +8161,10 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`,
     /// `Self::rest_in_stack`).
-    #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
+    #[cfg(all(
+        wz_behind_waiters,
+        any(feature = "group", feature = "send-wait", wz_window_waits)
+    ))]
     pub(crate) fn rings_now(&self) -> u32 {
         self.table().map_or(0, |rooms| rooms.in_stack.rings())
     }
@@ -10699,7 +10776,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         came: &[usize],
         set: &wz_runtime_coop::session_drive::AnySet,
     ) -> owners::Pass {
-        Session::own_pass(self, member, run, base, mine, came, set)
+        let pass = Session::own_pass(self, member, run, base, mine, came, set);
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
+        pass
     }
 
     fn release(
@@ -17298,7 +17378,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 group.tell_held(push, tables_mut(&mut self.app));
             }
         }
-        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        #[cfg(feature = "liveliness")]
         if let Some(holds) = self.holds_tokens_of(at) {
             push.say_tokens(holds);
         }
@@ -19305,7 +19385,10 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// Keep `left` beside what the links let go of left, which the next line says
     /// ([`Self::say_never_left`]). What a thread the close passed over finds once the close's line was
     /// said says a line of its own here: the lines come to what the report tells.
-    #[cfg(feature = "link-facts")]
+    #[cfg(all(
+        feature = "link-facts",
+        any(feature = "group", wz_owes_answers, not(wz_told_at_once))
+    ))]
     fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft);
 
     /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
@@ -19621,7 +19704,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left
     }
 
-    #[cfg(feature = "link-facts")]
+    #[cfg(all(
+        feature = "link-facts",
+        any(feature = "group", wz_owes_answers, not(wz_told_at_once))
+    ))]
     fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft) {
         if self.engine.left_said {
             say_left_behind(left, self.engine.released);
@@ -31883,6 +31969,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_path_tasks, not(feature = "read-team")))]
             self.halt_own_lease(false);
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
             #[cfg(feature = "read-team")]
             self.tell_start(StartState::Stands);
         })?;
@@ -32058,6 +32146,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn run_ended(&self, run: usize) {
         if self.run_now() == run {
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
         }
     }
 
@@ -32338,6 +32428,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn stop_told(&self) {
         self.reader_run.fetch_and(!STOPS, Ordering::AcqRel);
         self.reader_ended.notify_all();
+        // A task stopped between two reads stands up no more.
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
     }
 
     /// Whether a stop of the read task is under way, or one gave up at its deadline and no stop
@@ -36002,6 +36095,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: &mut direct::StepRead,
         by: Option<NonZeroUsize>,
     ) -> Result<(), StepRefused> {
+        self.step_beside_no_task(|| self.read_what_is_there(most_us, at, by))
+    }
+
+    /// A step of the program's, its reading `read`, where no read task runs.
+    #[inline(always)]
+    fn step_beside_no_task(
+        &self,
+        read: impl FnOnce() -> Result<direct::Took, StepRefused>,
+    ) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
@@ -36015,11 +36117,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A build of threads knows a step by the read task that does not run
         // (`Session::steps_for_program`).
         #[cfg(all(not(feature = "threads"), wz_replies_wait))]
-        let read = self
-            .deliveries
-            .stepping(|| self.read_what_is_there(most_us, at, by));
+        let read = self.deliveries.stepping(read);
         #[cfg(not(all(not(feature = "threads"), wz_replies_wait)))]
-        let read = self.read_what_is_there(most_us, at, by);
+        let read = read();
         read.map(|_| ())
     }
 
@@ -38439,28 +38539,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
-    /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
-    /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead
-    /// and follow each other (`concurrent-reads`, `leader_seat`), a read that waits is a follower while
-    /// another leads, and waits for the seat, which the leader leaves once its pass is made, before
-    /// it steps what it claimed: it leads the next pass, or answers the close where the session
-    /// closed while it waited. A read of no wait (a program's step of no bound) only tries the
-    /// seat, so it waits for nothing under whatever its thread holds. `None` where the read does
-    /// not sit. `me` is the calling thread's word (`seat::this_thread`).
+    /// Sit in the reader's seat for a read, where it is free: a read that finds it taken reads nothing
+    /// (`seat::ReaderSeat::sit`), the reader in it reading the links, and waits for nothing under
+    /// whatever its thread holds. `None` where the read does not sit. `me` is the calling thread's word
+    /// (`seat::this_thread`).
     #[inline(always)]
-    fn sit_to_read(&self, most_us: u64, me: usize) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
-        #[cfg(wz_leaders)]
-        let seat = if most_us > 0 && !self.sole_reader {
-            self.seat.sit_while(self, || self.shut().is_none())
-        } else {
-            self.seat.sit_as(me, self)
-        };
-        #[cfg(not(wz_leaders))]
-        let seat = {
-            let _ = most_us;
-            self.seat.sit_as(me, self)
-        };
+    fn sit_to_read(&self, me: usize) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+        self.refusal_counted(self.seat.sit_as(me, self))
+    }
+
+    /// [`Self::sit_to_read`] of a read that waits at most `left_us` microseconds, in a session whose
+    /// reads lead and follow each other (`concurrent-reads`, `leader_seat`): it is a follower while
+    /// another leads, and waits for the seat, which the leader leaves once its pass is made, before
+    /// it steps what it claimed. It leads the next pass, or answers the close where the session
+    /// closed while it waited, or reads nothing once its time is over. What is left of the time is
+    /// left in `left_us`, which the pass then waits at most.
+    #[cfg(wz_leaders)]
+    #[inline(always)]
+    fn sit_to_read_within(
+        &self,
+        left_us: &mut u64,
+        me: usize,
+    ) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+        if *left_us == 0 {
+            return self.sit_to_read(me);
+        }
+        crate::form::check_wait(HoldRank::Seat);
+        let free = self.seat.sit_as(me, self);
+        self.refusal_counted(free.or_else(|| self.wait_to_sit(left_us)))
+    }
+
+    /// The wait of [`Self::sit_to_read_within`] for the seat another read sits in. The time is the
+    /// session's clock's, and while that stands still the host's, as a close counts its rests
+    /// (`RestClock`); the clock is read with nothing of the session held, between two rests.
+    #[cfg(wz_leaders)]
+    #[inline(never)]
+    fn wait_to_sit(&self, left_us: &mut u64) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+        use wz_runtime_coop::session_drive::RestClock;
+        let most_us = *left_us;
+        if most_us == NO_STEP_BOUND_US {
+            return self.seat.sit_while(self, || self.shut().is_none());
+        }
+        let mut clock = RestClock::begun_at(self.read_out_clock_us(), host_us);
+        self.seat.sit_resting(self, |held| {
+            if *left_us == 0 || self.shut().is_some() {
+                return Err(held);
+            }
+            let (held, ran_out) = held.wait_ms(&self.changed, left_us.div_ceil(1_000));
+            drop(held);
+            clock.rested(*left_us, !ran_out);
+            *left_us = most_us.saturating_sub(clock.at(self.read_out_clock_us()));
+            Ok(self.lock_called())
+        })
+    }
+
+    /// `seat`, a read that did not sit counted for the tests.
+    #[inline(always)]
+    fn refusal_counted<'s>(
+        &'s self,
+        seat: Option<seat::Seated<'s, ReaderOwn, Self>>,
+    ) -> Option<seat::Seated<'s, ReaderOwn, Self>> {
         #[cfg(all(test, feature = "threads"))]
         if seat.is_none() {
             self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);

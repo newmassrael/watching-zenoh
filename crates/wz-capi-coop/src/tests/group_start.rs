@@ -28,7 +28,7 @@ use wz_session_core::wire_id::EntityId;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 use super::group_wire::says_behind_a_join;
 use super::group_wire::{
     asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
@@ -2195,7 +2195,7 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
 /// was away past its lease. Turned red by a join that says none (`GroupTx::say_tokens`), by one that
 /// says them where it holds none yet (`Groups::ask_group`), or by a token held that is news again
 /// (`DirectSink::on_declare`). Run under each seed of `SEEDS`.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
     const JOIN_MS: u64 = 1_000;
@@ -2262,7 +2262,7 @@ fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
 }
 
 /// What becomes of the first datagrams of a node that joined its group again.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum First {
     Heard,
@@ -2271,7 +2271,7 @@ enum First {
 }
 
 /// How often `member` said the token on `key` answering no ask.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
     let mut said = 0;
     for (from, datagram) in &*network.datagrams.lock().unwrap() {
@@ -2303,7 +2303,7 @@ fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
 /// (`Groups::ask_group`), by tokens said behind the first JOIN alone (`GroupTx::say_tokens`), or by a
 /// number heard last of the life before that is not the next one's first (`sn::JoinBegins`). Run under
 /// each seed of `SEEDS`.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
     const LEASE_MS: u64 = 1_000;
@@ -2829,7 +2829,7 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
 /// told once. Turned red by a second time that says what the first did
 /// (`GroupNotes::say_tokens_owed`), or by an answer to its watcher's asks that names none
 /// (`docs/group-token-knowledge.md`, rule 5). Run under each seed of `SEEDS`.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_node_says_again_the_tokens_it_holds_then() {
     const JOIN_MS: u64 = 1_000;

@@ -352,9 +352,8 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
 /// datagram: behind the JOIN 50, 100, 200, 400 or 800 ms after the one before it, and then one an interval.
 /// Neither is told a token twice, however it read the Close, and a node that read it in its turn missed
 /// nothing. Turned red by the JOIN alone behind the first left out, by beacons an interval apart from the
-/// first (`GroupTx::beacon_near`), or by tokens said behind fewer JOINs (`GroupTx::say_tokens`), which a
-/// build that answers no Interest says behind none.
-#[cfg(feature = "interest-answer")]
+/// first (`GroupTx::beacon_near`), or by tokens said behind fewer JOINs (`GroupTx::say_tokens`).
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
     const EVERY_MS: u64 = 10;
