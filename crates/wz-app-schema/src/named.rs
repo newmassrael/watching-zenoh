@@ -32,7 +32,7 @@ impl<T> Named<T> {
     /// called that already: the list is then not one to look a name up in, nor is it once the heap
     /// had no room for the value or its name.
     pub(crate) fn push(&mut self, name: &[&str], value: T) -> Result<bool, CapacityFull<()>> {
-        push_heap_row(&mut self.values, value).map_err(|_| CapacityFull(()))?;
+        push_heap_row(&mut self.values, value)?;
         push_name(&mut self.names, name)
     }
 
