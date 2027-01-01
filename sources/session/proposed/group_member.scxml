@@ -161,6 +161,8 @@
     sweep_asked      - each line of a token that is asked for still is told gone and let go of
     sweep_rest       - the same of the lines of its subscribers and its queryables
     sweep_former     - each line of the life before that no word said since is told gone
+    count_lines      - each line of a token is counted as one let go of for want of a place, by the
+                       drop_lines behind it
     drop_lines       - the lines are let go of, as is the ask that is out
     impossible       - the engine gave what it never gives: a debug build stops, and any other goes on
                        as it stands
@@ -747,7 +749,9 @@
         <transition event="node.left" target="None">
           <raise event="known.gone"/>
         </transition>
+        <!-- Its node did not leave: the row had no place for it. -->
         <transition event="row.taken" target="None">
+          <sce:action name="count_lines" effect="duty"/>
           <raise event="known.gone"/>
         </transition>
       </state>

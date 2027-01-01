@@ -173,7 +173,7 @@ Duty(r, name, what, tokens) ==
       [] name = "Call_sweep__former" ->
            [Less(r, r.former) EXCEPT !.former = {}, !.older = {}, !.leased = FALSE]
       [] name = "Call_drop__lines" -> [NoRow EXCEPT !.id = r.id]
-      [] name \in {"Call_came", "Call_await__end", "Call_sweep__rest"} -> r
+      [] name \in {"Call_came", "Call_await__end", "Call_sweep__rest", "Call_count__lines"} -> r
       [] name = "Call_went" -> [r EXCEPT !.told = {}]
       [] OTHER -> [r EXCEPT !.id = -1]  \* impossible: no row of the other has that id
 
