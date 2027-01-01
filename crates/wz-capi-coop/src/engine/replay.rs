@@ -229,6 +229,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     /// with its sends ended ([`ended_stream`]): nothing more is told over it, and its receive ends it.
     /// A change `owed` still then is no loss of the link's (`LinkTx::owes_still`).
     // Out of line: the end of a transfer and what a peer is told as it asks are sent by this one body.
+    #[cfg(any(wz_initial_final, feature = "interest-answer"))]
     #[inline(never)]
     fn send<Abi: EngineCallbacks>(
         &self,
@@ -3372,14 +3373,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_holds_sends)]
     fn sends_first_at(&self, at: usize) -> bool {
         #[cfg(feature = "gossip")]
-        if super::gossip::owes_list_at(self, at) {
-            return true;
-        }
+        let list = super::gossip::owes_list_at(self, at);
         #[cfg(wz_tokens_first)]
-        if let Some(face) = self.faces.face(at) {
-            return face.replay.tokens_first != TokensFirst::Told;
+        let tokens =
+            (self.faces.face(at)).is_some_and(|face| face.replay.tokens_first != TokensFirst::Told);
+        #[cfg(all(feature = "gossip", wz_tokens_first))]
+        {
+            list || tokens
         }
-        false
+        #[cfg(not(wz_tokens_first))]
+        {
+            list
+        }
+        #[cfg(not(feature = "gossip"))]
+        {
+            tokens
+        }
     }
 
     #[cfg(wz_holds_sends)]
