@@ -150,7 +150,20 @@ pub struct PushDeadline {
     /// The bits of [`DROPPABLE`] and those beside it that hold of the message, in one store, so a
     /// deadline is made in as many writes as it has words.
     marks: u16,
+    /// That the deadline was made, so a message that made none yet ([`LateDeadline`]) is told in no
+    /// word beside it: one would lie on the frame of every send.
+    made: Made,
 }
+
+/// The one value of [`PushDeadline`]'s `made`: what else its byte may hold is what
+/// `Option<PushDeadline>` says none by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Made {
+    Yes = 1,
+}
+
+const _: () = assert!(size_of::<Option<PushDeadline>>() == size_of::<PushDeadline>());
 
 /// The window of a blocking message no window bounds: longer than any wait.
 const NO_WINDOW: u64 = u64::MAX;
@@ -281,6 +294,7 @@ impl PushDeadline {
             #[cfg(feature = "tx-kept-chain")]
             sender: 0,
             marks: Self::marks_of(droppable, conf),
+            made: Made::Yes,
         }
     }
 
@@ -313,6 +327,7 @@ impl PushDeadline {
             #[cfg(feature = "tx-kept-chain")]
             sender: 0,
             marks: Self::marks_of(droppable, conf) | mark,
+            made: Made::Yes,
         }
     }
 
@@ -526,7 +541,7 @@ impl PushDeadline {
     /// sent: not a sender that comes back, and one that waits with nothing held only once that wait is
     /// spent. A message that may be dropped waits no longer than that, so it gives up none that holds one
     /// that may not (`blocks`): it goes itself, and the batch at a send of its own class or at a flush.
-    #[cfg(feature = "transport-batching")]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     pub(crate) fn gives_up_batch(&self, waits: bool, blocks: bool) -> bool {
         #[cfg(feature = "alloc")]
         let (spent, back) = (self.marked(SPENT), self.marked(COMES_BACK));

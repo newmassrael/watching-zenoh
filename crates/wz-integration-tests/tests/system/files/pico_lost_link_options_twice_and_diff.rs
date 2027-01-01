@@ -6,13 +6,15 @@
 //!
 //! One C program per library opens a client to this test, which holds the link until the program
 //! says it is open and then lets go of the link and of its listener. Each library refuses a
-//! declaration on a lost link with two codes, one after the other. Until the session has seen the
+//! declaration on a lost link with one code and then with another. Until the session has seen the
 //! loss, its write is what fails, `_Z_ERR_TRANSPORT_TX_FAILED`
 //! (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`): zenoh-pico sees it in
-//! its lease or keep-alive task, wz when its write or its read fails. From then on there is no
-//! transport to write to, `_Z_ERR_TRANSPORT_NOT_AVAILABLE`
+//! its lease or keep-alive task, wz when its write or its read fails. Where the key's write passed
+//! and the one behind it, the filter's interest, did not, zenoh-pico answers `_Z_ERR_GENERIC`
+//! (`vendor/zenoh-pico/src/net/filtering.c` @ `if (filter->_interest_id == 0) {`). From then on
+//! there is no transport to write to, `_Z_ERR_TRANSPORT_NOT_AVAILABLE`
 //! (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`). The
-//! program declares until that second code comes, which stands until a dial succeeds and none does,
+//! program declares until that last code comes, which stands until a dial succeeds and none does,
 //! and only then states a congestion control the enum does not name.
 
 use std::net::TcpListener;
@@ -145,6 +147,8 @@ fn answer(text: &str, of: &str) -> i32 {
 
 /// The code of a declaration whose write failed, before the session has seen its link go.
 const UNSENT: i32 = -100;
+/// zenoh-pico's code where the key's write passed and its filter's interest was the one that failed.
+const UNASKED: i32 = -128;
 /// The code of a declaration on a session that has seen its link go.
 const GONE: i32 = -103;
 /// The code of an option's value no member of its enum names.
@@ -153,7 +157,7 @@ const UNNAMED: i32 = -75;
 /// A publisher and a querier that state a congestion control the enum does not name are told of
 /// it on wz whether the link is up or not, and are told of the lost link on zenoh-pico. The CONTROL
 /// is the same declaration with its options as they are, which both libraries refuse with one code
-/// once the session has seen its link go, and before it with the failed write's or not at all.
+/// once the session has seen its link go, and before it with a failed write's or not at all.
 /// Turned red by a door of wz that asks its link before its options, by one whose lost link answers
 /// another code than zenoh-pico's, and by a zenoh-pico that reads its options.
 // wz-proves: api-compat-pico wz->pico partial
@@ -174,7 +178,7 @@ fn an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone() {
     );
     let pico = said(dir.path(), &zenoh_pico_library_dir(), "zenohpico");
     eprintln!("--- zenoh-pico ---\n{pico}--- wz ---\n{wz}");
-    for text in [&pico, &wz] {
+    for (text, unsent) in [(&pico, &[UNSENT, UNASKED][..]), (&wz, &[UNSENT][..])] {
         assert_eq!(answer(text, "open="), 0, "{text}");
         let came: Vec<i32> = text
             .lines()
@@ -184,8 +188,10 @@ fn an_unnamed_option_on_a_lost_link_is_the_options_refusal_on_wz_alone() {
         let (last, before) = came.split_last().expect("the program declared");
         assert_eq!(*last, GONE, "the session never saw its link go:\n{text}");
         assert!(
-            before.iter().all(|code| [0, UNSENT].contains(code))
-                && before.is_sorted_by(|a, b| a > b),
+            before
+                .iter()
+                .all(|code| *code == 0 || unsent.contains(code))
+                && before.is_sorted_by_key(|code| *code != 0),
             "a declaration is sent, then fails to be, then has no link:\n{text}"
         );
     }

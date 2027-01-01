@@ -188,6 +188,12 @@ use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
+#[cfg(any(
+    wz_fans_out,
+    all(wz_send_waits, not(wz_one_link)),
+    feature = "group",
+    feature = "push"
+))]
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
@@ -286,7 +292,7 @@ use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlo
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 #[cfg(feature = "call-cause")]
 use wz_session_core::link_restriction::{LinkSlot, SlotKind};
-#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
+#[cfg(any(feature = "push", feature = "declare"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -553,7 +559,7 @@ pub(crate) use registry::NODES_READ;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use registry::TOKEN_ROWS_READ;
+pub(crate) use registry::{KEYS_SOUGHT, TOKEN_ROWS_READ};
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -3414,7 +3420,7 @@ fn session_zid(
     }
 }
 
-/// Whether the session's entities are numbered from a place its opening draws
+/// Where the session's entities are numbered from, a place its opening draws
 /// (`wz_session_core::wire_id::RequestNames::entities_from`), so that no id of theirs is another's.
 ///
 /// Where its zid is not one the opening drew, the config's own or one derived of the node's address, a
@@ -3426,8 +3432,18 @@ fn session_zid(
 /// Where the session joins a group too: a zenoh-pico member keeps what every member declared in one
 /// table, by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
 /// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+///
+/// The place is drawn of `entropy`, and is the `zid`'s alone where the source gives nothing. `None` for
+/// any other session, which counts from 1. Out of line, as [`session_zid`] is.
 #[cfg(any(feature = "group", feature = "advanced"))]
-fn counts_apart(asks: &OpenAsks, policy: &SessionPolicy, endpoints: &OpenEndpoints<'_>) -> bool {
+#[inline(never)]
+fn entities_from(
+    asks: &OpenAsks,
+    policy: &SessionPolicy,
+    endpoints: &OpenEndpoints<'_>,
+    zid: &SessionZid,
+    entropy: &mut dyn EntropySource,
+) -> Option<wz_session_core::wire_id::EntityId> {
     let drew = matches!(
         policy.zid_derivation(),
         wz_session_core::policy::ZidDerivation::Random
@@ -3436,7 +3452,10 @@ fn counts_apart(asks: &OpenAsks, policy: &SessionPolicy, endpoints: &OpenEndpoin
     let joins = !endpoints.groups.is_empty();
     #[cfg(not(feature = "group"))]
     let (joins, _) = (false, endpoints);
-    asks.zid.is_some() || !drew || joins
+    (asks.zid.is_some() || !drew || joins).then(|| {
+        let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
+        wz_session_core::wire_id::RequestNames::entities_from(zid.as_slice(), drawn)
+    })
 }
 
 /// The bound of the node clock `asks` states for the session of `config`, whose zid is `zid`,
@@ -12453,7 +12472,7 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
 
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
 /// form keeps `key` as the session names it (`key-wire-forms`).
-#[cfg(feature = "key-wire-forms")]
+#[cfg(all(feature = "key-wire-forms", any(feature = "push", feature = "declare")))]
 #[inline(never)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -20496,13 +20515,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(asks, policy, endpoints, &mut entropy)?;
-        // Where the session counts its entities from, one that counts apart (`counts_apart`). A source
-        // that gives nothing leaves the place the zid's alone. Any other counts from 1.
         #[cfg(any(feature = "group", feature = "advanced"))]
-        let entities_from = counts_apart(asks, policy, endpoints).then(|| {
-            let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
-            wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice(), drawn)
-        });
+        let entities_from = entities_from(asks, policy, endpoints, &wire, &mut entropy);
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.
@@ -22681,8 +22695,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link was closed by nobody, and a call in it is one its link lost.
     #[cfg(any(
         wz_puts_let_go,
-        all(wz_dial_alone, not(wz_one_link)),
-        all(feature = "push", feature = "group", any(wz_face_places, wz_send_lock))
+        all(
+            feature = "push",
+            any(
+                all(wz_dial_alone, not(wz_one_link)),
+                all(feature = "group", any(wz_face_places, wz_send_lock))
+            )
+        )
     ))]
     pub(crate) fn closed_meanwhile(&self) -> bool {
         self.is_closing() && self.shut() == Some(Shut::Closed)
@@ -31845,18 +31864,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         let stated = KeyStated::on_callers(wire.declared(), retraction.is_some());
-        let kind = order.kind();
+        // The policy rules how an entity is named to the peers: one told to none declares them no key.
+        let ruled = (order.origin().allows_remote()).then(|| order.kind());
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
-        self.declare_row_ruled(
-            keyexpr,
-            stated,
-            Some(kind),
-            links,
-            RowAsk::Listener(&mut place),
-        )
-        .map(|(id, _)| Declared { id })
-        .map_err(declined)
+        self.declare_row_ruled(keyexpr, stated, ruled, links, RowAsk::Listener(&mut place))
+            .map(|(id, _)| Declared { id })
+            .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].

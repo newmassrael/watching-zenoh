@@ -829,6 +829,12 @@ pub const JOIN_BEGUN_MS: u64 = 50;
 /// How many beacons are due by [`JOIN_BEGUN_MS`]: the last of them is 1,550 ms behind the Close.
 pub const JOINS_BEGUN: u8 = 5;
 
+/// How many addresses a group's table holds of one node, each until its lease is over: an interface or two
+/// its transports speak from, and those its last few lives had. A node that opens its transport anew has a
+/// new port each time and says no word of the one before, so one that does so again and again would hold
+/// a row for each of a lease's.
+const ADDRESSES_OF_A_NODE: usize = 8;
+
 /// How many JOINs in a row answer members never met before at once. A node that starts anew with
 /// each open has another id, and mostly another port, each time, which nothing tells from a new
 /// node: past this many with no rest between them, one more is answered as one met again.
@@ -1489,8 +1495,9 @@ pub struct MulticastDispatcher<
     last_row: W::Word,
     /// How many rows hold a member, kept as a member is admitted and as one leaves: a group's step
     /// asks it to know whether a sweep is due, and every Join asks it against the cap, so neither
-    /// walks the rows. A node counts at each address it stands at.
-    members: usize,
+    /// walks the rows. A node counts at each address it stands at. Half a word, which leaves the counts below
+    /// the room beside it.
+    members: u32,
     config: MulticastConfig,
     /// Set by the session machine's `enter_running` duty and cleared by its
     /// `release_multicast_link`: whether peers, frames and fragments are
@@ -2410,7 +2417,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         });
         if *members != 0 {
             if let Some(nth) = naming.tells(by_number, now_ms) {
-                tell_naming(*members, unshown().next(), unshown().count(), nth);
+                tell_naming(*members as usize, unshown().next(), unshown().count(), nth);
             }
         }
         Some(by_number)
@@ -2751,12 +2758,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // An index that counts holds the addresses no member stands at any more too.
         debug_assert!(
             self.by_src.members().map_or_else(
-                || self.peers.iter().filter(|p| p.stands()).count() == self.members,
-                |known| known >= self.members
+                || self.peers.iter().filter(|p| p.stands()).count() == self.members as usize,
+                |known| known >= self.members as usize
             ),
             "the member count drifted from the rows"
         );
-        self.members
+        self.members as usize
     }
 
     /// The zids of the live on-group peers that announced `whatami=Router` — the

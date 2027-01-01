@@ -1454,6 +1454,27 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     })
 }
 
+/// What is left of `left_us`, the wait of a sender whose batch found no room on `wire`, once the wire was
+/// waited for.
+// Out of line: most batches find room, and what the wait keeps would lie in the frame each is sent from.
+#[cold]
+#[inline(never)]
+fn waited_for_room<W: PlaceWire + ?Sized>(wire: &W, left_us: u64) -> u64 {
+    // The gap of a fragment its link paces is no want of room: the policy that states it bounds it, and
+    // none of it is the sender's wait.
+    #[cfg(feature = "fragment-pacing")]
+    if wire.paced_due_us().is_some() {
+        let _ = wire.wait_room(u64::MAX);
+        return left_us;
+    }
+    // At least a microsecond spent, so room its next offer does not find ends the wait too.
+    let waited = wire.wait_room(left_us);
+    match waited.room {
+        true => left_us.saturating_sub(waited.waited_us.max(1)),
+        false => 0,
+    }
+}
+
 /// The lender, the wire and the numbers of one call of a [`SendPlace`], as the place's body reaches
 /// them: one set, so the body is compiled for its place's own lender and wire and each call it makes of
 /// them inlines where it is made.
@@ -2218,25 +2239,27 @@ impl PlaceState {
                 }
                 break offered;
             }
-            // The gap of a fragment its link paces is no want of room: the policy that states it
-            // bounds it, and none of it is the sender's wait.
-            #[cfg(feature = "fragment-pacing")]
-            if io.wire.paced_due_us().is_some() {
-                let _ = io.wire.wait_room(u64::MAX);
-                continue;
-            }
-            // At least a microsecond spent, so room its next offer does not find ends the wait too.
-            let waited = io.wire.wait_room(until.wait_us);
-            until.wait_us = match waited.room {
-                true => until.wait_us.saturating_sub(waited.waited_us.max(1)),
-                false => 0,
-            };
+            until.wait_us = waited_for_room(io.wire, until.wait_us);
         };
         // A build that counts no loss settles a frame that went out in as few steps.
         if cfg!(wz_place_loss) && offered == PlaceOffer::Sent && self.holds == Holds::Frame {
             self.frame_sent(io);
             return Batched::Done;
         }
+        self.done_with(io, offered, own)
+    }
+
+    /// A batch its wire answered `offered`, `own` of its messages those of the push that sent it, is
+    /// done with, given up for want of room or not.
+    // Out of line where a frame that went out is settled apart: what the rest are settled by lies in
+    // no frame a batch is offered from.
+    #[cfg_attr(wz_place_loss, inline(never))]
+    fn done_with<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        offered: PlaceOffer,
+        own: u32,
+    ) -> Batched {
         let given_up = offered != PlaceOffer::Sent && self.gives_up(io, offered, own);
         self.settle(io, offered, if given_up { 0 } else { own });
         if given_up {

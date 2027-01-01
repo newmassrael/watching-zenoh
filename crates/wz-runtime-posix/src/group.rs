@@ -181,8 +181,8 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     fn interface_family() -> Self::Error;
 
     /// Make a receive that passes no flag of its own return at once. A send never waits, whatever
-    /// the socket was made: one that finds no room fails, which [`Self::found_no_room`] tells apart
-    /// (`DatagramSocket::send_to`).
+    /// the socket was made: one that finds no room fails, which `DatagramSocket::lost_datagram` tells
+    /// apart (`DatagramSocket::send_to`).
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
 
     /// Ask the host for a receive buffer of `bytes` bytes: one it holds to less, or refuses, leaves the
@@ -360,11 +360,6 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// where the platform has no such option for the socket's family, and nothing was set.
     #[cfg(feature = "host-multicast")]
     fn set_traffic_class(&self, class: u32) -> Result<bool, Self::Error>;
-
-    /// Whether `error`, from a send of a socket made non-blocking, says the socket had no room
-    /// for the datagram (or a signal cut the call short): nothing was sent, and the same datagram
-    /// may be offered again.
-    fn found_no_room(error: &Self::Error) -> bool;
 
     /// Wait up to `timeout_us` microseconds for the socket to take another datagram: `true` once
     /// it will, or once it has failed, which the send that follows reports; `false` when the time
@@ -687,12 +682,6 @@ impl MulticastSocket for PosixUdpSocket {
         PosixUdpSocket::set_traffic_class(self, class)
     }
 
-    // `EWOULDBLOCK` is `EAGAIN` on every POSIX kernel this crate is built for.
-    fn found_no_room(error: &PosixNetError) -> bool {
-        matches!(error, PosixNetError::Send(sent, errno)
-            if *sent < 0 && matches!(*errno, libc::EAGAIN | libc::EINTR))
-    }
-
     fn wait_writable(&self, timeout_us: u64) -> bool {
         PosixUdpSocket::wait_writable(self, timeout_us)
     }
@@ -773,22 +762,19 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         let Some(socket) = &self.egress else {
             return GroupSend::Failed;
         };
-        match socket.send_to(self.group, datagram) {
-            Ok(()) => GroupSend::Sent,
-            Err(e) if S::found_no_room(&e) => GroupSend::Full,
-            // A refusal that loses the datagram alone, as the one table of refused datagram sends
-            // reads it.
-            Err(e) if S::lost_datagram(&e).is_some() => GroupSend::Failed,
-            Err(e) => {
-                wz_session_core::diag_warn!(
-                    "group {}: its socket refused a send for good, which ends the link: {}",
-                    wz_session_core::text_out::AddrText(self.group),
-                    CallText(e)
-                );
-                self.failure = Some(e);
-                GroupSend::Lost
-            }
+        let Err(e) = socket.send_to(self.group, datagram) else {
+            return GroupSend::Sent;
+        };
+        let made = GroupSend::from(S::lost_datagram(&e));
+        if made == GroupSend::Lost {
+            wz_session_core::diag_warn!(
+                "group {}: its socket refused a send for good, which ends the link: {}",
+                wz_session_core::text_out::AddrText(self.group),
+                CallText(e)
+            );
+            self.failure = Some(e);
         }
+        made
     }
 
     fn wait_for_room(&self, timeout_us: u64) -> bool {

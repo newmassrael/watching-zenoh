@@ -994,7 +994,11 @@ zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
  * ends with zext_link_event_with_cause_drop. The loaned form is the library's
  * own and is reached only through a pointer. The listener's options, places
  * (MAX_LINK_EVENTS_LISTENERS), order of events and undeclaration
- * (z_undeclare_link_events_listener) are pico's link listener's. */
+ * (z_undeclare_link_events_listener) are pico's link listener's.
+ *
+ * In a session that routes, a link's end is told once all that came before it
+ * was handed to the session's callbacks, so a callback of that session must
+ * not wait for the end of another link: that end waits for the callback. */
 typedef struct zext_loaned_link_event_with_cause_t
     zext_loaned_link_event_with_cause_t;
 typedef struct zext_owned_link_event_with_cause_t {

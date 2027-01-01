@@ -9,6 +9,7 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -36,6 +37,12 @@ struct Asked {
     released: usize,
     /// The bytes of each commit, in the order they were asked.
     commits: Vec<usize>,
+    /// The pages of the blocks that stand which a commit reached, and the bytes of those it was the
+    /// first to since the last reading.
+    pages: BTreeSet<usize>,
+    fresh: usize,
+    /// The commits asked for from no page; one may end inside the last of its block.
+    off_page: usize,
     /// The commits answered before every later one is refused; `None`, none is refused.
     answers: Option<usize>,
     /// The commits it refused.
@@ -54,6 +61,11 @@ fn answer(answers: Option<usize>) {
 /// The bytes of the commits asked and answered since the last reading, in order.
 fn committed() -> Vec<usize> {
     ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.commits))
+}
+
+/// The bytes of the pages committed since the last reading, a page asked for again counted once.
+fn freshly_committed() -> usize {
+    ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.fresh))
 }
 
 /// The host's pages, unreadable until they are committed.
@@ -79,7 +91,9 @@ impl Guarded {
         NonNull::new(at.cast())
     }
 
-    /// The door: the pages made readable and writable, unless the test refuses this commit.
+    /// The door: the pages made readable and writable, unless the test refuses this commit. Every page a
+    /// byte asked for lies on, as Windows commits them, which refuses no address off a page: what such an
+    /// ask makes of the block's count is then told by the count, and the ask as the block is given back.
     unsafe fn commit(at: NonNull<u8>, bytes: usize) -> bool {
         let answered = ASKED.with_borrow_mut(|asked| match asked.answers.as_mut() {
             Some(0) => {
@@ -95,16 +109,24 @@ impl Guarded {
         if !answered {
             return false;
         }
-        // SAFETY: the caller's: the bytes lie in a mapping of this memory's, from a page.
+        let (from, to) = (at.addr().get(), at.addr().get() + bytes);
+        let (first, last) = (from / PAGE * PAGE, to.next_multiple_of(PAGE));
+        // SAFETY: the caller's: the bytes lie in a mapping of this memory's, which is whole pages.
         let made = unsafe {
             libc::mprotect(
-                at.as_ptr().cast(),
-                bytes,
+                at.as_ptr().wrapping_sub(from - first).cast(),
+                last - first,
                 libc::PROT_READ | libc::PROT_WRITE,
             )
         };
         assert_eq!(made, 0, "the host makes {bytes} bytes usable");
-        ASKED.with_borrow_mut(|asked| asked.commits.push(bytes));
+        ASKED.with_borrow_mut(|asked| {
+            asked.commits.push(bytes);
+            asked.off_page += usize::from(first != from);
+            for page in (first..last).step_by(PAGE) {
+                asked.fresh += usize::from(asked.pages.insert(page)) * PAGE;
+            }
+        });
         true
     }
 }
@@ -126,10 +148,20 @@ impl ArenaMemory for Guarded {
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-        ASKED.with_borrow_mut(|asked| asked.released += 1);
+        let (from, to) = (base.addr().get(), base.addr().get() + layout.size());
+        let off_page = ASKED.with_borrow_mut(|asked| {
+            asked.released += 1;
+            asked.pages.retain(|page| !(from..to).contains(page));
+            asked.off_page
+        });
         // SAFETY: the caller's: a mapping of this memory's of the layout's bytes, given back once.
         let gone = unsafe { libc::munmap(base.as_ptr().cast(), layout.size()) };
         assert_eq!(gone, 0, "the block is this memory's");
+        // A test that failed gives its blocks back as it unwinds, and says why itself.
+        assert!(
+            off_page == 0 || std::thread::panicking(),
+            "{off_page} commits asked for off a page"
+        );
     }
 }
 
@@ -648,7 +680,7 @@ fn the_interests_a_client_asks_are_committed_as_it_first_reaches_them() {
 /// kept for it and its write filter, and declares and puts itself, wherever in a page the rows start: the
 /// batch the group states moves them. The pages its open left are counted off as they are asked for.
 /// Turned red by a row used before its pages are committed (the test ends), or by a chunk of the pools'
-/// pages asked for once for each pool.
+/// pages asked for once for each pool, which counts it down for each.
 #[cfg(all(
     feature = "group",
     feature = "app-transport",
@@ -749,7 +781,7 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
             )
             .expect("a session with ids left declares");
         // More keys than the rows kept for one peer.
-        let keys: Vec<_> = (0..40)
+        let mut keys: Vec<_> = (0..40)
             .map(|at| {
                 second
                     .acquire_keyexpr(&format!("demo/key/{at}"))
@@ -788,7 +820,7 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
             .pools
             .beside_slots();
         let held = || first.peer_pools_held().expect("the peers' pools");
-        let _ = committed();
+        let _ = (committed(), freshly_committed());
         let waiting = first.waiting_bytes();
         let most = admitted(&limits).min(1_000);
         for at in 1..most {
@@ -797,8 +829,19 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
                 turns.for_ms(10);
             }
         }
+        // A second of the pools past the slots kept for it: it asks for what the first committed.
+        for at in keys.len()..most {
+            keys.push(
+                second
+                    .acquire_keyexpr(&format!("demo/key/{at}"))
+                    .expect("a row is free"),
+            );
+            if at % 50 == 0 {
+                turns.for_ms(10);
+            }
+        }
         turns.for_ms(500);
-        let grown = committed();
+        let (grown, fresh) = (committed(), freshly_committed());
         let (stride, _, kept) = slots;
         assert_eq!(
             !grown.is_empty(),
@@ -807,7 +850,16 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
             held()
         );
         assert!(max_faces > 0 || !grown.is_empty(), "CONTROL: rows shared");
-        assert_eq!(first.waiting_bytes(), waiting - grown.iter().sum::<usize>());
+        assert!(
+            max_faces > 0 || (most > kept && keys.len() > kept),
+            "CONTROL: two pools past the {kept} slots kept: {most}, {}",
+            keys.len()
+        );
+        assert_eq!(
+            waiting - first.waiting_bytes(),
+            fresh,
+            "the bytes counted down are those committed: {grown:?} asked"
+        );
         assert!(held().interests.peak > 0, "CONTROL: a filter's Interest");
         assert_eq!(held().aliases.used, keys.len(), "CONTROL: every key named");
         let others =

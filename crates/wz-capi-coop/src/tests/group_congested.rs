@@ -1047,6 +1047,71 @@ fn droppable_gets_that_leave_by_their_deadlines_wait_for_a_full_group_once() {
     });
 }
 
+/// A long get that ends by its own deadline while its group's socket has no room leaves nothing on the
+/// group's link, whether the socket took none of the request or its first fragments: once it has room
+/// the next get is written at once. The CONTROLs are that the get waited to its deadline and what the
+/// socket took of it. Turned red by a chain the group's link keeps for a get that comes back no more
+/// (`GroupTx::asks_no_more` in `Session::issue_order`).
+#[cfg(all(feature = "query", wz_request_waits))]
+#[test]
+fn a_long_get_that_ends_on_a_full_group_holds_no_message_after_it() {
+    use wz_capi_port::{GetOf, GetOrder, Refusal, ReplyCallback};
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Within a blocking message's wait for room.
+    const SHORT_MS: u32 = 15;
+    for fits in [0, 2] {
+        each_seed(|seed| {
+            let case = format!("seed {seed:#x}, room for {fits}");
+            let (sim, member) = open_filling(seed, |_| {});
+            // One that hears the gets: a group that holds no member is asked nothing.
+            let host = IpAddr::from([10, 0, 0, 9]);
+            let hearer = open_member_under(&sim, host, 0xb2, |_| {}, |_| {});
+            let _handed = [&member, &hearer].map(|member| sim.beside(member));
+            sim.turns_to_rest();
+            sim.spend_idle_waits();
+            let get = |bytes: usize, timeout_ms: u32| -> Result<usize, Refusal> {
+                let mut opts = QueryOptions::get()
+                    .with_payload(vec![b'l'; bytes])
+                    .with_congestion_control(CongestionControl::Block);
+                opts.timeout_ms = timeout_ms;
+                opts.allowed_destination = Locality::Remote;
+                member.issue_get(
+                    &GetOrder::plain(
+                        "demo/group/asked",
+                        &WireKey::literal(),
+                        GetOf::Query(opts.ask()),
+                    ),
+                    None,
+                    ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                )
+            };
+            sim.fill_group_behind(GROUP_AT, fits, u64::MAX);
+            let before = sim.sent_to_group(GROUP_AT);
+            let from_us = sim.clock().now_us();
+            let _ = get(12_000, SHORT_MS);
+            let took_us = sim.clock().now_us() - from_us;
+            assert!(
+                (u64::from(SHORT_MS) * 1_000..CLOSE_WAIT).contains(&took_us),
+                "CONTROL: {case}: it waited to its deadline, {took_us} us"
+            );
+            let took = sim.sent_to_group(GROUP_AT);
+            assert_eq!(took, before + fits, "CONTROL: {case}");
+            assert!(
+                !member.keeps_chain_of(&|sender| sender != 0),
+                "{case}: the group's link keeps the request's chain for the get that ended"
+            );
+            sim.drain_group(GROUP_AT);
+            let from_us = sim.clock().now_us();
+            assert_eq!(get(64, 60_000), Ok(1), "{case}: the next get");
+            assert_eq!(sim.clock().now_us(), from_us, "{case}: at once");
+            assert_eq!(sim.sent_to_group(GROUP_AT), took + 1, "{case}: whole");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// A put dropped behind a held frame spends no sequence number, so a member reads no gap where it
 /// was dropped: the held frame and the put after two dropped ones leave numbered one after the
 /// other. The CONTROL is the two drops, each told its caller. Turned red by a place that numbers a

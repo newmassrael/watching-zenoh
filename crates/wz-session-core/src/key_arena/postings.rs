@@ -226,6 +226,18 @@ impl KeySpace {
             next: kept.map_or(RowName::NONE, |key| key.block().first_row()),
         }
     }
+
+    /// The rows that say `key`, one of this arena's: [`Self::rows_on`] for who holds a row of it
+    /// already, which looks for no text.
+    ///
+    /// # Safety
+    /// As [`Self::rows_on`]'s.
+    pub(crate) unsafe fn rows_of(&self, key: &super::KeyRef) -> KeyRows {
+        KeyRows {
+            keys: *self,
+            next: key.block().first_row(),
+        }
+    }
 }
 
 impl ArenaBytes {

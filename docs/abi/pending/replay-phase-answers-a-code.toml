@@ -1,0 +1,9 @@
+summary = '''
+`zext_replay_publisher_get_phase` and `zext_replay_subscriber_get_phase` return `z_result_t` and write the phase to an
+`out` argument: `Z_OK`, or `ZEXT_ERR_NULL` for a NULL or dropped object and for a NULL `out`, which leaves `*out` 0.
+`ZEXT_REPLAY_NO_CACHE` is retired, and `ZEXT_REPLAY_NO_SUBSCRIBER` is retired. A program reads the phase after it
+checked the code; one built against the earlier functions does not compile.
+'''
+change = "break"
+reason = '''a failure is told by the code every other function tells it by, not by a value inside the type of a phase.'''
+approved_by = "the owner's delegate, 2027-01-01"

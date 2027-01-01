@@ -69,7 +69,7 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError, unsent: SendWithoutLink) 
         wz_capi_port::FanoutError::TookInPart => Z_EGENERIC,
         // Only a publish of a run behind an answer is answered so, which this ABI has none of: one
         // refused for want of room.
-        wz_capi_port::FanoutError::ComesBack => Z_EGENERIC,
+        wz_capi_port::FanoutError::ComesBack | wz_capi_port::FanoutError::NotBegun => Z_EGENERIC,
         // A publisher its session holds no more, by a handle kept past its undeclaration: nothing was
         // sent.
         wz_capi_port::FanoutError::EntityGone => Z_EGENERIC,

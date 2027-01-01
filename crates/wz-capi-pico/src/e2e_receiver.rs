@@ -218,7 +218,7 @@ unsafe fn sender_keying(options: &zext_e2e_receiver_options_t) -> Result<Keying,
         } else {
             core::slice::from_raw_parts(options.senders, options.senders_len)
         };
-        let mut bound = wz_session_core::bounded::heap_rows(list.len())
+        let mut bound = wz_heap::heap_rows(list.len())
             .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         bound.extend_from_slice(list);
         Some(bound)

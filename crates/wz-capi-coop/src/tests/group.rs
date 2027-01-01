@@ -6786,6 +6786,28 @@ mod alive {
         ids
     }
 
+    /// The Interests `member` sent on the group in turn that ask each member to say its tokens again
+    /// (`wz_session_core::interest_build::TOKENS_AGAIN`), each by its id.
+    fn asks_to_say_again(network: &Network, member: u8) -> Vec<u64> {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        let mut ids = Vec::new();
+        for (from, datagram) in &*network.datagrams.lock().unwrap() {
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Interest(asked)) = message {
+                    let of_every_token = interest_body(&asked.header_c_or_f)
+                        .is_some_and(|body| body.to() && body.keyexpr.as_option().is_none());
+                    let again = !asked.c() && asked.f() && of_every_token;
+                    ids.extend(again.then_some(asked.interest_id));
+                }
+            });
+        }
+        ids
+    }
+
     /// The Interests `member` sent on the group in turn that ask for the tokens held in a form a node
     /// that names keys by a list it was given leaves the group for (`wz_session_core::group_ask`): on no
     /// key, on one spelt, or on one by the number `listed` of that list. Each by its id.
@@ -7316,6 +7338,7 @@ mod alive {
                 turns.for_ms(PAST_LEASE_MS);
                 assert_eq!(of_shared(), [Delete], "CONTROL: {case}");
                 let before = token_asks_of(&network, 1).len();
+                let again = asks_to_say_again(&network, 1);
                 let asked = asks_of(&network, 1, true).len();
 
                 let next = match lost {
@@ -7366,13 +7389,20 @@ mod alive {
                     let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
                     answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
                 } else if !goes_on {
+                    // A node beside it was silent as long, and is asked for as one that goes on.
+                    if other == Other::Absent {
+                        let of_tokens = token_asks_of(&network, 1).len();
+                        assert_eq!(of_tokens, before, "its own word is waited for, {case}");
+                        let since = asks_to_say_again(&network, 1);
+                        assert_eq!(since, again, "its own word is waited for, {case}");
+                    }
                     let says = frame(next, holds(4, 0, Some(SHARED)));
                     hand_in(&network, 1, MEMBER, &says);
                 }
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), of_life(!goes_on), "by its word, {case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -7538,7 +7568,7 @@ mod alive {
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), once(Put), "{case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });

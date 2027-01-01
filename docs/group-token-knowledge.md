@@ -35,7 +35,9 @@ One node may stand at two addresses. The end of one of them is no end of the nod
 stays, and is asked for as row 1 has it. It is told gone with the last address. Where the node may have
 begun a life at the other address, nothing is asked: what it said at the one that ended is of the life
 before, and row 11 ends it. A token said from an address that is not the one the node was met at last
-may be of that life too: it is held as one of it, and one confirmed before stays so.
+may be of that life too: it is held as one of it, and one confirmed before stays so. A node that opens
+its transport anew says nothing of the address it left, so each of a few it was met at stands until its
+lease is over; past those the one it was heard at least lately ends.
 
 The end of the session's own link says nothing of a member: what it declared is told gone as the
 member's own lease ends, and stands where the session joins again within it. A session whose policy
@@ -63,7 +65,8 @@ what it declared alive again as the member is heard (row 2).
    A get is asked once more, by the same id, where a member that owes it its answer is met anew, at
    another address or in another life (row 3): that member drops what it is sent until it hears a JOIN,
    so the ask goes behind the JOIN its own is answered with. A member that ended its answer before owes
-   none, and nothing of a second one is handed. A slow member has nothing asked again.
+   none, and nothing of a second one is handed. What a get is owed is kept by the node, whichever of its
+   addresses it speaks from. A slow member has nothing asked again.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
    node of this crate reads that ask, so the end of an answer to it is always whole. Each token of the
    answer names the ask, as the answer to rule 3 does, so its loss is no change that rule 10 counts: one

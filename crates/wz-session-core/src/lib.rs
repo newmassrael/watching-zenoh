@@ -786,8 +786,9 @@ mod feature_bits_generated {
 // the session's kernel and a transport table's rows are made so. Named by its textual scope
 // (`#[macro_use]`, declared before the modules that expand it), as the macro above is, and by its
 // path where an engine makes a value in a place of this crate's (`placed::ValuePlace::write_with`).
-#[macro_use]
-mod write_fields;
+#[macro_use(write_fields)]
+extern crate wz_heap;
+pub use wz_heap::write_fields;
 
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and

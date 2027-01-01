@@ -342,7 +342,8 @@ impl World {
 /// A get one of whose peers' links has no room to the end of the request's wait is asked of the
 /// other alone, and told so once behind the other's answer; in a session that tells no cut, by its
 /// end alone. One whose link has room again within the wait is asked of both and told nothing, as
-/// is one asked before the link filled, which are the CONTROLs. Turned red by an issue that takes
+/// is one asked before the link filled, or left in a link that was not yet found full
+/// (`StreamFlow::write_frame`), which are the CONTROLs. Turned red by an issue that takes
 /// the leg back and leaves the get answered (`GetSend::cut_by`).
 #[test]
 fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
@@ -361,14 +362,22 @@ fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
             world.sim.withhold_room(slow);
             #[cfg(not(wz_in_place))]
             world.fill_unwaited(&[0]);
+            // A send that ends in its call leaves a message that may be dropped, as the Interest of a
+            // liveliness get is, in a link it did not find full, for the peer to read.
+            let waits = !cfg!(wz_in_place) || matches!(asks, Asks::Get | Asks::Querier);
             let waited = Rc::new(Cell::new(false));
             let gives = Rc::clone(&waited);
-            world.sim.beside_withheld_room(move || {
-                gives.set(true);
-                room_again(slow);
-            });
+            if waits {
+                world.sim.beside_withheld_room(move || {
+                    gives.set(true);
+                    room_again(slow);
+                });
+            }
             let (issued, told) = asks.ask(&world.engine);
-            assert!(waited.get(), "CONTROL: {case}: it waits for the full link");
+            assert_eq!(waited.get(), waits, "CONTROL: {case}: the full link");
+            if !waits {
+                world.sim.give_room(slow);
+            }
             assert_eq!(issued, Ok(2), "CONTROL: {case}: room within the wait");
             assert_eq!(world.end(&told).1, Vec::<Vec<u8>>::new(), "CONTROL: {case}");
 
@@ -575,34 +584,67 @@ fn gets_that_may_be_dropped_count_on_in_their_peers_wait_too() {
 #[cfg(wz_request_waits)]
 #[test]
 fn a_long_request_its_get_ended_before_holds_no_message_after_it() {
+    each_seed(|seed| gives_a_long_request_up(seed, &World::new(seed, true), 2));
+}
+
+/// [`a_long_request_its_get_ended_before_holds_no_message_after_it`], of a request the session's router
+/// asks the faces. Turned red by a chain a face's link keeps for the get that ended
+/// (`Session::owed_legs`).
+#[cfg(all(
+    feature = "router",
+    feature = "key-matching-listener",
+    wz_request_waits
+))]
+#[test]
+fn a_long_request_the_router_asks_its_get_ended_before_holds_no_message_after_it() {
     each_seed(|seed| {
-        let world = World::new(seed, true);
-        let (sim, slow) = (&world.sim, world.peers[0].1);
-        sim.withhold_room(slow);
-        let long = remote_get()
-            .with_payload(vec![
-                b'l';
-                wz_session_core::caps::PICO_FRAG_MAX_BYTES - 1_024
-            ])
-            .with_congestion_control(CongestionControl::Block);
-        let from_us = sim.clock().now_us();
-        let _ = Asks::Get.ask_by(&world.engine, long, SHORT_MS);
-        let took_us = sim.clock().now_us() - from_us;
-        assert!(
-            (u64::from(SHORT_MS) * 1_000..WAIT_US).contains(&took_us),
-            "seed {seed:#x}: CONTROL: it waited to its deadline, {took_us} us"
-        );
-        assert!(
-            !world.engine.keeps_chain_of(&|sender| sender != 0),
-            "seed {seed:#x}: a link keeps the request's chain for the get that ended"
-        );
-        sim.give_room(slow);
-        let from_us = sim.clock().now_us();
-        let (issued, told) = Asks::Get.ask(&world.engine);
-        assert_eq!(issued, Ok(2), "seed {seed:#x}");
-        assert_eq!(sim.clock().now_us(), from_us, "seed {seed:#x}: at once");
-        assert!(world.end(&told).1.is_empty(), "seed {seed:#x}");
+        let world = World::of(seed, WhatAmI::Client, true);
+        assert_eq!(world.engine.route_faces(), 2, "the router holds both faces");
+        for (peer, _) in &world.peers {
+            peer.send(Command::DeclareQueryable(1, KEY, false));
+        }
+        world.sim.rest(&world.engine);
+        // The router's leg is the get's one.
+        gives_a_long_request_up(seed, &world, 1);
     });
+}
+
+/// A long get of `world`, whose first peer takes none of it, ends by its deadline: no link keeps a
+/// chain of it, and once that peer takes messages again the next get, of `legs` legs, is asked of both
+/// at once.
+#[cfg(wz_request_waits)]
+fn gives_a_long_request_up(seed: u64, world: &World, legs: usize) {
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    let (sim, slow) = (&world.sim, world.peers[0].1);
+    sim.withhold_room(slow);
+    let long = remote_get()
+        .with_payload(vec![
+            b'l';
+            wz_session_core::caps::PICO_FRAG_MAX_BYTES - 1_024
+        ])
+        .with_congestion_control(CongestionControl::Block);
+    let from_us = sim.clock().now_us();
+    let _ = Asks::Get.ask_by(&world.engine, long, SHORT_MS);
+    let took_us = sim.clock().now_us() - from_us;
+    assert!(
+        (u64::from(SHORT_MS) * 1_000..WAIT_US).contains(&took_us),
+        "seed {seed:#x}: CONTROL: it waited to its deadline, {took_us} us"
+    );
+    assert!(
+        !world.engine.keeps_chain_of(&|sender| sender != 0),
+        "seed {seed:#x}: a link keeps the request's chain for the get that ended"
+    );
+    sim.give_room(slow);
+    let from_us = sim.clock().now_us();
+    // Each answer told, though both are on one key.
+    let each = remote_get().with_consolidation(ConsolidationMode::None);
+    let (issued, told) = Asks::Get.ask_by(&world.engine, each, 0);
+    assert_eq!(issued, Ok(legs), "seed {seed:#x}");
+    assert_eq!(sim.clock().now_us(), from_us, "seed {seed:#x}: at once");
+    let (replies, errors) = world.end(&told);
+    assert_eq!(replies, 2, "seed {seed:#x}: both answer");
+    assert!(errors.is_empty(), "seed {seed:#x}: {errors:?}");
 }
 
 /// A get whose request may be dropped waits for a full link as a droppable message does, and no longer:

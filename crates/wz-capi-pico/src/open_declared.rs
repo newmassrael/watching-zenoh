@@ -840,6 +840,8 @@ struct Declaring<'a> {
     handed: usize,
     /// Of those, the elements declared, from the first.
     declared: usize,
+    /// Whether the session waits for the program's start.
+    later: bool,
 }
 
 impl BeforeLinks for Declaring<'_> {
@@ -866,6 +868,10 @@ impl BeforeLinks for Declaring<'_> {
             }
         }
         self.declared = 0;
+    }
+
+    fn starts_later(&self) -> bool {
+        self.later
     }
 }
 
@@ -978,8 +984,9 @@ unsafe fn open_judged(
         elements,
         handed: 0,
         declared: 0,
+        later,
     };
-    let code = open_before_links(session, config, options, later, &mut declaring);
+    let code = open_before_links(session, config, options, &mut declaring);
     if code != Z_OK {
         elements.forgo(declaring.handed);
     }

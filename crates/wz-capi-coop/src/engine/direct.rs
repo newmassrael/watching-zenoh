@@ -2768,6 +2768,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
+    /// The tag of the node that sent the records handed under `sender`, which a get keeps what each node
+    /// of a group owes and lost by; 0 for a link's peer and for one of no tag, which may owe as any of its
+    /// group does.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_of(&self, sender: u64) -> u64 {
+        let group = self.group.as_ref();
+        group
+            .and_then(|group| group.notes.node_tag(sender))
+            .unwrap_or(0)
+    }
+
     /// How the answers to the session's requests name them where the record being handed came from:
     /// as the session drew their ids on a link, and in the session's own names on a group, whose
     /// members hear the answers to each other's too (`RequestNames`).
@@ -2964,6 +2975,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
+        #[cfg(feature = "group")]
+        let node = self.node_of(sender);
+        #[cfg(not(feature = "group"))]
+        let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
@@ -3098,11 +3113,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
             held.0.engine.node_came();
         }
-        // Under the hold the group's table changed under: whoever is met in the row of a member that
-        // left is met past it, and a get asked from here on asks who stands.
+        // Under the hold the group's table changed under: a get asked from here on asks who stands.
         #[cfg(all(feature = "group", feature = "query"))]
-        if let Some(group) = &self.group {
-            let at = self.records.face.at();
+        if let (Some(group), IterationEvent::MulticastPeerArrived(arrived)) = (&self.group, &event)
+        {
+            let (at, notes) = (self.records.face.at(), &group.notes);
             let tables = tables_mut(&mut held.0.app);
             if let Some((member, may_go_on)) = group.notes.came_anew(&event) {
                 let _asks = tables.member_began_anew(at, member, may_go_on);
@@ -3837,13 +3852,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
+                        let from = super::replies::ReplyFrom {
+                            #[cfg(wz_group_senders)]
+                            sender,
+                            #[cfg(all(feature = "group", feature = "advanced"))]
+                            node: self.node_of(record.sender()),
+                            #[cfg(feature = "group")]
+                            names,
+                        };
                         self.engine.hand_reply(
                             held,
                             face,
-                            #[cfg(wz_group_senders)]
-                            sender,
-                            #[cfg(feature = "group")]
-                            names,
+                            from,
                             #[cfg(wz_leaves_answers)]
                             &mut self.records.answers.taken,
                             record,
@@ -5405,6 +5425,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.records.face;
         let rules = &self.engine.ingress;
+        #[cfg(any(
+            feature = "push",
+            feature = "queryable",
+            feature = "query",
+            feature = "declare"
+        ))]
         let loses = self.records.answer.loses_declarations();
         let records = &self.records;
         #[cfg(feature = "shared-key-ids")]
@@ -5432,6 +5458,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "shared-key-ids"))]
             let _ = records;
             let came = super::ingress::admission(rules, core, face, facts, peer);
+            #[cfg(any(
+                feature = "push",
+                feature = "queryable",
+                feature = "query",
+                feature = "declare"
+            ))]
             if loses && came == wz_session_core::driver_loop::Admission::Drop {
                 self.engine.refused_unread(core, face, facts);
             }
@@ -27085,7 +27117,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer)
     }
 
-    /// Whether a link of the session keeps a chain under a name `of` answers for.
+    /// Whether a link of the session, a group's among them, keeps a chain under a name `of` answers
+    /// for.
     #[cfg(all(
         test,
         feature = "std",
@@ -27105,10 +27138,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let turn = self.place_turn();
             let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             let tx = send.as_mut().and_then(|send| send.tx());
-            matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
-                .actions
-                .keeps_chain_of(of))
+            tx.is_some_and(|tx| match &tx.part {
+                RowTx::Link(session) => session.actions.keeps_chain_of(of),
+                #[cfg(feature = "group")]
+                RowTx::Group(group) => group.keeps_chain_of(of),
+            })
         })
+    }
+
+    /// Whether a link of the session keeps a chain under the name of a send whose call waits itself
+    /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
+    /// Built where its reader is (`group_congested::refused::host`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_face_places,
+        wz_send_waits,
+        feature = "group",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    pub(crate) fn keeps_a_calls_chain(&self) -> bool {
+        self.keeps_chain_of(&super::room_wait::waits_itself)
     }
 
     /// Have the chain the link of `generation` keeps under a name `of` answers for be kept under
@@ -27398,7 +27451,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The rules refused the message of face `face` whose facts are `facts`: where it named its key by
     /// a number nobody said the key of, which no rule could judge, it goes on to
     /// [`Self::number_unread`].
-    #[cfg(feature = "interceptors")]
+    #[cfg(all(
+        feature = "interceptors",
+        any(
+            feature = "push",
+            feature = "queryable",
+            feature = "query",
+            feature = "declare"
+        )
+    ))]
     #[cold]
     #[inline(never)]
     fn refused_unread(
@@ -31020,38 +31081,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
     ) -> Result<Option<Option<FanoutError>>, LegUnplaced> {
-        // A leg that comes back stands in the face's line already, which its send reads
-        // (`Self::passes_over_owing`).
+        // One slot of the frame the leg is sent from, whichever asking it was had by. A leg that comes back
+        // stands in the face's line already, which its send reads (`Self::passes_over_owing`).
         #[cfg(wz_lays_puts)]
-        let place = match drops.filter(|_| back) {
+        let mut place = match drops.filter(|_| back) {
             Some(wait) => self.tried_place_of(face, at, wait),
             None => self.leg_place_of(face, at, drops),
         };
         #[cfg(not(wz_lays_puts))]
-        let place = self.leg_place_of(face, at, drops);
+        let mut place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
-        let place = match place {
-            Err(LegUnplaced::Held) => match leg.lays_at(at) {
-                Ok(()) => return Ok(Some(None)),
-                Err(why) => Err(why),
-            },
-            place => place,
-        };
-        #[cfg(wz_lays_puts)]
-        let place = match place {
-            Err(why)
-                if drops.is_some()
-                    && !matches!(why, LegUnplaced::Closing)
-                    && (judged || leg.has_begun()) =>
-            {
-                self.leg_place_of(face, at, None)
+        if let Err(why) = place {
+            let why = match why {
+                LegUnplaced::Held => match leg.lays_at(at) {
+                    Ok(()) => return Ok(Some(None)),
+                    Err(why) => why,
+                },
+                why => why,
+            };
+            let goes_on = judged || leg.has_begun();
+            if !goes_on || drops.is_none() || matches!(why, LegUnplaced::Closing) {
+                return Err(why);
             }
-            place => place,
-        };
-        let mut send = match place {
+            self.place_of_judged(face, at, &mut place);
+        }
+        let send = match &mut place {
             Ok(Some(send)) => send,
             Ok(None) => return Ok(None),
-            Err(why) => return Err(why),
+            Err(why) => return Err(*why),
         };
         // Read with the place held: a link given the place since the take is not the one it found.
         // On one thread the walk read it already (`Self::send_on_place`), and nothing ran since: a
@@ -31073,6 +31130,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             pass,
         )))
+    }
+
+    /// The place of `face`, at `at`, put in `place` for the leg of a publish judged to go to every face,
+    /// which had none within its wait and was not laid: waited for as one that may not be dropped is.
+    // Out of line: no leg that had its place asks for it again.
+    #[cfg(all(wz_face_writes, wz_lays_puts))]
+    #[cold]
+    #[inline(never)]
+    fn place_of_judged<'f>(
+        &self,
+        face: &'f DirectFace<L, C, Abi>,
+        at: usize,
+        place: &mut Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced>,
+    ) {
+        *place = self.leg_place_of(face, at, None);
     }
 
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a
@@ -31730,34 +31802,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.asks_no_more(sender);
         }
         sent
-    }
-
-    /// Whether a group's link keeps a chain under the name of a send whose call waits itself
-    /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
-    /// Built where its reader is (`group_congested::refused::host`).
-    #[cfg(all(
-        test,
-        wz_face_places,
-        wz_send_waits,
-        feature = "group",
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
-    ))]
-    pub(crate) fn groups_keep_a_calls_chain(&self) -> bool {
-        #[cfg(feature = "multicast-beside-unicast")]
-        let mut rows = self.direct.group_rows();
-        #[cfg(not(feature = "multicast-beside-unicast"))]
-        let mut rows = (self.direct.get(super::GROUP_PLACE).into_iter()).map(|row| (0, row));
-        rows.any(|(_, row)| {
-            let mut send = row.site.hold_send(Waiter::Program);
-            send.as_mut()
-                .and_then(|send| send.tx())
-                .and_then(|tx| tx.group())
-                .is_some_and(|group| group.keeps_a_calls_chain())
-        })
     }
 
     /// The hold `Self::group_leg` sends under, or what the put comes to on the row with none.

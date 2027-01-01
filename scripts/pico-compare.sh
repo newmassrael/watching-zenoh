@@ -451,7 +451,7 @@ case "${1:-}" in
     parity | perf | perf-pair | text-faults | heap-count)
         pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
-    # The traced run places its own sides, together where this host has no cores apart (perf_matrix.py side_layout).
+    # The traced run places its own sides, together where this host has no cores apart (perf_matrix.py sides_cpus).
     package-plan)
         client_cpus="${PICO_CMP_CLIENT_CPUS:-}"
         server_cpus="${PICO_CMP_SERVER_CPUS:-}"

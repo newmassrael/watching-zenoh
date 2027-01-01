@@ -2109,7 +2109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBegins::Ordinary => {}
             PutBegins::OfRun => return self.put_of_a_run(make),
             #[cfg(wz_owes_answers)]
-            PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::ComesBack)),
+            PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::NotBegun)),
         }
         let put = make();
         #[cfg(wz_close_bounds_sends)]
@@ -2246,7 +2246,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(wz_puts_let_go, not(any(wz_face_places, wz_send_lock))),
         all(
             feature = "group",
-            any(wz_face_places, wz_atomic_tx, feature = "multicast-beside-unicast")
+            any(
+                wz_face_places,
+                wz_atomic_tx,
+                all(
+                    feature = "multicast-beside-unicast",
+                    any(wz_send_lock, all(feature = "admission-retry", feature = "listen"))
+                ),
+                all(
+                    feature = "replay-cache",
+                    wz_owes_answers,
+                    any(
+                        feature = "router",
+                        all(feature = "multicast-beside-unicast", wz_send_waits)
+                    )
+                )
+            )
         )
     ))]
     pub(in crate::engine) fn put_went_before(&self) -> bool {
@@ -3693,9 +3708,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: RunRef<'_>,
         own: KeptOwn<'_>,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
+        #[cfg(feature = "group")] joins_groups: bool,
     ) -> Option<Result<usize, FanoutError>> {
         #[cfg(feature = "group")]
-        if self.joins_groups {
+        if joins_groups {
             // A write that asks something of its faces is the take's to answer for the groups.
             #[cfg(wz_kept_asks)]
             if asked.is_some() {
@@ -3820,25 +3836,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         carries: usize,
     ) -> Option<Result<usize, FanoutError>> {
         let wait = SendWait::of(droppable).carrying(carries);
-        let sent = wait.answer(self.legs_unheld(leg, reached, &wait).map_or(Ok(0), Err));
-        if sent.is_err() {
-            return self.prepared_failed(sent, &wait, reached);
+        match self.legs_unheld(leg, reached, &wait) {
+            None if wait.took() && wait.none_missed() => Some(Ok(0)),
+            failed => self.prepared_short(failed, &wait, reached),
         }
-        (!self.lost_first(&sent, &wait, reached)).then_some(sent)
     }
 
-    /// What a prepared put whose legs came to the failure `sent` is answered
-    /// (`Self::send_prepared`).
-    // Out of line: a put its links took asks none of it.
+    /// What a prepared put is answered that no link took, or that not every link it was owed to did,
+    /// its legs having come to `failed` (`Self::send_prepared`).
+    // Out of line: a put its links took asks none of it, and its answer lies under no send.
     #[cfg(wz_face_places)]
     #[cold]
     #[inline(never)]
-    fn prepared_failed(
+    fn prepared_short(
         &self,
-        sent: Result<usize, FanoutError>,
+        failed: Option<FanoutError>,
         wait: &SendWait,
         reached: &DroppedOn,
     ) -> Option<Result<usize, FanoutError>> {
+        let sent = wait.answer(failed.map_or(Ok(0), Err));
         if self.lost_first(&sent, wait, reached) {
             return None;
         }
@@ -5254,11 +5270,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return first;
         }
-        // The passes of the wait are lent copies of their own, so the first pass, whose every read
-        // is in this frame, keeps what it reads in no place of the frame.
-        let late = legs;
+        // What a cold step is lent of the legs is the one place they lie in, here as where a face's
+        // place is held (`Self::lay_put`): a copy for each would be one more in this frame.
         self.legs_until_room(
-            &late,
+            &legs,
             first,
             no_room,
             #[cfg(all(wz_send_waits, feature = "group", feature = "multicast-beside-unicast"))]
@@ -6450,6 +6465,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             NodesPass::Ended(Ok(_)) | NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Ended(sent) => match wait.answer(sent) {
                 Err(FanoutError::LinkLost) => lost,
+                // A link that goes with a chain begun fails no send, so its wait alone tells it.
+                Ok(_) if wait.gone_untaken() => lost,
                 sent => (Answer::Through(keyexpr), sent),
             },
             NodesPass::Short => {
@@ -8244,9 +8261,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// plan a take of the filter kept (`Self::put_from_plan`), one of `payload` alone that rides by
     /// the entity's levels: what a write may bring of its own is a constant here, so this body asks
     /// nothing of it.
-    // Out of line: the body of every bare put a plan stands for, whatever door it came by.
-    #[inline(never)]
+    #[inline(always)]
     pub fn publish_kept(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, FanoutError>> {
+        #[cfg(all(wz_face_places, feature = "group"))]
+        if self.joins_groups {
+            return self.publish_kept_to_groups(filter, payload, facts);
+        }
+        self.publish_kept_to_faces(filter, payload, facts)
+    }
+
+    /// [`Self::publish_kept`] of a session that joins no group, and of every session of a build that
+    /// sends both under one lock.
+    // Out of line: the body of every bare put a plan stands for, whatever door it came by. The faces'
+    // and the groups' apart, as no put is sent by both and each would lie over the other's frame.
+    #[inline(never)]
+    fn publish_kept_to_faces(
         &self,
         filter: FilterId,
         payload: &[u8],
@@ -8259,6 +8293,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             KeptOwn::NONE,
             #[cfg(wz_kept_asks)]
             None,
+            #[cfg(all(wz_face_places, feature = "group"))]
+            false,
+        )
+    }
+
+    /// [`Self::publish_kept`] of a session that joins a group.
+    #[cfg(all(wz_face_places, feature = "group"))]
+    #[inline(never)]
+    fn publish_kept_to_groups(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        facts: &wz_session_core::session_tables::FilterFacts,
+    ) -> Option<Result<usize, FanoutError>> {
+        self.put_from_plan(
+            filter,
+            RunRef::of(payload),
+            facts,
+            KeptOwn::NONE,
+            #[cfg(wz_kept_asks)]
+            None,
+            true,
         )
     }
 
@@ -8319,6 +8375,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *own,
             #[cfg(wz_kept_asks)]
             asked,
+            #[cfg(all(wz_face_places, feature = "group"))]
+            self.joins_groups,
         )
     }
 
@@ -8352,7 +8410,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `facts` say, or by its `own` levels where it states them, on the head the plan keeps laid for
     /// those; `None` where none stands (one its filter holds back, or that is not plain, has none),
     /// nothing taken. The one read of a plan: a door asks it first, and sends a write it finds none
-    /// for by a take (`Self::publish_filtered`), which reads none.
+    /// for by a take (`Self::publish_filtered`), which reads none. `joins_groups` is the session's
+    /// own, a constant where the caller's body is of one of the two.
     #[inline(always)]
     fn put_from_plan(
         &self,
@@ -8361,6 +8420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         facts: &wz_session_core::session_tables::FilterFacts,
         own: KeptOwn<'_>,
         #[cfg(wz_kept_asks)] asked: Option<&direct::KeptAsks<'_>>,
+        #[cfg(all(wz_face_places, feature = "group"))] joins_groups: bool,
     ) -> Option<Result<usize, FanoutError>> {
         // One a run that puts makes, and one left to a node that stands for a link, is decided by a
         // take, which reads the faces it goes to.
@@ -8387,6 +8447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.drops_put(&PutBy::Bare(facts, WriteOwn::riding(own.levels))),
                 #[cfg(wz_kept_asks)]
                 asked,
+                #[cfg(all(wz_face_places, feature = "group"))]
+                joins_groups,
             );
             #[cfg(wz_close_bounds_sends)]
             if let Some(Err(error)) = sent {
@@ -8397,6 +8459,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_prepared_puts))]
         {
             let _ = (filter, payload, facts, own);
+            #[cfg(all(wz_face_places, feature = "group"))]
+            let _ = joins_groups;
             None
         }
     }
