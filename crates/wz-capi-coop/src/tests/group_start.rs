@@ -2410,22 +2410,21 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
 
 /// Every value a node puts as its group comes back goes behind the tokens it holds: one put as its JOIN
 /// left and those after it, whether or not its declarations go at a pace, and the values are heard in
-/// their order, each once. Where its socket takes nothing behind that JOIN, a value that may be dropped
-/// is given up within its wait, and none goes ahead of a token once the socket takes some. The CONTROLs
+/// their order, each once. Where its socket takes nothing behind that JOIN and then a datagram at a
+/// time, a value that may be dropped is given up within its wait, and each token is said once ahead of
+/// the first that leaves. The CONTROLs
 /// are the JOIN, and a node that holds no token, whose first value waits for nothing and goes right
 /// behind it. Turned red by a group whose sends are let go before its tokens were said
 /// (`GroupTx::join_at_once`), by tokens said at the pace (`GroupNotes::tell_tokens_first`), or by a put
 /// that waits for the session's reader to say them (`Session::group_leg`). Run under each seed of
 /// `SEEDS`.
 #[cfg(all(
-    feature = "interest-answer",
     feature = "multicast-beside-unicast",
     feature = "push",
     feature = "query",
     feature = "queryable",
-    wz_face_places,
-    wz_owes_answers,
-    wz_tokens_first
+    wz_group_tokens_first,
+    wz_owes_answers
 ))]
 #[test]
 fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
@@ -2435,6 +2434,8 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::replay_pacing::ReplayPacing;
     use wz_session_core::sink::SampleRef;
+
+    use super::group_stack::Fate;
 
     const KEYS: [&str; 3] = ["demo/alive/1", "demo/alive/2", "demo/alive/3"];
     const VALUE: &str = "demo/value";
@@ -2496,20 +2497,28 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
             let came = Arc::new(std::sync::atomic::AtomicBool::new(false));
             node.takes.after_bring_up.set(Box::new({
                 let (came, session) = (Arc::clone(&came), EngineHold::downgrade(&node));
-                let network = Arc::clone(&network);
                 move || {
-                    if full {
-                        network.full.lock().unwrap().push(2);
-                    } else if let Some(node) = session.upgrade() {
+                    if let Some(node) = session.upgrade().filter(|_| !full) {
                         put(&node, 0);
                     }
                     came.store(true, Ordering::SeqCst);
                 }
             }));
+            if full {
+                let room = Arc::downgrade(&network);
+                *network.fate.lock().unwrap() = Some(Box::new(move |from, _| {
+                    if let Some(network) = room.upgrade().filter(|_| from == 2) {
+                        network.full.lock().unwrap().push(2);
+                    }
+                    Fate::Carried
+                }));
+            }
             network.cut(2);
             turns.until("the node to join again", || came.load(Ordering::SeqCst));
             if full {
                 for value in 0..3 {
+                    network.full.lock().unwrap().clear();
+                    network.writable(2);
                     let from_us = turns.now_us();
                     put(&node, value);
                     let took_us = turns.now_us() - from_us;
@@ -2518,6 +2527,7 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
                     }
                     turns.turn();
                 }
+                *network.fate.lock().unwrap() = None;
                 network.full.lock().unwrap().clear();
                 network.writable(2);
             }
@@ -2553,10 +2563,9 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
                 at("join").is_some_and(|join| join < value),
                 "CONTROL: {case}"
             );
-            let ahead = KEYS
-                .iter()
-                .filter(|key| at(key).is_some_and(|at| at < value));
-            if ahead.count() != if holds { KEYS.len() } else { 0 } {
+            let ahead = said[..value].iter().map(String::as_str);
+            let held = KEYS.into_iter().filter(|_| holds);
+            if !ahead.filter(|said| *said != "join").eq(held) {
                 wrong.push(format!("{said:?}: {case}"));
             }
             let heard = heard.lock().unwrap().clone();
@@ -2569,6 +2578,110 @@ fn a_value_put_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
             }
         }
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// A get a node makes as its group comes back says the tokens that node holds itself, and goes behind
+/// them: the socket that took nothing behind the JOIN takes datagrams again as the get is made, and the
+/// step that would say them may be its caller's. The CONTROL is the get that leaves. Turned red by a get
+/// that waits for the group's step to say them (`Groups::let_group_send`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_get_made_as_a_group_returns_says_the_tokens_its_node_holds_first() {
+    use std::sync::atomic::AtomicBool;
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    use super::group_stack::{Fate, WorldMember};
+
+    const KEYS: [&str; 3] = ["demo/alive/1", "demo/alive/2", "demo/alive/3"];
+    /// More rounds than a get that finds room at once goes.
+    const ROUNDS: u8 = 16;
+
+    /// Have the get `node` makes next go round `left` times at most.
+    fn goes_round(left: u8, node: crate::EngineHandle<WorldMember>) {
+        let Some(session) = node.upgrade() else {
+            return;
+        };
+        session.takes.mid_issue.set(Box::new(move || {
+            assert!(left > 0, "the get waits for what its caller's step says");
+            goes_round(left - 1, node);
+        }));
+    }
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        turns.spend_idle_waits();
+        let network = Arc::new(Network::default());
+        let [hears, node] = [1, 2].map(|member| {
+            let config = member_config(member, GROUP).under(rejoined_after(10));
+            (turns.open(&network, member, config)).expect("the member joins")
+        });
+        for key in KEYS {
+            says(&node, key);
+        }
+        turns.for_ms(OPENING_MS);
+        let sent = network.datagrams.lock().unwrap().len();
+        let came = Arc::new(AtomicBool::new(false));
+        node.takes.after_bring_up.set(Box::new({
+            let came = Arc::clone(&came);
+            move || came.store(true, Ordering::SeqCst)
+        }));
+        let room = Arc::downgrade(&network);
+        *network.fate.lock().unwrap() = Some(Box::new(move |from, _| {
+            if let Some(network) = room.upgrade().filter(|_| from == 2) {
+                network.full.lock().unwrap().push(2);
+            }
+            Fate::Carried
+        }));
+        network.cut(2);
+        turns.until("the node to join again", || came.load(Ordering::SeqCst));
+        // It meets the other member again, so the group is asked.
+        turns.for_ms(OPENING_MS);
+        *network.fate.lock().unwrap() = None;
+        network.full.lock().unwrap().clear();
+        network.writable(2);
+        goes_round(ROUNDS, EngineHold::downgrade(&node));
+        let mut opts = QueryOptions::get().with_congestion_control(CongestionControl::Block);
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 1_000;
+        let issued = node.issue_get(
+            &GetOrder::plain("demo/asked", &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+        );
+        assert_eq!(issued, Ok(1), "CONTROL: it leaves, seed {seed:#x}");
+        let mut said = Vec::new();
+        for (from, datagram) in &network.datagrams.lock().unwrap()[sent..] {
+            if *from != 2 {
+                continue;
+            }
+            walk_datagram(datagram, |message| match message {
+                Some(NetworkMessage::Request(_)) => said.push("get".to_owned()),
+                Some(NetworkMessage::Declare(declare)) => {
+                    if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                        let (_, key) = id_and_suffix(&token.keyexpr.body);
+                        said.extend(key.map(str::to_owned));
+                    }
+                }
+                _ => {}
+            });
+        }
+        let expected = ["demo/alive/1", "demo/alive/2", "demo/alive/3", "get"];
+        assert_eq!(said, expected, "seed {seed:#x}");
+        for session in [hears, node] {
+            SessionDrive::close(&*session);
+        }
     });
 }
 
