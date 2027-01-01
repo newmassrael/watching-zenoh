@@ -867,8 +867,8 @@ fn a_close_that_refuses_what_is_owed_ends_within_its_time_wherever_a_put_stands(
                 late.push((at, took_us, closed));
             }
         }
-        assert!(closes[0] > 0 && closes[1] > 0, "CONTROL: {closes:?}");
         assert!(late.is_empty(), "{over:?}: {late:?}");
+        assert!(closes[0] > 0 && closes[1] > 0, "CONTROL: {closes:?}");
     }
 }
 
