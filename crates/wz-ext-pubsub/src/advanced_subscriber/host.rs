@@ -3069,12 +3069,9 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
     }
     from = 0;
     // SAFETY: the caller's.
-    while let Some(tag) = unsafe { decide(shared, |state| state.next_waited_out(&mut from, now)) } {
+    while let Some(run) = unsafe { decide(shared, |state| state.next_waited_out(&mut from, now)) } {
         // SAFETY: the caller's.
-        unsafe {
-            let run = decide(shared, |state| state.get_over(tag, false));
-            hand_run(shared, run, None, now);
-        }
+        unsafe { hand_run(shared, run, None, now) };
     }
     if let Some(engine) = E::upgrade(&shared.engine) {
         // SAFETY: the caller's.

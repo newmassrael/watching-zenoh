@@ -2304,32 +2304,34 @@ impl SourceState {
     }
 
     /// What the source `source` names holds back waited as long as it may ([`Self::waits_yet`]) and goes
-    /// on at the end of the one get counted from here on ([`State::get_over`]): how many of its samples
-    /// are lost by it, and whether its history came short with nothing to tell so, as none of it came or as
-    /// each answer lost something at one place of what `held` has, ordered by time. No
-    /// word of a get that is out is waited for, of its own or, with `every` out, of every publisher's.
+    /// on: whether its history came short with nothing to tell so, as none of it came or as each answer
+    /// lost something at one place of what `held` has, ordered by time. A numbered one waits for no get
+    /// that is out, of its own or, with `every` out, of every publisher's, and goes on at the end of the
+    /// one counted from here on ([`State::get_over`]), its numbers telling what is missing. One ordered
+    /// by time has those ends to come, which alone tell it ([`Self::waits_no_more`]).
     #[cfg(feature = "engine-host")]
-    fn waited_out(&mut self, source: &SourceKey, every: bool, held: Option<&Held>) -> (u64, bool) {
+    fn waited_out(&mut self, source: &SourceKey, every: bool, held: Option<&Held>) -> bool {
         let short = !self.delivers() && !self.marks.has(Self::ANSWERS);
         #[cfg(feature = "advanced-history")]
         let short = short || self.lacks_some(source, held);
         #[cfg(not(feature = "advanced-history"))]
-        let _ = held;
+        let _ = (held, every);
+        self.waits_from = 0;
+        if matches!(source, SourceKey::Timestamped(_)) {
+            return short;
+        }
         #[cfg(feature = "advanced-history")]
-        let lost = {
-            if every && matches!(source, SourceKey::Sequenced(_)) {
+        {
+            if every {
                 self.went.set(Self::HEARD_NUMBERED, true);
             }
-            self.waits_no_more(source)
-        };
-        #[cfg(not(feature = "advanced-history"))]
-        let (lost, _) = (0, (source, every));
-        self.waits_from = 0;
+            let _ = self.waits_no_more(source);
+        }
         self.asking.owe(Owes::NOTHING);
         self.asking.attempt.over();
         self.asking.out = 1;
         self.marks.set(Self::GOES_ON, true);
-        (lost, short)
+        short
     }
 
     /// Whether a get of this source, which `source` names, asks for a hole its numbers tell and not for its
@@ -7728,14 +7730,14 @@ impl State {
         self.note_owed(after_parts(now_ms, waits_parts(patience_ms), patience_ms));
     }
 
-    /// The next source, from the slot `from` on, whose live samples waited as long as they may
-    /// ([`WAITS_GETS`]) at `now_ms`, for the get counted of it to be over ([`Self::get_over`]). When the
-    /// others are to be looked at again is noted. No timer tells it: the get such a sample waits for is over
-    /// soon after its answer stops, and each answer is a walk. `None` past the last.
+    /// What the next source, from the slot `from` on, holds back whose live samples waited as long as they
+    /// may ([`WAITS_GETS`]) at `now_ms`. When the others are to be looked at again is noted. No timer tells
+    /// it: the get such a sample waits for is over soon after its answer stops, and each answer is a walk.
+    /// `None` past the last.
     ///
     /// Asked once [`Self::wait_ends`] read the instant noted, which is the one a wait for a node ends at.
     #[cfg(feature = "engine-host")]
-    pub(super) fn next_waited_out(&mut self, from: &mut usize, now_ms: u64) -> Option<SourceTag> {
+    pub(super) fn next_waited_out(&mut self, from: &mut usize, now_ms: u64) -> Option<Run> {
         let patience_ms = self.patience_ms;
         #[cfg(feature = "advanced-history")]
         let every = self.every.out != 0;
@@ -7747,14 +7749,19 @@ impl State {
             match state.waits_yet(now_ms, patience_ms) {
                 None => {}
                 Some(0) => {
-                    let (lost, short) = state.waited_out(key, every, held.as_ref());
-                    self.lost = self.lost.saturating_add(lost);
+                    #[cfg(feature = "advanced-history")]
+                    let by_time = matches!(key, SourceKey::Timestamped(_));
+                    let short = state.waited_out(key, every, held.as_ref());
                     if short && every {
                         self.count_unheard_by(tag);
                     } else if short {
                         self.count_unheard_of(tag);
                     }
-                    return Some(tag);
+                    #[cfg(feature = "advanced-history")]
+                    if by_time {
+                        return Some(self.waits_no_more(tag));
+                    }
+                    return Some(self.get_over(tag, false));
                 }
                 Some(parts) => self.note_owed(after_parts(now_ms, parts, patience_ms)),
             }
