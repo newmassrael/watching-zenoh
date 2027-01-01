@@ -338,6 +338,12 @@ fn main() {
     if set("CARGO_FEATURE_LINK_PEER") || set("CARGO_FEATURE_ADVANCED") {
         println!("cargo:rustc-cfg=wz_samples_say_peer");
     }
+    println!("cargo:rustc-check-cfg=cfg(wz_members_told)");
+    // An advanced subscriber asks a member of a group for what it keeps, once each time it came: the
+    // group's table notes when that was, and a sample says which member sent it.
+    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_ADVANCED") && set("CARGO_FEATURE_QUERY") {
+        println!("cargo:rustc-cfg=wz_members_told");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_looks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_narrows)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");

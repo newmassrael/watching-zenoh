@@ -2810,8 +2810,8 @@ unsafe fn ahead_of_its_token<E: SubscriberHost>(
             (back, unasked, state.links_at_first())
         })
     };
-    // Of the node the link reaches, where the sample says it: what lies behind another is told by that.
-    let teller = view.stated_link_peer();
+    // Of the node that sent the sample, where it says so: what lies behind another is told by that.
+    let teller = view.stated_sender();
     let tells = || {
         let node = teller.as_ref().map_or(source.node(), SessionZid::as_slice);
         unasked
@@ -2825,7 +2825,7 @@ unsafe fn ahead_of_its_token<E: SubscriberHost>(
     let asks = !names_node(source.node(), engine.session_zid().as_slice())
         && match &source {
             SourceKey::Timestamped(_) if beside.is_some() => back,
-            SourceKey::Timestamped(_) if teller.is_some() => tells(),
+            SourceKey::Timestamped(_) if view.stated_link_peer().is_some() => tells(),
             // A group's member is at the far end of no link, and never says that it told all.
             _ => back || tells(),
         };

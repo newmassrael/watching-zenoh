@@ -3467,16 +3467,53 @@ impl<
     #[cfg(any(feature = "query", feature = "publish-fallback"))]
     #[inline(never)]
     pub(super) fn holds_member(&self, node: &wz_session_core::session_zid::SessionZid) -> bool {
-        let Some(table) = self.table().filter(|_| !self.has_ended()) else {
-            return false;
-        };
+        self.member_named(node).is_some()
+    }
+
+    /// The row of the group's member table the node `node` names stands at.
+    #[cfg(any(feature = "query", feature = "publish-fallback"))]
+    #[inline(never)]
+    fn member_named(&self, node: &wz_session_core::session_zid::SessionZid) -> Option<usize> {
+        let table = self.table().filter(|_| !self.has_ended())?;
         // By row, as a report walks the members: one loop, with no iterator of the table's shape.
         (0..)
             .map_while(|row| table.member_zid_at(row))
-            .flatten()
-            .any(|member| {
-                wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
+            .position(|member| {
+                member.is_some_and(|member| {
+                    wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
+                })
             })
+    }
+
+    /// How many nodes the session had come to reach as the node `node` names, a member, came last, of the
+    /// `nodes` it came to by now.
+    #[cfg(wz_members_told)]
+    pub(super) fn member_came(
+        &self,
+        node: &wz_session_core::session_zid::SessionZid,
+        nodes: u32,
+    ) -> Option<u32> {
+        self.came_at(self.member_named(node)?, nodes)
+    }
+
+    /// The same of the member at row `row` of the group's member table.
+    #[cfg(wz_members_told)]
+    pub(super) fn came_at(&self, row: usize, nodes: u32) -> Option<u32> {
+        let table = self.table()?;
+        table.met_at(table.sender_at(row), nodes)
+    }
+
+    /// The node tagged `sender`, as a sample it sent states it, of a session that came to reach `nodes`.
+    #[cfg(all(wz_members_told, feature = "push"))]
+    pub(super) fn teller(
+        &self,
+        sender: u64,
+        nodes: u32,
+    ) -> Option<wz_session_core::sink::LinkPeer> {
+        let table = self.table()?;
+        let zid = table.member_zid_at(table.row_tagged(sender)?)??;
+        let came = table.met_at(sender, nodes)?;
+        Some(wz_session_core::sink::LinkPeer::member(*zid, came))
     }
 
     /// Ask the group for the tokens its members hold now on `keyexpr`, by the Interest `id`
@@ -7817,6 +7854,27 @@ impl<
         }
     }
 
+    /// The node `event` tells of that came to be a member, or whose life is, or may be, another from here on:
+    /// what it declares from then on was asked of it by nothing asked before. Under the session's lock.
+    #[cfg(wz_members_told)]
+    pub(super) fn node_anew(&self, event: &IterationEvent<'_, '_>) -> Option<u64> {
+        match event {
+            IterationEvent::MulticastPeerArrived(arrived) => self.tag_at(arrived.addr),
+            IterationEvent::MulticastNodeDuties(of) => {
+                super::direct::another_life(of).map(|_| of.sender)
+            }
+            _ => None,
+        }
+    }
+
+    /// That node came as the last of the `nodes` the session came to reach. Under the session's lock.
+    #[cfg(wz_members_told)]
+    pub(super) fn meets(&self, sender: u64, nodes: u32) {
+        if let Some(table) = self.member_table() {
+            table.meets(sender, nodes);
+        }
+    }
+
     /// The tag of the node `event` tells of that comes again, and whether it may have gone on in the life
     /// it had: one met at an address, where it opened its transport anew if it stood at another, and one
     /// whose life is, or may be, another. Such a node drops what it is sent until it hears a JOIN, so what
@@ -7844,7 +7902,7 @@ impl<
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", wz_members_told))]
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         let table = self.member_table()?;
         Some(table.sender_at(table.row_of(addr)?))

@@ -36247,8 +36247,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::node_answered`]: of this session's own node by the leg of its own
     /// queryables, of another by the leg of each face whose link reaches it and by its own Final in each
-    /// group it is a member of. None is told of a node behind another, nor of a member while any node
-    /// came since `since`, as nothing says which of a group's members came before it.
+    /// group it is a member of. None is told of a node behind another, nor of one that came since `since`,
+    /// by its link or as a member.
     // Read under the lock a Final is read and a call of a get is begun under.
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
@@ -36314,9 +36314,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !names_node(member.zid.as_slice_apart(), node) {
                     continue;
                 }
-                let every_one_asked =
-                    since.is_none_or(|since| core.engine.get_room.nodes_came() == since);
-                let tag = group.node_tag(row).filter(|_| every_one_asked);
+                let came = group.came_at(row, core.engine.get_room.nodes_came());
+                let asked = since.is_none_or(|since| {
+                    came.is_some_and(|came| !wz_capi_port::came_after(came, since))
+                });
+                let tag = group.node_tag(row).filter(|_| asked);
                 heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
                     tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
                 }));
@@ -36359,8 +36361,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::may_declare`], read of the links that reach `node`, and where none does of
     /// each: the peer of one did not end its initial declarations ([`ended_its_declarations`]), a peer's
     /// whose session is one too, or, of a link that came up since, a client's of this session or a peer's
-    /// this session is a client of, neither of which may ever end them; or `node` is a member of a group and
-    /// a node came since. A member tells the group each declaration once and never says it told all, so
+    /// this session is a client of, neither of which may ever end them; or `node` is a member of a group that
+    /// came since. A member tells the group each declaration once and never says it told all, so
     /// one that was not heard is not told again.
     #[cfg(all(
         feature = "advanced",
@@ -36374,13 +36376,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let engine = &held.0.engine;
             let moved = engine.transport.links.generation() << 32 != since & !u64::from(u32::MAX);
             #[cfg(feature = "group")]
-            if u64::from(engine.get_room.nodes_came()) != since & u64::from(u32::MAX)
-                && wz_session_core::session_zid::SessionZid::new(node).is_ok_and(|node| {
-                    groups_of(&held.0.faces)
-                        .joins()
-                        .any(|group| group.holds_member(&node))
-                })
-            {
+            if wz_session_core::session_zid::SessionZid::new(node).is_ok_and(|node| {
+                let nodes = engine.get_room.nodes_came();
+                groups_of(&held.0.faces)
+                    .joins()
+                    .filter_map(|group| group.member_came(&node, nodes))
+                    .any(|came| wz_capi_port::came_after(came, since as u32))
+            }) {
                 return true;
             }
             use wz_session_core::peer_target::names_node;

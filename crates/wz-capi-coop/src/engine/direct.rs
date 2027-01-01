@@ -3114,9 +3114,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let at = self.records.face.at();
             group.notes.tell_member(&event, &held.0.watchers, at);
         }
-        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
-        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
-            held.0.engine.node_came();
+        #[cfg(wz_members_told)]
+        if let Some(group) = &self.group {
+            if let Some(node) = group.notes.node_anew(&event) {
+                held.0.engine.node_came();
+                (group.notes).meets(node, held.0.engine.get_room.nodes_came());
+            }
         }
         // Under the hold the group's table changed under: whoever has the tag of a node that left has it past
         // that, and a get asked from here on asks who stands.

@@ -4489,7 +4489,7 @@ pub(super) fn node_beside(source: &SourceKey, sample: &Delivery<'_>) -> Option<S
     let SourceKey::Timestamped(stamper) = source else {
         return None;
     };
-    let peer = (sample.0.stated_link_peer())
+    let peer = (sample.0.stated_sender())
         .filter(|peer| !wz_session_core::peer_target::names_node(stamper.as_slice(), peer))?;
     TimestampZid::new(peer.as_slice()).map(SourceKey::Timestamped)
 }
