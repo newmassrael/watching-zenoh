@@ -408,10 +408,11 @@ ticker = ["wz-router-core?/own-put-faces"]
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
 # handed as the lock is let go of, in the order of its walks. A build with no advanced plane has no
 # row for them.
-# Its histories read what a loss says of their replies.
+# Its histories read what a loss says of their replies, and the node whose link each sample came over.
 advanced = [
     "wz-capi-port/column-sides",
     "wz-session-core/reply-loss-marks",
+    "wz-session-core/sample-link-peer",
     "wz-runtime-coop/hears-parts",
 ]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
@@ -830,8 +831,9 @@ get-to-peer = ["query", "wz-session-core/addressed-gets", "wz-capi-port/addresse
 link-report = ["query", "wz-session-core/link-report"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
-# message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
-# the views keep no byte of it, as the zenoh-pico preset builds it.
+# message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no query and no reply names
+# one, nor a sample but to an advanced subscriber (`advanced`), and the views keep no byte of it, as
+# the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
 # `sample-verdict`: a session whose config names a judge of the samples it receives
 # (`OpenAsks::sample_judge`) has it judge each sample once, before any subscriber is handed it,

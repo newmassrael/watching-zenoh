@@ -25,8 +25,7 @@ use crate::pubsub::{
 use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_background_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_query_t, z_query_clone, z_query_drop, z_query_loan,
-    z_query_move,
+    z_owned_closure_query_t, z_owned_query_t, z_query_clone, z_query_drop, z_query_move,
 };
 use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
 use crate::sim_world::{Node, World};

@@ -11026,11 +11026,6 @@
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
 
-# The state machine where a sample names the node its link reaches (`wz-session-core`'s `link-peer`, which
-# `link-history-gate` turns on): what another session stamped waits beside that node's history.
-"wz-ext-pubsub:advanced_subscriber::state::tests::samples_stamped_by_another:140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::samples_stamped_by_another|"
-"wz-ext-pubsub:advanced_subscriber::state::tests::samples_stamped_by_another:140143c2 link-history-gate" = ""
-
 # zenoh-ext's group membership: the options its events are published with (`pubsub-qos` carries
 # their priority), and the union a C session reads one group as, with its tests (one member seen
 # through two copies, a copy gone, a retired copy, the leader, a callback that reads the view, a
@@ -13725,6 +13720,10 @@
 # reply), which only that feature compiles.
 "wz-session-core:link_peer:::59875b29" = "wz-session-core|hook|link_peer_tests::|"
 "wz-session-core:link_peer:::59875b29 link-peer" = ""
+
+# The same of a sample alone, as an advanced subscriber's host reads it (`sample-link-peer`).
+"wz-session-core:link_peer:::a66b13ee" = "wz-session-core|hook|link_peer_tests::|"
+"wz-session-core:link_peer:::a66b13ee sample-link-peer" = ""
 
 # What became of each send of a get, link by link (`link-report`): the report's trait reached as
 # an engine holds it. Off by default, as upstream reports no link apart.
