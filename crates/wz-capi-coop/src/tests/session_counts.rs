@@ -78,6 +78,7 @@ fn never_fell(earlier: &SessionCounts, later: &SessionCounts) -> bool {
             counts.frames_refused,
             counts.history_dropped,
             counts.history_not_kept,
+            counts.bytes_unacknowledged,
         ]
     };
     each(earlier)
@@ -113,8 +114,9 @@ fn read_as_kept(counts: &SessionCounts, case: &str) {
             counts.unread_key_dropped,
             counts.frames_missed,
             counts.frames_refused,
+            counts.bytes_unacknowledged,
         ],
-        [0; 7],
+        [0; 8],
         "{case}: {counts:?}"
     );
     assert_eq!(

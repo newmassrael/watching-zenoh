@@ -20,7 +20,7 @@ pub use wz_capi_port::SessionCounts;
 
 /// What a session counted since it opened (`zext_session_get_counts`), each count saturating.
 /// Sized by the program: a later build appends its fields at the end, and the door writes no
-/// further than `struct_size`. 128 bytes on every target.
+/// further than `struct_size`. 136 bytes on every target, the first 128 of them its base.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_counts_t {
@@ -63,7 +63,8 @@ const _: () = {
     assert!(offset_of!(zext_session_counts_t, counts.frames_refused) == 104);
     assert!(offset_of!(zext_session_counts_t, counts.history_dropped) == 112);
     assert!(offset_of!(zext_session_counts_t, counts.history_not_kept) == 120);
-    assert!(size_of::<zext_session_counts_t>() == 128);
+    assert!(offset_of!(zext_session_counts_t, counts.bytes_unacknowledged) == 128);
+    assert!(size_of::<zext_session_counts_t>() == 136);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
@@ -128,6 +129,7 @@ mod tests {
             frames_refused: 13,
             history_dropped: 14,
             history_not_kept: 15,
+            bytes_unacknowledged: 16,
         }
     }
 

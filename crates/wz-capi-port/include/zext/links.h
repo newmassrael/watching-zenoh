@@ -1204,8 +1204,9 @@ zext_session_get_links(const z_loaned_session_t *session,
  * a link may go between them. Read the counts, the links, and the counts again:
  * where links_lost is the same in both counts, the links read are those of it.
  *
- * Sized by the program, struct_size first: 128 bytes on every target. The base
- * is the whole struct. */
+ * Sized by the program, struct_size first: 136 bytes on every target. The base
+ * is its first 128, the whole struct before revision
+ * @abi-revision(session-counts-tell-unacknowledged). */
 typedef struct zext_session_counts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -1359,6 +1360,26 @@ typedef struct zext_session_counts_t {
   uint64_t history_not_kept; /* the samples sent that no cache had room to keep
                                 at all. NOT counted: a put refused, as one of a
                                 cache that refuses new samples */
+
+  /* Sent, and not known to have arrived. */
+  uint64_t bytes_unacknowledged; /* the bytes the stream of a unicast link took
+                                    and the host of its peer had not
+                                    acknowledged when the link ended, over the
+                                    links that went: possibly lost. Whether they
+                                    arrived is not known, so the messages in
+                                    them are not in messages_lost. The framing
+                                    and the KeepAlives are among them, so a link
+                                    whose peer's host went away leaves a few
+                                    bytes where no message was under way. It may
+                                    move after links_lost did, as the link is
+                                    let go of. NOT counted: what the host did
+                                    acknowledge and the peer's program did not
+                                    read, which only an answer of that program
+                                    tells; and a link over datagrams.
+                                    ZEXT_COUNT_UNREAD once a link ended over a
+                                    system that counts none of it. Since
+                                    revision
+                                    @abi-revision(session-counts-tell-unacknowledged) */
 } zext_session_counts_t;
 
 #if defined(ZEXT_FEATURE_SESSION_COUNTS) && ZEXT_FEATURE_SESSION_COUNTS == 1

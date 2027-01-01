@@ -250,6 +250,10 @@ pub struct SessionCounts {
     pub history_dropped: u64,
     /// The samples those publishers put that no cache had room to keep at all.
     pub history_not_kept: u64,
+    /// The bytes the streams of the links that ended took and their peers' hosts had not acknowledged
+    /// then, summed over the links. Whether they arrived nothing tells, so none of them is in
+    /// [`Self::messages_lost`]. [`Self::UNREAD`] once a link ended over a stack that counts none.
+    pub bytes_unacknowledged: u64,
 }
 
 impl SessionCounts {
@@ -273,6 +277,7 @@ impl SessionCounts {
         frames_refused: Self::UNREAD,
         history_dropped: Self::UNREAD,
         history_not_kept: Self::UNREAD,
+        bytes_unacknowledged: Self::UNREAD,
     };
 }
 

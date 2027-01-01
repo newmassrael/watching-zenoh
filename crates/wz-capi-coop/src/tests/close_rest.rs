@@ -101,13 +101,9 @@ fn dialled_with(
     (Rc::new(router), engine)
 }
 
-/// A session that listens at rest over TCP with the peers of [`PEER_HOSTS`] that dialled it, stand-ins
-/// of the world.
-fn listening(
-    sim: &Sim,
-    with: fn(CoopConfig) -> CoopConfig,
-) -> ([Rc<StandIn>; 3], EngineHold<IpEngine>) {
-    let engine = sim.open_ip(
+/// A session that listens over TCP at [`LISTENS_AT`], of the config `with` makes.
+fn listener(sim: &Sim, with: fn(CoopConfig) -> CoopConfig) -> EngineHold<IpEngine> {
+    sim.open_ip(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -118,7 +114,15 @@ fn listening(
                 ..asks
             })
             .listen(vec![format!("tcp/{LISTENS_AT}")]),
-    );
+    )
+}
+
+/// [`listener`] at rest with the peers of [`PEER_HOSTS`] that dialled it, stand-ins of the world.
+fn listening(
+    sim: &Sim,
+    with: fn(CoopConfig) -> CoopConfig,
+) -> ([Rc<StandIn>; 3], EngineHold<IpEngine>) {
+    let engine = listener(sim, with);
     let dialler = sim.dialler();
     let mut zid = 0xc0;
     let peers = PEER_HOSTS.map(|host| {
@@ -1041,6 +1045,93 @@ fn reports_as_told(engine: &IpEngine, told: &[String]) {
     SessionDrive::close(engine);
     assert_eq!(engine.close_report(), report, "told again");
     assert_eq!(warnings::take_of_links(), Vec::<String>::new());
+}
+
+/// The counts of a session keep what the peer's host of each link that went did not acknowledge of what
+/// the link's stream took, however the link ended while the session stood: by its peer's silence past the
+/// lease, by the peer's Close, by the end of the peer's stream and by its reset. None of it is a message
+/// lost, as nothing tells whether those bytes reached the peer, and a link over a stack that counts none
+/// has the count read as unread from then on. The CONTROLs are that the puts were taken, and a peer whose
+/// host acknowledged each byte, which counts none. Turned red by a count not kept as the link is let go of
+/// (`LinkSupervisor::retire_ended` in `wz-runtime-coop`), or by one that leaves out a stack that counts
+/// none because its peer left first (`StreamFlow::unacknowledged` there).
+#[cfg(feature = "session-counts")]
+#[test]
+fn the_counts_keep_what_no_peers_host_acknowledged_of_the_links_that_went() {
+    const LEASE_MS: u64 = 4_000;
+    const PUTS: usize = 8;
+    const UNREAD: u64 = wz_capi_port::SessionCounts::UNREAD;
+    let ways = [
+        None,
+        Some(Leaves::CloseThenEnd),
+        Some(Leaves::End),
+        Some(Leaves::Reset),
+    ];
+    let hears = [
+        Acknowledged::All,
+        Acknowledged::Nothing,
+        #[cfg(wz_peer_progress)]
+        Acknowledged::Untold,
+    ];
+    let mut wrong = Vec::new();
+    for (leaves, hears) in ways
+        .into_iter()
+        .flat_map(|leaves| hears.map(|hears| (leaves, hears)))
+    {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        sim.reset_takes_unread();
+        let engine = listener(&sim, queued);
+        if hears != Acknowledged::All {
+            sim.lose_acknowledgements();
+        }
+        #[cfg(wz_peer_progress)]
+        if hears == Acknowledged::Untold {
+            sim.count_nothing_of_peers();
+        }
+        let counted = || {
+            let counts = wz_capi_port::SessionApi::session_counts(&*engine);
+            counts.expect("an open session").bytes_unacknowledged
+        };
+        assert_eq!(counted(), 0, "CONTROL: no link went");
+        let dialler = sim.dialler().leasing(LEASE_MS);
+        let mut before = 0;
+        // One link behind the other, so that the count of the second goes on from the first's.
+        for (host, zid) in [(PEER_HOSTS[0], 0xc1), (PEER_HOSTS[1], 0xc2)] {
+            let peer = dialler.tcp(host, LISTENS_AT, zid, WhatAmI::Peer, CatchAll::Held);
+            sim.rest(&engine);
+            assert_eq!(engine.faces_up(), 1, "CONTROL: {host} is linked");
+            let at = sim.dialled_from(host, LISTENS_AT).expect("it dialled");
+            peer.freeze();
+            for n in 0..PUTS {
+                assert!(put(&engine, n, 700, &blocking()), "CONTROL: put {n}");
+            }
+            let lost = engine.messages_lost_on_the_books();
+            match leaves {
+                None => sim.advance_ms(LEASE_MS + 1),
+                Some(leaves) => leave_stream_beside(at, leaves),
+            }
+            sim.reads_until(&engine, "the link's end", || engine.faces_up() == 0);
+            let now = counted();
+            let kept = match hears {
+                Acknowledged::All => now == 0,
+                // The puts in their frames, and what the session says of itself beside them.
+                Acknowledged::Nothing => {
+                    let more = now.wrapping_sub(before);
+                    (PUTS as u64 * 700..PUTS as u64 * 800).contains(&more)
+                }
+                #[cfg(wz_peer_progress)]
+                Acknowledged::Untold => now == UNREAD,
+            };
+            let lost = engine.messages_lost_on_the_books() - lost;
+            if !kept || lost != 0 {
+                wrong.push(format!(
+                    "{host}, {leaves:?}, acknowledged {hears:?}: {before} then {now}, lost {lost}"
+                ));
+            }
+            before = now;
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// How a close's wait for a peer that reads nothing comes to an end.
