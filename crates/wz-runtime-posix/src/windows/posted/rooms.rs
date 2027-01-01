@@ -266,6 +266,10 @@ pub(crate) struct Asked {
     pub(super) doubted: u8,
     /// The wait went round before: a look found nothing.
     again: bool,
+    /// A test's wait ends after this many rounds, and no clock is read to end it: `None` for a
+    /// wait that goes on to its deadline.
+    #[cfg(test)]
+    pub(super) rounds: Option<u32>,
 }
 
 const _: () = assert!(MOST_ROOMS <= u8::BITS as usize);
@@ -286,6 +290,8 @@ impl Asked {
             ended: 0,
             doubted: 0,
             again: false,
+            #[cfg(test)]
+            rounds: None,
         }
     }
 
@@ -346,19 +352,35 @@ impl Asked {
 
     /// The wait goes round, its look having found nothing. Where the event was signalled as it was given
     /// (`told`), the look since is of full sockets the system takes to have room: each is looked at for the
-    /// rest of the wait and given the event no more.
-    fn goes_round(&mut self, told: bool) {
+    /// rest of the wait and given the event no more. `true` where the wait is to end here, its rounds
+    /// spent (a test's wait alone).
+    fn goes_round(&mut self, told: bool) -> bool {
         self.again = true;
-        if !told {
-            return;
-        }
-        let mut doubted = self.doubted;
-        for (place, at) in self.asked().enumerate() {
-            if !room_told(at.fd, at.revents) {
-                doubted |= 1 << place;
+        if told {
+            let mut doubted = self.doubted;
+            for (place, at) in self.asked().enumerate() {
+                if !room_told(at.fd, at.revents) {
+                    doubted |= 1 << place;
+                }
             }
+            self.doubted = doubted;
         }
-        self.doubted = doubted;
+        #[cfg(test)]
+        if let Some(left) = self.rounds.as_mut() {
+            *left = left.saturating_sub(1);
+            return *left == 0;
+        }
+        false
+    }
+
+    /// Whether the wait is a test's one that ends by its rounds, which sleeps no longer than one
+    /// look in each, so it goes round where nothing tells it anything.
+    fn counts_rounds(&self) -> bool {
+        #[cfg(test)]
+        let counts = self.rounds.is_some();
+        #[cfg(not(test))]
+        let counts = false;
+        counts
     }
 
     /// Look at the sockets, with no wait: whether the wait is over.
@@ -555,7 +577,7 @@ impl Port {
             if !told && !sleepers.iter().any(|sleeper| sleeper.rung.get()) {
                 let given: usize = named.iter().flatten().map(|named| named.given).sum();
                 let mut until = deadline_ns;
-                if given < asked.count {
+                if given < asked.count || asked.counts_rounds() {
                     // One moved since its port was read, one whose peer ended its half, one the event
                     // is in doubt of, or one the system tells nothing of.
                     until = until.min(deadline(LOOK_US));
@@ -568,8 +590,7 @@ impl Port {
             if asked.look() || asked.rung {
                 return;
             }
-            asked.goes_round(told);
-            if past(deadline_ns) {
+            if asked.goes_round(told) || past(deadline_ns) {
                 return;
             }
         }
@@ -597,7 +618,7 @@ impl Port {
             let sleeper = Sleeper::new(None, asked);
             let named = self.name(&sleeper, asked);
             if !named.told && !sleeper.rung.get() {
-                let until = if named.given < asked.count {
+                let until = if named.given < asked.count || asked.counts_rounds() {
                     deadline_ns.min(deadline(LOOK_US))
                 } else {
                     deadline_ns
@@ -613,8 +634,7 @@ impl Port {
             if (look && asked.look()) || asked.rung || self.with_state(|state| found(state)) {
                 return;
             }
-            asked.goes_round(told);
-            if past(deadline_ns) {
+            if asked.goes_round(told) || past(deadline_ns) {
                 return;
             }
         }
