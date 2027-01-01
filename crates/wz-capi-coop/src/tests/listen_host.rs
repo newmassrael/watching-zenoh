@@ -5201,6 +5201,16 @@ fn listening_on_a_path_under(
     tasks: wz_session_core::link_settings::PathTasks,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (Stepped, String) {
+    stepped_listener(opened_on_a_path_under(policy, tasks, tune))
+}
+
+/// The session of [`listening_on_a_path_under`], opened and read by no task yet.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn opened_on_a_path_under(
+    policy: SessionPolicy,
+    tasks: wz_session_core::link_settings::PathTasks,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> EngineHold<Engine> {
     use wz_session_core::link_settings::{LinkSettings, LinkStatements};
 
     let config = listener_config(tune);
@@ -5213,7 +5223,7 @@ fn listening_on_a_path_under(
     statements
         .state_path(OWN_PATH, &[port.as_str()], LinkSettings::default(), tasks)
         .expect("a path of the listener's port");
-    let engine = Engine::open_made_in(
+    Engine::open_made_in(
         super::host_links(super::LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT)
             .waited_by_owner(),
         wz_runtime_posix::host::Clock,
@@ -5226,8 +5236,7 @@ fn listening_on_a_path_under(
             plan: crate::arena::PlanFrom::config(),
         },
     )
-    .expect("the session opens");
-    stepped_listener(engine)
+    .expect("the session opens")
 }
 
 /// The tasks of a path whose links a task of its own reads.
@@ -5496,6 +5505,104 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
     }
 }
 
+/// The bytes of the lane of the tests whose puts go past it.
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+const LANE_BYTES: usize = 96;
+/// Puts of four bytes each that a lane of [`LANE_BYTES`] has no room for together.
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+const PAST_LANE: u32 = 25;
+
+/// What a path's read brings before the thread of its dispatch task runs waits in the task's lane, up
+/// to its bound: the callbacks run on that thread once it begins, in order, and none on the read's.
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+#[test]
+fn a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before() {
+    use std::sync::Mutex;
+
+    let tasks = wz_session_core::link_settings::PathTasks {
+        dispatch_bytes: core::num::NonZeroUsize::new(LANE_BYTES),
+        ..RECEIVE
+    };
+    let engine = opened_on_a_path_under(reading_concurrently(), tasks, |config| {
+        config.lease_ms = 60_000;
+    });
+    engine.takes.dispatch_late.store(true, Ordering::SeqCst);
+    let (listener, endpoint) = stepped_listener(engine);
+    // Let begin before the session closes, whatever ends the test.
+    let begins = Begins(&listener.takes.dispatch_late);
+    let heard: Arc<Mutex<Vec<(usize, u32)>>> = Arc::default();
+    let into = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            BLOCKING,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let n =
+                        <[u8; 4]>::try_from(sample.payload).map_or(u32::MAX, u32::from_le_bytes);
+                    into.lock()
+                        .unwrap()
+                        .push((wz_platform::os::current_word(), n));
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let peer = Stepped::new(open_with_under(
+        client_config()
+            .with(|config| CoopConfig {
+                lease_ms: 60_000,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc4),
+                ..asks
+            })
+            .dial(vec![endpoint.clone()]),
+        reading_concurrently(),
+    ));
+    until_known_on(&peer, BLOCKING);
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    for n in 0..=PAST_LANE {
+        peer.publish_on_wire_all(BLOCKING, &WireKey::literal(), &n.to_le_bytes(), &opts)
+            .expect("a put the link carries");
+    }
+    until_reporting(
+        "the lane full, or a callback",
+        &[("listener", &listener)],
+        || listener.dispatch_holds(0) || !heard.lock().unwrap().is_empty(),
+    );
+    // Read out first: no callback finds the lock a failed test let go of.
+    let before = heard.lock().unwrap().clone();
+    assert_eq!(
+        before,
+        [],
+        "a callback ran on the path's read, its dispatch task not begun"
+    );
+    drop(begins);
+    until_reporting("every put heard", &[("listener", &listener)], || {
+        heard.lock().unwrap().len() > PAST_LANE as usize
+    });
+    let thread = listener.path_task_thread(path_door(&listener, c"own/dispatch"));
+    let want: Vec<(usize, u32)> = (0..=PAST_LANE).map(|n| (thread, n)).collect();
+    let handed = heard.lock().unwrap().clone();
+    assert_eq!(handed, want, "on the task's thread, in order");
+    drop(peer);
+    drop(listener);
+}
+
+/// Lets the dispatch tasks a test keeps from beginning begin, as it goes.
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+struct Begins<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+impl Drop for Begins<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// A path that asks a dispatch task beside its receive task runs its subscribers' callbacks on a
 /// thread of its own, named `<path>/dispatch`, in the order the client put the samples; while a
 /// callback blocks, the bytes waiting reach the lane's bound and the path's read waits for the task
@@ -5510,13 +5617,9 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
 fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
     use std::sync::Mutex;
 
-    /// The puts the CONTROL makes while its callback blocks.
-    const CONTROL_PUTS: u32 = 8;
-    /// The most puts the dispatched run makes before its read waits.
-    const MOST_PUTS: u32 = 2_000;
     for dispatch in [false, true] {
         let tasks = wz_session_core::link_settings::PathTasks {
-            dispatch_bytes: core::num::NonZeroUsize::new(96).filter(|_| dispatch),
+            dispatch_bytes: core::num::NonZeroUsize::new(LANE_BYTES).filter(|_| dispatch),
             ..RECEIVE
         };
         let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
@@ -5580,25 +5683,24 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
         let _let_go = Ending(&call.let_go);
         call.until_began();
         let waits = || listener.takes.dispatch_waits.load(Ordering::SeqCst);
-        // The dispatched run puts until its read waits; the CONTROL, a few while its read blocks.
-        let more = |puts: u32| {
-            if dispatch {
-                waits() == 0
-            } else {
-                puts < CONTROL_PUTS
-            }
-        };
-        let mut puts = 1;
-        while more(puts) {
-            assert!(
-                puts < MOST_PUTS,
-                "the path's read went on past its dispatch task's bound"
-            );
-            put_n(puts);
-            puts += 1;
-            std::thread::sleep(Duration::from_millis(1));
+        for n in 1..=PAST_LANE {
+            put_n(n);
         }
-        if !dispatch {
+        let puts = PAST_LANE + 2;
+        if dispatch {
+            until_reporting(
+                "samples past the lane's bound",
+                &[("listener", &listener)],
+                || listener.dispatch_holds(0),
+            );
+            // Ends the wait on input the read may be in, whose next turn begins with the wait for
+            // the task.
+            put_n(PAST_LANE + 1);
+            until_reporting("the read to wait", &[("listener", &listener)], || {
+                waits() > 0
+            });
+        } else {
+            put_n(PAST_LANE + 1);
             assert_eq!(
                 waits(),
                 0,

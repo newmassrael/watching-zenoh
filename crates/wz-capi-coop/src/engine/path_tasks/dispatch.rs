@@ -208,6 +208,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .fold(0, u64::saturating_add)
     }
 
+    /// Whether samples wait outside the lane of the dispatch task of the path `path`, as its read
+    /// finds them (`Self::wait_dispatched`).
+    #[cfg(all(test, wz_owners, wz_host_listen_tests))]
+    pub(crate) fn dispatch_holds(&self, path: u8) -> bool {
+        self.paths.dispatch_of(path).is_some_and(|task| {
+            lock(&task.held)
+                .dispatch
+                .as_ref()
+                .is_some_and(|dispatch| dispatch.lane.holds())
+        })
+    }
+
     /// Wait, on the receive task of the path `path` in the run `run`, while samples its links
     /// delivered wait outside the lane of the path's dispatch task: the path's links are not read
     /// until the task took them in, or until the run is over or the session ended.
@@ -237,6 +249,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(task) = self.paths.tasks.get(index) else {
             return;
         };
+        #[cfg(all(test, feature = "std", wz_owners))]
+        wz_host_test_support::stall::until("the test to let the dispatch task begin", || {
+            !self.takes.dispatch_late.load(Ordering::SeqCst)
+        });
         {
             let mut held = lock(&task.held);
             let Some(dispatch) = held.dispatch.as_mut() else {
