@@ -8,7 +8,8 @@
 // second dials it and subscribes. Their link is a stream the program keeps in memory: a send leaves its bytes for the
 // other end, and the program hands them in between two operations. The time both run on stands until the program moves
 // it, NP_TICK_MS an operation, and says so. Neither scouts, a step waits for no input, and where the build has shared
-// key ids both hold one list with the key in it.
+// key ids both hold one list with the key in it. Both open under the session profile the program is given, where it is
+// given one, and under the build's defaults where it is not.
 //
 // One operation is a put of a static buffer and two turns of the first session: of a library of one thread zp_spin_once,
 // of one with threads zext_session_step of a session the application drives. The put is made in np_puts and the two
@@ -174,7 +175,7 @@ static void np_on_sample(z_loaned_sample_t *sample, void *context) {
 }
 
 // The session of ends[at] opened, the first listening and the second dialling: 0, or the code of what refused it.
-static int np_open_session(int at, const char *keyexpr) {
+static int np_open_session(int at, const char *keyexpr, const char *profile) {
     struct np_end *end = &np.ends[at];
     zext_transport_t calls;
     memset(&calls, 0, sizeof calls);
@@ -192,6 +193,11 @@ static int np_open_session(int at, const char *keyexpr) {
     rc = BENCH_CONFIG_INSERT(config, Z_CONFIG_MODE_KEY, "peer");
     if (rc == Z_OK) rc = BENCH_CONFIG_INSERT(config, Z_CONFIG_MULTICAST_SCOUTING_KEY, "false");
     if (rc == Z_OK) rc = BENCH_CONFIG_INSERT(config, at == 0 ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, NP_LOCATOR);
+#if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
+    if (rc == Z_OK && profile != NULL) rc = zext_config_set_profile(to, profile);
+#else
+    if (profile != NULL) rc = ZEXT_ERR_UNSUPPORTED;
+#endif
     if (rc == Z_OK) rc = zext_config_set_transport(to, zext_transport_loan(&end->transport));
     if (rc == Z_OK) rc = zext_config_set_time_base(to, zext_time_base_loan(&np.time));
 #if Z_FEATURE_MULTI_THREAD == 1
@@ -240,8 +246,8 @@ __attribute__((noinline)) static int np_steps(void) {
 
 // The operation `op` done `count` times with a payload of `size` bytes, once the start was given where it is read
 // from standard input: the program's exit status, its last line printed (op_probe.c).
-static int np_run(const char *op, unsigned long count, size_t size, const char *keyexpr, int start_on_input,
-                  uint64_t begin_ns) {
+static int np_run(const char *op, unsigned long count, size_t size, const char *keyexpr, const char *profile,
+                  int start_on_input, uint64_t begin_ns) {
     if (size > sizeof np.value) {
         printf("op_probe: %s puts at most %zu bytes\n", op, sizeof np.value);
         return 1;
@@ -251,8 +257,8 @@ static int np_run(const char *op, unsigned long count, size_t size, const char *
     np.now_ns = 1000000000ULL;
     const zext_time_base_t time = {.struct_size = sizeof time, .context = NULL, .now_ns = np_now, .drop = NULL};
     int rc = zext_time_base_new(&np.time, &np.time_storage, &time);
-    if (rc == Z_OK) rc = np_open_session(0, keyexpr);
-    if (rc == Z_OK) rc = np_open_session(1, keyexpr);
+    if (rc == Z_OK) rc = np_open_session(0, keyexpr, profile);
+    if (rc == Z_OK) rc = np_open_session(1, keyexpr, profile);
     if (rc != Z_OK || np.refused) {
         printf("op_probe: %s did not open its two sessions (%d)\n", op, rc);
         return 1;
@@ -298,8 +304,8 @@ static int np_run(const char *op, unsigned long count, size_t size, const char *
             first_error = rc;
         }
     }
-    printf("op_probe op=%s done=%lu failed=%lu late=0 replies=0 overrun_us=0 samples=%lu", op, done, count - done,
-           np.samples);
+    printf("op_probe op=%s done=%lu failed=%lu late=0 replies=0 overrun_us=0 samples=%lu profile=%s", op, done, count - done,
+           np.samples, profile != NULL ? "stated" : "none");
     if (first_error != 0) printf(" first_error=%d", first_error);
     printf("\n");
     // A count whose puts did not all arrive is of another path than a put that is sent.
