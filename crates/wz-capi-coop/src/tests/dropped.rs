@@ -94,9 +94,11 @@ fn told(what: &str) {
 }
 
 /// A message of an id that names no kind ends the datagram link it came by, as it does in both
-/// originals (`tests::link_faults` cites them), and is told as no message dropped from a link that was
-/// kept. CONTROL: the same message under its own id keeps the link. Turned red by a walk that passes
-/// over the message (`network_message::pull::lend_next`).
+/// originals (`tests::link_faults` cites them), and is told as an error that names the id and the link,
+/// once, as no peer that keeps the protocol sends one: not as a message dropped from a link that was kept,
+/// nor by the warning of the link's end alone. CONTROL: the same message under its own id keeps the link,
+/// with no error. Turned red by a walk that passes over the message (`network_message::pull::lend_next`),
+/// or by a session that says no more than that its link ended (`DirectSink::event`).
 #[test]
 fn an_id_that_names_no_kind_ends_the_link_it_came_by() {
     each_seed(|seed| {
@@ -106,13 +108,24 @@ fn an_id_that_names_no_kind_ends_the_link_it_came_by() {
             settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
             assert_eq!(engine.faces_up(), 1, "CONTROL: the link reads on");
             warnings::take();
+            assert_eq!(warnings::take_errors(), [""; 0], "CONTROL: an id it knows");
             sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
             router.send(Command::EndReplies(UNASKED));
             sim.reads_until(&engine, "the link to end", || engine.faces_up() == 0);
-            let told = [warnings::take(), warnings::take_errors()].concat();
+            let (warned, errors) = (warnings::take(), warnings::take_errors());
             assert!(
-                !told.iter().any(|line| line.contains("dropped")),
-                "id {kind:#04x}: {told:?}"
+                !warned
+                    .iter()
+                    .chain(&errors)
+                    .any(|line| line.contains("dropped")),
+                "id {kind:#04x}: {warned:?}, {errors:?}"
+            );
+            let named = format!("id {kind:#04x}, which names no kind");
+            assert!(
+                errors.len() == 1
+                    && errors[0].starts_with("link to ")
+                    && errors[0].contains(&named),
+                "id {kind:#04x}: errors {errors:?}, warnings {warned:?}"
             );
         }
     });
