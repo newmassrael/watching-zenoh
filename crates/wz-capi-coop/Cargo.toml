@@ -251,6 +251,7 @@ std = [
 # Where it keeps the session's lock alone, a change of the declarations its link had no room for is
 # owed, in the rows it is of (`wz-session-core/told-rows`).
 threads = [
+    "wz-runtime-coop/closes-by-turns",
     "wz-session-core/tx-kept-chain",
     "wz-session-core/told-rows",
     "wz-node-time?/threads",

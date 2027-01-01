@@ -11992,6 +11992,12 @@
 "wz-runtime-coop:faces::tests::searches:::0d49f674 model" = ""
 "wz-runtime-coop:faces::tests::searches:::0d49f674 session-unicast" = ""
 
+# A session's one face, its close drained by turns beside other threads (`closes-by-turns`).
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4" = "wz-runtime-coop|hook|faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns|"
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 alloc" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 closes-by-turns" = ""
+"wz-runtime-coop:faces::tests::the_close_of_a_sessions_one_face_is_drained_by_turns:7ae252a4 session-unicast" = ""
+
 # The totals of the supervisor's links, kept past each link it let go of (`lifetime-counts`).
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb" = "wz-runtime-coop|hook|faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted|"
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb alloc" = ""
