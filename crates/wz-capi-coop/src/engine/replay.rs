@@ -1702,8 +1702,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed
     }
 
+    // Out of line: a key's row and its entity's, and each kind of declaration, are told by this one
+    // body, what the row says laid out once.
     #[cfg(wz_told_at_once)]
-    #[inline(always)]
+    #[inline(never)]
     fn announce_made(
         &mut self,
         declared: DeclaredRow,
