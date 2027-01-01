@@ -447,6 +447,59 @@ mod searches {
     /// Past every wait of the scene but the one told of nothing.
     const MINUTE_NS: u64 = 60_000_000_000;
 
+    /// A wait beside the session's read task, which keeps the reader's seat from one read to the next, ends
+    /// as the pass that found the link's room again wrote what it waits for: the wait is given the longest
+    /// there is, and the task is stopped by what comes after it. Turned red by a pass of a task that rings
+    /// no wait as it ends (`Session::pump`).
+    #[test]
+    fn a_wait_ends_with_the_pass_of_a_read_task_that_reads_on() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            engine.arm_program_reader().expect("no task runs");
+            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| {
+                    assert_eq!(waited(&engine, u32::MAX), Some(0));
+                    SessionDrive::stop_read_task(&*engine).expect("no callback calls it");
+                });
+                engine.run_program_reader().expect("the task was armed");
+            });
+            assert!(now_ns() - began < MINUTE_NS, "asleep past the task's write");
+            SessionDrive::close(&*engine);
+        });
+    }
+
+    /// A wait whose step another thread's step refused steps the session itself once that one is over,
+    /// wherever the two meet. Turned red by a reader that stands up and rings no wait
+    /// (`seat::Seated`).
+    #[test]
+    fn a_wait_steps_the_session_as_another_threads_step_ends() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| {
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        SessionDrive::step_once(&*engine, 0)?;
+                        // The wait ends with the session.
+                        SessionDrive::close(&*engine);
+                        Ok(())
+                    });
+                    assert_eq!(waited, Some(0));
+                });
+                let _ = SessionDrive::step_once(&*engine, 5);
+            });
+            assert!(now_ns() - began < MINUTE_NS, "asleep past the other step");
+        });
+    }
+
     /// A wait whose steps the session's read task refuses steps the session itself once another thread
     /// stopped the task, wherever the stop found the task: the wait is given the longest there is, and
     /// sleeps none of it. Turned red by a stop that ends the run of a task between two reads and rings
