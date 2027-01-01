@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{
     GetOf, GetOrder, ListenerAsk, ReplyCallback, SessionDrive, SubscriberSink, WireKey,
 };
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+use wz_runtime_coop::session_drive::LOOK_US;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -551,6 +553,41 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
         assert!(router.seen(|seen| seen.read_a_close), "{of}");
         assert!((stops_ms..LINGER_MS).contains(&took_ms), "{of}");
         assert_eq!(told, Vec::<String>::new(), "{of}");
+    }
+}
+
+/// A close behind a full link that is owed tokens sleeps until the link's stack takes bytes, and looks
+/// at it between to hear whether its peer lives alone, a fixed number of times in the lease that peer
+/// said: no more often for a peer that reads again after six times as long. The CONTROLs are the tokens,
+/// told once it reads, and that the close waited for that. Turned red by a rest that ends at a look where
+/// the link's room is named (`Session::rest_for_room`), or by one that names none.
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[test]
+fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
+    const LEASE_MS: u64 = 4_000;
+    /// The looks the silence of a peer is heard by in its lease, and the few at the room that came.
+    const MOST_LOOKS: usize = 64 + 8;
+    for driven in [false, true] {
+        for stops_ms in [500, 3_000] {
+            let case = format!("driven {driven}, read again after {stops_ms} ms");
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine, _) =
+                tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+            let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
+            let _ = sim.take_waits();
+            let took_ms = closed_in_ms(&sim.clock(), &engine);
+            let waits = sim.take_waits();
+            sim.turns_to_rest();
+            assert_eq!(tokens_told(&router), TOKENS, "CONTROL: {case}");
+            assert!(
+                took_ms >= stops_ms,
+                "CONTROL: {case}, closed in {took_ms} ms"
+            );
+            let looks = engine.takes.last_looks.load(Ordering::Relaxed);
+            assert!(looks <= MOST_LOOKS, "{case}: {looks} looks");
+            let short = waits.iter().filter(|&&us| us == LOOK_US).count();
+            assert!(short <= MOST_LOOKS, "{case}: {short} waits of a look");
+        }
     }
 }
 
