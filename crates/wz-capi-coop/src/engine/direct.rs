@@ -6885,7 +6885,7 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     bytes: &[u8],
     ask: RoomAsk,
 ) -> super::owed::Sent {
-    sent_asking(actions, ask, || {
+    sent_asking(actions, ask, bytes.len(), || {
         actions.send_written_reply(written, bytes).map_err(|_| ())
     })
 }
@@ -6905,7 +6905,7 @@ fn send_put_laid<C: ClockSource + 'static, D: ?Sized + DynSink>(
         EgressAsk::Admission
     };
     let named = actions.set_chain_sender(super::room_wait::KEPT_PUTS);
-    let sent = sent_asking(actions, ask, || {
+    let sent = sent_asking(actions, ask, hand.bytes().len(), || {
         (actions.send_written_put(&put.written, hand.bytes(), rules)).map_err(|_| ())
     });
     actions.set_chain_sender(named);
@@ -6928,13 +6928,20 @@ pub(super) fn goes_behind_a_chain<C: ClockSource + 'static, D: ?Sized + DynSink>
     actions.keeps_chain_of(&kept)
 }
 
-/// What `send` over `actions` of what was held for its link's room came to, asking as `ask` says.
+/// What `send` over `actions` of what was held for its link's room, a message of `bytes` bytes, came to,
+/// asking as `ask` says. One its link took no more of, as it had ended, never left: its caller was
+/// answered that it was sent, and no close of the link finds it held.
 #[cfg(wz_owes_answers)]
 fn sent_asking<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     ask: RoomAsk,
+    bytes: usize,
     send: impl FnOnce() -> Result<(), ()>,
 ) -> super::owed::Sent {
+    #[cfg(feature = "link-facts")]
+    let lost = actions.link.tx.messages_lost_this_life();
+    #[cfg(not(feature = "link-facts"))]
+    let _ = bytes;
     let before = actions.set_room_ask(ask);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
@@ -6942,7 +6949,15 @@ fn sent_asking<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let took = !still_owed(actions, ask);
     actions.set_room_ask(before);
     match sent {
-        Err(_) if took => super::owed::Sent::Lost,
+        Err(_) if took => {
+            #[cfg(feature = "link-facts")]
+            if !actions.sends_open() {
+                let tx = &actions.link.tx;
+                tx.owes_still(lost, 1);
+                tx.count_never_left(1, bytes as u64);
+            }
+            super::owed::Sent::Lost
+        }
         _ => sent_of(took),
     }
 }
@@ -26533,8 +26548,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     send_put_laid(actions, &hand, ask)
                 }
+                // Made for the link before this one, whose end let go of what it found.
                 Some(actions) => {
-                    actions.count_refused_lost(1);
+                    #[cfg(feature = "link-facts")]
+                    (actions.link.tx).count_never_left(1, hand.bytes().len() as u64);
+                    #[cfg(not(feature = "link-facts"))]
+                    let _ = actions;
                     owed::Sent::Lost
                 }
                 None => owed::Sent::Gone,
