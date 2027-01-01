@@ -4769,10 +4769,14 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373 ticker" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
-# (`router`), which the session handed it with the face.
-"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read|"
+# (`router`), which the session handed it with the face, and the tokens told over it where its router
+# holds them, which an advanced subscriber (`advanced`) asks.
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_|"
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 advanced" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-facts" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 liveliness" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 query" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
 
 # A link lost before a turn of the declarations was made over it is not counted among those whose

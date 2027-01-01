@@ -35593,6 +35593,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The session's [`SessionApi::token_stands`]: read of its router's tables where it is one, and
+    /// of the faces its sends go to otherwise, so a token of a link that was lost stands no more though the
+    /// loss is still being told.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn token_stands(&self, keyexpr: &str) -> bool {
+        #[cfg(feature = "router")]
+        if let Some(role) = self.router.get() {
+            return role.token_stands(keyexpr);
+        }
+        self.live().is_some_and(|held| {
+            held.0.faces.placed().any(|(_, face)| {
+                FaceRec::sent_to(face).is_some() && face.row.peer.tokens().stand_on(keyexpr)
+            })
+        })
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -37159,6 +37177,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
         Session::one_answers(self, node, keyexpr)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    #[inline(always)]
+    fn token_stands(&self, keyexpr: &str) -> bool {
+        Session::token_stands(self, keyexpr)
     }
 
     #[cfg(feature = "query")]
