@@ -2263,7 +2263,7 @@ fn each_value_put_as_a_link_is_laid_again_is_heard_refused_or_counted() {
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
             let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
             let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
-            let peer = open_member(&sim, other, 0xa1, |_| {});
+            let peer = open_member_on(&sim, WorldGroups::on(other, |_| {}), 0xa1, |_| {}, |_| {});
             let turns = |ms: u64| {
                 for _ in 0..ms / 10 {
                     sim.advance_ms(10);
