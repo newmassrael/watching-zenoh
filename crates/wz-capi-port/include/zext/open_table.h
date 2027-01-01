@@ -58,7 +58,7 @@ typedef uint32_t zext_open_table_flags_t;
  * digest is the conformance digest of the library that made the table: its
  * bytes in their order, each as two lowercase hex digits, are the 64 digits
  * after "sha256:" in what zext_library_get_conformance_digest answers of that
- * library. */
+ * library, in one built with conformance-digest. */
 typedef struct zext_open_table_t {
   size_t struct_size; /*  0 sizeof this struct */
 #if SIZE_MAX == 0xFFFFFFFFu

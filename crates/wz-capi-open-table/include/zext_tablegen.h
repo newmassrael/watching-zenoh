@@ -21,14 +21,19 @@
  *
  * WHICH LIBRARY OPENS A TABLE. A table states its layout (table_format) and the conformance
  * digest of the library that made it. zext_open_from answers ZEXT_ERR_UNSUPPORTED for another
- * table_format than it reads, and for a part it does not have and may not pass over. A table of
- * another digest it opens all the same, and says so in its log, unless the table was made with
- * ZEXT_TABLEGEN_BOUND, which it then answers ZEXT_ERR_UNSUPPORTED. The digest is the build's
- * configuration: a BOUND table opens in a device library of the configuration and the platform
- * this library was built with (zext_library_get_conformance_digest there; the text of a table
- * names its maker's). Within one ABI major a later library reads the table_format of an earlier
- * one.
- */
+ * table_format than it reads, and for a part it does not have and may not pass over. A table
+ * made with no flag is tied to no build: one of another digest opens all the same, each thing it
+ * leaves unsaid taking the opener's default, and the opener says so in its log. Within one ABI
+ * major a later library reads the table_format of an earlier one.
+ *
+ * ZEXT_TABLEGEN_BOUND ties a table to one configuration: zext_open_from of a library of another
+ * digest answers ZEXT_ERR_UNSUPPORTED. The digest is the configuration's, the threading arm, the
+ * default limits of the target's address width and the platform among it, so a BOUND table is
+ * made by this library built as the device's is (the same features, arm and target width), one
+ * build of it for each such form. The open's answer is the test of a match in every build;
+ * zext_library_get_conformance_digest tells a device library's digest only where that library
+ * was built with conformance-digest.
+  */
 #ifndef ZEXT_TABLEGEN_H
 #define ZEXT_TABLEGEN_H
 
