@@ -243,6 +243,10 @@ pub unsafe extern "C" fn zext_session_send_wait(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(session, crate::behaviours::RECORDS) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
         let engine = engine_ref(handle);
         let asks_taken = options.level == ZEXT_SEND_WAIT_TAKEN;
         let not_told = if asks_taken {

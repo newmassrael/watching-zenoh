@@ -271,7 +271,6 @@
         "wz_session_core::multicast_dispatch": "transport",
         "wz_session_core::multicast_peer_rows": "transport",
         "wz_session_core::group_step": "transport",
-        "wz_session_core::multicast_peer": "transport",
         "wz_session_core::session_fsm_multicast": "transport",
         "wz_session_core::member_row": "transport",
         "wz_session_core::multicast_member_scope": "transport",

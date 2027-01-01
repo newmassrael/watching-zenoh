@@ -74,6 +74,14 @@ pub enum Comers {
     Later,
 }
 
+/// Whether a node came to a session after `since`, each by the count of them as it came
+/// ([`SessionApi::nodes_came`]). The count wraps, so one came after another where it is less than half of
+/// it on.
+pub const fn came_after(count: u32, since: u32) -> bool {
+    let after = count.wrapping_sub(since);
+    after != 0 && after <= u32::MAX / 2
+}
+
 /// Why [`SessionApi::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeclareRefusal {

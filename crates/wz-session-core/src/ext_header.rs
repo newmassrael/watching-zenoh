@@ -155,6 +155,10 @@ pub mod establishment_ext_id {
     /// (`crate::extkeytable`), a z64 on both Init messages, not mandatory, on the id below the
     /// key table's for the reason that one is at the top.
     pub const DICTIONARY: u8 = 0x0E;
+    /// wz's own, not upstream's: the life a node is in (`crate::multicast_join::JoinLife`), a byte
+    /// bundle on a group's JOIN, not mandatory and never to be: a member that does not know it would
+    /// refuse the JOIN that carries it. The one id between upstream's and the others of wz.
+    pub const JOIN_LIFE: u8 = 0x09;
     /// wz's own, not upstream's: the tag of a datagram link (`crate::link_tag`), a z64 on the four
     /// messages of its handshake and on its Close, not mandatory. The ids below the dictionary's are
     /// given out in one table (`docs/formal/link-tag`), of which [`CREDIT`] is the other.

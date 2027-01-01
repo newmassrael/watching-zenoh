@@ -834,6 +834,59 @@ fn a_listeners_metadata_no_link_reads_is_told_of_by_its_keys() {
     unset();
 }
 
+/// A group endpoint that states a key of its sending socket is told of by that key, where the build reads
+/// none of the three, with the capability that reads them, once each and no value of them, and the open
+/// goes on to what refuses it here. CONTROLs: a key no build reads is named alone, and an endpoint of the
+/// keys read names none. Turned red by a send key passed over in zenoh-pico's silence, or named as any
+/// other (`wz_session_core::group_locator::tell_unread_keys`).
+#[cfg(feature = "multicast-transport")]
+#[test]
+fn a_groups_key_this_build_reads_not_is_told_of_with_what_reads_it() {
+    use wz_capi_pico::{Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
+    use wz_session_core::group_locator::PairRule;
+
+    // Under zenoh's rule a build that reads none of the three refuses the endpoint by its key.
+    if !PairRule::OF_THE_BUILD.is_pico() {
+        return;
+    }
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let told = |endpoint: &std::ffi::CStr| {
+        let before = kept.messages("session").len();
+        let opened = open_of(&[
+            (Z_CONFIG_MODE_KEY, c"peer"),
+            (Z_CONFIG_LISTEN_KEY, endpoint),
+        ]);
+        assert_ne!(opened, Z_OK, "the host has no such interface");
+        wz_session_core::diag::flush();
+        let lines = kept.messages("session").split_off(before);
+        lines
+            .into_iter()
+            .map(|(_, line)| line)
+            .filter(|line| line.contains("passed over"))
+            .collect::<Vec<_>>()
+    };
+    let at = "the endpoint udp/239.255.0.9:7499";
+    let mut right = vec![format!("{at}: the key `other` is passed over, unread")];
+    if !cfg!(feature = "multicast-locator-keys") {
+        right.extend(["ttl", "bind", "dscp"].map(|key| {
+            format!(
+                "{at}: the key `{key}` is passed over, unread: a build with \
+                 multicast-locator-keys reads it"
+            )
+        }));
+    }
+    let stated = c"udp/239.255.0.9:7499#iface=wz-none0;other=1;ttl=2;bind=127.0.0.1:7498;dscp=8";
+    assert_eq!(told(stated), right);
+    assert!(
+        told(c"udp/239.255.0.9:7499#iface=wz-none0").is_empty(),
+        "CONTROL"
+    );
+    unset();
+}
+
 /// The answer of an open of `settings`, which it lets go of where it opened.
 #[cfg(any(
     all(feature = "peer", feature = "tls-mbedtls"),

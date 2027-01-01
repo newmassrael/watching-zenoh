@@ -152,7 +152,9 @@
 //! And of whether the read of a group names the member each of its records came from, as the cfg
 //! `wz_group_senders` reads it: where the build joins groups (`group`) and addresses gets
 //! (`get-to-peer`), a get addressed to one node that falls back to the groups holding it takes
-//! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`).
+//! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`); where it holds the
+//! advanced subscriber (`advanced`), what one member lost is told with that one's next sample alone
+//! (`wz_session_core::session_tables`), so a history is counted short of no other publisher's loss.
 //!
 //! And of whether a write fills its caller's report of its sends, as the cfg `wz_write_reports`
 //! reads it: where the build reports sends (`link-report`) and each face's leg is sent apart
@@ -263,7 +265,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_session_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_state_turns)");
-    println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_lock_held_in_room_wait)");
@@ -415,9 +416,13 @@ fn main() {
         println!("cargo:rustc-cfg=wz_host_group_path_tests");
     }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
-    // member's replies and Final alone: the read of a group names the member each record came from
-    // where the build joins groups (`group`) and addresses gets (`get-to-peer`).
-    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_GET_TO_PEER") {
+    // member's replies and Final alone, and a subscriber's history is short of what the member lost
+    // that its next sample is of: the read of a group names the member each record came from where
+    // the build joins groups (`group`) and addresses gets (`get-to-peer`) or holds the advanced
+    // subscriber (`advanced`).
+    if set("CARGO_FEATURE_GROUP")
+        && (set("CARGO_FEATURE_GET_TO_PEER") || set("CARGO_FEATURE_ADVANCED"))
+    {
         println!("cargo:rustc-cfg=wz_group_senders");
     }
     // A peer's gossip holds its nodes in the rows the open reserved, where what the peers add is
@@ -776,15 +781,40 @@ fn main() {
     if one_link || in_place {
         println!("cargo:rustc-cfg=wz_links_wait");
     }
+    // Where a body waits for room with the session's send lock held: each link's send, where sends
+    // wait in place, and a put's leg on a group, which asks its room in its call under that lock
+    // (`direct::Session::group_ask`). Every such body is named here, and here alone.
+    let lock_held_in_room_wait = send_lock && (in_place || set("CARGO_FEATURE_GROUP"));
+    if lock_held_in_room_wait {
+        println!("cargo:rustc-cfg=wz_lock_held_in_room_wait");
+    }
+    // A droppable publish that finds the session, or its face's place, held by another send waits
+    // its `wait_before_drop` out (`tx-held-wait`): not where one thread runs the one link, whose
+    // send no other holds anything from.
+    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
+    if held_waits {
+        println!("cargo:rustc-cfg=wz_held_waits");
+    }
+    // Where the lock it finds held may be held by a send that waits for room, it waits for its turn
+    // in that lock's line, and has for its links and groups what the turn left of its one wait.
+    println!("cargo:rustc-check-cfg=cfg(wz_held_turns)");
+    let held_turns = pushes && held_waits && ((one_lock && takes_faces) || lock_held_in_room_wait);
+    if held_turns {
+        println!("cargo:rustc-cfg=wz_held_turns");
+    }
     // Where a put's sends end in their call on more than one link, each waits for its link's room in
     // turn, and one that may be dropped has for the next what is left of its one wait
     // (`SendWait::left_in_turn`).
     println!("cargo:rustc-check-cfg=cfg(wz_waits_in_turn)");
-    if pushes
-        && in_place
-        && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST"))
-    {
+    let groups_beside = set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST");
+    if pushes && in_place && (set("CARGO_FEATURE_LISTEN") || groups_beside || held_turns) {
         println!("cargo:rustc-cfg=wz_waits_in_turn");
+    }
+    // The same of each group a put is sent on under the lock its sends share, which every form asks
+    // for room in the call: of several groups, of one beside links, and of one alone behind a turn.
+    println!("cargo:rustc-check-cfg=cfg(wz_groups_in_turn)");
+    if pushes && set("CARGO_FEATURE_GROUP") && one_send_place && (held_turns || groups_beside) {
+        println!("cargo:rustc-cfg=wz_groups_in_turn");
     }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
@@ -803,13 +833,6 @@ fn main() {
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
     }
-    // Where a body waits for room with the session's send lock held: each link's send, where sends
-    // wait in place, and a put's leg on a group, which asks its room in its call under that lock
-    // (`direct::Session::group_ask`). Every such body is named here, and here alone.
-    let lock_held_in_room_wait = send_lock && (in_place || set("CARGO_FEATURE_GROUP"));
-    if lock_held_in_room_wait {
-        println!("cargo:rustc-cfg=wz_lock_held_in_room_wait");
-    }
     // Where the faces share the session's send lock and no send waits for room with it held, a
     // droppable publish that finds that lock held waits for its turn on it the same way
     // (`Session::send_to_publish`).
@@ -827,13 +850,6 @@ fn main() {
         behind_waiters && !one_lock && takes_faces && !lock_held_in_room_wait && host_lock;
     if session_turns {
         println!("cargo:rustc-cfg=wz_session_turns");
-    }
-    // Where sends wait in place, a holder may be waiting for its link's room: a publish marks the
-    // face's row while its send holds the place, and a droppable publish that finds the place held
-    // tells that send, which its queue profile answers, from a hold of the session's own, which it
-    // waits to be let go of.
-    if place_turns && in_place {
-        println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be
     // dropped on every face instead, as the `held-publish-drop` policy says, each face is judged
@@ -1112,17 +1128,10 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_answers_unsent");
     }
-    // A droppable publish that finds the session, or its face's place, held by another send asks
-    // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no
-    // other holds anything from.
-    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
-    if held_waits {
-        println!("cargo:rustc-cfg=wz_held_waits");
-    }
     // A send waits for its link's room with nothing of the session held while another thread may take
     // the link apart: it names the link's socket under a hold of the link (`HeldLinks`), as a send and a
     // close name the socket a full group sends by.
-    let sleeps_on_link = threads && (window_waits || (pushes && held_waits));
+    let sleeps_on_link = threads && (window_waits || (behind_waiters && held_waits));
     // Such a wait on the room of one link (`LinkRooms::sleep_on`).
     if sleeps_on_link {
         println!("cargo:rustc-cfg=wz_sleeps_on_link");
@@ -1445,6 +1454,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_lays_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_lays_on_groups)");
+    println!("cargo:rustc-check-cfg=cfg(wz_legs_come_back)");
     // A place of the faces has a ring of puts written for whoever sends on it next
     // (`wz_session_core::laid_puts`), where the open may reserve its address and touch none of its pages, each
     // face's leg is sent under its own place and the reader sends what a place is owed.
@@ -1458,6 +1468,11 @@ fn main() {
         if set("CARGO_FEATURE_GROUP") && !set("CARGO_FEATURE_ACCESS_ACL_MULTICAST") {
             println!("cargo:rustc-cfg=wz_lays_on_groups");
         }
+    }
+    // A droppable put is held to its one wait on the passes after its first too, each of which it makes
+    // standing in the lines of the faces it waits on (`DropWait::comes_back`).
+    if behind_waiters && face_places && (session_turns || lays_puts) {
+        println!("cargo:rustc-cfg=wz_legs_come_back");
     }
     let mut keeps_puts = false;
     if set("CARGO_FEATURE_DECLARE")

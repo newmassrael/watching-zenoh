@@ -347,12 +347,12 @@ engine (`wz-capi-coop`, `engine.rs`).
 
 | fact | before | after |
 |---|---|---|
-| what a droppable publish behind a held session does (`Room`, `Behind`, `DropSet`), the order of a fan-out (`Pass`, `order_key`, `PublishRun`), a probe's answer | `wz_runtime_coop::face_send` (L0 crate) | `wz_session_core::face_send` (L2) |
+| what a droppable publish dropped at once does behind a held session (`Behind`), the order of a fan-out (`Pass`, `order_key`, `PublishRun`), a probe's answer | `wz_runtime_coop::face_send` (L0 crate) | `wz_session_core::face_send` (L2) |
 | the publishes kept for other faces (`HandedLegs`, `FaceSlots`, `OwnPlaces`) | `wz_runtime_coop::handed` | `wz_session_core::handed` |
 | the per-priority bound on them (`HandedLimits`) and its check | `face_send`, asked by the engine's `hand_off` beside `keep` | `handed`, one call `HandedLegs::keep_within` |
-| who holds the session (`Holder`), its mark (`NOT_SENDING`, `PUBLISHING`, `WAITING`, a place), the room behind each holder where no face is asked, and whether a face is asked | the engine (`engine.rs`: the consts, `mark_of_place`, `place_of_mark`, `CoopEngine::holder`'s match, `LinkRooms::for_held`'s match) | `face_send`: `Holder::{mark, of_mark, room, asks_room}`, `mark_of_place`, `place_of_mark` |
+| who holds the session (`Holder`), its mark (`NOT_SENDING`, `PUBLISHING`, `WAITING`, a place), what a publish dropped at once does behind each holder | the engine (`engine.rs`: the consts, `mark_of_place`, `place_of_mark`, `CoopEngine::holder`'s match, the match of who holds it) | `face_send`: `Holder::{mark, of_mark, behind, sends}`, `mark_of_place`, `place_of_mark` |
 | the atomic word the session's holder writes, and the guard that puts the last word back (`SendingOn`) | the engine | the engine (L0: it is the session lock's), written as a `Holder` |
-| the waits a face is asked for room by (`LinkRooms::within`, `within_face`) | the engine over the stack's `LinkWaits` | unchanged (L0 I/O) |
+| the wait a face is asked for room by (`LinkRooms::takes_within`) | the engine over the stack's `LinkWaits` | unchanged (L0 I/O) |
 | `zeroed_bytes` (a kept publish's on-use place, a link's buffers) | `wz_runtime_coop::link_storage` | `wz_session_core::byte_cells`, re-exported by `link_storage` |
 
 ### 7.1 6c-1, the two values in L2
@@ -374,11 +374,11 @@ matches inlined into `send_on_links` and `live_to_publish`); `zeroed_bytes` stay
 
 `Holder` and its mark are the transport's vocabulary; the word itself is the session lock's
 (L0), so `SendingOn::enter` takes a `Holder` and stores `Holder::mark`, and
-`CoopEngine::holder` is `Holder::of_mark` of the load. `LinkRooms::for_held` keeps the I/O
-(asking the faces within the wait, under `tx-held-wait`) and asks `Holder::asks_room` and
-`Holder::room` for the rest. Tests: `face_send::tests::each_holders_mark_reads_back_as_that_holder`
-(red if two holders share a mark), `behind_each_holder_a_publish_is_told_its_room` (red if a
-leg is dropped behind a send on another face), `only_the_profile_that_waits_asks_and_never_behind_a_reads_wait`;
+`CoopEngine::holder` is `Holder::of_mark` of the load. Under `tx-held-wait` no holder is asked: the
+publish takes its turn in the line of the lock it found held, out of its one wait. Without it
+`Holder::behind` answers. Tests: `face_send::tests::each_holders_mark_reads_back_as_that_holder`
+(red if two holders share a mark), `a_publish_dropped_at_once_comes_to_a_step_behind_each_holder` (red if a
+leg is dropped behind a send on another face), `a_publish_alone_holds_the_session_to_send`;
 the engine's `sending_on_tests` and `tests::congestion` hold the driver's half unchanged.
 Expected: the case 0 to -50 (the same match, one copy); sessions down and transport up by it.
 

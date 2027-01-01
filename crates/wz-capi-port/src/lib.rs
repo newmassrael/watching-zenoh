@@ -136,12 +136,12 @@ pub use drive::{
     DrivenRun, DrivenSession, DrivenTurn, ReadTaskStartRefused, ReadTaskStopRefused, SessionClosed,
     SessionDrive, StepRefused, TransmitHoldRefused,
 };
+pub use engine::{
+    came_after, Comers, EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal,
+    SessionApi, Tickers, TokenState,
+};
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
-pub use engine::{
-    Comers, EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, SessionApi,
-    Tickers, TokenState,
-};
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,

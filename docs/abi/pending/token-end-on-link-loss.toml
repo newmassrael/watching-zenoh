@@ -1,0 +1,12 @@
+summary = '''
+A session that loses its own link to a multicast group tells its liveliness subscribers that a node of the
+group went as that node's lease is over, and of none that is heard again by then, once the session has
+joined the group again. Release 0.2.0 told every token of the group's nodes gone as the link ended, and
+each alive again as its node was heard, though no node had gone. The policy `token-end-on-link-loss` says
+which: `at-lease-end`, the default, or `at-once`, what 0.2.0 did and zenoh-pico does. That the link ended
+is told as it ends under both, by the transport and link events of each node that stood there. A unicast
+link's tokens go as it ends, as before.
+'''
+change = "meaning"
+reason = '''the end of a session's own link says nothing of the nodes it heard there, so a subscriber was told that nodes went that had not: the owner approved this structure on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

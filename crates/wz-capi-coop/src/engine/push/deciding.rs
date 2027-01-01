@@ -50,8 +50,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         session: &'a Session<L, C, Abi>,
         droppable: bool,
         leg: Option<usize>,
+        #[cfg(wz_held_turns)] wait: &crate::engine::room_wait::DropWait,
     ) -> ToPublish<Self> {
-        session.live_to_publish(droppable, leg, Self)
+        session.live_to_publish(
+            droppable,
+            leg,
+            #[cfg(wz_held_turns)]
+            wait,
+            Self,
+        )
     }
 
     /// [`Session::live_in_turn`], for a put decided before anything else reads it.

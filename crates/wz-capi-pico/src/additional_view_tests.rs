@@ -424,6 +424,18 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_major_3());
     same_fn!(ext_interface::zext_interface_bytes_view(_, _, _));
     same_fn!(ext_interface::zext_interface_runtime_facts(_));
+    #[cfg(feature = "replay-cache")]
+    same_fn!(ext_interface::zext_interface_admits_histories(_));
+    #[cfg(feature = "transfer-sender")]
+    same_fn!(ext_interface::zext_interface_admits_transfers(_));
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    same_fn!(ext_interface::zext_interface_admits_bindings(_));
     same_fn!(ext_interface::zext_interface_run_in_callback(_, _));
     #[cfg(feature = "call-cause")]
     same_fn!(ext_interface::zext_interface_call(_, _, _));

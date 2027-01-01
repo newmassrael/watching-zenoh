@@ -513,6 +513,20 @@ mod kernel {
             unsafe { wz_os_mutex_try_lock(self.raw.as_ptr()) == 0 }
         }
 
+        /// The contract names no take with a time: the mutex is tried again after each millisecond
+        /// of sleep, in which its holder runs.
+        fn try_lock_for(&self, wait_ns: u64) -> bool {
+            let mut left_ms = wait_ns.div_ceil(1_000_000);
+            while !self.try_lock() {
+                if left_ms == 0 {
+                    return false;
+                }
+                left_ms -= 1;
+                sleep_ms(1);
+            }
+            true
+        }
+
         #[inline]
         unsafe fn unlock(&self) {
             // SAFETY: made in its place, and the calling thread holds it (the trait's contract).
@@ -1063,6 +1077,39 @@ mod tests {
         let mutex = unsafe { place.assume_init_ref() };
         *mutex.lock() += 1;
         assert_eq!(*mutex.lock(), 8);
+        // SAFETY: `mutex_in` wrote the whole mutex into `place`, and it is dropped once.
+        unsafe { place.assume_init_drop() };
+    }
+
+    /// A held mutex is not given within a time that runs out first, and is once its holder lets it go
+    /// inside one: turned red by a take that tries once, where the kernel names none with a time.
+    #[test]
+    fn a_held_mutex_is_taken_within_a_time_once_it_is_let_go() {
+        let mut place = core::mem::MaybeUninit::<Mutex<u32>>::uninit();
+        // SAFETY: the place is this frame's, unmoved until it is dropped below.
+        unsafe {
+            mutex_in(
+                core::ptr::NonNull::from(&mut place).cast::<Mutex<u32>>(),
+                |value| value.write(7),
+            );
+        }
+        // SAFETY: made above.
+        let mutex = unsafe { place.assume_init_ref() };
+        let held = mutex.lock();
+        assert!(mutex.try_lock_for(0).is_none(), "no time");
+        assert!(mutex.try_lock_for(1_000_000).is_none(), "the time ran out");
+        drop(held);
+        let (taken, begun) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                let held = mutex.lock();
+                taken.send(()).expect("the other thread waits");
+                sleep_ms(2);
+                drop(held);
+            });
+            begun.recv().expect("the holder runs");
+            assert!(mutex.try_lock_for(u64::from(u32::MAX) * 1_000).is_some());
+        });
         // SAFETY: `mutex_in` wrote the whole mutex into `place`, and it is dropped once.
         unsafe { place.assume_init_drop() };
     }

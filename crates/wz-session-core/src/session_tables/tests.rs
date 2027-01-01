@@ -342,9 +342,9 @@ type LatchedTables = SessionTables<Latched, Region>;
 /// The rows of a group's members a get of [`Latched`] tells apart, by the tags from 1 on, where it is
 /// asked of one group: 32 in each word its column has past the group's debt. Of two groups it tells 32
 /// each.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 const ROWS_TOLD: u64 = 96;
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 const ROWS_TOLD_OF_TWO: u64 = 32;
 
 /// Latched tables placed every table at the build's bound.
@@ -7613,8 +7613,8 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
 }
 
 /// What one member of a group lost is told with that one's next reply, of its node alone, and with no
-/// other's. From the first reply on that is of another node than the member that sends it, it is
-/// told with the next of anyone's, and what was lost before that first one again. One no reply came after is told at the get's end as one that may have been
+/// other's. From the first reply on that is of another node than the member that sends it, it is told with
+/// the next of anyone's, and what was lost before that first one again. One no reply came after is told at the get's end as one that may have been
 /// the last. Turned red by a loss of one member told with another's reply (`GetRow::lose_reply`), by one
 /// kept apart though a member answers for others (`GetRow::passes_loss`), or by an end that forgets it
 /// (`GetRow::joins_losses`).
@@ -7855,7 +7855,7 @@ fn a_groups_member_is_heard_apart_from_the_others() {
 }
 
 /// A get of a group of its members alone, asked of the `stand` of them, and what they are.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 fn asked_of_members(
     tables: &mut LatchedTables,
     kind: GetKind,
@@ -7881,7 +7881,7 @@ fn asked_of_members(
 
 /// How many of the nodes tagged `stand`, those of a group, owe what `over` says of one
 /// (`SessionTables::end_left`).
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 fn owing(stand: &[u64], over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
     stand.iter().filter(|tag| !over(**tag, &[7])).count()
 }
@@ -7891,8 +7891,8 @@ fn owing(stand: &[u64], over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
 /// often its leaving is read. One that has its tag since owes none. The CONTROL is the get before
 /// it leaves: owed still. Turned red by a bound that counts who left (`SessionTables::end_left`), by a
 /// leaving that takes a Final whoever said one, or by a tag's next node taken as asked
-/// (`SessionTables::member_met`).
-#[cfg(feature = "session-multicast")]
+/// (`SessionTables::member_left`).
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_member_that_leaves_ends_what_it_owed_every_get() {
     const FIRST: u64 = 1;
@@ -7904,8 +7904,7 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
     ];
     for &kind in kinds {
         // Who said its Final, whether the one that leaves is that one, and the end of the get.
-        let ends = [(SECOND, GetFate::Lost), (FIRST, GetFate::Standing)];
-        for ((leaves, ends), met) in ends.into_iter().flat_map(|of| [(of, false), (of, true)]) {
+        for (leaves, ends) in [(SECOND, GetFate::Lost), (FIRST, GetFate::Standing)] {
             let mut tables = keys_open(latched_tables());
             let get = asked_of_members(&mut tables, kind, ASKED_AT, &[FIRST, SECOND]);
             tables.end_member(get, ASKED_AT, FIRST);
@@ -7917,15 +7916,10 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
                 row.expect("ended or not, not taken yet").fate()
             };
             assert_eq!(fate(&tables), GetFate::Standing, "CONTROL: both stand");
-            let after: &[u64] = if met {
-                // A third node has the tag of the one that left since.
-                tables.member_met(ASKED_AT, leaves);
-                &[leaves, stays]
-            } else {
-                &[stays]
-            };
+            tables.member_left(ASKED_AT, leaves);
+            // A third node has the tag of the one that left since.
             for _ in 0..2 {
-                tables.end_left(ASKED_AT, |over| owing(after, over));
+                tables.end_left(ASKED_AT, |over| owing(&[leaves, stays], over));
                 assert_eq!(fate(&tables), ends, "{kind:?}, {leaves} left");
             }
             if ends == GetFate::Standing {
@@ -7941,8 +7935,8 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
     }
 }
 
-/// A liveliness get goes on owed by a member that began again where it stood, or was met at another
-/// address, and is asked of its group once more; a query is owed nothing by one that began again, but
+/// A liveliness get goes on owed by a node that began again, or may have, as one met at another address
+/// does, and is asked of its group once more; a query is owed nothing by one that began again, but
 /// where it may have gone on, as it would be answered twice. The member that said its end before says
 /// nothing new from there on, and one that owes says all of it. The CONTROL is the get before the member
 /// comes again: not asked again, and no token of it one said already. Turned red by a query asked again,
@@ -7976,10 +7970,7 @@ fn a_snapshot_is_asked_once_more_of_a_member_that_came_again() {
             assert_eq!(asked(&tables), tables.snapshot_interest(get), "{comes:?}");
             assert_eq!(asked(&tables).is_some(), snapshot, "{comes:?} {kind:?}");
             assert_eq!(tables.said_already(get, ASKED_AT, OVER), snapshot);
-            assert!(
-                !tables.said_already(get, ASKED_AT, OWES),
-                "{comes:?}: it owes"
-            );
+            assert!(!tables.said_already(get, ASKED_AT, OWES), "it owes");
             let owes = tables.end_member(get, ASKED_AT, OWES);
             assert_eq!(owes, snapshot || comes != Comes::Anew, "{comes:?} {kind:?}");
         }
@@ -7989,7 +7980,7 @@ fn a_snapshot_is_asked_once_more_of_a_member_that_came_again() {
 /// A member of a row past those the get tells apart may owe it while it stands, and no longer: once none
 /// of its group stands the get ends. A link that owes the get is no group's, and is waited for. Turned
 /// red by a member untold apart taken as one that said its Final.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_member_told_apart_from_none_owes_while_it_stands() {
     const NEAR: u64 = 1;
@@ -8020,7 +8011,7 @@ fn a_member_told_apart_from_none_owes_while_it_stands() {
 /// cut short, at whichever rows of those told apart they stood, and whichever of the groups the get asked
 /// they are of. The CONTROL is the get before it leaves: owed still. Turned red by a member of a later
 /// row, or of a second group, that said its Final and is taken as one that may owe while it stands.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_member_that_leaves_ends_a_get_from_any_row_and_any_group() {
     const SECOND_GROUP: usize = ASKED_AT + 1;
@@ -8059,7 +8050,7 @@ fn a_member_that_leaves_ends_a_get_from_any_row_and_any_group() {
 /// was asked, is told apart from one that ends a leg; one of a member told apart from no other, and one
 /// of a get the tables do not hold, is not. Turned red by a second Final of one member that ends the leg
 /// of another (`SessionTables::end_member`).
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
 #[test]
 fn a_final_of_a_member_that_owes_none_is_told_apart() {
     const SAYS: u64 = 1;
@@ -21533,7 +21524,7 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
 /// `zenoh`: a subscriber's and a queryable's declared to its first wild chunk and announced on
 /// that, a token's and a liveliness subscriber's announced as handed with nothing declared; under
 /// `zenoh-pico`, and where the caller names a declaration of its own, it goes as the caller named
-/// it. Turned red by the rule of the policy left out of any of them (`KeyStated::ruled`).
+/// it. Turned red by the rule of the policy left out of any of them (`KeyStated::rule`).
 #[test]
 fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
     use crate::limit_binding::Quota;
@@ -21544,7 +21535,11 @@ fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
     for kind in [Samples, Queries, Token, Tokens] {
         for retracts in [false, true] {
             let on_callers = KeyStated::on_callers(text, retracts);
-            let by_text = on_callers.ruled(Zenoh, kind);
+            let under = |mut stated: KeyStated, keys| {
+                stated.rule(keys, kind);
+                stated
+            };
+            let by_text = under(on_callers, Zenoh);
             if matches!(kind, Samples | Queries) {
                 assert_eq!(
                     by_text,
@@ -21562,10 +21557,10 @@ fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
             } else {
                 assert_eq!(by_text, on_callers, "{kind:?}");
             }
-            assert_eq!(on_callers.ruled(ZenohPico, kind), on_callers, "{kind:?}");
+            assert_eq!(under(on_callers, ZenohPico), on_callers, "{kind:?}");
             let named = KeyStated::on_callers(KeyexprRef::by_id(7), retracts);
             for value in [Zenoh, ZenohPico] {
-                assert_eq!(named.ruled(value, kind), named, "{value:?} {kind:?}");
+                assert_eq!(under(named, value), named, "{value:?} {kind:?}");
             }
         }
     }

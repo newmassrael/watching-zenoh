@@ -276,6 +276,11 @@ fn named(zid: u8) -> Option<SessionZid> {
 }
 
 impl Script {
+    /// The link that came up last, by the count of its nodes.
+    fn last_link(&self) -> u32 {
+        self.came.load(Ordering::SeqCst) + 1
+    }
+
     pub(crate) fn new(legs: usize) -> Arc<Self> {
         let script = Self::default();
         *script.legs.lock().unwrap() = legs;
@@ -5869,10 +5874,19 @@ impl NamedBy {
             Self::Time { direct: false } => [ROUTER],
             _ => [0x02],
         };
+        // A router's word of a node comes ahead of what that puts.
+        let untold = over != [ROUTER] && script.telling.load(Ordering::SeqCst);
+        let link = if untold { script.last_link() } else { 0 };
         let sample = self.live(v);
         let record = (sample.record()).stating_link_peer(SessionZid::new(&over).ok());
-        script.callback(0)(&record);
+        script.callback(0)(&record.stating_untold_link(link));
     }
+}
+
+/// A node of `script`'s comes by a new link, over which it is still telling what it declares.
+fn comes_telling(script: &Script) {
+    script.came.fetch_add(1, Ordering::SeqCst);
+    script.telling.store(true, Ordering::SeqCst);
 }
 
 /// Tell `script`'s first subscription that the token `keyexpr` is of `kind`.
@@ -5912,7 +5926,7 @@ fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_toke
         by.puts(&script, 2);
         assert_eq!(*delivered.lock().unwrap(), [1, 2], "CONTROL: {by:?}");
         token_told(&script, LivelinessSampleKind::Delete, &by.token());
-        script.telling.store(true, Ordering::SeqCst);
+        comes_telling(&script);
         by.puts(&script, 5);
         assert_eq!(script.get_count(), 3, "{by:?}: {:?}", keys_asked(&script));
         let node = format!("demo/data/@adv/*/{}/", publisher_hex());
@@ -5940,7 +5954,7 @@ fn a_first_value_waits_for_its_history_whatever_names_it() {
     for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
-        script.telling.store(true, Ordering::SeqCst);
+        comes_telling(&script);
         by.puts(&script, 3);
         assert_eq!(script.get_count(), 2, "{by:?}");
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -5966,29 +5980,24 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
     let by = NamedBy::AnothersTime;
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = detecting(&script);
-    let puts = |v: u8, over: u8, untold: bool| {
+    let puts = |v: u8, over: u8, untold_link: u32| {
         let sample = by.live(v);
         let record = (sample.record()).stating_link_peer(SessionZid::new(&[over]).ok());
-        let record = if untold {
-            record.stating_link_untold()
-        } else {
-            record
-        };
-        script.callback(0)(&record);
+        script.callback(0)(&record.stating_untold_link(untold_link));
     };
-    puts(1, 0x05, false);
-    script.telling.store(true, Ordering::SeqCst);
-    puts(2, 0x03, false);
+    puts(1, 0x05, 0);
+    comes_telling(&script);
+    puts(2, 0x03, 0);
     assert_eq!(*delivered.lock().unwrap(), [1, 2], "CONTROL: a told link");
     assert_eq!(script.get_count(), 1, "CONTROL: a told link");
-    puts(4, 0x02, true);
+    puts(4, 0x02, script.last_link());
     assert_eq!(script.get_count(), 2);
     token_told(&script, LivelinessSampleKind::Put, &by.token());
     assert_eq!(script.get_count(), 2, "asked once");
     script.reply(1, 0, &by.kept(3));
     assert_eq!(*delivered.lock().unwrap(), [1, 2], "held");
     script.answer_leg(1, 0);
-    puts(5, 0x02, true);
+    puts(5, 0x02, script.last_link());
     assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
     assert!(misses.lock().unwrap().is_empty());
     assert_eq!(script.get_count(), 2, "nothing more");
@@ -6209,7 +6218,8 @@ fn the_notes_of_late_values_give_their_room_to_samples() {
 }
 
 /// The values of a node that forwards what others stamped and never says that it told all go on at once,
-/// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
+/// with no history asked, over a link the startup get was asked over. Turned red by a wait for the word
+/// alone.
 #[test]
 fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
     let by = NamedBy::AnothersTime;
@@ -6218,10 +6228,68 @@ fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
     for v in 1..=3 {
         let sample = by.live(v);
         let record = (sample.record()).stating_link_peer(SessionZid::new(&[0x02]).ok());
-        script.callback(0)(&record.stating_link_untold());
+        script.callback(0)(&record.stating_untold_link(script.last_link()));
         assert_eq!(delivered.lock().unwrap().last(), Some(&v));
     }
     assert_eq!(script.get_count(), 1, "no history asked");
+}
+
+/// Of a node that only sent values so far, the first one over a link that came up anew waits for its
+/// history, as the token of a publisher it declared while it was away may come behind: whether its own
+/// session stamped it or another. What comes after over that link asks nothing more, though the node never
+/// says that it told all, and the first over the next one asks again. Turned red by a node asked only where
+/// nothing was heard of it or its token was told gone, or by one asked for each of its values.
+#[test]
+fn a_value_ahead_of_its_nodes_first_token_waits_for_its_history() {
+    for by in [NamedBy::Time { direct: true }, NamedBy::AnothersTime] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = detecting(&script);
+        by.puts(&script, 1);
+        assert_eq!(script.get_count(), 1, "CONTROL: {by:?} tells no publisher");
+        let mut all = vec![1];
+        for get in 1..=2 {
+            let of = 4 * get as u8;
+            comes_telling(&script);
+            by.puts(&script, of);
+            assert_eq!(script.get_count(), get + 1, "{by:?}, link {get}");
+            token_told(&script, LivelinessSampleKind::Put, &by.token());
+            by.puts(&script, of + 1);
+            assert_eq!(script.get_count(), get + 1, "{by:?}, link {get}: once");
+            script.reply(get, 0, &by.kept(of - 1));
+            assert_eq!(*delivered.lock().unwrap(), all, "{by:?}: held");
+            script.answer_leg(get, 0);
+            by.puts(&script, of + 2);
+            all.extend(of - 1..=of + 2);
+            assert_eq!(*delivered.lock().unwrap(), all, "{by:?}, link {get}");
+            assert_eq!(script.get_count(), get + 1, "{by:?}, link {get}: no more");
+        }
+        assert!(misses.lock().unwrap().is_empty(), "{by:?}");
+    }
+}
+
+/// The first value of a node that came after the startup get was asked has its own history asked while
+/// that one is out, which that node was not asked by: it is held past the end of that one. Turned red by a
+/// value that goes on with the end of a get that did not reach its node.
+#[test]
+fn a_node_that_came_after_the_startup_get_is_asked_beside_it() {
+    for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
+        let script = Script::new(1);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let history = HistoryConfig::new().detect_late_publishers();
+        let options = AdvancedSubscriberOptions::new().with_history(history);
+        let (_subscriber, delivered, misses) = recording(&script, options);
+        comes_telling(&script);
+        by.puts(&script, 3);
+        assert_eq!(script.get_count(), 2, "{by:?}");
+        script.answer_leg(0, 0);
+        assert!(delivered.lock().unwrap().is_empty(), "{by:?}: held");
+        for v in 1..=2 {
+            script.reply(1, 0, &by.kept(v));
+        }
+        script.answer_leg(1, 0);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3], "{by:?}");
+        assert!(misses.lock().unwrap().is_empty(), "{by:?}");
+    }
 }
 
 /// A value asks nothing and goes on at once where a node that told all it declares took a token back: it

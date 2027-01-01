@@ -37,13 +37,29 @@ use crate::declare::matching::MatchingWatchList;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
 #[cfg(feature = "storage-profile")]
 use crate::locality::Locality;
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-declare",
+    feature = "storage-profile"
+))]
+use crate::member_duty::Duty;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::network_message::NetworkMessage;
 use crate::registry_error::RegisterError;
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-declare",
+    feature = "storage-profile"
+))]
+use crate::wire_id::member_ids;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::wire_id::EntityId;
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
 use crate::wireexpr_resolve::{resolve_wireexpr_into, KeyexprBuf};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::{resolve_wireexpr_viewed, KeyexprOut, MappingSpaces};
+
+pub use super::row_said::{Audience, FilterMoves, Life, Marks, Meeting, Met, RowSaid, Word};
 
 #[cfg(feature = "storage-profile")]
 use super::queryable::QuerierCriterion;
@@ -65,6 +81,10 @@ pub enum DeclKind {
 }
 
 impl DeclKind {
+    /// Each of them.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) const ALL: [Self; 3] = [Self::Subscriber, Self::Queryable, Self::Token];
+
     /// The kind of declaration `body` makes or retracts: none for a key's declaration, which the
     /// subscribers' side binds, and for a Final, which declares nothing.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -134,18 +154,19 @@ pub(super) const fn names_none(id: u64) -> bool {
     id & u32::MAX as u64 == 0
 }
 
-/// The ids the entities the sender of `id` declares under `0` are held under, and that sender where it
+/// Which ids the entities the sender of `id` declares under `0` are held under, and that sender where it
 /// is a group's member; none for an `id` that names its entity. A member's lie past every id it gives
 /// ([`NAMELESS`]) and under its tag, so they are counted with what it holds and end with it.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-fn sourced_ids(id: u64) -> Option<(core::ops::RangeInclusive<u64>, Option<u64>)> {
-    #[cfg(feature = "session-multicast")]
-    if let Some(member) = crate::wire_id::entity_member(id) {
-        let first = crate::wire_id::sender_entity_id(member, 0);
-        let last = crate::wire_id::sender_entity_id(member, u64::MAX);
-        return (id == first).then_some((first | NAMELESS..=last, Some(member)));
-    }
-    (id == 0).then_some((SOURCED_ID_BASE..=u64::MAX, None))
+fn sourced_ids(id: u64) -> Option<(impl Fn(u64) -> bool, Option<u64>)> {
+    let member = crate::wire_id::entity_member(id);
+    let (by_key, ids) = match member {
+        // Its own at whichever address it said it.
+        Some(member) => (names_none(id), crate::wire_id::member_ids(member)),
+        None => (id == 0, SOURCED_ID_BASE..=u64::MAX),
+    };
+    let its = move |id: u64| ids.contains(&id) && (member.is_none() || id & NAMELESS != 0);
+    by_key.then_some((its, member))
 }
 
 /// The id the entity the rows hold under `id` was declared by on the wire: `0` for one held under
@@ -409,6 +430,9 @@ trait RowFacts {
     /// Read only by the inclusion test, which `keyexpr-includes` builds.
     #[cfg(feature = "keyexpr-includes")]
     fn complete(&self) -> bool;
+    /// Whether it was told gone as its node was silent, and reaches none: only a group's member is.
+    #[cfg(feature = "session-multicast")]
+    fn untold(&self) -> bool;
 }
 
 #[cfg(feature = "storage-profile")]
@@ -420,6 +444,11 @@ impl<P: Storage> RowFacts for PeerDeclaration<P> {
     #[cfg(feature = "keyexpr-includes")]
     fn complete(&self) -> bool {
         self.said.complete()
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn untold(&self) -> bool {
+        self.said.untold(DeclKind::Subscriber)
     }
 }
 
@@ -524,6 +553,10 @@ where
         _ => crate::keyexpr_match::keyexpr_intersects,
     };
     IdRead::into_entries(*declared).any(|(_, candidate)| {
+        #[cfg(feature = "session-multicast")]
+        if candidate.untold() {
+            return false;
+        }
         // `&`, not `&&`: the requirement is the same for every row, and a short circuit on it
         // is a loop-invariant branch too.
         #[cfg(feature = "keyexpr-includes")]
@@ -772,7 +805,20 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// How many declarations of `kind` the peer holds now.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn declared_count(&self, keys: &P::Keys, kind: DeclKind) -> usize {
-        Self::declared_ref(&self.declared, keys, kind).count()
+        self.stand(keys, kind).count()
+    }
+
+    /// The declarations of `kind` by their ids, but for those told gone as their node was silent.
+    #[cfg(feature = "storage-profile")]
+    fn stand<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+        kind: DeclKind,
+    ) -> impl Iterator<Item = (u64, &'a PeerDeclaration<P>)> + 'a {
+        let rows = self.rows(keys, kind).into_entries();
+        #[cfg(feature = "session-multicast")]
+        let rows = rows.filter(move |(_, row)| !row.said.untold(kind));
+        rows
     }
 
     /// The declarations of `kind` as `(id, resolved_keyexpr)` pairs, in no stated order.
@@ -782,99 +828,171 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
-        Self::declared_ref(&self.declared, keys, kind)
-            .into_entries()
+        self.stand(keys, kind)
             .map(|(id, row)| (id, row.keyexpr.as_ref()))
     }
 
-    /// The least id of `ids` a declaration of `kind` is held under.
+    /// The least id of `ids` a declaration of `kind` whose row says what `which` takes is held under.
     #[cfg(all(
         feature = "session-multicast",
-        feature = "alloc",
         feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn least_declared(
+    pub(crate) fn least_row(
         &self,
         keys: &P::Keys,
         kind: DeclKind,
         ids: core::ops::RangeInclusive<u64>,
+        which: &mut dyn FnMut(RowSaid) -> bool,
     ) -> Option<u64> {
-        self.rows(keys, kind).least(ids, |_| true).map(|(id, _)| id)
+        self.rows(keys, kind)
+            .least(ids, |row| which(row.said))
+            .map(|(id, _)| id)
     }
 
-    /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
-    /// ([`crate::wire_id::entity_sender`]): each row under no name its node gave it, as those of
-    /// `from` end with it ([`Self::set_aside`]), but a token told gone, whose row stays, and every token
-    /// where not `tokens`. Whether any went over, which is then to be asked for. No key's reach
-    /// changes, so nothing is told.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64, tokens: bool) -> bool {
-        use crate::wire_id::sender_entity_id;
-        let mut handed = false;
-        let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
-        for kind in kinds
-            .into_iter()
-            .filter(|kind| tokens || *kind != DeclKind::Token)
-        {
-            handed |= self.set_all_aside(
-                keys,
-                kind,
-                sender_entity_id(from, 0)..=sender_entity_id(from, u64::MAX),
-                |said| !said.is_gone(),
-                to,
-            );
-        }
-        handed
-    }
-
-    /// [`Self::set_aside`] each row of `kind` held under one of `ids` that `goes`. Whether any did.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    fn set_all_aside(
+    /// Have each row of `kind` held under one of `ids` state of what is known of it what `change` makes
+    /// of that and its key, where `given` is the last entity id handed out ([`RowSaid::changed`]).
+    // Out of line: the walk of the kinds had it laid out once for each.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
+    fn change_rows(
         &mut self,
         keys: &P::Keys,
         kind: DeclKind,
         ids: core::ops::RangeInclusive<u64>,
-        goes: fn(RowSaid) -> bool,
-        to: u64,
-    ) -> bool {
-        let mut any = false;
-        let mut next = *ids.start();
-        loop {
-            let row = self
-                .rows(keys, kind)
-                .least(next..=*ids.end(), |row| goes(row.said));
-            let Some((id, _)) = row else {
-                return any;
-            };
-            self.set_aside(keys, kind, id, to);
-            any = true;
-            // Past the last id of them none is left.
-            let Some(past) = id.checked_add(1).filter(|past| past <= ids.end()) else {
-                return any;
-            };
-            next = past;
+        given: EntityId,
+        change: &mut dyn FnMut(&str, Marks) -> Marks,
+    ) {
+        use crate::id_map::IdMap;
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        rows.change_each(|id, row| {
+            if ids.contains(&id) {
+                let key = row.keyexpr.as_ref();
+                row.said = (row.said).changed(kind, given, |marks| change(key, marks));
+            }
+        });
+    }
+
+    /// [`Self::change_rows`] of all the member `sender` declared.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    fn change_member(
+        &mut self,
+        keys: &P::Keys,
+        sender: u64,
+        given: EntityId,
+        change: &mut dyn FnMut(DeclKind, &str, Marks) -> Marks,
+    ) {
+        for kind in DeclKind::ALL {
+            self.change_rows(keys, kind, member_ids(sender), given, &mut |key, marks| {
+                change(kind, key, marks)
+            });
         }
+    }
+
+    /// Mark what the member `sender` declared as `duty` of its node's machine has it: `given` is the
+    /// last entity id handed out, and `asked` whether an ask is for what is of a kind on a key.
+    ///
+    /// Of a life in doubt or over it is held under no name of its own, as the node may number what it
+    /// declares anew; of one that goes on, under the names it said it by.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    fn mark_member(
+        &mut self,
+        keys: &P::Keys,
+        (sender, duty): (u64, Duty),
+        given: EntityId,
+        mut asked: AsksKey<'_>,
+    ) {
+        if duty == Duty::KeepFormer {
+            self.renames(keys, sender, true);
+        }
+        self.change_member(keys, sender, given, &mut |kind, key, marks| match duty {
+            Duty::LinesUnsure => marks.unsure(),
+            Duty::DoubtLife => marks.doubted(false),
+            Duty::DoubtLifeAgain => marks.doubted(true),
+            Duty::KeepFormer => marks.kept(),
+            Duty::SettleLines => marks.settled(),
+            Duty::EndLife => {
+                let recent = marks.life == Life::SinceJoin && !marks.untold;
+                if recent && asked.call(kind, Some(key)) {
+                    marks.settled().unsure()
+                } else {
+                    marks.doubted(false)
+                }
+            }
+            _ => marks,
+        });
+        if matches!(duty, Duty::DoubtLife | Duty::DoubtLifeAgain | Duty::EndLife) {
+            self.renames(keys, sender, false);
+        }
+    }
+
+    /// Hold what the member `sender` declared under no name of its own ([`NAMELESS`]), or, `named`, what
+    /// it said in the life the last doubt was of under the name it said it by, each where nothing said
+    /// since has it.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    fn renames(&mut self, keys: &P::Keys, sender: u64, named: bool) {
+        for kind in DeclKind::ALL {
+            self.renames_kind(keys, kind, sender, named);
+        }
+    }
+
+    /// [`Self::renames`] of one `kind`.
+    // Out of line: the walk of the kinds had it laid out once for each.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[inline(never)]
+    fn renames_kind(&mut self, keys: &P::Keys, kind: DeclKind, sender: u64, named: bool) {
+        let ids = member_ids(sender);
+        let mut next = Some(*ids.start());
+        while let Some(id) = next.and_then(|next| {
+            self.least_row(keys, kind, next..=*ids.end(), &mut |said| {
+                !named || said.marks(kind).life == Life::Former
+            })
+        }) {
+            next = id.checked_add(1);
+            let is_named = id & NAMELESS == 0;
+            if !named {
+                if !is_named {
+                    continue;
+                }
+                self.aside(keys, kind, id);
+            } else {
+                let name = id ^ NAMELESS;
+                let had_name = (NAMELESS..SPARE).contains(&crate::wire_id::sender_entity_id(0, id));
+                if had_name && self.rows(keys, kind).find(name).is_none() {
+                    self.rename(keys, kind, id, name);
+                }
+            }
+        }
+    }
+
+    /// Let go of one row of `kind` whose declaration was told gone and may be there again, for one that
+    /// is there and that the rows refused: whether there was one. The refusal stays counted.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn makes_room(&mut self, keys: &P::Keys, kind: DeclKind) -> bool {
+        #[cfg(feature = "session-multicast")]
+        let gone = self.least_row(keys, kind, 0..=u64::MAX, &mut |said| said.untold(kind));
+        #[cfg(not(feature = "session-multicast"))]
+        let gone = None;
+        gone.is_some_and(|id| self.unbind(keys, kind, id).is_some())
     }
 
     /// [`Self::iter_declared`] with each row's completeness, which a subscriber's leaves `false`.
@@ -884,8 +1002,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &'a P::Keys,
         kind: DeclKind,
     ) -> impl Iterator<Item = (u64, &'a str, bool)> + 'a {
-        Self::declared_ref(&self.declared, keys, kind)
-            .into_entries()
+        self.stand(keys, kind)
             .map(|(id, row)| (id, row.keyexpr.as_ref(), row.said.complete()))
     }
 
@@ -972,121 +1089,30 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// what they missed, and no key's reach changes.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn mark_unheard(&mut self, keys: &P::Keys, mut asks: AsksKey<'_>) {
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
-            self.mark_unheard_of(keys, kind, asks.reborrow());
-        }
-    }
-
-    /// Hold what the member `sender` declared under no name of its own, unheard, as it began again and
-    /// numbers what it declares anew; what it said by its key alone stands under none, and is unheard
-    /// where it is.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    fn mark_member_unheard(&mut self, keys: &P::Keys, sender: u64) {
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
-            self.mark_kind_unheard(keys, kind, sender);
-        }
-    }
-
-    /// Mark each row `asks` names, by its kind and its key, unheard, as a group is asked for what its
-    /// members declared on keys of which one meets its own; `asks` is asked of a kind with no key whether
-    /// any of it was asked for. A subscriber or a queryable on no such key keeps the mark it has: nothing
-    /// is said of it by an answer that leaves it out. A token is marked apart then ([`RowSaid::apart`]), as
-    /// an answer of another form may say it.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    fn mark_asked(&mut self, keys: &P::Keys, mut asks: AsksKey<'_>) {
-        use crate::id_map::IdMap;
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
-            if !asks.call(kind, None) {
-                continue;
-            }
-            let slot = PeerSlot::Declarations;
-            // SAFETY: as `declared_ref`'s.
-            let mut rows = unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, slot) };
-            rows.change_each(|row| {
-                let asked = asks.call(kind, Some(row.keyexpr.as_ref()));
-                if kind == DeclKind::Token {
-                    row.said = row.said.asked_for(asked);
-                } else if asked {
-                    row.said = row.said.marked(true);
-                }
+        for kind in DeclKind::ALL {
+            let unheard = asks.call(kind, None);
+            self.change_rows(keys, kind, 0..=u64::MAX, 0, &mut |key, marks| {
+                marks.asked_again(unheard && asks.call(kind, Some(key)))
             });
             let missing = self.missing.of_mut(kind);
             if *missing != Missing::Nothing {
-                *missing = Missing::Asked;
+                *missing = if unheard {
+                    Missing::Asked
+                } else {
+                    Missing::Some
+                };
             }
         }
     }
 
-    /// [`Self::mark_member_unheard`] of one `kind`.
-    // Out of line: the walk of the three kinds had it laid out once for each.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[inline(never)]
-    fn mark_kind_unheard(&mut self, keys: &P::Keys, kind: DeclKind, sender: u64) {
-        use crate::wire_id::sender_entity_id;
-        let last = sender_entity_id(sender, u64::MAX);
-        let mut next = sender_entity_id(sender, NAMELESS);
-        while let Some(id) = self.least_declared(keys, kind, next..=last) {
-            next = id.saturating_add(1);
-            self.marks(keys, kind, id, |said| said.marked(true));
-        }
-        let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
-        let _ = self.set_all_aside(keys, kind, named, |_| true, sender);
-    }
-
-    /// [`Self::mark_unheard`] of `kind` alone, the marks of the others left as they are.
-    // Out of line: each walk of the kinds had it laid out once for each.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    #[inline(never)]
-    fn mark_unheard_of(&mut self, keys: &P::Keys, kind: DeclKind, mut asks: AsksKey<'_>) {
-        use crate::id_map::IdMap;
-        let unheard = asks.call(kind, None);
-        // SAFETY: as `declared_ref`'s.
-        let mut rows =
-            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-        rows.change_each(|row| {
-            let asked = unheard && asks.call(kind, Some(row.keyexpr.as_ref()));
-            row.said = row.said.marked(asked);
-        });
-        let missing = self.missing.of_mut(kind);
-        if *missing != Missing::Nothing {
-            *missing = if unheard {
-                Missing::Asked
-            } else {
-                Missing::Some
-            };
-        }
-    }
-
-    /// The peer said the entity `id` of `kind` again, whatever came of it: its row, if the rows hold
-    /// one, is unheard no more, nor in doubt.
+    /// The peer named the entity `id` of `kind` by a word nothing more was read of, or that says what its
+    /// row does ([`Marks::named`]).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn heard(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
-        self.marks(keys, kind, id, |said| said.marked(false).sure(kind));
+        self.marks(keys, kind, id, |said| {
+            said.changed(kind, 0, |marks| marks.named(kind))
+        });
     }
 
     /// Have the row `id` of `kind`, if the rows hold one, state what `mark` makes of what it does.
@@ -1167,149 +1193,131 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// Hold the entity a group's member said on `keyexpr` by `id` as the one it said on that key in a
-    /// life that is over ([`NAMELESS`]), if a row of it unheard is one: the member numbers what it
-    /// declares anew, and that row is let go of. Whether one was. In the life it goes on in, another id
-    /// is another entity: the end of the one before was lost, and the key may have been told gone since.
+    /// What the row of the token a group's member said on `keyexpr` in a life that may be over
+    /// ([`NAMELESS`]) says, that row let go of: the member numbers what it declares anew, and by `id` it
+    /// says that token again. None where no such row is held, and of one that is sure: in the life it goes
+    /// on in, another id is another entity.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
         feature = "storage-profile"
     ))]
     #[cold]
-    pub(super) fn heard_as(
+    pub(super) fn takes_former(
         &mut self,
         keys: &P::Keys,
-        kind: DeclKind,
         id: u64,
         keyexpr: &str,
-    ) -> bool {
-        use crate::id_map::IdMap;
-        use crate::wire_id::{entity_sender, sender_entity_id};
-        let sender = entity_sender(id);
-        let nameless = sender_entity_id(sender, NAMELESS)..=sender_entity_id(sender, u64::MAX);
-        let before = self.rows(keys, kind).least(nameless, |row| {
-            row.said.unheard() && row.keyexpr.as_ref() == keyexpr
-        });
-        let before = before.map(|(at, _)| at);
-        let Some(before) = before.and_then(|at| self.unbind(keys, kind, at)) else {
-            return false;
-        };
-        // SAFETY: as `declared_ref`'s.
-        let mut rows =
-            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-        if let Some(row) = rows.find_mut(id) {
-            row.said = before.said.marked(false);
+    ) -> Option<RowSaid> {
+        let kind = DeclKind::Token;
+        let ids = member_ids(crate::wire_id::entity_sender(id));
+        let mut next = *ids.start();
+        loop {
+            let (before, _) = self.rows(keys, kind).least(next..=*ids.end(), |row| {
+                !row.said.taken_back()
+                    && !row.said.marks(kind).sure()
+                    && row.keyexpr.as_ref() == keyexpr
+            })?;
+            if before & NAMELESS != 0 {
+                return self.unbind(keys, kind, before).map(|row| row.said);
+            }
+            next = before.checked_add(1)?;
         }
-        true
     }
 
-    /// Hold the row `id` of a group's member as one of the member tagged `to` under an id it declares
-    /// nothing by ([`NAMELESS`]), unheard, so what `to` declares by `id` from here on is another:
-    /// under [`nameless`] of it where that is free, which says by which id its node said it. Of a
-    /// token its node took back the row is let go of.
+    /// Hold the row `id` of a group's member under an id its node says nothing by ([`NAMELESS`]), after
+    /// `given`, the last entity id handed out: the node says another by `id` from here on, so what the row
+    /// holds is over, and any whole answer of the node's leaves it out.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
-    pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, to: u64) {
-        let kept = crate::wire_id::sender_entity_id(to, nameless(id));
+    pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, given: EntityId) {
+        self.marks(keys, kind, id, |said| {
+            said.changed(kind, given, |marks| marks.unsure().asked(true))
+        });
+        self.aside(keys, kind, id);
+    }
+
+    /// Hold the row `id` of a group's member under an id its node declares nothing by ([`NAMELESS`]), so
+    /// what it declares by `id` from here on is another: under
+    /// [`nameless`] of it where that is free, which says by which id its node said it. Of a token its
+    /// node took back the row is let go of.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    fn aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
+        if let Some(free) = self.free_nameless(keys, kind, id) {
+            self.rename(keys, kind, id, free);
+        }
+    }
+
+    /// The id a row of the group's member that says `id` is held under where no name of the member's
+    /// stands ([`NAMELESS`]): [`nameless`] of it where the rows hold none by that, or else another
+    /// free one.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub(super) fn free_nameless(&self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
+        let kept = nameless(id);
         let own = crate::wire_id::sender_entity_id(0, kept) < SPARE;
-        let free = if own && self.rows(keys, kind).find(kept).is_none() {
+        if own && self.rows(keys, kind).find(kept).is_none() {
             Some(kept)
         } else {
-            self.free_id(keys, kind, to)
-        };
-        if let Some(free) = free {
-            self.rename(keys, kind, id, free, true);
+            self.free_id(keys, kind, crate::wire_id::entity_sender(id))
         }
+    }
+
+    /// The row the token of the group's member `sender` on `keyexpr` is held in, one told there ahead of
+    /// one told gone: `None` where none is held, or its node took it back.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub(super) fn token_on(&self, keys: &P::Keys, sender: u64, keyexpr: &str) -> Option<u64> {
+        let kind = DeclKind::Token;
+        let on = |untold: bool| {
+            let of_key = &mut |row: &PeerDeclaration<P>| {
+                row.said.untold(kind) == untold
+                    && !row.said.taken_back()
+                    && row.keyexpr.as_ref() == keyexpr
+            };
+            (self.rows(keys, kind).least(member_ids(sender), of_key)).map(|(id, _)| id)
+        };
+        on(false).or_else(|| on(true))
     }
 
     /// Hold the row `id` under `now`, which no row is held under: another name its node gave what it
-    /// declared, or none (`unheard`). Of a token its node took back the row is let go of. The id is read
+    /// declared, or none. Of a token its node took back the row is let go of. The id is read
     /// by no program, as none is told what a group's members declare (`crate::decl_watch`), so a row
     /// that repeats none makes no note of the one it had.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
-    pub(super) fn rename(
-        &mut self,
-        keys: &P::Keys,
-        kind: DeclKind,
-        id: u64,
-        now: u64,
-        unheard: bool,
-    ) {
-        use crate::id_map::IdMap;
+    pub(super) fn rename(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, now: u64) {
         #[cfg(feature = "declaration-repeats-once")]
         if let Some(told) = self.alias_remove(keys, kind, id) {
             self.alias_insert(keys, kind, now, told);
         }
         let row = self.unbind(keys, kind, id);
-        if let Some(mut row) = row.filter(|row| !row.said.taken_back()) {
-            row.said = row.said.marked(unheard).sure(kind);
-            // SAFETY: as `declared_ref`'s.
-            let mut rows =
-                unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-            let kept = rows.bind(now, row).is_ok();
-            debug_assert!(kept, "the row it left is free");
-            #[cfg(wz_token_lists)]
-            if let Some(row) = rows.find_mut(now) {
-                list_token(self.place, kind, row);
-            }
+        if let Some(row) = row.filter(|row| kind != DeclKind::Token || !row.said.taken_back()) {
+            self.put_back(keys, kind, now, row);
         }
     }
 
-    /// The lowest of `ids` a token told gone with its member ([`RowSaid::LET_GO`]) is held under.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    #[inline(never)]
-    pub(super) fn least_let_go(
-        &self,
-        keys: &P::Keys,
-        ids: core::ops::RangeInclusive<u64>,
-    ) -> Option<u64> {
-        self.rows(keys, DeclKind::Token)
-            .least(ids, |row| row.said == RowSaid::LET_GO)
-            .map(|(id, _)| id)
+    /// Bind `row`, one of `kind` just unbound, under `id`, which no row is held under.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn put_back(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, row: PeerDeclaration<P>) {
+        let kept = self.bind_row(keys, kind, id, row).is_some();
+        debug_assert!(kept, "the row it left is free");
     }
 
-    /// The lowest of `ids` a row of `kind` marked unheard still is held under, a token no ask was for
-    /// ([`RowSaid::apart`]) left out where not `apart`.
+    /// The lowest of `ids` a row of `kind` marked unheard still is held under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn least_unheard(
         &self,
         keys: &P::Keys,
         kind: DeclKind,
         ids: core::ops::RangeInclusive<u64>,
-        apart: bool,
     ) -> Option<u64> {
         self.rows(keys, kind)
-            .least(ids, |row| {
-                row.said.unheard() && (apart || !row.said.apart())
-            })
-            .map(|(id, _)| id)
-    }
-
-    /// The lowest of `ids` a token in doubt ([`RowSaid::in_doubt`]) is held under.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub(crate) fn least_in_doubt(
-        &self,
-        keys: &P::Keys,
-        ids: core::ops::RangeInclusive<u64>,
-    ) -> Option<u64> {
-        self.rows(keys, DeclKind::Token)
-            .least(ids, |row| row.said.in_doubt())
+            .least(ids, |row| row.said.unheard(kind))
             .map(|(id, _)| id)
     }
 
@@ -1457,8 +1465,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ))]
     #[inline(never)]
     fn held_among(&self, keys: &P::Keys, kind: DeclKind, key: &str, complete: bool) -> Option<u64> {
-        Self::declared_ref(&self.declared, keys, kind)
-            .into_entries()
+        self.stand(keys, kind)
             .find(|(_, held)| held.said.complete() == complete && held.keyexpr.as_ref() == key)
             .map(|(id, _)| id)
     }
@@ -1573,16 +1580,16 @@ impl<P: Storage> RemoteDeclPeer<P> {
         from: u64,
         keyexpr: &str,
     ) -> Result<u64, Option<u64>> {
-        let Some((ids, member)) = sourced_ids(from) else {
+        let Some((its, member)) = sourced_ids(from) else {
             return Ok(from);
         };
         let (mut last, mut before) = (None, None);
         for (id, held) in self.rows(keys, kind).into_entries() {
-            if !ids.contains(&id) {
+            if !its(id) {
                 continue;
             }
             if held.keyexpr.as_ref() == keyexpr {
-                if !held.said.unheard() && !held.said.is_gone() {
+                if held.said.known(kind) {
                     return Ok(id);
                 }
                 before = Some(id);
@@ -1614,14 +1621,14 @@ impl<P: Storage> RemoteDeclPeer<P> {
         spaces: MappingSpaces<'k, PS, OS>,
         out: KeyexprOut<'k>,
     ) -> Option<u64> {
-        let from = spaces.sourced(0);
+        let from = spaces.sourced(kind, 0);
         if named.is_none() {
-            let (ids, _) = sourced_ids(from)?;
+            let (its, _) = sourced_ids(from)?;
             let mut sourced = self
                 .rows(keys, kind)
                 .into_entries()
                 .map(|(id, _)| id)
-                .filter(|id| ids.contains(id));
+                .filter(|id| its(*id));
             let first = sourced.next()?;
             return sourced.next().is_none().then_some(first);
         }
@@ -1675,6 +1682,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Forget the repeat `id` of `kind`, the id it stood for if it was one.
     #[cfg(all(feature = "declaration-repeats-once", feature = "codec-declare"))]
+    #[inline(never)]
     fn alias_remove(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
         let (at, slot) = (kind.tabled()?, kind.repeats()?);
         // SAFETY: as `declared_ref`'s.
@@ -1705,7 +1713,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
         resolved: &str,
         said: RowSaid,
     ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
-        let quota = *self.quota.of(kind);
         let key_quota = *self.key_quota.of(kind);
         let mut text = key_text_within::<P>(keys, resolved, key_quota);
         // A token's key is its peer's, told to the session's own subscribers as it is: kept at its own
@@ -1719,6 +1726,25 @@ impl<P: Storage> RemoteDeclPeer<P> {
         let Ok(text) = text else {
             return self.bind_unkept(keys, kind, id);
         };
+        let row = PeerDeclaration {
+            keyexpr: text,
+            said,
+        };
+        self.bind_row(keys, kind, id, row)
+    }
+
+    /// Bind `id` in the rows of `kind` to `row`, as [`Self::bind`] does with a key: `None` when refused.
+    // Out of line: a row bound anew and one held under another name are bound by this one body.
+    #[cfg(feature = "codec-declare")]
+    #[inline(never)]
+    fn bind_row<'a>(
+        &'a mut self,
+        keys: &'a P::Keys,
+        kind: DeclKind,
+        id: u64,
+        row: PeerDeclaration<P>,
+    ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
+        let quota = *self.quota.of(kind);
         // SAFETY: as `declared_ref`'s.
         let bound = unsafe {
             PeerIds::bind_lent_row(
@@ -1726,10 +1752,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 keys,
                 PeerSlot::Declarations,
                 id,
-                PeerDeclaration {
-                    keyexpr: text,
-                    said,
-                },
+                row,
                 matches!(kind, DeclKind::Token),
                 |count| quota.admits_in::<P>(count),
             )
@@ -1794,7 +1817,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// [`Self::release`] of every kind: what the owner of the peer side does before it drops it
     /// or changes the keys.
     pub(crate) fn release_all(&mut self, keys: &P::Keys) {
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+        for kind in DeclKind::ALL {
             self.release(keys, kind);
         }
     }
@@ -1882,6 +1905,25 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteDeclPeer<P>> {
         Some(row.keyexpr.as_ref())
     }
 
+    /// The id and the key of what the member of a group whose word names an entity of `kind` by `id`, which
+    /// nothing is held under, said by that number before: under that name where it stands no more
+    /// ([`NAMELESS`]), or at another of its addresses, as a node may number what it declares once for all
+    /// of them.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn said_before(self, kind: DeclKind, id: u64) -> Option<(u64, &'v str)> {
+        let (peer, keys) = self.parts();
+        let rows = peer.rows(keys, kind);
+        let before = nameless(id);
+        let own = rows.find(before).map(|row| (before, row));
+        let said = own.or_else(|| crate::id_map::said_elsewhere(&rows, id, &[0, NAMELESS]));
+        said.map(|(id, row)| (id, row.keyexpr.as_ref()))
+    }
+
     /// The id what the member of a group tagged `sender` declared of `kind` on `key` by that key alone
     /// ([`said_by_key`]) is held under, or what stands of it on that key under no name of its own
     /// ([`NAMELESS`]).
@@ -1889,7 +1931,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteDeclPeer<P>> {
     #[cold]
     pub fn held_by_key(self, kind: DeclKind, sender: u64, key: &str) -> Option<u64> {
         let (peer, keys) = self.parts();
-        let from = crate::wire_id::sender_entity_id(sender, 0);
+        let from = *crate::wire_id::member_ids(sender).start();
         peer.sourced_id(keys, kind, from, key).ok()
     }
 }
@@ -1921,24 +1963,37 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     #[inline(always)]
     pub fn mark_unheard(&mut self, _asks: AsksKey<'_>) {}
 
-    /// Mark what the members of a group declared unheard, as the group is asked for it, where `asks`
-    /// answers with `true` of its kind and its key: of the others nothing is said by an answer that leaves
-    /// them out, but, of a token, one to an ask for each member's own. `asks` is asked of a kind with no
-    /// key whether the group was asked for any of it: what it was not asked for stays as it is marked.
+    /// Mark what the node tagged `sender` of a group declared as `duty` of its machine has it, and nothing
+    /// for one that marks none. `given` is the last entity id handed out, by which who holds a token that
+    /// is sure no more is told from who comes later, and `asked` whether an ask is for what is of a kind on
+    /// a key. What a life that is over leaves is to be told gone (`MemberRows::former_of`), but for what was
+    /// said since its last JOIN, which may be of either life, where an ask is for it.
     #[cfg(all(
         feature = "session-multicast",
-        feature = "alloc",
         feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
         feature = "storage-profile"
     ))]
     #[cold]
     #[inline(never)]
-    pub fn mark_asked(&mut self, asks: AsksKey<'_>) {
+    pub fn mark_member(&mut self, sender: u64, duty: Duty, given: EntityId, asked: AsksKey<'_>) {
         let (peer, keys) = self.parts();
-        peer.mark_asked(keys, asks);
+        peer.mark_member(keys, (sender, duty), given, asked);
+    }
+
+    /// The node tagged `sender` is asked for what it declares that `asked` names, by its kind and its key: a
+    /// whole answer that leaves one of them out ends it, sure or not.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub fn asked_lines(&mut self, sender: u64, mut asked: AsksKey<'_>) {
+        let (peer, keys) = self.parts();
+        peer.change_member(keys, sender, 0, &mut |kind, key, marks| {
+            marks.asked(asked.call(kind, Some(key)))
+        });
     }
 
     /// Whether what the peer declared of `kind` under `id` is held as said unasked: what it says in
@@ -1959,23 +2014,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         peer.mark_answer(keys, kind, id, asks);
     }
 
-    /// Hold what the member tagged `sender` of a group declared under no name of its own
-    /// ([`NAMELESS`]), as it began again and says anew, by numbers of its own, what it declares.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub fn mark_member_unheard(&mut self, sender: u64) {
-        let (peer, keys) = self.parts();
-        peer.mark_member_unheard(keys, sender);
-    }
-
     /// Hold what a group's member declared of `kind` under `id` under `now`, the name its node gives it
     /// now, which no row is held under; where that is its key ([`said_by_key`]), by which it is found
     /// ([`Self::held_by_key`]), under an id of none among those of the member `now` is of.
@@ -1989,40 +2027,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
             Some(now)
         };
         if let Some(now) = now {
-            peer.rename(keys, kind, id, now, false);
+            peer.rename(keys, kind, id, now);
         }
-    }
-
-    /// The node of a group's member took back the token held under `id` by a word that may be of a life
-    /// before and come late ([`RowSaid::doubted`]).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub fn doubt_token(&mut self, id: u64) {
-        let (peer, keys) = self.parts();
-        peer.marks(keys, DeclKind::Token, id, RowSaid::doubted);
-    }
-
-    /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
-    /// a node that stood at the address of each stands at the second alone, and is asked
-    /// for what went over; its tokens too where `tokens`, which else stay `from`'s and end with it.
-    /// Whether anything did.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub fn hand_over(&mut self, from: u64, to: u64, tokens: bool) -> bool {
-        let (peer, keys) = self.parts();
-        peer.hand_over(keys, from, to, tokens)
     }
 
     /// The view of the kind `K` names, for a shorter lend.
@@ -2280,6 +2286,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 
     /// Hand the holder's own observer, then each installed `on_decl` observer, the borrowed
     /// [`DeclView`]; the count of the installed ones fired.
+    // Out of line where a member's silence and return tell of what it declared too.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
         self.own.on_declared(view);
         self.observers.fire_declared(view)
@@ -2355,7 +2363,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             }
             _ => return,
         };
-        let id = peer_keyexpr_table.sourced(id);
+        let id = peer_keyexpr_table.sourced(kind, id);
         let mut composed = KeyexprBuf::new();
         let resolution = resolve_wireexpr_into(wire, peer_keyexpr_table, (&mut composed).into());
         let declared = peer_keyexpr_table.declared_keys();
@@ -2442,7 +2450,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             _ => return DeclareCame::NOTHING,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-        let id = peer_keyexpr_table.sourced(id);
+        let id = peer_keyexpr_table.sourced(kind, id);
         let resolution = resolve_wireexpr_viewed(wire, peer_keyexpr_table, out);
         let declared = peer_keyexpr_table.declared_keys();
         let resolved = match peer.resolved(keys, kind, resolution, declared) {
@@ -2550,9 +2558,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             watches: Watches::every(),
         };
         let mut from = Some(0);
-        while let Some(id) =
-            from.and_then(|from| peer.least_unheard(keys, kind, from..=u64::MAX, true))
-        {
+        while let Some(id) = from.and_then(|from| peer.least_unheard(keys, kind, from..=u64::MAX)) {
             self.apply_undeclared(kind, peer, keys, id, reads);
             from = id.checked_add(1);
         }
@@ -2560,6 +2566,122 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             #[cfg(feature = "session-matching")]
             self.reread_reach(kind, peer, keys, local_matching);
         }
+    }
+
+    /// The member of a group tagged `sender` is silent past its lease, or is heard again in the life it was
+    /// in (`there`): each of its rows of `kind` is told gone, or there again, and stays in the table
+    /// either way, as its node took none of it back. Whether any was.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn turn_member<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        local_matching: LocalMatch<'_>,
+        (sender, there): (u64, bool),
+    ) -> bool {
+        let ids = member_ids(sender);
+        let mut turned = false;
+        let mut next = Some(*ids.start());
+        while let Some(id) = next.and_then(|next| {
+            peer.least_row(keys, kind, next..=*ids.end(), &mut |said| {
+                said.untold(kind) == there
+            })
+        }) {
+            next = id.checked_add(1);
+            // Out of the rows as it is told, as one that goes and one that comes are.
+            let Some(mut row) = peer.unbind(keys, kind, id) else {
+                break;
+            };
+            row.said = (row.said).changed(kind, 0, |marks| marks.told(there));
+            if there {
+                self.tell_there(kind, peer, keys, id, &row);
+            } else {
+                self.tell_gone(kind, peer, keys, id, &row);
+            }
+            peer.put_back(keys, kind, id, row);
+            turned = true;
+        }
+        if turned {
+            peer.changed(kind);
+            #[cfg(feature = "session-matching")]
+            self.reread_reach(kind, peer, keys, local_matching);
+        }
+        #[cfg(not(feature = "session-matching"))]
+        let _ = local_matching;
+        turned
+    }
+
+    /// Tell the observers the entity of `row`, held under `id`, is there again, unless another row the
+    /// peer holds names it.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    fn tell_there<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        id: u64,
+        row: &PeerDeclaration<Q>,
+    ) {
+        #[cfg(feature = "declaration-repeats-once")]
+        if let Some(told) = peer.told_as(keys, kind, row.keyexpr.as_ref(), row.said.complete()) {
+            if peer.alias_rows_taken(keys, kind) {
+                peer.alias_insert(keys, kind, id, told);
+                return;
+            }
+        }
+        #[cfg(not(feature = "declaration-repeats-once"))]
+        let _ = (kind, peer, keys);
+        self.dispatch_declared_borrowed(&BorrowedDecl {
+            id,
+            keyexpr: row.keyexpr.as_ref(),
+            held: crate::bounded::KeyBacking::held(&row.keyexpr),
+        });
+    }
+
+    /// Tell the observers the entity of `row`, which the peer's rows held under `id` until now, is gone,
+    /// under the id it was told by: whether they were, as while one of the rows left still names it,
+    /// it is not.
+    // Out of line: an undeclaration and a silence both tell it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
+    fn tell_gone<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        id: u64,
+        row: &PeerDeclaration<Q>,
+    ) -> bool {
+        #[cfg(feature = "declaration-repeats-once")]
+        let id = {
+            let told = peer.alias_remove(keys, kind, id);
+            if peer
+                .held_as(keys, kind, row.keyexpr.as_ref(), row.said.complete())
+                .is_some()
+            {
+                return false;
+            }
+            told.unwrap_or(id)
+        };
+        #[cfg(not(feature = "declaration-repeats-once"))]
+        let _ = (kind, peer, keys);
+        self.dispatch_undeclared_of(&BorrowedDecl {
+            id,
+            keyexpr: row.keyexpr.as_ref(),
+            held: crate::bounded::KeyBacking::held(&row.keyexpr),
+        });
+        true
     }
 
     /// An Interest of the session's ended: each of the peer's rows of `kind` said in answer to an
@@ -2649,7 +2771,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // miss it.
         let met = watches.meets(resolved);
         let said = RowSaid::entity(complete, watches.kept(met));
-        let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
+        #[cfg(feature = "session-multicast")]
+        let said = said.marked(kind, Marks::said(crate::wire_id::entity_sender(id) != 0));
+        let bound = loop {
+            match peer.bind(keys, kind, id, resolved, said) {
+                Some(bound) => break Some(bound),
+                None => {
+                    if !peer.makes_room(keys, kind) {
+                        break None;
+                    }
+                }
+            }
+        };
+        let Some(bound) = bound else {
             if met.met() {
                 watches.unread();
             }
@@ -2728,26 +2862,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer.changed(kind);
         // As its declaration read it, where no filter was declared or undeclared since.
         let met = watches.of_row(row.said.met(), row.keyexpr.as_ref());
-        // Told gone when the entity's last declaration goes, under the id it was told by: while
-        // one of the rows left still names it, it is not.
-        #[cfg(feature = "declaration-repeats-once")]
-        let report = {
-            let told = peer.alias_remove(keys, kind, id);
-            if peer
-                .held_as(keys, kind, row.keyexpr.as_ref(), row.said.complete())
-                .is_some()
-            {
-                return met;
-            }
-            told.unwrap_or(id)
-        };
-        #[cfg(not(feature = "declaration-repeats-once"))]
-        let report = id;
-        self.dispatch_undeclared_of(&BorrowedDecl {
-            id: report,
-            keyexpr: row.keyexpr.as_ref(),
-            held: crate::bounded::KeyBacking::held(&row.keyexpr),
-        });
+        // One told gone as its node was silent is told nothing more.
+        #[cfg(feature = "session-multicast")]
+        if row.said.untold(kind) {
+            #[cfg(feature = "declaration-repeats-once")]
+            peer.alias_remove(keys, kind, id);
+            return met;
+        }
+        if !self.tell_gone(kind, peer, keys, id, &row) {
+            return met;
+        }
         // See `apply_declared`.
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
@@ -2931,266 +3055,6 @@ impl<'r> Reads<'r> {
             local,
             watches: Watches::every(),
         }
-    }
-}
-
-/// How many times the session's write filters were declared or undeclared: what a row's answer
-/// against them is kept under ([`Met`]). The count stops at its ceiling, under which no answer is
-/// kept, so one count never stands for two sets of filters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FilterMoves(u16);
-
-impl FilterMoves {
-    /// Filters whose moves are not counted, or no longer: every key is read against them.
-    pub const UNCOUNTED: Self = Self(u16::MAX >> 1);
-
-    /// One filter more or less.
-    pub fn moved(&mut self) {
-        if *self != Self::UNCOUNTED {
-            self.0 = self.0.saturating_add(1);
-        }
-    }
-}
-
-/// Which of the session's write filters the key of a peer's declaration met: none, one alone, told
-/// by how many filters stand before it in their table's order, or some that are not told apart.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Meeting(u16);
-
-impl Meeting {
-    /// It met no filter.
-    pub const NONE: Self = Self(0);
-    /// It met a filter, and which one is not told.
-    pub const SOME: Self = Self(1);
-
-    /// It met the filter that `nth` others stand before, and no other: [`Self::SOME`] past the room
-    /// a row keeps it in, whose last value is left out, so no entity's row, whatever its marks, reads
-    /// as a token taken back ([`RowSaid::TAKEN_BACK`]).
-    pub fn alone(nth: usize) -> Self {
-        match u16::try_from(nth) {
-            Ok(nth) if nth < (u16::MAX >> 2) - 2 => Self(nth.saturating_add(2)),
-            _ => Self::SOME,
-        }
-    }
-
-    /// Whether it met a filter.
-    pub const fn met(self) -> bool {
-        self.0 != 0
-    }
-
-    /// How many filters stand before the one it met alone.
-    pub fn nth(self) -> Option<usize> {
-        self.0.checked_sub(2).map(usize::from)
-    }
-}
-
-/// Which of the session's write filters the key of a peer's declaration met, as its declaration read
-/// it ([`Meeting`], between a low and a top bit left to the row), with the moves of the filters it was read after
-/// ([`FilterMoves`]), from one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Met([u16; 2]);
-
-impl Met {
-    /// No answer kept: the row's key was read against no filter, or after uncounted moves.
-    pub const UNREAD: Self = Self([0, 0]);
-
-    /// `met`, read after `at` moves.
-    pub fn read(at: FilterMoves, met: Meeting) -> Self {
-        if at == FilterMoves::UNCOUNTED {
-            return Self::UNREAD;
-        }
-        Self([met.0 << 1, at.0.saturating_add(1)])
-    }
-
-    /// The answer kept, where it was read after `at` moves and is still the one.
-    pub fn under(self, at: FilterMoves) -> Option<Meeting> {
-        let [met, read_at] = self.0;
-        (read_at == at.0.saturating_add(1)).then_some(Meeting(met >> 1))
-    }
-}
-
-/// What the row of a peer's declaration states beside its key, by its kind, in one room: of a
-/// subscriber or a queryable whether the peer declared it `complete`, which only a queryable
-/// states, and how its key met the session's write filters ([`Met`]); of a token, which states
-/// neither, the last entity id the session had handed out as the token was bound. In the top bit,
-/// which none of them reaches, whether the peer was asked for all it declares since it last said
-/// this one ([`Self::unheard`]); of a token, in the bit under it, whether its node took it back by a
-/// word that may be late ([`Self::in_doubt`]), and in the next whether that ask was on no key of it
-/// ([`Self::apart`]); and of a subscriber or a queryable, in the top bit of
-/// the first half, whether the peer said it in answer to an Interest alone ([`Self::answers`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowSaid([u16; 2]);
-
-/// The mark of a row unheard, in the second half of its room: past every count of the filters' moves
-/// an entity's row keeps ([`FilterMoves::UNCOUNTED`], under which none is kept), and past every id a
-/// token's does ([`LAST_GIVEN`]).
-const UNHEARD: u16 = 1 << 15;
-
-/// The mark of a token's row in doubt ([`RowSaid::in_doubt`]), in the second half of its room: past every
-/// id it keeps ([`LAST_GIVEN`]). An entity's row reaches the bit and carries no such mark.
-const IN_DOUBT: u16 = 1 << 14;
-
-/// The mark of a token's row whose key no ask was on ([`RowSaid::apart`]), in the second half of its room:
-/// past every id it keeps ([`LAST_GIVEN`]). An entity's row reaches the bit and carries no such mark.
-const APART: u16 = 1 << 13;
-
-/// The mark of an entity's row said in answer to an Interest alone, in the first half of its room: past
-/// every filter its key is told to have met ([`Meeting::alone`]). A token's row reaches the bit and
-/// carries no such mark.
-const ANSWERS: u16 = 1 << 15;
-
-/// The greatest entity id a token's row keeps: under any of its marks it is neither [`RowSaid::TAKEN_BACK`] nor
-/// [`RowSaid::LET_GO`] yet.
-const LAST_GIVEN: crate::wire_id::EntityId = (1 << 29) - 2;
-
-/// A session that starts to count at the last place it may, counts as far again before a row keeps less
-/// than its id.
-const _: () = assert!(
-    LAST_GIVEN / 2 >= crate::wire_id::RequestNames::LAST_START,
-    "a token's row keeps the ids a session hands out"
-);
-
-impl RowSaid {
-    /// Of a subscriber or a queryable.
-    pub fn entity(complete: bool, met: Met) -> Self {
-        let Met([which, read_at]) = met;
-        Self([which | u16::from(complete), read_at])
-    }
-
-    /// Of a token bound after `given`, the last entity id handed out: a liveliness subscriber of a
-    /// later id finds the token standing, and one of that id or an earlier one is told it as news.
-    /// An id past the room is kept as the last one in it.
-    pub fn token(given: crate::wire_id::EntityId) -> Self {
-        let [a, b, c, d] = given.min(LAST_GIVEN).to_le_bytes();
-        Self([u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])])
-    }
-
-    /// Of a token its node took back by its word over another link of it, which every row it reaches
-    /// was told then: this link's row says nothing more, and stands only until the same word, or the
-    /// link's end, lets go of it. Kept as a token bound after the last entity id there is, which
-    /// none is.
-    pub const TAKEN_BACK: Self = Self([u16::MAX; 2]);
-
-    /// Whether the token's node took it back over another link of it ([`Self::TAKEN_BACK`]).
-    pub fn taken_back(self) -> bool {
-        self == Self::TAKEN_BACK
-    }
-
-    /// Of a token told gone as a group's member that never took it back was let go of: its row stands
-    /// for the member to be met again in the life it said it in, and says nothing till then. Kept as
-    /// [`Self::TAKEN_BACK`] is, with no mark, past `LAST_GIVEN` too.
-    pub const LET_GO: Self = Self([u16::MAX, !UNHEARD]);
-
-    /// Whether the token was told gone, whichever way: its row stands for no token that is alive.
-    pub fn is_gone(self) -> bool {
-        self.taken_back() || self == Self::LET_GO
-    }
-
-    /// The same, marked unheard as the peer is asked for all it declares, or not. A token told gone
-    /// carries no mark: its row stands for its own word alone.
-    pub fn marked(self, unheard: bool) -> Self {
-        if self.is_gone() {
-            return self;
-        }
-        let [which, read_at] = self.0;
-        let mark = if unheard { UNHEARD } else { 0 };
-        Self([which, (read_at & !UNHEARD) | mark])
-    }
-
-    /// The same token, taken back by a word of its node that may be of a life before and come late: it
-    /// stands until the node shows which. One told gone carries no mark.
-    pub fn doubted(self) -> Self {
-        if self.is_gone() {
-            return self;
-        }
-        Self([self.0[0], self.0[1] | IN_DOUBT])
-    }
-
-    /// Whether the token was taken back so and not said since ([`Self::doubted`]).
-    pub fn in_doubt(self) -> bool {
-        self.0[1] & IN_DOUBT != 0 && !self.is_gone()
-    }
-
-    /// The same token, marked unheard as a group was asked for its members' tokens on keys of which one
-    /// meets its own (`asked`) or none does. One told gone carries no mark.
-    #[cfg(any(
-        all(test, feature = "alloc", feature = "codec-declare"),
-        all(
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        )
-    ))]
-    fn asked_for(self, asked: bool) -> Self {
-        if self.is_gone() {
-            return self;
-        }
-        let mark = if asked { 0 } else { APART };
-        Self([self.0[0], (self.0[1] & !APART) | UNHEARD | mark])
-    }
-
-    /// Whether the token is unheard, and no ask made since it was said was on a key that meets its own
-    /// ([`Self::asked_for`]): that an answer leaves it out says nothing of it.
-    #[cfg(all(
-        feature = "codec-declare",
-        any(feature = "storage-profile", all(test, feature = "alloc"))
-    ))]
-    fn apart(self) -> bool {
-        self.0[1] & APART != 0 && self.unheard()
-    }
-
-    /// The same of `kind`, said again or held by another name: a token no more in doubt.
-    #[cfg(all(
-        feature = "codec-declare",
-        any(feature = "storage-profile", all(test, feature = "alloc"))
-    ))]
-    fn sure(self, kind: DeclKind) -> Self {
-        if kind != DeclKind::Token || !self.in_doubt() {
-            return self;
-        }
-        Self([self.0[0], self.0[1] & !IN_DOUBT])
-    }
-
-    /// Whether the peer was asked for all it declares since it last said this one.
-    pub fn unheard(self) -> bool {
-        self.0[1] & UNHEARD != 0 && !self.taken_back()
-    }
-
-    /// Whether the peer declared the subscriber or the queryable `complete`.
-    pub fn complete(self) -> bool {
-        self.0[0] & 1 != 0
-    }
-
-    /// How the key of the subscriber or the queryable met the session's write filters.
-    pub fn met(self) -> Met {
-        Met([self.0[0] & !(ANSWERS | 1), self.0[1] & !UNHEARD])
-    }
-
-    /// The same subscriber or queryable, said in answer to an Interest alone.
-    pub fn in_answer(self) -> Self {
-        Self([self.0[0] | ANSWERS, self.0[1]])
-    }
-
-    /// Whether the peer said the subscriber or the queryable in answer to an Interest of the
-    /// session's and not unasked: it retracts it no more once that Interest ended, as zenoh's peer
-    /// lets go of what it answered one with
-    /// (`zenoh/src/net/routing/dispatcher/local_resources.rs` @
-    /// `pub(crate) fn remove_simple_resource_interest(&mut self, simple_interest: InterestId) {`).
-    pub fn answers(self) -> bool {
-        self.0[0] & ANSWERS != 0
-    }
-
-    /// The last entity id handed out as the token was bound.
-    pub fn given(self) -> crate::wire_id::EntityId {
-        let ([a, b], [c, d]) = (
-            self.0[0].to_le_bytes(),
-            (self.0[1] & !(UNHEARD | IN_DOUBT | APART)).to_le_bytes(),
-        );
-        crate::wire_id::EntityId::from_le_bytes([a, b, c, d])
     }
 }
 
@@ -3911,113 +3775,9 @@ mod tests {
         }
     }
 
-    /// A token's row keeps the last id its session handed out, wherever the session counts from and
-    /// for a long count after: one kept short is of a token a subscriber declared before it is told
-    /// twice, as news and as history. Turned red by a mark in a bit those ids reach (`IN_DOUBT`), or by
-    /// a start that leaves the count no room (`RequestNames::entities_from`).
-    #[test]
-    fn a_tokens_row_keeps_each_id_a_session_counts_to() {
-        use crate::wire_id::RequestNames;
-        for drawn in (0..64).map(|part| part << 26) {
-            let from = RequestNames::entities_from(&[1; 4], drawn);
-            for given in [from, from + 1, from + (1 << 28)] {
-                assert_eq!(RowSaid::token(given).given(), given, "from {from:#x}");
-            }
-        }
-    }
-
-    /// What a row states beside its key is read back as its kind wrote it, in the room an entity's
-    /// two facts take: a token's id across both halves, a queryable's completeness and answer each
-    /// from its own. Turned red by a half read for the other, or a room as wide as an id beside the
-    /// two facts.
-    #[test]
-    fn a_row_states_what_its_kind_does_in_one_room() {
-        for given in [0, 1, 0xffff, 0x0001_0000, LAST_GIVEN] {
-            assert_eq!(RowSaid::token(given).given(), given);
-        }
-        for past in [LAST_GIVEN + 1, 0x8001_0002, u32::MAX] {
-            assert_eq!(RowSaid::token(past).given(), LAST_GIVEN);
-        }
-        let mets = [Meeting::SOME, Meeting::alone(0), Meeting::alone(usize::MAX)]
-            .map(|met| Met::read(FilterMoves::default(), met));
-        assert_ne!(mets[0], Met::UNREAD, "CONTROL: an answer to keep");
-        for complete in [true, false] {
-            for met in mets.into_iter().chain([Met::UNREAD]) {
-                let said = RowSaid::entity(complete, met);
-                assert_eq!((said.complete(), said.met()), (complete, met));
-            }
-        }
-        assert_eq!(size_of::<RowSaid>(), size_of::<crate::wire_id::EntityId>());
-    }
-
-    /// What one sender declared goes on as another's by no name the node gave it there, of each kind,
-    /// beside what the other declared by the same number; a token its
-    /// node took back stays, the rows of a third are none of it, and with nothing left to go over
-    /// nothing does. Turned red by a row that replaces another, by one taken from any sender, or by one
-    /// that keeps the name of the address that ended (`RemoteDeclPeer::hand_over`).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[test]
-    fn what_a_sender_declared_goes_on_as_anothers_but_what_that_one_declared() {
-        use crate::wire_id::sender_entity_id;
-        let keys = <Profile as Storage>::Keys::default();
-        let mut peer = RemoteDeclPeer::<Profile>::default();
-        let said = RowSaid::entity(true, Met::UNREAD);
-        let (sub, token) = (DeclKind::Subscriber, DeclKind::Token);
-        for (kind, sender, id, key, said) in [
-            (sub, 1, 4, "one/4", said),
-            (sub, 1, 5, "one/5", said),
-            (sub, 2, 5, "two/5", said),
-            (sub, 3, 4, "three/4", said),
-            (token, 1, 4, "one/token", RowSaid::token(7)),
-            (token, 1, 6, "one/back", RowSaid::TAKEN_BACK),
-        ] {
-            let id = sender_entity_id(sender, id);
-            assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
-        }
-        assert!(peer.hand_over(&keys, 1, 2, false));
-        let held = |peer: &RemoteDeclPeer<Profile>, kind| {
-            let mut held: Vec<_> = peer
-                .iter_declared(&keys, kind)
-                .map(|(id, key)| (id >> 32, id & u64::from(u32::MAX), String::from(key)))
-                .collect();
-            held.sort();
-            held
-        };
-        let of = |sender, id, key: &str| (sender, id, String::from(key));
-        assert_eq!(
-            held(&peer, sub),
-            [
-                of(2, 5, "two/5"),
-                of(2, nameless(4), "one/4"),
-                of(2, nameless(5), "one/5"),
-                of(3, 4, "three/4")
-            ]
-        );
-        assert_eq!(
-            held(&peer, token),
-            [of(1, 4, "one/token"), of(1, 6, "one/back")],
-            "a token stays, not asked for"
-        );
-        assert!(peer.hand_over(&keys, 1, 2, true), "and goes where it is");
-        assert_eq!(
-            held(&peer, token),
-            [of(1, 6, "one/back"), of(2, nameless(4), "one/token")]
-        );
-        assert!(
-            !peer.hand_over(&keys, 1, 2, true),
-            "CONTROL: nothing goes twice"
-        );
-    }
-
     /// A token held under no name says by which id its node said it, and gives way to none held so: the
     /// second of one id goes under the greatest left. Turned red by a row that replaces another, or by
-    /// one that keeps its name (`RemoteDeclPeer::set_aside`).
+    /// one that keeps its name (`RemoteDeclPeer::aside`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_token_under_no_name_says_the_id_it_had() {
@@ -4029,7 +3789,7 @@ mod tests {
             let id = sender_entity_id(1, 4);
             let said = RowSaid::token(7);
             assert!(peer.bind(keys, kind, id, key, said).is_some(), "{key}");
-            peer.set_aside(keys, kind, id, 1);
+            peer.set_aside(keys, kind, id, 7);
         }
         let mut held: Vec<_> = peer.iter_declared(keys, kind).collect();
         held.sort();
@@ -4070,9 +3830,21 @@ mod tests {
                     .count()
             };
             let first = says(&mut peer, "first");
-            peer.mark_member_unheard(keys, 1);
+            peer.mark_member(
+                keys,
+                (1, Duty::DoubtLife),
+                7,
+                AsksKey::new(&mut |_, _| false),
+            );
             let second = says(&mut peer, "second");
-            let (reads, ()) = crate::slot_map::finds::of(|| peer.mark_member_unheard(keys, 1));
+            let (reads, ()) = crate::slot_map::finds::of(|| {
+                peer.mark_member(
+                    keys,
+                    (1, Duty::DoubtLife),
+                    7,
+                    AsksKey::new(&mut |_, _| false),
+                )
+            });
             let held: Vec<_> = peer.iter_declared(keys, kind).collect();
             assert_eq!(held.len(), first + second, "none is lost");
             assert!(
@@ -4093,8 +3865,8 @@ mod tests {
     /// it; one on a key it holds none on goes under the greatest id left it, and what a link's peer
     /// declares so goes past every member's. A member that starts again says none of them till it says
     /// it again. Turned red by the first row on the key found whatever it says
-    /// (`RemoteDeclPeer::sourced_id`), by one left heard as its member starts again
-    /// (`RemoteDeclPeer::mark_member_unheard`), or by none given once the least of its ids is held
+    /// (`RemoteDeclPeer::sourced_id`), by one left sure as its member starts again
+    /// (`RemoteDeclPeer::mark_member`), or by none given once the least of its ids is held
     /// (`RemoteDeclPeer::free_id`).
     #[cfg(all(
         feature = "session-multicast",
@@ -4115,7 +3887,7 @@ mod tests {
         };
         let said = RowSaid::token(7);
         assert!(peer.bind(keys, kind, of(4), "one", said).is_some());
-        peer.set_aside(keys, kind, of(4), 1);
+        peer.set_aside(keys, kind, of(4), 7);
         assert_eq!(by_key(&peer, 1, "one"), Ok(of(nameless(4))));
         assert!(peer.bind(keys, kind, of(u64::MAX), "one", said).is_some());
         assert_eq!(
@@ -4130,6 +3902,12 @@ mod tests {
             "CONTROL: another member's"
         );
         assert_eq!(by_key(&peer, 0, "one"), Err(Some(SOURCED_ID_BASE)));
+        let other = crate::wire_id::at_address(1, 3, false);
+        assert_eq!(
+            by_key(&peer, other, "one"),
+            Ok(of(u64::MAX)),
+            "said at another of its addresses"
+        );
         let spare = of(SPARE);
         assert!(peer.bind(keys, kind, spare, "least", said).is_some());
         assert_eq!(
@@ -4137,124 +3915,159 @@ mod tests {
             Err(Some(of(u64::MAX - 1))),
             "the least of its ids is held, and the greatest that is free is given"
         );
-        peer.mark_member_unheard(keys, 1);
-        let unheard = peer.least_unheard(keys, kind, of(u64::MAX)..=of(u64::MAX), true);
-        assert_eq!(unheard, Some(of(u64::MAX)));
+        peer.mark_member(
+            keys,
+            (1, Duty::DoubtLife),
+            7,
+            AsksKey::new(&mut |_, _| false),
+        );
+        let sure = peer.least_row(keys, kind, member_ids(1), &mut |said| said.known(kind));
+        assert_eq!(sure, None);
     }
 
-    /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its
-    /// room, and a token told gone, whichever way, carries none. Turned red by a mark that lies in a bit one
-    /// of them reaches (`UNHEARD`), or by the last token marked read as one taken back.
+    /// What a member of two addresses said by one number at each stands under a name of its own, and a doubt
+    /// of its life takes both and gives both back; a word that names a number it said at the other alone
+    /// is of that one. Turned red by names kept for one address (`RemoteDeclPeer::aside`,
+    /// `RemoteDeclPeer::renames_kind`), or by a number looked for at the address of the word alone
+    /// (`TableView::said_before`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
-    fn a_mark_unheard_changes_nothing_a_row_states() {
-        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
-        let (nth, past) = (usize::from(u16::MAX >> 2) - 3, Meeting::SOME);
-        assert_eq!(Meeting::alone(nth).nth(), Some(nth), "CONTROL: the last");
-        assert_eq!(Meeting::alone(nth + 1), past, "no row keeps a later one");
-        let met = Met::read(last, Meeting::alone(nth));
-        for said in [
-            RowSaid::token(0),
-            RowSaid::token(LAST_GIVEN),
-            RowSaid::entity(true, met),
-            RowSaid::entity(true, met).in_answer(),
-            RowSaid::entity(false, Met::UNREAD),
-        ] {
-            assert!(!said.unheard(), "{said:?}");
-            let marked = said.marked(true);
-            assert!(marked.unheard() && !marked.taken_back(), "{said:?}");
-            assert_eq!(
-                (marked.given(), marked.complete(), marked.met()),
-                (said.given(), said.complete(), said.met())
+    fn a_members_numbers_are_each_addresss_own() {
+        use crate::wire_id::{at_address, sender_entity_id};
+        let keys = &<Profile as Storage>::Keys::default();
+        let other = at_address(1, 2, false);
+        let (here, there) = (
+            |id| sender_entity_id(1, id),
+            |id| sender_entity_id(other, id),
+        );
+        for kind in [DeclKind::Subscriber, DeclKind::Token] {
+            let mut peer = RemoteDeclPeer::<Profile>::default();
+            let said = match kind {
+                DeclKind::Token => RowSaid::token(7),
+                _ => RowSaid::entity(true, Met::UNREAD),
+            };
+            let said = said.marked(kind, Marks::said(true));
+            for (id, key) in [(here(4), "a"), (there(4), "b"), (there(5), "c")] {
+                assert!(peer.bind(keys, kind, id, key, said).is_some(), "{key}");
+            }
+            let held = |peer: &RemoteDeclPeer<Profile>| {
+                let mut held: Vec<_> = (peer.iter_declared(keys, kind))
+                    .map(|(id, key)| (id, key.to_string()))
+                    .collect();
+                held.sort();
+                held
+            };
+            let before = held(&peer);
+            assert_eq!(before.len(), 3, "CONTROL");
+            let names = |peer: &RemoteDeclPeer<Profile>, id: u64| {
+                let view = crate::table_view::TableView::new(peer, keys);
+                let said = view.said_before(kind, id);
+                said.map(|(id, key)| (id, key.to_string()))
+            };
+            assert_eq!(names(&peer, here(5)), Some((there(5), "c".to_string())));
+            assert_eq!(names(&peer, here(6)), None);
+            peer.mark_member(
+                keys,
+                (1, Duty::DoubtLife),
+                8,
+                AsksKey::new(&mut |_, _| false),
             );
-            assert_eq!(marked.marked(false), said);
-        }
-        for gone in [RowSaid::TAKEN_BACK, RowSaid::LET_GO] {
-            for unheard in [true, false] {
-                assert_eq!(gone.marked(unheard), gone);
-            }
-            assert!(gone.is_gone() && !gone.unheard(), "{gone:?}");
-        }
-        assert!(!RowSaid::LET_GO.taken_back(), "each its own");
-        assert!(!RowSaid::token(LAST_GIVEN).is_gone(), "CONTROL: the last");
-    }
-
-    /// A token in doubt states what it did, at the ends of its room and marked unheard or not, until it is
-    /// said again; one told gone is none, and an entity said again keeps what it states. Turned red by a
-    /// mark in a bit an id reaches (`IN_DOUBT`), or by one its node's word leaves (`RowSaid::sure`).
-    #[test]
-    fn a_token_in_doubt_states_what_it_did_until_it_is_said_again() {
-        for given in [0, 0xffff, LAST_GIVEN] {
-            let said = RowSaid::token(given);
-            assert!(!said.in_doubt(), "CONTROL: {given}");
-            for unheard in [true, false] {
-                let doubted = said.marked(unheard).doubted();
-                assert!(doubted.in_doubt() && !doubted.is_gone(), "{given}");
-                assert_eq!((doubted.given(), doubted.unheard()), (given, unheard));
-                assert!(doubted.marked(!unheard).in_doubt(), "asked for: {given}");
-                assert_eq!(doubted.marked(false).sure(DeclKind::Token), said);
-            }
-        }
-        for gone in [RowSaid::TAKEN_BACK, RowSaid::LET_GO] {
-            assert_eq!(gone.doubted(), gone);
-            assert_eq!(gone.sure(DeclKind::Token), gone);
-            assert!(!gone.in_doubt(), "{gone:?}");
-        }
-        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
-        let entity = RowSaid::entity(true, Met::read(last, Meeting::SOME));
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
-            assert_eq!(entity.sure(kind), entity, "{kind:?}");
+            assert!(held(&peer).iter().all(|(id, _)| id & NAMELESS != 0));
+            assert_eq!(
+                names(&peer, there(4)),
+                Some((nameless(there(4)), "b".to_string()))
+            );
+            peer.mark_member(
+                keys,
+                (1, Duty::KeepFormer),
+                8,
+                AsksKey::new(&mut |_, _| false),
+            );
+            assert_eq!(held(&peer), before);
         }
     }
 
-    /// A token's row marked as its group is asked states what it did, at the ends of its room and in doubt
-    /// or not, and whether the ask was for it until it is said again, or asked for by the next; one told
-    /// gone carries no mark. Turned red by a mark in a bit an id reaches (`APART`), or one the next ask
-    /// leaves (`RowSaid::asked_for`).
+    /// What a member said before a doubt of its life and what it said since are told apart: where the life
+    /// the doubt was of goes on each row is under the name it was said by again, but for one whose name
+    /// the member gave another since, and where that life is over what is of it is of a life before, but
+    /// for a token said since the last JOIN that an ask is for. Turned red by a row left under no name
+    /// (`RemoteDeclPeer::renames_kind`), or by an end that reads no life (`RemoteDeclPeer::mark_member`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
-    fn a_token_that_was_not_asked_for_states_so_until_it_is_said_again() {
-        for given in [0, 0xffff, LAST_GIVEN] {
-            for said in [RowSaid::token(given), RowSaid::token(given).doubted()] {
-                assert!(!said.apart(), "CONTROL: {said:?}");
-                for asked in [true, false] {
-                    let marked = said.asked_for(asked);
-                    assert!(marked.unheard() && !marked.is_gone(), "{said:?}");
-                    assert_eq!(marked.apart(), !asked, "{said:?}");
-                    let states = |said: RowSaid| (said.given(), said.in_doubt());
-                    assert_eq!(states(marked), states(said));
-                    assert_eq!(
-                        marked.asked_for(!asked).apart(),
-                        asked,
-                        "the next: {said:?}"
-                    );
-                    assert!(!marked.marked(false).apart(), "said again: {said:?}");
-                }
+    fn a_members_life_that_goes_on_keeps_its_rows_and_another_leaves_them() {
+        use crate::wire_id::sender_entity_id;
+        let keys = &<Profile as Storage>::Keys::default();
+        let kind = DeclKind::Token;
+        let of = |id| sender_entity_id(1, id);
+        let said = RowSaid::token(7).marked(kind, Marks::said(true));
+        let doubted = || {
+            let mut peer = RemoteDeclPeer::<Profile>::default();
+            for (id, key) in [(3, "three"), (4, "four")] {
+                assert!(peer.bind(keys, kind, of(id), key, said).is_some(), "{key}");
             }
-        }
-        for gone in [RowSaid::TAKEN_BACK, RowSaid::LET_GO] {
-            assert_eq!(gone.asked_for(false), gone);
-            assert!(!gone.apart(), "{gone:?}");
-        }
-    }
-
-    /// The mark of an entity's row said in answer changes nothing the row states, at the ends of its
-    /// room, and none is marked before. Turned red by a mark in a bit a meeting or the completeness
-    /// reaches (`ANSWERS`).
-    #[test]
-    fn a_mark_of_an_answer_changes_nothing_a_row_states() {
-        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
-        let nth = usize::from(u16::MAX >> 2) - 3;
-        for met in [
-            Met::UNREAD,
-            Met::read(last, Meeting::SOME),
-            Met::read(last, Meeting::alone(nth)),
-        ] {
-            for complete in [true, false] {
-                let said = RowSaid::entity(complete, met);
-                assert!(!said.answers(), "{said:?}");
-                let marked = said.in_answer();
-                assert!(marked.answers() && !marked.unheard(), "{said:?}");
-                assert_eq!((marked.complete(), marked.met()), (complete, met));
-            }
+            peer.mark_member(
+                keys,
+                (1, Duty::DoubtLife),
+                8,
+                AsksKey::new(&mut |_, _| false),
+            );
+            assert!(peer.bind(keys, kind, of(4), "other", said).is_some());
+            peer
+        };
+        let rows = |peer: &RemoteDeclPeer<Profile>, which: &dyn Fn(Marks) -> bool| {
+            let mut held: Vec<_> = (peer.rows(keys, kind).into_entries())
+                .filter(|(_, row)| which(row.said.marks(kind)))
+                .map(|(id, row)| {
+                    let key: &str = row.keyexpr.as_ref();
+                    (id, key.to_string())
+                })
+                .collect();
+            held.sort();
+            held
+        };
+        let row = |id, key: &str| (id, key.to_string());
+        let mut kept = doubted();
+        kept.mark_member(
+            keys,
+            (1, Duty::KeepFormer),
+            8,
+            AsksKey::new(&mut |_, _| false),
+        );
+        assert_eq!(
+            rows(&kept, &|marks| !marks.former()),
+            [
+                row(of(3), "three"),
+                row(of(4), "other"),
+                row(of(nameless(4)), "four")
+            ]
+        );
+        for asked in [true, false] {
+            let mut over = doubted();
+            let mut view = crate::table_view::TableViewMut::new(&mut over, keys);
+            view.mark_member(1, Duty::EndLife, 9, AsksKey::new(&mut |_, _| asked));
+            let of_the_life = rows(&over, &|marks| marks.former());
+            assert_eq!(of_the_life.len(), if asked { 2 } else { 3 }, "{asked}");
+            // The one that may be of either life is said by no number the next may give another.
+            let either = rows(&over, &|marks| !marks.former());
+            assert!(either.iter().all(|(id, _)| id & NAMELESS != 0), "{asked}");
+            let again = over.takes_former(keys, of(9), "other");
+            assert!(again.is_some(), "said again by another number: {asked}");
+            assert!(
+                rows(&over, &Marks::sure).is_empty(),
+                "none is said for sure"
+            );
         }
     }
 
@@ -4322,7 +4135,7 @@ mod tests {
             let _ = declare_on_ours(&mut table, &mut peer, id, id as _, &own);
         }
         let marked = |peer: &RemoteDeclPeer<Profile>| {
-            [1, 2].map(|id| peer.least_unheard(&keys, sub, id..=id, true).is_some())
+            [1, 2].map(|id| peer.least_unheard(&keys, sub, id..=id).is_some())
         };
         peer.mark_unheard(&keys, AsksKey::new(&mut |_, _| true));
         assert_eq!(marked(&peer), [true, true], "CONTROL");
@@ -4411,50 +4224,6 @@ mod tests {
             assert_eq!(peer.misses(sub), !whole, "{ends:?}");
             assert!(!peer.misses(DeclKind::Queryable), "{ends:?}");
         }
-    }
-
-    /// A row keeps which filter its key met alone by how many stand before it, up to the last its
-    /// room tells, past which it keeps that one was met. Turned red by a count read back one off, or
-    /// by one past the room kept as another's.
-    #[test]
-    fn a_row_keeps_which_filter_its_key_met_alone() {
-        let at = FilterMoves::default();
-        let kept = |met| Met::read(at, met).under(at).expect("read under this count");
-        let last = usize::from(u16::MAX >> 2) - 3;
-        for nth in [0, 1, 2, last] {
-            let met = kept(Meeting::alone(nth));
-            assert_eq!((met.met(), met.nth()), (true, Some(nth)));
-        }
-        for met in [Meeting::SOME, Meeting::alone(last + 1)] {
-            assert_eq!((kept(met).met(), kept(met).nth()), (true, None));
-        }
-        let none = kept(Meeting::NONE);
-        assert_eq!((none.met(), none.nth()), (false, None), "CONTROL");
-    }
-
-    /// The count of the filters' moves stops at its ceiling, where no answer is kept, and an
-    /// answer is kept under the count it was read after alone. Turned red by a count that goes
-    /// round, or by a `Met` read under another count.
-    #[test]
-    fn the_filters_moves_stop_where_no_answer_is_kept() {
-        let mut at = FilterMoves::default();
-        let one = Meeting::alone(0);
-        assert_eq!(Met::read(at, Meeting::NONE).under(at), Some(Meeting::NONE));
-        assert_eq!(Met::UNREAD.under(at), None, "no row of zero bytes answers");
-        for _ in 0..u16::MAX {
-            let before = at;
-            at.moved();
-            assert_eq!(Met::read(before, one).under(at), None);
-            if before == FilterMoves::UNCOUNTED {
-                assert_eq!(at, before, "stopped");
-                assert_eq!(Met::read(at, one), Met::UNREAD);
-            }
-        }
-        assert_eq!(
-            at,
-            FilterMoves::UNCOUNTED,
-            "CONTROL: the ceiling was reached"
-        );
     }
 
     /// A subscriber of the peer's on the `M=0` id `mapping`, an id of OUR space `own` names,

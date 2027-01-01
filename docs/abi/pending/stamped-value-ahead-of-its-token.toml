@@ -1,0 +1,10 @@
+summary = '''
+An advanced subscriber that detects late publishers asks a node whose samples are ordered by time for its history once
+of each link that node comes over, had it a token before or not, and holds what it sends ahead of its token until that
+history is in. Before, it did so only of a node none of whose samples had been heard: one that was heard before it had a
+publisher, or that came back over a new link, had its first sample delivered at once, and every older one of its cache
+was late behind it: dropped, and counted.
+'''
+change = "meaning"
+reason = '''a history is asked for to be heard ahead of what is live, and when a node was heard first says nothing of what it may still tell over a new link; decided under the owner's standing instruction of 2026-12-31 that no known defect stays.'''
+approved_by = "the owner's delegate, 2027-01-02"

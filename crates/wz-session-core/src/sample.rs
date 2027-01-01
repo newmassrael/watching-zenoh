@@ -72,6 +72,7 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
+use core::num::NonZeroU8;
 #[cfg(feature = "alloc")]
 use sce_forge_runtime::codec::{Bounded, CodecError};
 
@@ -99,22 +100,38 @@ pub fn names_a_clock(zid: &[u8]) -> bool {
 /// The bytes past the length are always zero, which is what makes the derived equality and hash the
 /// equality and hash of the ids. Making one holds nothing on the heap: a put that carries a
 /// timestamp copies sixteen bytes and a length.
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TimestampZid {
     bytes: [u8; crate::session_zid::ZID_MAX],
-    len: u8,
+    /// One past the length, so that what may hold a timestamp takes no byte to say that it holds none.
+    past: NonZeroU8,
+}
+
+impl Default for TimestampZid {
+    fn default() -> Self {
+        Self::of_len([0; crate::session_zid::ZID_MAX], 0)
+    }
 }
 
 impl TimestampZid {
+    /// The id of the first `len` of `bytes`, at most all of them, those past it zero.
+    const fn of_len(bytes: [u8; crate::session_zid::ZID_MAX], len: u8) -> Self {
+        Self {
+            bytes,
+            past: NonZeroU8::MIN.saturating_add(len),
+        }
+    }
+
+    const fn len(&self) -> u8 {
+        self.past.get() - 1
+    }
+
     /// The id `src` spells, or `None` past sixteen bytes, which no zenoh id is and no timestamp
     /// on the wire can carry.
     pub fn new(src: &[u8]) -> Option<Self> {
         let mut bytes = [0u8; crate::session_zid::ZID_MAX];
         bytes.get_mut(..src.len())?.copy_from_slice(src);
-        Some(Self {
-            bytes,
-            len: u8::try_from(src.len()).ok()?,
-        })
+        Some(Self::of_len(bytes, u8::try_from(src.len()).ok()?))
     }
 
     /// The id whose sixteen bytes on the wire at its widest are `bytes`: its high zero bytes are no
@@ -122,17 +139,14 @@ impl TimestampZid {
     /// the id of no set bit is the empty one.
     pub fn of_padded(bytes: [u8; crate::session_zid::ZID_MAX]) -> Self {
         let unset = u128::from_le_bytes(bytes).leading_zeros() / u8::BITS;
-        Self {
-            bytes,
-            len: (u128::BITS / u8::BITS).saturating_sub(unset) as u8,
-        }
+        Self::of_len(bytes, (u128::BITS / u8::BITS).saturating_sub(unset) as u8)
     }
 
     /// The bytes the wire carries.
     pub fn as_slice(&self) -> &[u8] {
         // The length is at most the buffer's where it is set; read clamped, the lookup has no
         // other arm to link.
-        let len = usize::from(self.len).min(crate::session_zid::ZID_MAX);
+        let len = usize::from(self.len()).min(crate::session_zid::ZID_MAX);
         self.bytes.get(..len).unwrap_or(&[])
     }
 
@@ -144,7 +158,7 @@ impl TimestampZid {
 
     /// The entity `eid` of the session this id names; `None` for the empty id, which names none.
     pub fn entity(&self, eid: u32) -> Option<EntityGlobalId> {
-        EntityGlobalId::of_padded(self.bytes, self.len, eid)
+        EntityGlobalId::of_padded(self.bytes, self.len(), eid)
     }
 }
 
@@ -171,10 +185,7 @@ impl core::fmt::Debug for TimestampZid {
 impl From<crate::session_zid::SessionZid> for TimestampZid {
     /// A session's zid is one to sixteen bytes, so it is always a timestamp's id.
     fn from(zid: crate::session_zid::SessionZid) -> Self {
-        Self {
-            bytes: zid.to_padded(),
-            len: zid.as_slice().len() as u8,
-        }
+        Self::of_len(zid.to_padded(), zid.as_slice().len() as u8)
     }
 }
 
@@ -1449,6 +1460,23 @@ mod tests {
     /// unchanged, as upstream reads a schema
     /// (`commons/zenoh-codec/src/core/encoding.rs` @ `let zodec = Zenoh080Bounded::<u8>::new();`).
     #[cfg(feature = "alloc")]
+    /// A sample kept on a target whose words are four bytes long is a word longer where a timestamp that
+    /// may be absent says so beside it. Turned red by an id whose every byte has a use.
+    #[test]
+    fn a_timestamp_that_may_be_absent_takes_the_room_of_one() {
+        use core::mem::size_of;
+        assert_eq!(
+            size_of::<Option<TimestampHint>>(),
+            size_of::<TimestampHint>()
+        );
+        for id in [&[][..], &[0], &[7; 16]] {
+            let held = TimestampHint::new(1, id).expect("at most sixteen bytes");
+            assert_eq!(held.zid.as_slice(), id);
+        }
+        assert_eq!(TimestampZid::default().as_slice(), &[] as &[u8]);
+        assert_eq!(TimestampZid::new(&[7; 17]), None);
+    }
+
     #[test]
     fn a_schema_that_is_not_utf8_crosses_the_codec_unchanged() {
         let raw: &[u8] = &[0xFF, 0xFE, b'x'];

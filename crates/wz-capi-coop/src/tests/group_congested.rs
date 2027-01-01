@@ -19,7 +19,6 @@
     feature = "multicast-send-hold",
     any(
         not(wz_place_turns),
-        wz_put_marks,
         all(feature = "queryable", feature = "udp-listen")
     )
 ))]
@@ -29,7 +28,6 @@ use std::cell::Cell;
     feature = "multicast-send-hold",
     any(
         not(wz_place_turns),
-        wz_put_marks,
         all(feature = "queryable", feature = "udp-listen")
     )
 ))]
@@ -58,7 +56,6 @@ mod closing;
 // Searched by `sim::drawn_schedules`, which is of these builds.
 #[cfg(all(
     wz_lays_on_groups,
-    not(wz_put_marks),
     feature = "app-transport",
     feature = "lease-beside-read",
     feature = "link-facts",
@@ -121,7 +118,6 @@ mod refused;
 mod send_wait;
 #[cfg(all(
     wz_place_turns,
-    not(wz_put_marks),
     feature = "threads",
     feature = "model",
     feature = "multicast-send-hold"
@@ -146,6 +142,53 @@ const LOOKS: u64 = 2 * wz_runtime_coop::session_drive::LOOK_US;
 const GROUP_BATCH: usize = 2_048;
 /// A payload that fills most of a frame of its own: two do not share a datagram.
 const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
+
+/// A droppable put to a full group and a full link beside it, sent on each under the lock they share,
+/// waits `wait_before_drop` in all. CONTROL: one the full link alone holds up waits as long. Turned red
+/// by a wait for the link that begins as the group's ends (`Session::left_for_a_group`,
+/// `Session::write_lane`).
+#[cfg(all(
+    wz_one_send_place,
+    feature = "push",
+    feature = "listen",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_droppable_put_has_one_wait_for_a_full_group_and_a_full_link() {
+    /// More puts than a link keeps of its own before one waits.
+    const MOST: usize = 4_096;
+    let one_wait = DROP_WAIT..=DROP_WAIT + LOOKS;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let to = SocketAddr::new(SESSION_HOST, 7447);
+        let listens = |config: &mut crate::tests::Stated| {
+            config.lease_ms = 60_000;
+            config.tx_queue.expiry_keeps_session = true;
+            config.set_listen(vec![format!("tcp/{to}")]);
+        };
+        let member = filling_member_of(&sim, listens, |_| {});
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let catch_all = crate::tests::CatchAll::None;
+        let whatami = wz_session_core::WhatAmI::Client;
+        let peer = sim.dialler().tcp(host, to, 0xc1, whatami, catch_all);
+        sim.reads_until(&member, "the peer's link", || {
+            peer.established() && member.faces_up() == 1
+        });
+        sim.withhold_room(sim.dialled_from(host, to).expect("the peer dialled"));
+        // A wait nothing ends spends the world's clock, as a host's does.
+        sim.spend_idle_waits();
+        let waited_us = || answer_with(&sim, &member, CongestionControl::Drop).1;
+        let alone = (0..MOST).map(|_| waited_us()).find(|&us| us != 0);
+        assert!(
+            alone.is_some_and(|us| one_wait.contains(&us)),
+            "CONTROL: {alone:?}"
+        );
+        sim.fill_group_for(GROUP_AT, FULL_FOR);
+        let both = waited_us();
+        assert!(one_wait.contains(&both), "held {both} us (seed {seed:#x})");
+        SessionDrive::close(&*member);
+    });
+}
 
 /// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
 /// build whose links count none.
@@ -1777,29 +1820,26 @@ fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
     });
 }
 
-/// A droppable put that finds the session held asks the group's socket for room as it asks a
-/// link's: the session's waits for room hold the group's, which answers congestion while the
-/// socket is full and room once it takes datagrams again.
-#[cfg(all(wz_held_waits, feature = "multicast-send-hold"))]
+/// The place of a session's one group in its table of faces, the first past the dial role's.
+#[cfg(all(wz_behind_waiters, wz_held_waits, feature = "multicast-send-hold"))]
+const GROUP_PLACE: usize = 1;
+
+/// A droppable put behind another's wait asks the group's socket for room as it asks a link's: the
+/// session's waits for room hold the group's, which answers none while the socket is full and room
+/// once it takes datagrams again.
+#[cfg(all(wz_behind_waiters, wz_held_waits, feature = "multicast-send-hold"))]
 #[test]
 fn a_held_session_asks_the_group_socket_for_room() {
-    use crate::engine::Room;
+    let takes = |member: &MemberEngine| member.rooms().takes_within(GROUP_PLACE, 1_000, member);
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
-        assert_eq!(
-            member.rooms().within(1_000, &*member),
-            Room::Free,
-            "CONTROL: a socket with room"
-        );
+        assert!(takes(&member), "CONTROL: a socket with room");
         sim.fill_group(GROUP_AT);
         // The put offers the socket its frame, which it refuses and the driver holds.
         put_with(&sim, &member, CongestionControl::Drop);
-        assert!(
-            matches!(member.rooms().within(1_000, &*member), Room::Congested(faces) if faces.len() == 1),
-            "the group's socket is the congestion, and the session's only face"
-        );
+        assert!(!takes(&member), "the group's socket takes none");
         sim.drain_group(GROUP_AT);
-        assert_eq!(member.rooms().within(1_000, &*member), Room::Free);
+        assert!(takes(&member), "it takes datagrams again");
         SessionDrive::close(&*member);
     });
 }
@@ -1809,6 +1849,7 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// group lost inside the wait. Turned red by a join placed over the socket the wait still names
 /// (`DirectIo::dial` asking no `LinkHeld::is_free`), or by one given up for good.
 #[cfg(all(
+    wz_behind_waiters,
     wz_held_waits,
     wz_waits_beside,
     feature = "multicast-send-hold",
@@ -1851,7 +1892,7 @@ fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
                 lost.set(Some(answer_on(&clock, &beside, CongestionControl::Drop).0));
             }
         });
-        let _ = member.rooms().within(1_000_000, &*member);
+        let _ = (member.rooms()).takes_within(GROUP_PLACE, 1_000_000, &*member);
         assert_eq!(
             lost.take(),
             Some(Err(FanoutError::LinkLost)),
@@ -1958,7 +1999,7 @@ fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it(
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",
-    any(not(wz_place_turns), wz_put_marks)
+    not(wz_place_turns)
 ))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {

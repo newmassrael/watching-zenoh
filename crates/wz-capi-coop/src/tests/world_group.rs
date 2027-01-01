@@ -1608,10 +1608,13 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 /// A member whose link is laid again beneath its session is heard from another address, its numbers
 /// going on, and says its tokens again of itself: its peer is told none of them gone with the address it
 /// left. Where what it says first is lost, with its JOIN or without, one told gone meanwhile is told there
-/// again behind its next beacon, and none is told there twice. The CONTROLs are the one join of the
-/// member, and the address its peer knows it by. Turned red by a link laid again that owes no token
+/// again behind its next beacon, and none is told there twice. It is so too where the member hears nothing
+/// of its peer from then on, and there it says each of itself behind a JOIN that is heard, which is all one
+/// is told that asks for nothing and reads no life in a JOIN. The CONTROLs are the one join of the member,
+/// and the address its peer knows it by. Turned red by a link laid again that owes no token
 /// (`GroupNotes::owe_tokens`). Run under each seed of `SEEDS`.
 #[cfg(all(
+    feature = "app-transport",
     feature = "connectivity",
     feature = "interest-answer",
     feature = "liveliness",
@@ -1624,13 +1627,14 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 ))]
 #[test]
 fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
-    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
     use wz_codecs::wire_const;
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
+    use super::group_wire::says_behind_a_join;
     use super::sim::{each_seed, Carried, SESSION_HOST};
 
     const KEYS: [&str; 2] = ["demo/node/one", "demo/node/two"];
@@ -1640,8 +1644,12 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
     const ALL_BUT_JOINS: u8 = 2;
 
     each_seed(|seed| {
-        for first in [NOTHING, ALL, ALL_BUT_JOINS] {
-            let case = format!("first {first}, seed {seed:#x}");
+        let ways = [NOTHING, ALL, ALL_BUT_JOINS];
+        for (first, asks_lost) in ways
+            .into_iter()
+            .flat_map(|first| [(first, false), (first, true)])
+        {
+            let case = format!("first {first}, asks lost {asks_lost}, seed {seed:#x}");
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
@@ -1662,18 +1670,28 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             };
             let loses = Arc::new(AtomicU8::new(NOTHING));
             let now = Arc::clone(&loses);
+            let deaf = Arc::new(AtomicBool::new(false));
+            let hears_none = Arc::clone(&deaf);
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let hears = Arc::clone(&heard);
             sim.carry_by(move |from, bytes| {
+                if hears_none.load(Relaxed) && from.ip() == other {
+                    return Carried::Lost;
+                }
                 let join = bytes.first().map(|head| head & 0x1f) == Some(wire_const::T_MID_JOIN);
                 let lost = match now.load(Relaxed) {
                     ALL => true,
                     ALL_BUT_JOINS => !join,
                     _ => false,
                 };
-                if lost && from.ip() == SESSION_HOST {
-                    Carried::Lost
-                } else {
-                    Carried::Once
+                if from.ip() != SESSION_HOST {
+                    return Carried::Once;
                 }
+                if lost {
+                    return Carried::Lost;
+                }
+                hears.lock().unwrap().push(bytes.to_vec());
+                Carried::Once
             });
             turns(1_000);
             let told = KEYS.map(|key| {
@@ -1695,9 +1713,11 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             }
             turns(1_000);
             // Away for less than its lease, and back from another port.
+            deaf.store(asks_lost, Relaxed);
             loses.store(ALL, Relaxed);
             turns(300);
             loses.store(first, Relaxed);
+            heard.lock().unwrap().clear();
             lan.lays_again.store(true, Relaxed);
             lan.moved.store(true, Relaxed);
             sim.relay(SESSION_HOST, LAID_AGAIN_ON);
@@ -1716,6 +1736,13 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
                 } else {
                     let there: &[_] = &[Put, Delete, Put];
                     assert!(told == [Put] || told == there, "{case}: {told:?}");
+                }
+            }
+            if asks_lost {
+                let heard = heard.lock().unwrap();
+                for key in KEYS {
+                    let says = says_behind_a_join(heard.iter().map(Vec::as_slice), key);
+                    assert!(says, "{key} to one that asks for none, {case}");
                 }
             }
             assert_eq!(lan.joins.load(Relaxed), 1, "CONTROL: one join, {case}");
@@ -1752,6 +1779,7 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    use wz_session_core::policy::TokenEndOnLinkLoss;
 
     use super::sim::{each_seed, SESSION_HOST};
 
@@ -1779,7 +1807,13 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
-            let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+            // By the default policy the end of a half is told of by no listener.
+            let at_once = |policy: &mut SessionPolicy| {
+                policy
+                    .select_token_end_on_link_loss(TokenEndOnLinkLoss::AtOnce)
+                    .expect("a build that holds groups admits it");
+            };
+            let member = open_member_on(&sim, groups, 0xb6, |_| {}, at_once);
             let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
             let peer = open_member(&sim, other, 0xa1, |_| {});
             let turn = |ms| {

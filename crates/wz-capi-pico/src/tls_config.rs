@@ -116,6 +116,38 @@ pub(crate) fn reads_tls_keys(endpoint: &str) -> bool {
     endpoint.starts_with("tls/")
 }
 
+/// Whether the `tls/` or `dtls/` endpoint `locator` runs the `dtls/` link, written so or stating
+/// that transport.
+#[cfg(all(
+    feature = "open-named",
+    any(feature = "transport-link-tls", feature = "tls-mbedtls")
+))]
+pub(crate) fn runs_dtls(locator: &str) -> bool {
+    let view = read_endpoint(locator);
+    let mut place = MaybeUninit::uninit();
+    LocatorTls::read_in(locator, &view, &mut place).is_dtls()
+}
+
+/// Whether the `tls/` or `dtls/` endpoint `locator` states a key that only a link of a pre-shared
+/// key has.
+#[cfg(all(
+    feature = "open-named",
+    any(feature = "transport-link-tls", feature = "tls-mbedtls")
+))]
+pub(crate) fn names_psk(locator: &str) -> bool {
+    #[cfg(feature = "link-tls-psk")]
+    {
+        let view = read_endpoint(locator);
+        let mut place = MaybeUninit::uninit();
+        LocatorTls::read_in(locator, &view, &mut place).states_psk()
+    }
+    #[cfg(not(feature = "link-tls-psk"))]
+    {
+        let _ = locator;
+        false
+    }
+}
+
 /// What a `tls/` endpoint's `#` config states of pico's twelve keys, read by the one reading of a
 /// span (`wz_session_core::locator_grammar::read_link_config_in`) by the build's rule, with every key
 /// a `tls/` text is read for (`wz_capi_coop::locator_text::tls_text_keys`), a value the rule takes

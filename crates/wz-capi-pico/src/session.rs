@@ -1858,6 +1858,9 @@ pub(crate) struct JudgedOpen<'t, 'cfg> {
     link_sets: core::cell::Cell<crate::link_table::LinkSets>,
     #[cfg(feature = "peer-slots")]
     peer_slots: &'static [wz_session_core::link_restriction::PeerSlotRow],
+    /// The behaviours the session is opened without (`crate::behaviours`).
+    #[cfg(feature = "open-named")]
+    unnamed: u32,
     /// The share of each listen address stated, whether the open kept it or not.
     #[cfg(feature = "listen-set")]
     listen_shares: &'t wz_session_core::listen_shares::ListenShares,
@@ -1934,6 +1937,8 @@ impl<'t, 'cfg> JudgedOpen<'t, 'cfg> {
             link_sets: core::cell::Cell::new(link_sets),
             #[cfg(feature = "peer-slots")]
             peer_slots: cfg.peer_slots,
+            #[cfg(feature = "open-named")]
+            unnamed: cfg.unnamed,
             #[cfg(feature = "listen-set")]
             listen_shares: &cfg.listen_shares,
             #[cfg(feature = "link-settings")]
@@ -3362,7 +3367,7 @@ impl SessionFlags {
 /// A flag of the open as pico reads it: none stated is `default`, and a stated one is `true` or
 /// `false` exactly (`vendor/zenoh-pico/src/utils/string.c` @
 /// `bool _z_str_parse_bool(const char *s, bool *out) {`).
-fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
+pub(crate) fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
     match stated {
         None => Ok(default),
         Some("true") => Ok(true),
@@ -8644,6 +8649,20 @@ unsafe fn prepare_stated<'a>(
 #[inline(never)]
 unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
     ValueWritten::into_value(prepared).build_held(engine_held(handle));
+    // Before any link is opened, so no call of the program's is made of a session that has not
+    // been told.
+    #[cfg(all(
+        feature = "open-named",
+        any(
+            feature = "transfer-sender",
+            feature = "segment-sender",
+            feature = "publication-fallback"
+        )
+    ))]
+    // A session just made has no link that calls into the program, so its value is read.
+    if let Ok(value) = crate::session_value::SessionValue::of(engine_held(handle)) {
+        value.withhold(handle.ext.unnamed);
+    }
 }
 
 /// What the statement of an open ([`state_open`]) is made from, each value where the open keeps it,
@@ -9065,6 +9084,8 @@ unsafe fn assemble_stated<'a>(
                         reading.endpoints.listens.first().map(RowText::written),
                     ),
                     value: own.value,
+                    #[cfg(feature = "open-named")]
+                    unnamed: judged.unnamed,
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                 drive_thread.take(),
