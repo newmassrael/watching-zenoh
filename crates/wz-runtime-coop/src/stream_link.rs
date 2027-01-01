@@ -5969,8 +5969,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// [`Self::tx_offer`] where its sender `keeps` a frame the link has no room for, and
     /// [`Self::tx_slot_send_carrying`] otherwise, which answers every frame.
     // A datagram socket takes each datagram whole at its send, or none of it: only a stream has a
-    // frame to finish before it begins another, and what it does not take of a frame its sender keeps
-    // it keeps itself, in the record the frame lies in.
+    // frame to finish before it begins another. A frame its sender keeps goes to a stream that takes
+    // some of it now, and its rest stands in the record it lies in.
     #[inline(always)]
     pub(crate) fn hand_frame(
         &self,
@@ -5989,6 +5989,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 carried,
                 keeps,
             );
+        }
+        if keeps && !self.takes_now() {
+            return None;
         }
         let (at, left) = (
             start..start.wrapping_add(len),
@@ -6309,7 +6312,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 if !whole {
                     ring.carries(slot, Carried::ANSWERED);
                 }
-                self.settle(&tx, through);
+                self.settle(&tx, through, !(left || droppable));
                 if !whole {
                     if self.refuses(priority, len) {
                         return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
@@ -13758,6 +13761,35 @@ mod tests {
             assert_eq!(
                 link.pipe().writes.borrow().concat(),
                 [batch(b"second"), batch(b"third")].concat()
+            );
+        }
+
+        /// A batch its sender keeps is that sender's still where the stream takes nothing now, the link
+        /// asked with no wait and nothing of it written, and goes as soon as it takes some, its rest left
+        /// in the ring. Turned red by a batch taken from its sender for a stream that is full, or by one
+        /// waited for in its write.
+        #[test]
+        fn a_batch_its_sender_keeps_is_handed_to_a_stream_that_takes_some_of_it() {
+            let link = shaped(WAIT_US);
+            let grant = lend(&link, b"batch");
+            let offer = || {
+                let (lane, channel) = (Priority::DEFAULT, Reliability::Reliable);
+                let carried = wz_session_core::link::Carried::NONE;
+                link.tx_offer(grant.slot, grant.headroom, 5, channel, lane, carried)
+            };
+            link.pipe().full.set(true);
+            assert_eq!(offer(), None, "the sender's still");
+            assert!(link.pipe().writes.borrow().is_empty() && !link.leaves_rest());
+            link.pipe().full.set(false);
+            link.pipe().takes.set(Some(3));
+            assert_eq!(offer(), Some(LinkSendOutcome::Sent));
+            assert!(link.leaves_rest(), "its rest stands");
+            let waits = link.pipe().room_waits.borrow().clone();
+            assert!(waits.iter().all(|wait| *wait == 0), "{waits:?}");
+            assert_eq!(send_lent(&link, b"next", None), LinkSendOutcome::Sent);
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                [batch(b"batch"), batch(b"next")].concat()
             );
         }
 

@@ -155,7 +155,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         self.route.links_wait()
     }
 
-    /// A link that waits for its room in the call waits in the hand-over.
+    /// A link that waits for its room in the call waits in the hand-over of a batch its sender gives up.
     fn offers_wait(&self) -> bool {
         self.route.links_wait()
     }
@@ -201,14 +201,28 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         crate::link::BoxedLinkDriver::let_wait(&*driver, wait_us)
     }
 
-    /// No wait here: a link that waits for its room in the call did in the hand-over
-    /// ([`Self::let_wait`]), so what is asked of one is over. Behind any other a send holds its conduit's
-    /// lock, and the room a kept batch lacks is made by
-    /// the link's own writes of the frame before it, which no wait under that lock may hold up.
-    /// The place offers the batch once more, and a message behind one still kept finds no room,
-    /// for its sender to wait for with nothing held (`TxRoute::offer_kept` offers it
-    /// once the link wrote its way clear).
+    /// No wait here of a link that waited for its room in the hand-over ([`Self::let_wait`]): what is
+    /// asked of it is over. Another that waits in the call, a stream's, is asked for the room here,
+    /// having taken nothing of the batch. Behind any other a send holds its conduit's lock, and the
+    /// room a kept batch lacks is made by the link's own writes of the frame before it, which no wait
+    /// under that lock may hold up. The place offers the batch once more, and a message behind one
+    /// still kept finds no room, for its sender to wait for with nothing held
+    /// (`TxRoute::offer_kept` offers it once the link wrote its way clear).
     fn wait_room(&self, wait_us: u64) -> Waited {
+        #[cfg(wz_batches_wait)]
+        if let Some(driver) = (self.route.links_wait())
+            .then(|| self.route.own.hold())
+            .flatten()
+        {
+            if crate::link::BoxedLinkDriver::let_wait(&*driver, 0).is_none() {
+                let wait = RoomWait::Drop { wait_us };
+                let answer = driver.wait_for_room(Priority::DEFAULT, wait);
+                return Waited {
+                    room: answer.room != LinkRoom::Congested,
+                    waited_us: answer.waited_us,
+                };
+            }
+        }
         Waited {
             room: true,
             waited_us: if self.route.links_wait() { wait_us } else { 0 },

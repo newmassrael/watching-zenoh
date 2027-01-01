@@ -24,10 +24,11 @@
 //! same reason. A frame that may be dropped waits for nothing in its write: its message waited what
 //! it may, once in all, as it asked for the link's room. Nor does a send wait in the write of what
 //! was answered sent before it, a batch in front of its message or a record of the ring: it is offered
-//! once, and the message waits for the room behind it as its own policy says. The wait never holds what the link's reader
-//! steps under. The Close of a link waits
-//! for nothing in its call: who closes a session tells every link its end first, holding the
-//! session, and waits for all of them side by side after it ([`StreamFlow::close_turn`]).
+//! once, and the message waits for the room behind it as its own policy says. A batch its sender
+//! keeps is not begun on a stream that takes nothing now, and stays that sender's
+//! ([`StreamFlow::takes_now`]). The wait never holds what the link's reader steps under. The Close of
+//! a link waits for nothing in its call: who closes a session tells every link its end first,
+//! holding the session, and waits for all of them side by side after it ([`StreamFlow::close_turn`]).
 //!
 //! The peer may leave inside that wait. A stream with a reader on another thread is told so by it
 //! ([`StreamFlow::end_wait`]). In a build of one thread nothing else reads the link while the send
@@ -309,9 +310,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// room here: what the stream does not take of it stays first in the ring, for the turns of the
     /// link's close to write. A link that writes nothing more waits with it, as none of its turns
     /// writes. Nor does a frame that may be dropped, whose sender waited what it may as it asked for
-    /// the frame's room, or a batch its sender keeps (`Self::hand_frame`), whose own message waits as
-    /// it asks for the room behind it: what the stream does not take stays there too, answered sent, as a batch
-    /// pushed to upstream's queue is
+    /// the frame's room, or a batch its sender keeps (`Self::hand_frame`), which goes to a stream that
+    /// has room for some of it: what the stream does not take stays there too, answered sent, as a
+    /// batch pushed to upstream's queue is
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `self.s_out.move_batch(batch);`), for
     /// whoever writes the link's rest next. Either is `left`.
     pub(super) fn write_frame(
@@ -330,24 +331,37 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Ok(taken)
     }
 
-    /// Write what was published behind the frame `through` says was written.
-    pub(super) fn settle(&self, tx: &TxHold<'_, C>, through: &wz_session_core::tx_ring::Through) {
+    /// Write what was published with the frame `through` tells of. One behind others of the ring leaves
+    /// with them, and they are waited for as it is where it `waits`, its sender's wait being the
+    /// write's; what stands behind it is another's.
+    pub(super) fn settle(
+        &self,
+        tx: &TxHold<'_, C>,
+        through: &wz_session_core::tx_ring::Through,
+        waits: bool,
+    ) {
         // The stream has just taken what it takes now of a frame it left the rest of.
         let short = through.taken.is_some_and(|taken| taken < through.published);
         if MANY && through.owes && !short {
-            self.write_owed(tx);
+            self.write_records_owed(tx, waits && through.taken.is_none());
         }
     }
 
+    /// Write what the ring owes as far as the stream takes it now ([`Self::write_records_owed`]).
+    #[inline(always)]
+    pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
+        self.write_records_owed(tx, false)
+    }
+
     /// Write every record the ring has published up to the first the session still writes, as far as
-    /// the stream takes them now: not done where it leaves some, which stands as a rest does. Each was
-    /// answered sent, so none is let go for want of room, and none is waited for by a send of another:
-    /// whoever asks for the room they hold waits for it ([`Self::write_rest_within`]). What was
-    /// published is dropped on a link that has ended. A ring of one record owes nothing past a call but
-    /// a rest.
+    /// the stream takes them now, or each whole as a write of it waits where the caller `waits` for them:
+    /// not done where it leaves some, which stands as a rest does. Each was answered sent, so none is
+    /// let go for want of room, and none is waited for by a send of another: whoever asks for the
+    /// room they hold waits for it ([`Self::write_rest_within`]). What was published is dropped on a
+    /// link that has ended. A ring of one record owes nothing past a call but a rest.
     // Out of line: every step of the link that writes what it owes shares it.
     #[inline(never)]
-    pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
+    fn write_records_owed(&self, tx: &TxHold<'_, C>, waits: bool) -> Wrote {
         let mut took = false;
         if !MANY && !self.found().rest_left() {
             return Wrote { done: true, took };
@@ -364,7 +378,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 break;
             };
             let mut failed = None;
-            let written = self.write_records(region, mark, &mut failed);
+            let written = self.write_records(region, (mark, waits), &mut failed);
             if written.is_err() {
                 failed = Some(SocketFault::RING_BROKEN);
             }
@@ -387,7 +401,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Wrote { done: true, took }
     }
 
-    /// Write the ring's first published record, marked `mark`.
+    /// Write the ring's first published record, marked `mark`, as `waits` says.
     #[cfg(not(all(
         any(test, wz_link_parks),
         not(any(feature = "quic", feature = "posted-writes"))
@@ -395,21 +409,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn write_records(
         &self,
         region: &TxRegion<C>,
-        mark: u8,
+        (mark, waits): (u8, bool),
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
         let rest = self.found().rest_left();
-        region.write_first(|record| match self.write_whole(record, rest, true, mark) {
-            Ok(taken) => taken,
-            Err(e) => {
-                *failed = Some(e);
-                0
-            }
-        })
+        region.write_first(
+            |record| match self.write_whole(record, rest, rest || !waits, mark) {
+                Ok(taken) => taken,
+                Err(e) => {
+                    *failed = Some(e);
+                    0
+                }
+            },
+        )
     }
 
     /// Write every record published one after another from the ring's first, marked `mark`, in one
-    /// write of the stream, and what it did not take of them a record at a time.
+    /// write of the stream, and what it did not take of them a record at a time, as `waits` says.
     #[cfg(all(
         any(test, wz_link_parks),
         not(any(feature = "quic", feature = "posted-writes"))
@@ -417,7 +433,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn write_records(
         &self,
         region: &TxRegion<C>,
-        mark: u8,
+        (mark, waits): (u8, bool),
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
         let mut rest_leads = self.found().rest_left();
@@ -439,7 +455,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             for record in records {
                 if let Some(rest) = record.get(passed..).filter(|rest| !rest.is_empty()) {
                     let begun = rest_leads || rest.len() < record.len();
-                    match self.write_whole(rest, begun, true, mark) {
+                    match self.write_whole(rest, begun, rest_leads || !waits, mark) {
                         // None of one it did not begin, which the walk leads with next.
                         Ok(taken) if taken < rest.len() => {
                             return written
@@ -484,6 +500,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// As [`Self::write_rest`]: no service waits for the stream's room.
     pub(super) fn waited_to_write(&self) -> bool {
         false
+    }
+
+    /// Whether the stream takes some of a frame now, no rest left before it: asked for a batch its
+    /// sender keeps, which stays its sender's where there is no room to begin it. A link that writes
+    /// nothing more says so to the hand-over.
+    pub(super) fn takes_now(&self) -> bool {
+        let now = RoomWait::Drop { wait_us: 0 };
+        if self.found().rest_left() && self.write_rest_within(now).room == LinkRoom::Congested {
+            return false;
+        }
+        if self.unwritable() {
+            return true;
+        }
+        let room = self.wait_room(&mut 0).0;
+        match room {
+            Ok(false) if !self.found().wait_spent() => self.found().note_full(true),
+            Err(fault) => self.fail_waiting(fault),
+            _ => {}
+        }
+        room != Ok(false)
     }
 
     /// The record `slot` names, and whether the frame lent in it may be dropped ([`DROPPABLE`]).
