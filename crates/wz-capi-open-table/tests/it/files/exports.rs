@@ -11,14 +11,28 @@ use std::process::Command;
 
 /// The shared library this test was built beside.
 fn library() -> PathBuf {
+    const NAME: &str = "libwz_open_table.so";
     let test = std::env::current_exe().expect("the test's own path");
-    // Where cargo puts it: beside the test in the profile's directory or its `deps`, or uplifted to
-    // the profile's directory above the test's own.
-    let mut dirs = test
+    // Where cargo puts it: beside the test in the profile's directory or its `deps`, above the test
+    // where it is uplifted, or in the directory of the library's own unit beside the test's.
+    let above = test
         .ancestors()
         .skip(1)
         .flat_map(|dir| [dir.to_path_buf(), dir.join("deps")]);
-    dirs.find_map(|dir| Some(dir.join("libwz_open_table.so")).filter(|path| path.exists()))
+    let units = test
+        .ancestors()
+        .nth(3)
+        .and_then(|units| std::fs::read_dir(units).ok());
+    let beside = units
+        .into_iter()
+        .flatten()
+        .filter_map(|unit| unit.ok())
+        .map(|unit| unit.path().join("out"));
+    above
+        .chain(beside)
+        .map(|dir| dir.join(NAME))
+        .filter(|path| path.exists())
+        .max_by_key(|path| path.metadata().and_then(|at| at.modified()).ok())
         .unwrap_or_else(|| panic!("cargo builds the cdylib for the test {}", test.display()))
 }
 
