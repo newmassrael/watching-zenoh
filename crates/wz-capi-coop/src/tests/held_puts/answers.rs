@@ -14,6 +14,9 @@ use super::*;
 /// The room the link's peer has at most: less than any of the long replies takes.
 const WINDOW: usize = 1_000;
 
+/// As many refusals as a program asks for another run behind ([`Answers::link`]).
+const RUNS_TOLD: usize = 32;
+
 /// A program that answers one query with `values`, oldest first, in the runs of a node that waits for
 /// its link's room, and lets go of the query behind the last.
 struct Answers {
@@ -27,6 +30,10 @@ struct Answers {
     /// Puts something that may be dropped behind each refusal, on the reader, which waits for no room.
     puts: Cell<bool>,
     node: Cell<*const AfterAnswer>,
+    /// The node for a link that is asked to run behind each refusal, null for none.
+    link: Cell<*const wz_capi_port::AfterLink>,
+    /// How many of its runs are under way, one in another, and the most that ever were.
+    runs: Cell<(usize, usize)>,
 }
 
 impl Answers {
@@ -39,6 +46,8 @@ impl Answers {
             asks: Cell::new(true),
             puts: Cell::new(false),
             node: Cell::new(core::ptr::null()),
+            link: Cell::new(core::ptr::null()),
+            runs: Cell::new((0, 0)),
         }
     }
 
@@ -86,6 +95,15 @@ impl Answers {
                     }
                     if this.puts.get() {
                         put_beside(&engine, b"beside");
+                    }
+                    // A run that brings itself without an end is told by its count, not by its stack.
+                    if let Some(link) = NonNull::new(this.link.get().cast_mut()) {
+                        if this.refused.get() < RUNS_TOLD {
+                            let (within, most) = this.runs.get();
+                            this.runs.set((within + 1, most.max(within + 1)));
+                            assert_eq!(engine.link_again(link), Ok(()));
+                            this.runs.set((within, this.runs.get().1));
+                        }
                     }
                     return;
                 }
@@ -326,6 +344,57 @@ fn what_waits_behind_a_part_of_a_reply_goes_once_that_went() {
         #[cfg(feature = "link-facts")]
         assert_eq!(lost(&world), 0);
         assert_eq!(sim.clock().now_us(), started, "no wait was made");
+    });
+}
+
+/// A run that goes on with an answer and finds no room asks, as the last of it, for the run of a node that
+/// stands for the link, which is due: that is made, and no run of the answer inside the one that asked. The
+/// CONTROLS are that the other run was made and a reply was refused. Turned red by an ask that looks at the links
+/// again inside the run a look brought (`Session::link_again`): each brings the other, on one stack, for
+/// as long as the link is full.
+#[test]
+fn a_run_of_an_answer_that_asks_for_another_brings_none_of_its_own() {
+    unsafe extern "C" fn counts(context: *mut c_void) {
+        // SAFETY: the counter of the test, which outlives the session.
+        let ran = unsafe { &*context.cast::<Cell<usize>>() };
+        ran.set(ran.get() + 1);
+    }
+    each_seed(|seed| {
+        let world = Dialled::new(seed);
+        let (sim, engine) = (&world.sim, &world.engine);
+        let values = payloads(MANY, LONG);
+        let program = Answers::of(engine, values.clone());
+        let node = program.node();
+        let ran = Cell::new(0_usize);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let link = wz_capi_port::AfterLink::new(counts, context, Awaited::Over);
+        link.pass_from(1);
+        let _closes = Closes(engine);
+        let row = links::asked_row(sim, engine, &world.kept);
+        let filter = engine
+            .declare_write_filter(
+                wz_capi_port::FilterPlane::Subscribers,
+                LIVE,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        // SAFETY: the node stands until the session is closed.
+        let kept = unsafe { engine.after_answer_link(row, NonNull::from(&link), filter) };
+        assert_eq!(kept, Ok(()));
+        program.link.set(&link);
+        sim.bound_streams(WINDOW);
+        // SAFETY: both stand until the session is closed.
+        unsafe { program.answers(engine, row, &node) };
+        sim.steps_until(engine, 0, "every reply to go", || program.is_over());
+        sim.rest(engine);
+        assert_told(&world, 5, &values, &format!("seed {seed:#x}"));
+        assert!(program.refused.get() >= 1, "CONTROL: the link filled");
+        assert!(ran.get() >= 1, "CONTROL: the other run");
+        assert_eq!(program.runs.get(), (0, 1), "seed {seed:#x}: one in another");
     });
 }
 
