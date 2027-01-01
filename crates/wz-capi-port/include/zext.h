@@ -173,6 +173,7 @@
 #include "zext/config.h"
 #include "zext/session.h"
 #include "zext/links.h"
+#include "zext/behaviours.h"
 #include "zext/transport.h"
 #include "zext/report.h"
 #include "zext/routing.h"

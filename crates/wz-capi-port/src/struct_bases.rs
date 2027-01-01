@@ -97,6 +97,7 @@ struct_bases! {
     zext_object_pool_kind_t: 72, 36;
     zext_open_device_t: 96, 56;
     zext_open_options_t: 32, 16;
+    zext_open_refused_t: 24, 12;
     zext_path_tasks_t: 32, 32;
     zext_publisher_capacity_t: 24, 20;
     zext_publisher_delete_options_t: 88, 64;

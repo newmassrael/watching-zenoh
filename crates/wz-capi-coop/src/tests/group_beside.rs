@@ -505,6 +505,9 @@ fn a_reply_waiting_beside_a_group_looks_at_no_clock() {
                     .select_concurrent_reads(reads)
                     .expect("the build's domain holds it");
             });
+            // The member says nothing of itself in the wait but what the test has it put: the
+            // JOINs close behind its first are said by now.
+            sim.opening_passes(|| sim.turns_to_rest());
             let heard = Arc::new(AtomicUsize::new(0));
             let into = heard.clone();
             subscribe(&scene.own, KEY, move |_| {

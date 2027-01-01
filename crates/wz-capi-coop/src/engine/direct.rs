@@ -163,7 +163,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 use wz_session_core::atomic_tx::LegRoom;
-#[cfg(any(feature = "liveliness", feature = "group"))]
+#[cfg(any(feature = "group", feature = "interest-answer", feature = "liveliness"))]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "declare")]
@@ -4846,9 +4846,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let left = match self.long_key(&mut held, record) {
             Some(key) => {
                 let mut owed = false;
-                let left = engine.hand_under_key(held, key, record, &mut |held, named| {
-                    owed = self.request_in(held, named, AskedAt::Lent(None));
-                });
+                let left = engine.hand_under_key(
+                    held,
+                    key,
+                    record,
+                    super::KeyedHand::new(&mut |held, named| {
+                        owed = self.request_in(held, named, AskedAt::Lent(None));
+                    }),
+                );
                 let Some(left) = left else {
                     return owed;
                 };
@@ -8229,8 +8234,8 @@ impl HoldersWait {
         core::mem::take(&mut self.passed)
     }
 
-    /// How long the session's lock is waited for now, in microseconds, naught for a try: `None` where it
-    /// is for as long as its holder has it.
+    /// How long the session's lock is waited for at `now_us`, in microseconds, naught for a try: `None`
+    /// where it is for as long as its holder has it.
     #[cfg(wz_close_hands_on)]
     pub(in crate::engine) fn lock_left_us(&mut self, now_us: u64) -> Option<u64> {
         self.gives_up.then(|| self.left_of_the_close_us(now_us))
@@ -10459,7 +10464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// on the link told to the place as it lets go; `None` while the place holds no link.
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
-    // with its place waited for, as is what a plan's decision left a face owed.
+    // with its place waited for.
     #[cfg(wz_lends_actions)]
     fn lend_actions<U>(
         &self,
@@ -10693,6 +10698,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
+        all(wz_holds_sends, not(wz_told_at_once)),
         all(feature = "gossip", not(wz_told_at_once)),
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
         wz_counts_refused,
@@ -11152,6 +11158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
+        all(wz_holds_sends, not(wz_told_at_once)),
         all(feature = "gossip", not(wz_told_at_once)),
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
         wz_counts_refused,
@@ -12347,7 +12354,12 @@ impl<'e, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     wz_runtime_coop::session_drive::InputStore for RowInput<'_, L, C, Abi>
 {
-    fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
+    fn keep(
+        &self,
+        least: usize,
+        apart: bool,
+        read: wz_runtime_coop::session_drive::OnRoom<'_>,
+    ) -> bool {
         let engine = self.engine;
         let stores = &engine.records_kept;
         // A datagram is no longer than the batch the session said it takes, which its links' buffers
@@ -18942,7 +18954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn judges_calls(&self) -> bool {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            self.direct.walked().nth(1).is_some()
+            self.direct.walks_several()
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
@@ -22788,8 +22800,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held, 0 where a row's link holds input its read took: the dues of its entries and its link's due word, the word read anew first
     /// where its link left it so (`DirectFace::read_word`), in the reader's seat, as a row's read
     /// slot is the seated reader's: a reader that sits there meanwhile reads it itself, and the row
-    /// is due at once until it did. What a program asks between reads; a
-    /// read's wait reads them in its one look at the rows (`Self::walk_faces`). No
+    /// is due at once until it did. What a program asks between reads: it waits on nothing, so
+    /// no entry of the rows is read for it, as a read's wait does in its one look at them
+    /// (`Self::walk_faces`). No
     /// bound over them is kept, so no write of a due reaches past its row.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
@@ -22797,7 +22810,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.dues_walked.fetch_add(1, Ordering::Relaxed);
         let mut due_us = NEVER;
-        let row_us = |face: &DirectFace<L, C, Abi>, _| {
+        for face in self.direct.walked() {
+            // A row that rests has no due and holds nothing.
+            if !face.words.read.marks.turned() {
+                continue;
+            }
+            if face.site.facts().holds_unread() {
+                return 0;
+            }
             if face.word_is_stale() {
                 if let Some(_seat) = self.seat.sit(self) {
                     face.read_word();
@@ -22805,12 +22825,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "threads")]
                 self.hand_over_close();
             }
-            self.row_due_us(face)
-        };
-        match self.walk_faces(NONE_LENT, row_us, &mut due_us, &mut false, None) {
-            Some(_) => due_us,
-            None => 0,
+            due_us = due_us.min(self.row_due_us(face));
         }
+        due_us
     }
 
     /// A read's turn of the row `face`, its read slot held as `slot`: its pump stepped, and its
@@ -24511,7 +24528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }) = stop
                 {
                     walk.go_on(left.at, |rx| {
-                        rx.rest = TakeRest::of(left.unit, left.unread, self.reader_of(face, pass));
+                        rx.rest.go_on(left.unit, left.unread);
                     });
                 }
                 *stop = None;
@@ -26186,13 +26203,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.note_chain_ahead(face, actions);
             }
         };
-        let off_link = if wait {
-            face.lend_actions(PlaceKey::unlocked().waiting(Waiter::Program), step)
-                .is_none()
-        } else {
-            matches!(face.try_lend_actions(step), Lend::Empty)
-        };
-        if off_link && wait {
+        // One lend, whichever it is: `step` lies in this frame, and no copy of it under the write.
+        if matches!(face.lend_actions_where(wait, step), Lend::Empty) && wait {
             self.wrote_off_link();
         }
         refused
@@ -30399,19 +30411,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut takes_back: super::TakesBack<'_, U, L, C, Abi>,
     ) -> Option<(U, super::AtWrite)> {
         let mut decided = None;
-        let mut planning = self.plan_decided(key, made, decide, &mut decided)?;
+        // Borrowed where it was answered: one moved out is laid out twice under the write.
+        let mut planned = self.plan_decided(key, made, decide, &mut decided);
+        let planning = planned.as_mut()?;
         let takes = takes_back.is_some();
         let mut take_back =
             |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
                 if let (Some(take_back), Some(decided)) = (takes_back.as_mut(), &decided) {
-                    take_back(decided, core, legs);
+                    take_back.call(decided, core, legs);
                 }
             };
         let take_back: super::TakesBack<'_, (), L, C, Abi> = match takes {
-            true => Some(&mut take_back),
+            true => Some(super::TakeBack::new(&mut take_back)),
             false => None,
         };
-        let written = self.finish_plan(&mut planning, Some(made), key, None, take_back);
+        let written = self.finish_plan(planning, Some(made), key, None, take_back);
         Some((decided?, written))
     }
 
@@ -30503,7 +30517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused retraction.
         if let Some(take_back) = takes_back.as_mut().filter(|_| refused) {
             cold_path();
-            self.take_back_untold(core, &mut **take_back);
+            self.take_back_untold(core, take_back.reborrow());
             (waits, _) = self.write_told_decided(core, None);
             owes = true;
         }
@@ -30519,10 +30533,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in waits.places() {
             // One taken back is the answer of no write after it.
             let whole = whole.filter(|_| !refused);
-            let take_back: super::TakesBack<'_, (), L, C, Abi> = match &mut takes_back {
-                Some(take_back) => Some(&mut **take_back),
-                None => None,
-            };
+            let take_back: super::TakesBack<'_, (), L, C, Abi> =
+                takes_back.as_mut().map(super::TakeBack::reborrow);
             refused |= self.write_told_of(at, true, whole, take_back, StateTurn::default());
         }
         let written = if refused {

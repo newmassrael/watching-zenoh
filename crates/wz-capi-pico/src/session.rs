@@ -130,7 +130,7 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 // Out of line: it reads the endpoint and its config span into values of its own, which the open that
 // asks ([`open_config`]) would hold room for under every step after.
 #[inline(never)]
-fn listened_link(endpoint: &str) -> Option<UdpLink> {
+pub(crate) fn listened_link(endpoint: &str) -> Option<UdpLink> {
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
     if endpoint.starts_with("reth/") {
         return Some(UdpLink::Group);
