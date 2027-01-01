@@ -5287,10 +5287,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// a read that found none, and what is there ends that wait at once.
     #[inline(always)]
     fn unit_after_read(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
-        #[cfg(not(any(test, wz_readers_wait)))]
+        #[cfg(not(any(test, wz_readers_wait, feature = "session-unicast-accept")))]
         let _ = by;
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
+        }
+        // Another link of the pool waits for a buffer, and this one just gave its own back: what it
+        // holds yet is its next turn's.
+        #[cfg(feature = "session-unicast-accept")]
+        if by.leaves_buffer() && self.gave_back() {
+            cold_path();
+            return Err(true);
         }
         #[cfg(any(test, wz_readers_wait))]
         if let Some(looks) = self.looks_behind(by) {
@@ -5307,6 +5314,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return next.ok_or_else(|| self.none_after());
         }
         self.next_unit().ok_or_else(|| self.none_after())
+    }
+
+    /// Whether the link reads into a pool's buffers and holds none now.
+    #[cfg(feature = "session-unicast-accept")]
+    fn gave_back(&self) -> bool {
+        !self.reads_in_place()
+            && self
+                .rx
+                .reading
+                .try_borrow()
+                .is_ok_and(|reading| reading.buf.is_idle())
     }
 
     /// What a receive behind a unit that handed none says of the link: it holds input, or it ended
@@ -9822,6 +9840,55 @@ mod tests {
             "CONTROL: the stack held nothing more"
         );
         assert!(!control.holds_input(), "CONTROL: so the link waits");
+    }
+
+    /// A link that gave its buffer back while another of the pool waits for one ends its walk there,
+    /// holding input, and the other takes the buffer; it reads on at its next turn. CONTROL: with none
+    /// waiting, and where the buffer holds a batch more, the walk goes on. Turned red by a walk that
+    /// takes the buffer it gave back again (`Self::unit_after_read`), or by one that ends with part of
+    /// its buffer unread, which would keep the buffer from the other.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_link_leaves_the_buffer_it_gave_back_to_one_that_waits() {
+        let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
+        for awaited in [true, false] {
+            let by = WalkedBy::READER.awaited(awaited);
+            let buffers = pool(1);
+            let (link, other) = (pooled(buffers), pooled(buffers));
+            queue(&link, &full);
+            queue(&link, &full);
+            queue(&other, &batch(b"other"));
+            let unit = link.next_unit().expect("the first batch");
+            assert!(other.next_unit().is_none(), "the one buffer is held");
+            assert!(other.waits_for_buffer(), "the other waits for it");
+            match link.unit_after(unit, by) {
+                Ok(next) => {
+                    assert!(!awaited, "took the buffer it gave back again");
+                    assert!(other.waits_for_buffer(), "CONTROL: the other waits on");
+                    let _ = link.unit_over(next, AfterUnit::Passed);
+                }
+                Err(more) => {
+                    assert!(awaited, "CONTROL: a walk nobody waits behind goes on");
+                    assert!(more, "the next batch is its next turn's");
+                    assert_eq!(buffers.in_use(), 0, "the buffer is free");
+                }
+            }
+            assert_eq!(received(&other).as_deref(), Some(&b"other"[..]));
+            assert_eq!(
+                received(&link),
+                awaited.then(|| full[2..].to_vec()),
+                "read on at its next turn"
+            );
+        }
+        let buffers = pool(1);
+        let link = pooled(buffers);
+        queue(&link, &[batch(b"one"), batch(b"two")].concat());
+        let unit = link.next_unit().expect("the first batch");
+        assert!(
+            link.unit_after(unit, WalkedBy::READER.awaited(true))
+                .is_ok(),
+            "CONTROL: a buffer that holds a batch more is read on"
+        );
     }
 
     /// Over a pool of one buffer, a link whose only buffer a payload keeps cannot leave it: it

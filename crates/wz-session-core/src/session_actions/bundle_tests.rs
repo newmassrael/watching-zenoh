@@ -14319,25 +14319,92 @@ mod link_stamps {
 /// The session's `keep-alive-pace`: when a link's KeepAlive leaves, judged by its tick or by its
 /// last send, and the build that carries only the tick.
 mod keep_alive_pace {
-    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[cfg(feature = "transport-keepalive")]
     use super::keeping_alive_by;
 
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
-    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        any(
+            wz_emits_bytes,
+            all(
+                feature = "tx-lend-only",
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
+        )
+    ))]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
+        #[cfg_attr(not(feature = "carries-keep-alive-after-send"), allow(unused_mut))]
         let mut route = actions.route();
+        #[cfg(feature = "carries-keep-alive-after-send")]
         if route.clock.is_some() {
             route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
+        #[cfg(not(feature = "carries-keep-alive-after-send"))]
+        let _ = at;
         super::hand_frame(
             &route,
             &actions.link.tx,
             crate::reliability::Reliability::Reliable,
             crate::qos::Priority::Control,
         );
+    }
+
+    /// A frame its link did not take is no speech of the line, whatever the pace: the KeepAlive due at
+    /// the end of a silent interval leaves for it. The CONTROL is the same frame taken, which holds that
+    /// KeepAlive back. Turned red by a frame that marks its link before the link answered for it
+    /// (`TransportTx::told`), or that stamps its time there (`TxRoute::emit`, `TxRoute::commit_record`).
+    #[cfg(all(
+        feature = "transport-keepalive",
+        any(
+            wz_emits_bytes,
+            all(
+                feature = "tx-lend-only",
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
+        )
+    ))]
+    #[test]
+    fn a_frame_its_link_refuses_holds_no_keep_alive_back() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use core::sync::atomic::{AtomicBool, Ordering};
+        type Refuses = fn(&super::CountingLink) -> &AtomicBool;
+        let refusals: [Refuses; 2] = [|link| &link.oversize, |link| &link.refuses];
+        for pace in super::paces() {
+            for refusal in core::iter::once(None).chain(refusals.map(Some)) {
+                let (actions, link, interval) = keeping_alive_by(pace);
+                let before = link.written.load(Ordering::SeqCst);
+                if let Some(refuses) = refusal {
+                    refuses(&link).store(true, Ordering::SeqCst);
+                }
+                send_at(&actions, interval / 2);
+                if let Some(refuses) = refusal {
+                    refuses(&link).store(false, Ordering::SeqCst);
+                }
+                let wrote = usize::from(refusal.is_none());
+                assert_eq!(
+                    link.written.load(Ordering::SeqCst) - before,
+                    wrote,
+                    "CONTROL: {pace:?}"
+                );
+                let due = match refusal {
+                    None => K::WithinInterval,
+                    Some(_) => K::Emitted,
+                };
+                assert_eq!(
+                    crate::drive::check_keepalive_deadline(&*actions, interval),
+                    due,
+                    "{pace:?}"
+                );
+            }
+        }
     }
 
     /// Under `after-last-send` a KeepAlive leaves one interval after the line last spoke: a frame

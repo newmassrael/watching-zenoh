@@ -649,6 +649,98 @@ fn a_groups_window_the_host_refuses_answers_as_the_put_in_it() {
     });
 }
 
+/// A member whose puts the host refuses one after another, for longer than its lease and each well
+/// inside it, stays in its group: its KeepAlives go on beside them, as nothing of a refused put reaches
+/// the line, and the first put the host takes is heard. However it paces its keep-alives. The CONTROLs
+/// are that each put met its refusal and was told so, and that the members knew each other before. Turned
+/// red by a frame its link did not take that counts as the line speaking (`TransportTx::told`,
+/// `TxRoute::emit`).
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_member_whose_puts_the_host_refuses_keeps_its_place_in_the_group() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SubscriberSink};
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/group/full";
+    const LEASE_MS: u64 = 1_000;
+    const APART_MS: u64 = LEASE_MS / 5;
+    /// EPERM, as Linux numbers it: a filter of the host's, which takes the next datagram or not.
+    const FILTERED: i32 = 1;
+    #[cfg(feature = "keep-alive-after-send")]
+    const PACES: &[KeepAlivePace] = &[KeepAlivePace::Tick, KeepAlivePace::AfterLastSend];
+    #[cfg(not(feature = "keep-alive-after-send"))]
+    const PACES: &[KeepAlivePace] = &[KeepAlivePace::Tick];
+    each_seed(|seed| {
+        for &pace in PACES {
+            let case = format!("{pace:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let member = filling_member_of(
+                &sim,
+                |config| config.groups[0].profile.lease_ms = LEASE_MS,
+                |policy| {
+                    policy
+                        .select_keep_alive_pace(pace)
+                        .expect("a build carrying the pace admits it");
+                },
+            );
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let other = open_member_under(&sim, at, 0xb2, |_| {}, |_| {});
+            let turned = [&other, &member].map(|session| sim.beside(session));
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().push(sample.payload.to_vec());
+            });
+            other
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("the subscriber is declared");
+            let listed = || [&other, &member].map(|member| member.group_member_zids().len());
+            let pass = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.advance_ms(10);
+                    sim.turns_to_rest();
+                }
+            };
+            sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
+            // Past the JOINs a session says again soon after it begins.
+            pass(3 * LEASE_MS);
+            assert_eq!(listed(), [1, 1], "CONTROL: {case}");
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            let put = |value: &[u8]| {
+                member.publish_on_wire_all(KEY, &WireKey::literal(), value, &options)
+            };
+            for nth in 0..3 * LEASE_MS / APART_MS {
+                sim.refuse_next_datagram_of(SESSION_HOST, 0, FILTERED);
+                assert!(put(b"refused").is_err(), "CONTROL: put {nth}, {case}");
+                assert!(!sim.owes_a_refusal(SESSION_HOST), "CONTROL: {nth}, {case}");
+                pass(APART_MS);
+                assert_eq!(listed(), [1, 1], "after put {nth}, {case}");
+            }
+            assert_eq!(put(b"taken"), Ok(0), "{case}");
+            sim.turns_to_rest();
+            assert_eq!(*heard.lock().unwrap(), [b"taken".to_vec()], "{case}");
+            drop(turned);
+            SessionDrive::close(&*other);
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
 /// The end of a group's window speaks for every put the window took: where the socket has room again
 /// within a blocking put's wait they leave in one datagram and the end is written, and where it has none
 /// the end is not written once that wait is over, each of them counted lost once. The CONTROLs are that
@@ -1760,7 +1852,7 @@ fn a_full_groups_socket_is_open_until_the_put_that_waits_for_it_lets_go_of_it() 
 /// The socket a close waits on for its full group's room is closed by no other close while the wait names
 /// it: a second close of the session, made by another thread, ends beside the wait, and the socket goes
 /// as the wait lets go of it. The CONTROL is that the second close ran inside the wait. Turned red by a
-/// close that names the group's socket and holds nothing of it (`Session::rest_for_groups`).
+/// close that names the group's socket and holds nothing of it (`Session::rest_for_room`).
 #[cfg(all(wz_behind_waiters, feature = "liveliness"))]
 #[test]
 fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it() {

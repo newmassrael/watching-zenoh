@@ -504,7 +504,7 @@ fn a_close_says_what_its_group_was_never_told() {
 /// is bounded at a look, as the program says when it has room. The CONTROLs are the token told with
 /// room, and nothing taken while the stack is full. Turned red by a close that waits for the room of
 /// its links and not of its groups (`Session::write_rows_left`), and by one that names no room of a
-/// program's link (`Session::rest_for_groups`).
+/// program's link (`Session::rest_for_room`).
 #[cfg(feature = "app-transport")]
 #[test]
 fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
