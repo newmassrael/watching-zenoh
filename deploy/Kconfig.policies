@@ -2791,7 +2791,9 @@ config WZ_POLICY_TX_HELD_WAIT
 	  for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
 	  that only writes, it waits for its turn within wait_before_drop either way,
 	  where faces send from places of their own and a send that waits holds none.
-	  A build without the tx-held-wait capability has only off.
+	  A build without the tx-held-wait capability has only off. The name and both
+	  values stay: a later build in which neither changes anything still reads them,
+	  and says once in its log that the policy does nothing there.
 	  Upstream: zenoh-pico's dropping send tries its transmit lock and drops the
 	  message when another send holds it, in a client and on a group. A peer's put
 	  takes the lock of its peers first and waits for that with no bound

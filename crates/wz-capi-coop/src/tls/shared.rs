@@ -12,6 +12,7 @@
 //! value and the last session's drop is no longer the last, or it finds none.
 
 use alloc::vec::Vec;
+use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 use wz_heap::Block;
@@ -45,34 +46,68 @@ struct Made<T: 'static> {
 
 impl<T> Drop for Made<T> {
     fn drop(&mut self) {
-        let row = self.table.take_row(NonNull::from(&*self));
-        // What the value was made of goes once the table is let go of.
-        drop(row);
+        end_row(&self.table.0, NonNull::from(&*self).cast());
     }
 }
 
-/// What one value was made of, which an open is compared with to share it.
-struct Row<T: 'static> {
-    /// The value, whose place stands while its row is here: its drop takes the row out first.
-    at: NonNull<Made<T>>,
+/// What one value was made of, which an open is compared with to share it. It names no type of
+/// value, so the tables of every kind of value are searched and let go of by the same bodies.
+struct Row {
+    /// The `Made<T>` of the table's `T`, whose place stands while its row is here: its drop takes the
+    /// row out first.
+    at: NonNull<()>,
     /// What names the value and is no secret: a certificate chain, a pre-shared key's identity.
     public: Vec<u8>,
     secret: SecretBytes,
 }
 
 // SAFETY: a row reaches its value by taking a count of it, and hands that holder to the thread that
-// asks, as a `Shared` sent there would be.
-unsafe impl<T: Send + Sync> Send for Row<T> {}
+// asks, as a `Shared` sent there would be: its table is shared between threads only where such a
+// `Shared` is (`OpenMaterial`'s second field).
+unsafe impl Send for Row {}
+
+type ValueRows = Block<Vec<Row>>;
 
 /// The values the open sessions hold, by what each was made of; none until the first is asked for,
 /// so a static of it is zero, and a library's file holds none of its bytes.
-pub(crate) struct OpenMaterial<T: 'static>(Mutex<Option<ValueRows<T>>>);
+pub(crate) struct OpenMaterial<T: 'static>(Mutex<Option<ValueRows>>, PhantomData<Shared<T>>);
 
-type ValueRows<T> = Block<Vec<Row<T>>>;
+/// The row of the value at `at` taken out of `table`, if it has one.
+#[inline(never)]
+fn end_row(table: &Mutex<Option<ValueRows>>, at: NonNull<()>) {
+    let mut rows = table.lock();
+    let row = rows.as_mut().and_then(|rows| {
+        let row = rows.iter().position(|row| row.at == at)?;
+        Some(rows.swap_remove(row))
+    });
+    // What the value was made of goes once the table is let go of.
+    drop(rows);
+    drop(row);
+}
+
+/// The rows of `table`, made with its first; `None` where the heap has no room for them.
+fn rows_of(table: &mut Option<ValueRows>) -> Option<&mut ValueRows> {
+    if table.is_none() {
+        *table = Some(Block::try_new(Vec::new()).ok()?);
+    }
+    table.as_mut()
+}
+
+/// Copies of `public` and `secret` for one row more of `rows`, which has room for it after; `None`
+/// where the heap has no room for any of them.
+#[inline(never)]
+fn room_for_row(
+    rows: &mut ValueRows,
+    public: &[u8],
+    secret: &SecretBytes,
+) -> Option<(Vec<u8>, SecretBytes)> {
+    rows.try_reserve(1).ok()?;
+    Some((heap_copy(public)?, secret.try_clone()?))
+}
 
 impl<T> OpenMaterial<T> {
     pub(crate) const fn new() -> Self {
-        Self(Mutex::new(None))
+        Self(Mutex::new(None), PhantomData)
     }
 
     /// The value of `public` and `secret` that a session holds, or else the one `make` makes now;
@@ -84,24 +119,17 @@ impl<T> OpenMaterial<T> {
         make: impl FnOnce() -> Result<T, HostTlsError<E, M>>,
     ) -> Result<OpenValue<T>, HostTlsError<E, M>> {
         let mut table = self.0.lock();
-        let rows = match &mut *table {
-            Some(rows) => rows,
-            none => {
-                let rows = Block::try_new(Vec::new()).map_err(|_| HostTlsError::NoMemory)?;
-                none.insert(rows)
-            }
-        };
+        let rows = rows_of(&mut table).ok_or(HostTlsError::NoMemory)?;
         let found = rows
             .iter()
             .filter(|row| row.public == public && row.secret == *secret)
-            // SAFETY: the value's place stands while its row is in the table, which is locked.
-            .find_map(|row| unsafe { Shared::retain_live(row.at) });
+            // SAFETY: a row of this table names a `Made<T>`, whose place stands while the row is in
+            // the table, which is locked.
+            .find_map(|row| unsafe { Shared::retain_live(row.at.cast::<Made<T>>()) });
         if let Some(value) = found {
             return Ok(OpenValue(value));
         }
-        rows.try_reserve(1).map_err(|_| HostTlsError::NoMemory)?;
-        let public = heap_copy(public).ok_or(HostTlsError::NoMemory)?;
-        let secret = secret.try_clone().ok_or(HostTlsError::NoMemory)?;
+        let (public, secret) = room_for_row(rows, public, secret).ok_or(HostTlsError::NoMemory)?;
         let made = Made {
             value: make()?,
             table: self,
@@ -109,7 +137,7 @@ impl<T> OpenMaterial<T> {
         match Shared::try_boxed(made) {
             Ok(value) => {
                 rows.push(Row {
-                    at: Shared::as_ptr(&value),
+                    at: Shared::as_ptr(&value).cast(),
                     public,
                     secret,
                 });
@@ -122,14 +150,6 @@ impl<T> OpenMaterial<T> {
                 Err(HostTlsError::NoMemory)
             }
         }
-    }
-
-    /// The row of the value at `at` taken out of the table, if it has one.
-    fn take_row(&self, at: NonNull<Made<T>>) -> Option<Row<T>> {
-        let mut table = self.0.lock();
-        let rows = table.as_mut()?;
-        let row = rows.iter().position(|row| row.at == at)?;
-        Some(rows.swap_remove(row))
     }
 }
 

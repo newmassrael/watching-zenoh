@@ -8531,16 +8531,16 @@
 
 # The facts of a session in the form whose engine numbers links and takes the policy of link sets
 # for a feature other than the doors that state one (`call-cause`).
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed" = "wz-capi-pico|hook|ext_interface::tests::the_facts_say_which_|"
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed app-transport" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed call-cause" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed config-drive" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed config-policy" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed connectivity" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed e2e-receiver" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed session-step" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed time-base" = ""
-"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed transfer-endpoint" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254" = "wz-capi-pico|hook|ext_interface::tests::the_facts_say_which_|"
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 app-transport" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 call-cause" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 config-drive" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 config-policy" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 connectivity" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 e2e-receiver" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 session-step" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 time-base" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:71039254 transfer-endpoint" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db" = "wz-capi-pico|lane|ffi::tests::|"
 "wz-capi-pico:ffi::tests:::9ec8c2db -default" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db advanced" = ""
@@ -12898,13 +12898,13 @@
 
 # A message behind a kept Request, of a kind the build reads nothing of among them: the build has no
 # decoder of a Response, which the wide legs have.
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c" = "wz-session-core|hook|driver_loop::line_tests::|"
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c codec-push" = ""
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c codec-request" = ""
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c rx-push" = ""
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c rx-request" = ""
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c session-unicast" = ""
-"wz-session-core:driver_loop::line_tests:::e4b7cd6c storage-profile" = ""
+"wz-session-core:driver_loop::line_tests:::dc66fb98" = "wz-session-core|hook|driver_loop::line_tests::|"
+"wz-session-core:driver_loop::line_tests:::dc66fb98 codec-push" = ""
+"wz-session-core:driver_loop::line_tests:::dc66fb98 codec-request" = ""
+"wz-session-core:driver_loop::line_tests:::dc66fb98 rx-push" = ""
+"wz-session-core:driver_loop::line_tests:::dc66fb98 rx-request" = ""
+"wz-session-core:driver_loop::line_tests:::dc66fb98 session-unicast" = ""
+"wz-session-core:driver_loop::line_tests:::dc66fb98 storage-profile" = ""
 
 # The number a Push carries (`group-link-once`) read where its frame lies.
 "wz-session-core:driver_loop::record_view_tests:::47e55521" = "wz-session-core|hook|driver_loop::record_view_tests::|"

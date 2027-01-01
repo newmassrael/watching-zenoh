@@ -117,13 +117,13 @@ fn owing(sim: &Sim, peer: &StandIn, engine: &EngineHold<IpEngine>, rid: u32) {
     assert_eq!(engine.answers_expired(), before, "CONTROL: they wait");
 }
 
-/// A query kept behind a query whose answers spent the wait for a peer that takes nothing waits on, as
-/// the link has no more room for its answer than before, and is answered once the peer takes what it was
-/// owed: an answer waits for the peer whole again then. Both hold where the stack counts nothing of its
-/// peer. The CONTROL is the first query's wait, whole. Turned red by a query handed past the wait of the
-/// answers before it (`owed::Debts::requests_wait`), or by a rest that outlives what the peer took.
+/// The answers of a query kept behind a query whose answers spent the wait for a peer that takes
+/// nothing wait for nothing more. Once the peer took what it was owed, an answer waits for it whole
+/// again. Both hold where the stack counts nothing of its peer. The CONTROL is the first query's
+/// wait, whole. Turned red by a wait each answer counts from its own beginning
+/// (`Session::owed_until`), or by a rest that outlives what the peer took.
 #[test]
-fn a_later_query_of_a_stopped_peer_waits_past_the_wait_of_the_answer_before_it() {
+fn a_later_answer_to_a_stopped_peer_waits_for_nothing_more() {
     each_seed(|seed| {
         for uncounted in [false, true] {
             let (sim, peer, engine) = answering(seed, true, uncounted);
@@ -139,11 +139,8 @@ fn a_later_query_of_a_stopped_peer_waits_past_the_wait_of_the_answer_before_it()
                     (WAIT_US..WAIT_US + SOON_US).contains(&first_us),
                     "CONTROL: {first_us} us, {of}"
                 );
-                let from_us = sim.clock().now_us();
-                sim.steps_with_time(&engine, STEP_MS, "two waits more", || {
-                    sim.clock().now_us() - from_us >= 2 * WAIT_US
-                });
-                assert_eq!(engine.answers_expired(), before + 1, "it waits, {of}");
+                let later_us = until_expired(&sim, &engine, before + 2);
+                assert!(later_us <= SOON_US, "{later_us} us, {of}");
                 sim.give_room(STAND_IN_AT);
                 sim.rest(&engine);
                 assert_eq!(
@@ -588,14 +585,15 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
     });
 }
 
-/// While its peer takes nothing, queries answered with a reply and queries answered with none, asked one
-/// and one, many times the rows where their numbers follow one another and
-/// some times where they lie a few apart, wait: each is handed as the peer reads, and ends once, the ones
-/// with a reply whole and the others with none. The CONTROL is that the peer hears no end while it takes nothing.
-/// Turned red by a query handed with no room for its answer (`owed::Debts::requests_wait`), whose reply
-/// is refused then.
+/// While its peer takes nothing, the read goes on over queries whose answers were cut and queries whose
+/// answers are whole, asked one and one, many times the rows where their numbers follow one another and
+/// some times where they lie a few apart, as a row says how each of a few numbers ends: each is handed or refused, and ends once as the peer reads, no whole answer said to be cut and
+/// no cut one said to be whole. The CONTROL is that the peer hears no end while it takes nothing.
+/// Turned red by ends that share a row only where they are alike
+/// (`wz_session_core::query_rows::FinalHolds::join_ends`), or by a last row a query takes from the ends
+/// of those refused behind it (`FinalHolds::arrive_answering`).
 #[test]
-fn queries_of_every_kind_wait_for_room_and_each_ends_once() {
+fn a_read_goes_on_over_ends_of_every_kind() {
     each_seed(|seed| {
         for (apart, times) in [(1, 12), (2, 4), (3, 2)] {
             let of = format!("{apart} apart, seed {seed:#x}");
@@ -608,13 +606,14 @@ fn queries_of_every_kind_wait_for_room_and_each_ends_once() {
             }
             filled.pass(2 * WAIT_US);
             assert_eq!(filled.ends(), vec![0; filled.asked.len()], "CONTROL: {of}");
-            let handed = filled.handed.lock().len();
-            assert!(handed < filled.asked.len(), "the others wait, {of}");
+            assert!(!filled.engine.reads_stopped_for_room(), "{of}");
+            assert_eq!(filled.sim.waiting_for_the_session(), 0, "all read, {of}");
             filled.ends_each(&of);
-            assert_eq!(*filled.handed.lock(), filled.asked, "each handed, {of}");
+            let handed = filled.handed.lock().clone();
             for (nth, rid) in filled.asked.iter().enumerate() {
                 let (replies, errs, _) = heard_of(&filled.peer, *rid);
-                assert_eq!((replies, errs), (nth % 2, 0), "query {rid}, {of}");
+                let whole = nth % 2 == 0 && handed.contains(rid);
+                assert_eq!(replies + errs == 0, whole, "query {rid}, {of}");
             }
         }
     });
@@ -805,16 +804,16 @@ fn queries_kept_as_their_link_ends(silent: bool) {
     });
 }
 
-/// Two sessions kept past an expiry that each ask the other more gets at once than its session keeps
-/// while it has no room to answer: each stream fills with answers the other reads only behind the gets
-/// it keeps, so neither moves, and the lease ends the link of the two, within two leases of the last
-/// byte that moved. Every get ends then, and one that heard no answer is told of it by an Err; none is
-/// left hanging. No reply is refused before, as no query is handed with no room for its answer. The
-/// CONTROL is that the two did stand still: some gets asked of the other were answered and some not.
-/// Turned red by a get left hanging on a link that ended, or by a link that stands still past its lease.
+/// Two sessions that each ask the other many gets at once, some answered with a long reply, some with
+/// none and some by a queryable of the asker's own, so the queries of a link that end alike lie apart
+/// in number, many times the rows a session has for them: each reads on while its peer owes it, so
+/// both links stay up and each get ends once. The CONTROL is that answers were refused for want of
+/// room, and that the link stands with rows enough for the ends. Turned red by a read that stops at an
+/// end no row has a place for (`wz_session_core::query_rows::FinalHolds::keep_end`): both stop,
+/// neither's stream moves, and the lease ends the link of two that live.
 #[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
 #[test]
-fn two_sessions_that_fill_each_other_with_gets_end_their_link_by_its_lease_and_every_get() {
+fn two_sessions_that_ask_each_other_for_answers_of_every_kind_keep_their_link() {
     use super::super::get::{ask, remote_get};
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::query_mode::ConsolidationMode;
@@ -904,11 +903,9 @@ fn two_sessions_that_fill_each_other_with_gets_end_their_link_by_its_lease_and_e
                     legs.push(leg);
                 }
             }
-            let from_us = sim.clock().now_us();
             sim.turns_with_time(20, "every get to end", || {
                 legs.iter().all(|leg| leg.lock().unwrap().ended)
             });
-            let took_ms = (sim.clock().now_us() - from_us) / 1_000;
             let of = format!(
             "{} us, stopped {:?}, waiting {}, expired {:?}, refused {:?}, {rows} rows, seed {seed:#x}",
             sim.clock().now_us(),
@@ -919,40 +916,33 @@ fn two_sessions_that_fill_each_other_with_gets_end_their_link_by_its_lease_and_e
         );
             assert_eq!(
                 (a.faces_up(), b.faces_up()),
-                (1, 1),
-                "the link of the two ends, {of}"
+                (2, 2),
+                "both links stay up, {of}"
             );
-            assert!(took_ms <= 2 * LEASE_MS + 100, "{took_ms} ms, {of}");
-            // The gets a queryable of the other answers with a reply, two of every four.
-            let said = legs
+            let whole = legs
                 .iter()
-                .enumerate()
-                .filter(|(at, _)| matches!(at / 2 % 4, 0 | 3))
-                .map(|(_, leg)| leg.lock().unwrap().replies.clone())
-                .collect::<Vec<_>>();
-            let whole = (said.iter())
-                .filter(|heard| heard.iter().any(|reply| reply.2.len() == 768))
+                .filter(|leg| {
+                    let leg = leg.lock().unwrap();
+                    leg.replies.iter().any(|reply| reply.2.len() == 768)
+                })
                 .count();
-            assert!(
-                whole > 0 && whole < said.len(),
-                "CONTROL: {whole} answers went, {of}"
-            );
-            let unsaid = said.iter().filter(|heard| heard.is_empty()).count();
-            assert_eq!(unsaid, 0, "gets that heard nothing of {}, {of}", said.len());
+            assert!(whole < GETS, "CONTROL: {whole} answers went, {of}");
         }
     });
 }
 
 /// A peer asks many queries, each with a small put behind it in a frame of its own, and takes none of
 /// the answers until it asked them all, or until the session reads no more of them; and reads then, at
-/// once or once the wait for its room is long over. No query is handed to the program before the answers
-/// to those before it left, so none of its replies is refused: each query is answered whole, in the order
-/// asked, and the end of one goes before the reply to the next. The CONTROL is that some query waits
-/// while the peer takes nothing. Turned red by a query handed while an answer waits past its wait for
-/// room (`owed::Debts::requests_wait`), or by a reply that goes before the end of the query before its
-/// own.
+/// once or once the wait for its room is long over. Read at once, no query is handed to the program
+/// before the answers to those before it left, so each is answered whole, in the order asked, and the end
+/// of one goes before the reply to the next. Read late, the queries that waited were handed with the link
+/// as full as before: they are handed in the order asked and each ends once, with its one reply, or with
+/// an Err where that reply was refused. Nothing is said then of the order between two queries' answers.
+/// The CONTROL is that some query waits while the peer takes nothing, and that some reply is refused
+/// where it is late. Turned red by a query handed before the wait for room is spent
+/// (`owed::Debts::requests_wait`), or by a refused reply whose get ends with no Err.
 #[test]
-fn a_peer_that_reads_late_is_answered_every_query_whole_and_in_order() {
+fn every_query_of_a_peer_that_reads_late_is_handed_in_order_and_ends_once() {
     /// As many as any queue between the two could hide.
     const ASKED_IN_ALL: u32 = 5_000;
     const REPLY: usize = 1_500;
@@ -1012,27 +1002,39 @@ fn a_peer_that_reads_late_is_answered_every_query_whole_and_in_order() {
             }
         }
         let read_to = rid;
+        assert!(
+            handed.lock().len() < read_to as usize,
+            "CONTROL: a query waits of {read_to}, {of}"
+        );
         let clock = sim.clock();
         let from_us = clock.now_us();
         sim.steps_with_time(&engine, STEP_MS, "the peer to be late", || {
             clock.now_us() - from_us >= late_us
         });
-        assert!(
-            handed.lock().len() < read_to as usize,
-            "CONTROL: a query waits of {read_to}, {of}"
-        );
-        assert_eq!(
-            refused.lock().len(),
-            0,
-            "the replies of {:?}.. of {read_to} refused, {of}",
-            refused.lock().first()
-        );
+        let short = refused.lock().clone();
+        assert_eq!(short.is_empty(), late_us == 0, "{short:?} refused, {of}");
         sim.give_room(STAND_IN_AT);
         for rid in read_to + 1..=ASKED_IN_ALL {
             ask(rid);
         }
         sim.rest(&engine);
-        assert_eq!(*refused.lock(), [], "none refused as it reads, {of}");
+        assert_eq!(*refused.lock(), short, "none refused as it reads, {of}");
+        let in_order: Vec<u32> = (1..=ASKED_IN_ALL).collect();
+        assert_eq!(*handed.lock(), in_order, "each handed in order, {of}");
+        assert_eq!(engine.faces_up(), 1, "the link stays up, {of}");
+        if late_us != 0 {
+            for rid in 1..=read_to {
+                let due = if short.contains(&rid) {
+                    (0, 1, 1)
+                } else {
+                    (1, 0, 1)
+                };
+                assert_eq!(heard_of(&peer, rid), due, "query {rid}, {of}");
+            }
+            let finals = peer.seen(|s| s.answers.iter().filter(|kind| **kind == "final").count());
+            assert_eq!(finals, ASKED_IN_ALL as usize, "each ends once, {of}");
+            continue;
+        }
         let heard: Vec<(&str, u32)> = peer.seen(|s| {
             let ids = s.answer_ids.iter().copied();
             s.answers.iter().map(|kind| &**kind).zip(ids).collect()
@@ -1042,6 +1044,5 @@ fn a_peer_that_reads_late_is_answered_every_query_whole_and_in_order() {
             .collect();
         let first = heard.iter().zip(&whole).position(|(is, due)| is != due);
         assert_eq!((heard.len(), first), (whole.len(), None), "{of}");
-        assert_eq!(engine.faces_up(), 1, "the link stays up, {of}");
     }
 }

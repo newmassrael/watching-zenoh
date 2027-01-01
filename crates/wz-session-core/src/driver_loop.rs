@@ -1113,7 +1113,7 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
 // a word is on a 32-bit target, where the alignment of the SN alone would pad the head by a word more
 // in every record of it.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(target_pointer_width = "32", repr(packed(4)))]
+#[cfg_attr(target_pointer_width = "32", repr(Rust, packed(4)))]
 pub(crate) struct RecordHead<'f> {
     sn: u64,
     // The frame the record lies in where the link lent one as shareable storage
@@ -3671,7 +3671,9 @@ fn takes_late<'f, F: EventSink + ?Sized>(
         feature = "storage-profile"
     )
 ))]
-#[inline(always)]
+// One body for every kind's read and every consumer, where a walk of the build is shown to a look.
+#[cfg_attr(any(wz_keeps_unmet, wz_hears_lists), cold, inline(never))]
+#[cfg_attr(not(any(wz_keeps_unmet, wz_hears_lists)), inline(always))]
 fn pass_over<'f>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: &RecordPlace<'f, 'f>,

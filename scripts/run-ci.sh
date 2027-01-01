@@ -28132,12 +28132,8 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_client_that_scouted_its_node_does_not_search_again_when_it_is_lost_on_wz_and_libzenohc"
-    # R3126 -- an IPv6 scouting group, on the four scopes one can have. The real library fails the
-    # open on a link-local group (the kernel refuses to bind a link-local multicast address that
-    # carries no scope id; upstream binds the scouting socket to the group itself) and opens on a
-    # wider one but finds nobody (its default interface list holds IPv4 addresses alone). wz was
-    # refused by the config parser, then opened on a link-local group because it bound the
-    # wildcard; the group-address bind is `UdpDriver::bind_scouting_group`.
+    # R3126 -- an IPv6 scouting group of a scope wider than a link's own. The real library opens on
+    # one and finds nobody: its default interface list holds IPv4 addresses alone.
     wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
     _runci_leg a-node-scouting-on-an-ipv6-group-behaves-identically-on-wz-and-libzenohc --after capi-c.oracle-coop -- _runci_guarded_test \
         "C1cc a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc" \
@@ -28145,6 +28141,16 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc"
+    # The same of a link's own scope, where the two part. The real library fails the open: it binds
+    # the scouting socket to the group with no scope id, which the kernel refuses. wz binds the
+    # group in the zone of an interface, and two wz peers find each other on it.
+    wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
+    _runci_leg a-node-scouting-on-an-ipv6-group-of-a-links-scope-opens-where-libzenohc-cannot --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_node_scouting_on_an_ipv6_group_of_a_links_scope_opens_where_libzenohc_cannot" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_node_scouting_on_an_ipv6_group_of_a_links_scope_opens_where_libzenohc_cannot"
     # R3127 -- the same group with an IPv6 interface named for it, on every address of the host
     # that can carry one. The real library takes the address literal as the interface and joins
     # the group once, on interface 0, so whether its Scout is heard is the host's (two peers find

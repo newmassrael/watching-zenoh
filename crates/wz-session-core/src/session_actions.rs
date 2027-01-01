@@ -21182,13 +21182,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::extbound::InterestSent;
         cfg!(all(feature = "declare-interest", feature = "alloc"))
             && self.meets_remote_as_peer_hat() == Some(true)
-            && self.carries_interest(InterestSent::Final)
-            && self.carries_interest(InterestSent::Ask {
-                current: true,
-                future: true,
-                entities: true,
-                tokens: true,
-            })
+            && [
+                InterestSent::Final,
+                InterestSent::Ask {
+                    current: true,
+                    future: true,
+                    entities: true,
+                    tokens: true,
+                },
+            ]
+            .into_iter()
+            .all(|sent| self.carries_interest(sent))
     }
 
     /// Ask the peer of this link for the key it declared under `number`, under `interest_id`

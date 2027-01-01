@@ -199,6 +199,47 @@ fn a_put_laid_for_a_full_group_waits_for_its_room() {
     });
 }
 
+/// A droppable put that waits for its full group's room, its link's place held by a thread that runs no more,
+/// is laid for the link and answered as sent, as one of no group is: the peer hears it once as the session is
+/// read next. CONTROL: no datagram left for the group. Turned red by a first pass made in the wait that lays
+/// nothing (`Session::later_pass`), whose put the peer never hears.
+#[cfg(all(feature = "multicast-beside-unicast", wz_face_places, wz_send_waits))]
+#[test]
+fn a_put_kept_out_of_its_links_place_as_it_waits_for_its_group_is_laid_for_the_link() {
+    use crate::tests::CatchAll;
+    drawn_schedules(|sim| {
+        let to = SocketAddr::new(SESSION_HOST, 7447);
+        let listens = |config: &mut crate::tests::Stated| {
+            config.lease_ms = 180_000;
+            config.max_faces = 1;
+            config.set_listen(vec![format!("tcp/{to}")]);
+        };
+        let member = filling_member_of(sim, listens, |_| {});
+        let client = wz_session_core::WhatAmI::Client;
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = sim.tcp_stand_in_dialling_with(host, to, 0xc1, client, CatchAll::Held);
+        sim.reads_until(&member, "the peer's link", || {
+            peer.established() && member.faces_up() == 1
+        });
+        sim.rest(&member);
+        sim.spend_idle_waits();
+        sim.fill_group(GROUP_AT);
+        let sent = sim.sent_to_group(GROUP_AT);
+        let own = scope(|threads| {
+            member.holding_the_send_place_of(0, || {
+                let own = threads.spawn(|| put(&member, 1, CongestionControl::Drop));
+                own.join()
+            })
+        });
+        assert_eq!(own, Some(Ok(0)), "laid for the link");
+        assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL: no room");
+        sim.rest(&member);
+        let heard = peer.seen(|seen| seen.samples.len());
+        assert_eq!(heard, 1, "once, as the session was read");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A close sends what is laid for its group ahead of the group's end, and waits for the group's room for it
 /// as for a link's: what no room comes for is counted lost, once each. Turned red by a close that leaves the
 /// group with puts laid (`Session::end_kept_puts`), or by a group let go of with them uncounted
