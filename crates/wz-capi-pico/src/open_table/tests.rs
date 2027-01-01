@@ -955,6 +955,37 @@ mod made {
         }
     }
 
+    /// A link's own row and a text within a path's own rows are looked over as a key's value is. Turned
+    /// red by one written without it.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_secret_within_a_row_makes_no_table() {
+        // A lease of its own.
+        let settings = counted(&joined(&[word(2), word(7), word(0)]));
+        let path = |link: &str| {
+            [
+                text("a"),
+                counted(&joined(&[text(link)])),
+                settings.clone(),
+                word(1),
+                [word(0), word(0), word(0)].concat(),
+                [word(0), word(0), word(0)].concat(),
+                text("block"),
+            ]
+            .to_vec()
+        };
+        let link = |link: &str| [text(link), settings.clone()].to_vec();
+        for (number, row) in [(13, &link as &dyn Fn(&str) -> Vec<Vec<u8>>), (15, &path)] {
+            let made = |value: &str| {
+                let locator = format!("tcp/192.0.2.1:7447#connect_private_key_base64={value}");
+                let table = table(&[part(number, &[joined(&row(&locator))])]);
+                let config = stated(&table, &zext_open_device_t::NOTHING);
+                table_from(config.expect("a statement this library has").state())
+            };
+            assert_eq!(made("QUJD"), Err(Z_ERR_CONFIG_INVALID_VALUE), "{number}");
+        }
+    }
+
     /// A config an open refuses makes no table and is refused with the open's code, but for what the
     /// device brings. Turned red by a table every open of which is refused.
     #[test]
