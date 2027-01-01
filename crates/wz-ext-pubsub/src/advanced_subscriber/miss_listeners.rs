@@ -15,9 +15,9 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 
-use wz_session_core::bounded::{room, rows_of, ZeroEmpty};
+use wz_session_core::bounded::{room, rows_of, rows_of_mut, ZeroEmpty};
 use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 use wz_session_core::row_callback::CDrop;
 
@@ -168,7 +168,17 @@ impl Drop for TakenRows<'_> {
 pub(crate) struct MissListeners {
     /// The order the last declaration took; zero before the first.
     last: UnsafeCell<u64>,
-    rows: [UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS],
+    /// Let go of by this table's own drop, as rows of a length read as data ([`room`]), where the
+    /// array's would be laid out once for each row.
+    rows: ManuallyDrop<[UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS]>,
+}
+
+impl Drop for MissListeners {
+    fn drop(&mut self) {
+        let rows: &mut [UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS] = &mut self.rows;
+        // SAFETY: each row is whole, and nothing reads one after this.
+        unsafe { core::ptr::drop_in_place(&raw mut *rows_of_mut(rows)) };
+    }
 }
 
 // SAFETY: zeroes are no declaration made and rows of order zero, free, each callback of no function
@@ -176,6 +186,12 @@ pub(crate) struct MissListeners {
 unsafe impl ZeroEmpty for MissListeners {}
 
 impl MissListeners {
+    /// The rows.
+    fn rows(&self) -> &[UnsafeCell<Row>] {
+        let rows: &[UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS] = &self.rows;
+        rows_of(rows)
+    }
+
     /// A table with every row free.
     #[cfg(test)]
     pub(crate) fn new() -> Self {
@@ -195,7 +211,8 @@ impl MissListeners {
         // SAFETY: the caller's: the turn's thread alone reaches the table, and no reference of it
         // stands across this.
         unsafe {
-            let Some((index, row)) = rows_of(&self.rows)
+            let Some((index, row)) = self
+                .rows()
                 .iter()
                 .enumerate()
                 .find(|(_, row)| (*row.get()).seq == 0)
@@ -219,7 +236,7 @@ impl MissListeners {
     /// # Safety
     /// As [`Self::insert`]'s.
     pub(crate) unsafe fn retract(&self, name: ListenerName) -> MissCallback {
-        let Some(row) = self.rows.get(name.index()) else {
+        let Some(row) = self.rows().get(name.index()) else {
             return MissCallback::NONE;
         };
         // SAFETY: the caller's.
@@ -239,7 +256,7 @@ impl MissListeners {
     /// # Safety
     /// As [`Self::insert`]'s.
     pub(crate) unsafe fn retract_all(&self, taken: &mut TakenRows<'_>) {
-        for (row, out) in rows_of(&self.rows).iter().zip(taken.0.iter_mut()) {
+        for (row, out) in self.rows().iter().zip(taken.0.iter_mut()) {
             // SAFETY: the caller's.
             unsafe {
                 let row = &mut *row.get();
@@ -278,7 +295,7 @@ impl MissListeners {
         loop {
             // The next row by order, read with no reference kept: a call may write any row.
             let mut next: Option<(u64, usize)> = None;
-            for (index, row) in rows_of(&self.rows).iter().enumerate() {
+            for (index, row) in self.rows().iter().enumerate() {
                 // SAFETY: the caller's.
                 let (seq, leaving) = unsafe { ((*row.get()).seq, (*row.get()).leaving) };
                 let due = seq >= from && seq <= last && !leaving;
@@ -377,6 +394,22 @@ mod tests {
                 Some(seen_drop),
             )
         }
+    }
+
+    /// A table that goes lets go of every callback it holds, its last row's among them, once.
+    /// Turned red by a drop that leaves the rows as they are, or that walks fewer.
+    #[test]
+    fn a_table_that_goes_lets_go_of_every_listener_once() {
+        let seen: Vec<Seen> = (0..MAX_SAMPLE_MISS_LISTENERS)
+            .map(|_| Seen::default())
+            .collect();
+        let table = MissListeners::new();
+        for seen in &seen {
+            // SAFETY: the test's thread is the turn's.
+            let _ = unsafe { table.insert(callback(seen)) }.expect("a row is free");
+        }
+        drop(table);
+        assert!(seen.iter().all(|seen| seen.drops.load(SeqCst) == 1));
     }
 
     /// A table holds its bound of listeners and hands one past it back; a retraction frees a row
