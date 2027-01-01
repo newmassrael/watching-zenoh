@@ -24692,10 +24692,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let stopped = stopped || self.reads_stop_for_room(after);
         // What a reply that waited read of the link goes before all its socket holds: with no buffer to
-        // take it back into now, the link is read at a later step.
+        // take it back into now, the link is read at a later step. It is heard as the peer's word only
+        // where the read goes on: behind a read that stops for room it may be a stopped peer's last, as
+        // what lies in the stack may (`Self::step_front`).
         #[cfg(wz_reads_on)]
         let stopped = if debts.keeps_input() {
-            if let Some(pump) = pump_of(slot) {
+            if let Some(pump) = pump_of(slot).filter(|_| !stopped) {
                 pump.hear_kept(pass.now_ms());
             }
             !self.takes_input_back(face) || stopped
