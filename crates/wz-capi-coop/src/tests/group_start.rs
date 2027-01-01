@@ -3430,7 +3430,8 @@ impl Unheard {
 /// and one that answers a get asked of the member alone, whose frame was the last read, of which nothing
 /// is told, and the get before the member's Final, which stands. Turned red by an
 /// answer let go of with its frame (`multicast_rx::member_frame_in_place`), or with its fragment
-/// (`multicast_dispatch::ingest_multicast_fragment_in_place`). Run under each seed of `SEEDS`.
+/// (`multicast_dispatch::ingest_multicast_fragment_in_place`), or
+/// by the member last read taken for who sent it (`DirectSink::of_answered`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn an_answer_from_an_address_of_no_member_is_told_lost_to_who_asked() {
