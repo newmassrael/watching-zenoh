@@ -778,29 +778,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// of the token this took last, past which the next is looked for first.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
-    pub fn take_unheard(&mut self, news: &mut TokenNews, mut after: Option<u64>) -> bool {
+    pub fn take_unheard(&mut self, news: &mut TokenNews, after: Option<u64>) -> bool {
         let (table, lent) = self.lent_parts();
-        let (keys, link) = lent.parts();
-        while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
-            table.0.least_unheard(keys, TOKEN, ids, true)
-        }) {
-            after = Some(id);
-            let Some(row) = table.0.unbind(keys, TOKEN, id) else {
-                break;
-            };
-            if news.write(
-                LivelinessSampleKind::Delete,
-                row.keyexpr.as_ref(),
-                crate::bounded::KeyBacking::held(&row.keyexpr),
-                id,
-                false,
-                link,
-            ) {
-                return true;
-            }
-        }
-        table.0.answered(TOKEN);
-        false
+        table.take_gone(lent, news, true, after)
     }
 
     /// Have the peer's token `id`, where the table holds it on `key` and it stands, taken back: the
@@ -2836,22 +2816,42 @@ impl<P: Storage> RemoteTokens<P> {
         lent: crate::table_view::SetLent<'_, P::Keys>,
         news: &mut TokenNews,
     ) -> bool {
+        let (keys, _) = lent.parts();
+        // A row that stays is passed by the id of the last taken.
+        let stays = |id| {
+            (self.tokens(keys).find(id))
+                .is_some_and(|row| row.said == super::remote::RowSaid::LET_GO)
+        };
+        let after = Some(news.token_id).filter(|id| stays(*id));
+        self.take_gone(lent, news, false, after)
+    }
+
+    /// The next token gone with no word of its end, past the id `after` first, its row unbound and its
+    /// `Delete` written into `news`: of those the peer did not say again in its answer where
+    /// `unheard`, and of all a lost link's else. `false` once none is left, and the rows miss none.
+    #[cfg(feature = "storage-profile")]
+    fn take_gone(
+        &mut self,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
+        news: &mut TokenNews,
+        unheard: bool,
+        mut after: Option<u64>,
+    ) -> bool {
         use super::remote::RowSaid;
         let (keys, link) = lent.parts();
-        // A row that stays is passed by the id of the last taken.
-        let stays =
-            |id| (self.tokens(keys).find(id)).is_some_and(|row| row.said == RowSaid::LET_GO);
-        let mut after = Some(news.token_id).filter(|id| stays(*id));
         while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
-            let lost = self
-                .tokens(keys)
-                .least(ids, |row| row.said != RowSaid::LET_GO);
-            lost.map(|(id, _)| id)
+            let gone = self.tokens(keys).least(ids, |row| match unheard {
+                true => row.said.unheard(),
+                false => row.said != RowSaid::LET_GO,
+            });
+            gone.map(|(id, _)| id)
         }) {
             after = Some(id);
+            // A member that answered and left a token out took it back.
             #[cfg(all(feature = "session-multicast", feature = "codec-declare"))]
-            if (crate::wire_id::sender_entity_id(1, 0)..crate::wire_id::MEMBER_IDS_END)
-                .contains(&id)
+            if !unheard
+                && (crate::wire_id::sender_entity_id(1, 0)..crate::wire_id::MEMBER_IDS_END)
+                    .contains(&id)
             {
                 match self.let_go(keys, id, &mut |kind, key, held, id| {
                     news.write(kind, key, held, id, false, link)
@@ -2877,6 +2877,12 @@ impl<P: Storage> RemoteTokens<P> {
             {
                 return true;
             }
+        }
+        #[cfg(feature = "codec-declare")]
+        if unheard {
+            // One missed since the ask is missed still.
+            let _ = self.0.answered(TOKEN);
+            return false;
         }
         self.0.found_all(TOKEN);
         false

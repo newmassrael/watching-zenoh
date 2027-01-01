@@ -342,45 +342,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// them too: they are taken whether it is open or closed. A row that hears a link a token on
     /// the key is still said over is told nothing of it (`still_said`).
     #[cfg(feature = "liveliness")]
+    #[inline(always)]
     pub(super) fn hand_lost_tokens(&self) {
-        let mut news = TokenNews::default();
-        loop {
-            let mut held = LiveCore::of(self.lock());
-            let_go_news(&held, &mut news);
-            let core = &mut held.0;
-            let Some(at) =
-                core.departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
-            else {
-                // Every token handed: the places departed faces kept for theirs go.
-                #[cfg(feature = "listen")]
-                core.let_go_retracted();
-                return;
-            };
-            self.hand_unsaid_token(held, &news, at);
-        }
+        self.hand_gone_tokens(None);
     }
 
     /// Hand the liveliness subscribers the tokens of the face at `at` its peer did not say again as
     /// it answered an ask for all it declares, as [`Self::hand_lost_tokens`] hands a lost link's: the
     /// link lost their retractions.
     #[cfg(feature = "liveliness")]
-    #[cold]
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn hand_unheard_tokens(&self, at: usize) {
+        self.hand_gone_tokens(Some(at));
+    }
+
+    /// Hand the liveliness subscribers the tokens that went with no word of their end: those the peer
+    /// of the face at `unheard` left out of its answer ([`Self::hand_unheard_tokens`]), of an open
+    /// session alone, or those of the lost links ([`Self::hand_lost_tokens`]).
+    #[cfg(feature = "liveliness")]
+    #[inline(never)]
+    fn hand_gone_tokens(&self, unheard: Option<usize>) {
         let mut news = TokenNews::default();
         let mut after = None;
-        while let Some(mut held) = self.live() {
+        loop {
+            let mut held = match unheard {
+                None => LiveCore::of(self.lock()),
+                Some(_) => match self.live() {
+                    Some(held) => held,
+                    None => return,
+                },
+            };
             let_go_news(&held, &mut news);
             let core = &mut held.0;
-            let Some(place) = core.faces.face_mut(at) else {
+            let taken = match unheard {
+                None => core
+                    .departed
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news),
+                Some(at) => core.faces.face_mut(at).and_then(|place| {
+                    let taken = place.row.peer.tokens_mut().take_unheard(&mut news, after);
+                    taken.then(|| {
+                        after = Some(news.sample().token_id);
+                        core.matching.wrote();
+                        at
+                    })
+                }),
+            };
+            let Some(at) = taken else {
+                // Every token handed: the places departed faces kept for theirs go.
+                #[cfg(feature = "listen")]
+                if unheard.is_none() {
+                    core.let_go_retracted();
+                }
                 return;
             };
-            if !place.row.peer.tokens_mut().take_unheard(&mut news, after) {
-                return;
-            }
-            after = Some(news.sample().token_id);
-            core.matching.wrote();
             self.hand_unsaid_token(held, &news, at);
         }
     }
