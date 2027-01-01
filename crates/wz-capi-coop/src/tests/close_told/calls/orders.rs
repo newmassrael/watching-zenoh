@@ -14,7 +14,7 @@ use wz_host_sync::model::scope;
 use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
-use super::super::super::sim::{in_one_order, SetClock, Sim};
+use super::super::super::sim::{in_one_order, SetClock, Sim, STAND_IN_AT};
 use super::super::super::warnings;
 use super::{
     on_scene, Act, Call, CongestionControl, Locality, Names, Over, PublishOptions, Scene, Told,
@@ -402,6 +402,18 @@ enum Meanwhile {
     Token,
 }
 
+/// When the peer of the link ends its stream, which the session's read finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerEnds {
+    Never,
+    /// As the put stands, its read past the end before the session closes.
+    Before,
+    /// As the close waits for what the thread that stands holds.
+    Amid,
+    /// Before the put, the read that found the end looking at it once the close began.
+    Ahead,
+}
+
 /// What a close beside a put whose thread stands still came to.
 struct CameTo {
     /// How long the close took in all, in the microseconds of its clock.
@@ -412,6 +424,8 @@ struct CameTo {
     heard: usize,
     /// The messages the log says never left.
     said: usize,
+    /// Whether the read found the end of the link before the session closed.
+    found_ahead: bool,
 }
 
 /// A close of a session over `over` beside a put of `congestion` whose thread stands still after `at` of
@@ -421,11 +435,13 @@ fn close_beside_a_thread_that_stands(
     over: Over,
     congestion: CongestionControl,
     meanwhile: Meanwhile,
+    ends: PeerEnds,
     at: usize,
 ) -> Option<CameTo> {
     let stood = Stood {
         congestion,
         meanwhile,
+        ends,
         at,
     };
     in_one_order(move |sim| on_scene(sim, over, stood))
@@ -438,6 +454,7 @@ const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 struct Stood {
     congestion: CongestionControl,
     meanwhile: Meanwhile,
+    ends: PeerEnds,
     at: usize,
 }
 
@@ -450,6 +467,7 @@ impl Act for Stood {
         let Self {
             congestion,
             meanwhile,
+            ends,
             at,
         } = self;
         let Scene { router, engine, .. } = scene;
@@ -460,7 +478,7 @@ impl Act for Stood {
             Meanwhile::Token => 0,
             _ => PAYLOAD.len(),
         };
-        let never_left = || warnings::never_left(least);
+        let never_left = || warnings::never_left(least, ends != PeerEnds::Never);
         let heard = || router.seen(|seen| Call::Put.heard(seen) + Call::Token.heard(seen));
         let before = heard();
         sim.waits_sleep();
@@ -472,8 +490,26 @@ impl Act for Stood {
             usize::from(made.is_ok())
         };
         warnings::keep();
+        let peer_ends = || {
+            Parker::new().park_timeout_ns(1_000_000);
+            sim.end_stream_at(STAND_IN_AT);
+        };
+        let ends_and_is_read = || {
+            let looks = Arc::<Parker>::default();
+            let looked = Arc::clone(&looks);
+            (engine.takes.before_ended_look).set(Box::new(move || {
+                looked.unpark();
+                if ends == PeerEnds::Ahead {
+                    Parker::new().park_timeout_ns(5_000_000);
+                }
+            }));
+            peer_ends();
+            // A read of the world waits its bound out.
+            looks.park_timeout_ns(1_000 * CLOSE_US)
+        };
         let play = || {
             warnings::keep();
+            let mut found_ahead = ends == PeerEnds::Ahead && ends_and_is_read();
             scope(|threads| {
                 let first = threads.spawn(|| {
                     warnings::keep();
@@ -498,15 +534,24 @@ impl Act for Stood {
                             .is_ok(),
                     ),
                 };
+                if ends == PeerEnds::Before {
+                    found_ahead = ends_and_is_read();
+                    Parker::new().park_timeout_ns(1_000_000);
+                }
+                let amid = (ends == PeerEnds::Amid).then(|| threads.spawn(peer_ends));
                 let began = now_ns();
                 SessionDrive::close(&*engine);
                 let took_us = (now_ns() - began) / 1_000;
+                if let Some(amid) = amid {
+                    amid.join();
+                }
                 let (answered, said, stood) = first.join();
                 stood.then(|| CameTo {
                     took_us,
                     answered: answered + second,
                     heard: 0,
                     said: said + never_left(),
+                    found_ahead,
                 })
             })
         };
@@ -536,9 +581,27 @@ impl Act for Stood {
 #[test]
 fn a_close_ends_within_its_time_wherever_a_put_stands() {
     closes_wherever_a_put_stands(
+        FORMS,
         &[CongestionControl::Block, CongestionControl::Drop],
         &[Meanwhile::Nothing, Meanwhile::Put],
+        PeerEnds::Never,
     );
+}
+
+/// [`a_close_ends_within_its_time_wherever_a_put_stands`] where the peer ends the stream before the close
+/// began, and while it waits for the thread that stands. CONTROL: the read found the end of some before
+/// the close. Turned red by a put that goes with the link its read lost and is answered as sent.
+#[test]
+fn a_put_that_stands_as_its_link_ends_beside_a_close_is_heard_or_said() {
+    let ahead = [PeerEnds::Before, PeerEnds::Amid, PeerEnds::Ahead].map(|ends| {
+        closes_wherever_a_put_stands(
+            &[Over::TcpRead],
+            &[CongestionControl::Block, CongestionControl::Drop],
+            &[Meanwhile::Nothing, Meanwhile::Put],
+            ends,
+        )
+    });
+    assert!(ahead[0] > 0 && ahead[2] > 0, "CONTROL: {ahead:?}");
 }
 
 /// [`a_close_ends_within_its_time_wherever_a_put_stands`] of a declaration made meanwhile, whose row goes
@@ -546,26 +609,42 @@ fn a_close_ends_within_its_time_wherever_a_put_stands() {
 /// a close that lets the row go uncounted, and by one that counts the row's own going as told to a peer.
 #[test]
 fn a_declaration_beside_a_put_that_stands_is_heard_or_said() {
-    closes_wherever_a_put_stands(&[CongestionControl::Drop], &[Meanwhile::Token]);
+    closes_wherever_a_put_stands(
+        FORMS,
+        &[CongestionControl::Drop],
+        &[Meanwhile::Token],
+        PeerEnds::Never,
+    );
 }
 
-/// A close beside a put of each of `congestions`, behind each of `meanwhiles`, wherever the put stands.
-fn closes_wherever_a_put_stands(congestions: &[CongestionControl], meanwhiles: &[Meanwhile]) {
+/// A close over each of `forms` beside a put of each of `congestions`, behind each of `meanwhiles`, its
+/// peer ending the stream as `ends` says, wherever the put stands: how many links a read found ended before
+/// the session closed.
+fn closes_wherever_a_put_stands(
+    forms: &[Over],
+    congestions: &[CongestionControl],
+    meanwhiles: &[Meanwhile],
+    ends: PeerEnds,
+) -> usize {
     let (mut late, mut untold) = (Vec::new(), Vec::new());
-    for over in FORMS {
+    let mut ahead = 0;
+    for over in forms {
         for &congestion in congestions {
             for &meanwhile in meanwhiles {
-                let case = format!("{over:?} {congestion:?}, meanwhile {meanwhile:?}");
+                let case =
+                    format!("{over:?} {congestion:?}, peer ends {ends:?}, meanwhile {meanwhile:?}");
                 let mut stood = 0;
                 while let Some(came_to) =
-                    close_beside_a_thread_that_stands(*over, congestion, meanwhile, stood)
+                    close_beside_a_thread_that_stands(*over, congestion, meanwhile, ends, stood)
                 {
                     let CameTo {
                         took_us,
                         answered,
                         heard,
                         said,
+                        found_ahead,
                     } = came_to;
+                    ahead += usize::from(found_ahead);
                     if took_us > CLOSE_US {
                         late.push(format!("{case} {stood}: {took_us}"));
                     }
@@ -584,4 +663,5 @@ fn closes_wherever_a_put_stands(congestions: &[CongestionControl], meanwhiles: &
         late.is_empty() && untold.is_empty(),
         "late: {late:#?}, untold: {untold:#?}"
     );
+    ahead
 }

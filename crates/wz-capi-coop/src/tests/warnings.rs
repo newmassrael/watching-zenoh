@@ -83,7 +83,8 @@ pub(super) fn take_of_links() -> Vec<String> {
 }
 
 /// How many messages the warnings of the session's links this thread wrote since it last asked say
-/// never left as the session closed, each of `least` bytes or more.
+/// never left as the session closed, or as the link ended where one `ended`, each of `least` bytes or
+/// more.
 #[cfg(all(
     feature = "link-facts",
     feature = "model",
@@ -91,7 +92,7 @@ pub(super) fn take_of_links() -> Vec<String> {
     feature = "push",
     feature = "threads"
 ))]
-pub(super) fn never_left(least: usize) -> usize {
+pub(super) fn never_left(least: usize, ended: bool) -> usize {
     let said = take_of_links();
     let counts = said
         .iter()
@@ -107,7 +108,8 @@ pub(super) fn never_left(least: usize) -> usize {
             let bytes = numbers.next().unwrap_or(0);
             assert!(bytes >= count * least, "the bytes of {count}: {told}");
             assert!(
-                why.starts_with(": the close of their session ended first"),
+                why.starts_with(": the close of their session ended first")
+                    || (ended && why.starts_with(": their link ended first")),
                 "why {told} never left{why}"
             );
             count
