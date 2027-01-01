@@ -24831,17 +24831,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// has some, and the read would turn again without sleeping until the holder ran, which under
     /// a scheduler of fixed priorities it may never do beside a read above it. Asked as the walk
     /// ends, for every debt at once: a try the walk made before it may have found another holder,
-    /// or none. Where the faces share the send lock its holder alone has their places, so the lock
-    /// is what is asked: a try of the place with the lock let go of would have an operation that
-    /// took it meanwhile find the place held (`found_held`).
+    /// or none. Where the faces share the send lock both are asked: the lock's holder may be at another
+    /// face, and the place's may hold it under the session's lock alone, as a wait does that writes what
+    /// the links owe (`Self::spend_at_links`). The place is asked and never taken for it, as an
+    /// operation that took the send lock meanwhile would find it held (`found_held`).
     #[cfg(wz_place_waits)]
     fn waits_holder(&self, face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(all(wz_send_lock, not(wz_in_place)))]
-        {
-            let _ = face;
-            self.try_send_for_read().is_none()
+        if self.try_send_for_read().is_none() {
+            return true;
         }
-        #[cfg(not(all(wz_send_lock, not(wz_in_place))))]
         face.site.tell_reader_if_held()
     }
 
