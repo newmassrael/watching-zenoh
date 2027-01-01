@@ -517,9 +517,11 @@ mod searches {
             sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
             let began = now_ns();
             scope(|threads| {
-                threads.spawn(|| assert_eq!(waited(&engine, u32::MAX), Some(0)));
-                // Over before the room comes.
-                let _ = SessionDrive::step_once(&*engine, 5);
+                // Over before the room comes. The wait sleeps on the thread the world is on.
+                threads.spawn(|| {
+                    let _ = SessionDrive::step_once(&*engine, 0);
+                });
+                assert_eq!(waited(&engine, u32::MAX), Some(0));
             });
             assert!(now_ns() - began < MINUTE_NS, "asleep past the other step");
             SessionDrive::close(&*engine);
@@ -538,17 +540,25 @@ mod searches {
             put(&engine);
             sim.waits_sleep();
             engine.arm_program_reader().expect("no task runs");
-            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
             let began = now_ns();
             scope(|threads| {
-                threads.spawn(|| assert_eq!(waited(&engine, u32::MAX), Some(0)));
+                threads.spawn(|| {
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        if SessionDrive::read_task_is_running(&*engine) {
+                            return Err(StepRefused::ReadTaskRuns);
+                        }
+                        // The wait ends with the session.
+                        SessionDrive::close(&*engine);
+                        Ok(())
+                    });
+                    assert_eq!(waited, Some(0));
+                });
                 threads.spawn(|| {
                     let _ = SessionDrive::stop_read_task(&*engine);
                 });
                 let _ = engine.run_program_reader();
             });
             assert!(now_ns() - began < MINUTE_NS, "asleep past the task's stop");
-            SessionDrive::close(&*engine);
         });
     }
 }
