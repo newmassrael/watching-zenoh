@@ -61,7 +61,7 @@ pub struct SaidLife {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HeldLife {
     number: u32,
-    /// How many of its changes were heard, and stated by its JOINs.
+    /// How many of its changes were heard, and stated by its JOINs ([`Self::count`]), and [`ASKED`].
     changes: u32,
     /// The number of the life held before it.
     last: u32,
@@ -69,6 +69,8 @@ pub(crate) struct HeldLife {
 
 /// The ring the changes of a life are counted on (`sources/algorithms/member_join.scxml`).
 const CHANGES_RING: u32 = u32::MAX >> 1;
+/// Beside the count, in its word: an ask was heard since the last change, whose key was taken out of it.
+const ASKED: u32 = CHANGES_RING + 1;
 
 impl HeldLife {
     /// One more change of the life was heard.
@@ -76,10 +78,22 @@ impl HeldLife {
         self.counts(1)
     }
 
+    fn count(self) -> u32 {
+        self.changes & CHANGES_RING
+    }
+
     /// An ask by a number of its sender's own was heard: the key declared under it just before and taken
-    /// back just behind is the ask's, and no change of the life, but each of the two is heard as one.
+    /// back just behind is the ask's, and no change of the life, but each of the two is heard as one. Another
+    /// by the same number behind it, before that is taken back, is of the same two.
     pub(crate) fn asked(self) -> Self {
-        self.counts(2_u32.wrapping_neg())
+        if self.number == 0 || self.changes & ASKED != 0 {
+            return self;
+        }
+        let counted = self.counts(2_u32.wrapping_neg());
+        Self {
+            changes: counted.changes | ASKED,
+            ..counted
+        }
     }
 
     fn counts(self, more: u32) -> Self {
@@ -106,7 +120,7 @@ impl HeldLife {
             MemberLife::Other => begun(self.number),
             MemberLife::Unknown | MemberLife::UnknownNamed => begun(0),
             MemberLife::Same | MemberLife::SameMissed | MemberLife::SameSkipped => {
-                let ahead = changes.wrapping_sub(self.changes) & CHANGES_RING;
+                let ahead = changes.wrapping_sub(self.count()) & CHANGES_RING;
                 if ahead > CHANGES_RING >> 1 {
                     self
                 } else {
@@ -176,7 +190,7 @@ pub(crate) fn judge_join(said: Option<SaidLife>, sent: Sn, ring: Sn, held: Held)
             number,
             changes,
             held.life.number,
-            held.life.changes,
+            held.life.count(),
             held.life.last,
             held.last,
             at,

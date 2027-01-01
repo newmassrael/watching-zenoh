@@ -43,11 +43,100 @@ pub(super) struct NodeSeat {
     /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]).
     was: Cell<Numbers>,
     holds_was: Cell<bool>,
-    /// Past which of the asks the group was made last on a key apart it answered each of a part to its end,
-    /// from the first of that part on ([`MulticastDispatcher::apart_ended`]).
-    apart: Cell<u16>,
+    /// What it ended of the asks the group was made last ([`TurnEnds`]).
+    ended: TurnEnds,
     standing: Standing,
     node: MemberNode,
+}
+
+/// What a node ended of its answers to the asks of a group's last turn. It answers in the order it is asked,
+/// and the group may lose an ask on a key apart alone: no number of the node's shows that, but the end of an
+/// answer to one behind it does. So it holds how many of those asks it ended, from the first on, and whether
+/// one is known to have been missed.
+///
+/// A word of an answer may go unread too, and its end be read: behind a late frame of the life before no
+/// word of the life the node is in is read by a number up to that frame's. One that came twice is dropped
+/// alike, and is no word missed, so a dropped one counts only where numbers were passed over, till an end is
+/// read.
+struct TurnEnds(Cell<u16>);
+
+impl TurnEnds {
+    /// One of those for its tokens was.
+    const TOKENS: u16 = 1 << 15;
+    /// One of those for the rest it declares was.
+    const REST: u16 = 1 << 14;
+    /// Numbers were passed over, and no end was read since.
+    const SKIPPED: u16 = 1 << 13;
+    /// A word said by one of them went unread in this turn.
+    const UNREAD: u16 = 1 << 12;
+    /// The count of those ended.
+    const ENDED: u16 = Self::UNREAD - 1;
+
+    fn none() -> Self {
+        Self(Cell::new(0))
+    }
+
+    fn anew(&self) {
+        self.0.set(self.0.get() & Self::SKIPPED);
+    }
+
+    /// A frame of the node's was read past numbers none was read by.
+    fn skips(&self) {
+        self.0.set(self.0.get() | Self::SKIPPED);
+    }
+
+    /// One went unread, its number behind the last one read.
+    fn drops(&self) {
+        if self.0.get() & Self::SKIPPED != 0 {
+            self.0.set(self.0.get() | Self::UNREAD);
+        }
+    }
+
+    /// An end is read: what is held of the turn by then.
+    fn read(&self) -> u16 {
+        let held = self.0.get() & !Self::SKIPPED;
+        self.0.set(held);
+        held
+    }
+
+    /// The `nth` of them, the first of those for the rest where it `begins`. An end that is not the next
+    /// one is none that counts; of those for its tokens one missing is nothing to those for the rest.
+    fn apart(&self, nth: u16, begins: bool) {
+        let held = self.read();
+        let (missed, ended) = (held & !Self::ENDED, held & Self::ENDED);
+        let missed = if ended == nth {
+            missed
+        } else if begins && ended < nth {
+            missed | Self::TOKENS
+        } else {
+            return;
+        };
+        if nth < Self::ENDED {
+            self.0.set(missed | nth.saturating_add(1));
+        }
+    }
+
+    /// The ask for the rest behind those of `apart`: whether each of them was ended too. Where one was not
+    /// the node missed it, and no end of the turn is read behind this one: a turn that ended is not made
+    /// again.
+    fn rest(&self, apart: core::ops::Range<u16>) -> bool {
+        let held = self.read();
+        let whole = apart.is_empty() || held & Self::ENDED == apart.end;
+        if !whole {
+            self.0.set(held | Self::REST);
+        }
+        whole && held & Self::UNREAD == 0
+    }
+
+    /// The ask for its tokens on every key, behind the first `apart` of them, or where that is `None` the one
+    /// to say them all again, on whatever key: whether that is the end of the turn. A node that names its
+    /// keys by a list ends no ask for the rest, which says nothing of one it missed.
+    fn tokens(&self, apart: Option<u16>) -> bool {
+        let held = self.read();
+        let each =
+            apart.is_none_or(|apart| held & Self::TOKENS == 0 && held & Self::ENDED >= apart);
+        held & (Self::REST | Self::UNREAD) == 0 && each
+    }
 }
 
 /// The number the node of a seat has while it stands ([`MulticastDispatcher::node_tag`]), 0 of one that
@@ -90,7 +179,7 @@ impl NodeSeat {
                 stated: 0,
             }),
             holds_was: Cell::new(false),
-            apart: Cell::new(0),
+            ended: TurnEnds::none(),
             standing: Standing::none(),
             node: MemberNode::new(),
         }
@@ -1126,6 +1215,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if met.judged.skips() {
             slot.list().missed();
         }
+        if let Some(seat) = self.seat(home) {
+            match met.judged.verdict() {
+                Some(sn::RxAdmit::Gap { .. }) => seat.ended.skips(),
+                Some(sn::RxAdmit::Stale) => seat.ended.drops(),
+                _ => {}
+            }
+        }
         met
     }
 
@@ -1322,28 +1418,36 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The group was asked for what its members declared, and no node ended an answer to that ask yet.
     pub fn asked_apart(&self) {
-        self.peers.iter().for_each(|slot| slot.seat.apart.set(0));
+        self.peers.iter().for_each(|slot| slot.seat.ended.anew());
     }
 
     /// The node of the tag `sender` ended its answer to the `nth` of the asks made last on a key apart, one
-    /// with a chunk that begins with `@`, each of which has a datagram of its own. It answers in the order
-    /// it is asked, so an end that is not the next one shows that it missed an ask, or its answer was. What
-    /// it missed of one part is nothing to the next, which `begins` with its first.
+    /// with a chunk that begins with `@`, which the group may lose alone. Those for the rest it declares come
+    /// behind those for its tokens, and `begins` says that this is their first.
     pub fn apart_ended(&self, sender: u64, nth: u16, begins: bool) {
-        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
-        if let Some(seat) = seat {
-            let past = seat.apart.get();
-            if past == nth || (begins && past < nth) {
-                seat.apart.set(nth.saturating_add(1));
-            }
+        if let Some(seat) = self.seat_tagged(sender) {
+            seat.ended.apart(nth, begins);
         }
     }
 
-    /// Whether the node of the tag `sender` ended its answer to each of `part` of those, and to none past
-    /// it: the end of its answer to the ask made behind them is the end of theirs only then.
-    pub fn apart_answered(&self, sender: u64, part: core::ops::Range<u16>) -> bool {
-        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
-        seat.is_some_and(|seat| part.is_empty() || seat.apart.get() == part.end)
+    /// The node of the tag `sender` ended its answer to the ask for the rest it declares, behind those of
+    /// `apart`: whether that is the end of all of them ([`TurnEnds::rest`]).
+    pub fn rest_ended(&self, sender: u64, apart: core::ops::Range<u16>) -> bool {
+        let seat = self.seat_tagged(sender);
+        seat.is_some_and(|seat| seat.ended.rest(apart))
+    }
+
+    /// Whether the end of its answer to an ask for its tokens is that of the turn: of the one on every key,
+    /// behind the first `apart` of those, or of the one to say them again, where that is `None`
+    /// ([`TurnEnds::tokens`]).
+    pub fn tokens_ended(&self, sender: u64, apart: Option<u16>) -> bool {
+        let seat = self.seat_tagged(sender);
+        seat.is_some_and(|seat| seat.ended.tokens(apart))
+    }
+
+    /// The seat of the node of the tag `sender`.
+    fn seat_tagged(&self, sender: u64) -> Option<&NodeSeat> {
+        self.home_tagged(sender).and_then(|home| self.seat(home))
     }
 
     /// The node of the tag `sender` ended an answer.
@@ -1718,43 +1822,86 @@ mod tests {
 
     /// The asks on the keys apart are answered as each was to its end, in the order they were made, by each
     /// node for itself and from the last ask of the group on: an end said twice, or behind one that is
-    /// missing, is none of the next. Each of the two parts is answered by its own, whatever is missing of the
-    /// other, and the first no more once the second is under way. Turned red by ends that are counted alone,
-    /// by a part that goes on from the one before (`MulticastDispatcher::apart_ended`), by one read as ended
-    /// by what came behind it (`MulticastDispatcher::apart_answered`), or by ends kept over an ask
-    /// (`MulticastDispatcher::asked_apart`).
+    /// missing, is none of the next. Here two for the tokens go ahead of two for the rest. The rest ends by
+    /// its own, whatever is missing of the tokens'. The tokens end by theirs, and not where the node ended
+    /// the rest and missed an ask of it, whose turn would be made no more; where it ended nothing of the
+    /// rest, as one that names its keys by a list does, they do. Turned red by ends that are counted alone,
+    /// by a part that goes on from the one before (`TurnEnds::apart`), by what was missed of the rest left
+    /// unread, or read of a node that ends none of it (`TurnEnds::rest`, `TurnEnds::tokens`), or by ends
+    /// kept over an ask (`MulticastDispatcher::asked_apart`).
     #[test]
-    fn the_asks_on_keys_apart_are_answered_as_each_ended() {
+    fn the_asks_of_a_turn_are_answered_as_each_ended() {
         let mut d = table::<2>();
         let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
         let _ = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_000);
         let [a, b] = [d.sender_at(0), d.sender_at(1)];
-        for (ends, answered) in [
-            (&[][..], [false, false]),
-            (&[0], [false, false]),
-            (&[1], [false, false]),
-            (&[0, 0], [false, false]),
-            (&[0, 1], [true, false]),
-            (&[0, 0, 1], [true, false]),
-            (&[2, 3], [false, true]),
-            (&[0, 2, 3], [false, true]),
-            (&[1, 2, 2, 3], [false, true]),
-            (&[0, 1, 2, 3], [false, true]),
-            (&[0, 1, 3], [true, false]),
-            (&[2, 1], [false, false]),
-            (&[2, 3, 2], [false, true]),
+        // The ends of those apart; whether the rest ended; the tokens on every key, and those said again,
+        // where the rest was ended and where it was not.
+        for (ends, rest, behind_rest, alone) in [
+            (&[][..], false, [false, false], [false, true]),
+            (&[0], false, [false, false], [false, true]),
+            (&[1], false, [false, false], [false, true]),
+            (&[0, 0], false, [false, false], [false, true]),
+            (&[0, 1], false, [false, false], [true, true]),
+            (&[0, 0, 1], false, [false, false], [true, true]),
+            (&[0, 1, 3], false, [false, false], [true, true]),
+            (&[0, 1, 2], false, [false, false], [true, true]),
+            (&[0, 1, 2, 3], true, [true, true], [true, true]),
+            (&[0, 1, 2, 2, 3, 3], true, [true, true], [true, true]),
+            (&[2, 3], true, [false, true], [false, true]),
+            (&[0, 2, 3], true, [false, true], [false, true]),
+            (&[2, 1, 3], true, [false, true], [false, true]),
         ] {
+            let tokens = |d: &Table<2>| [Some(2), None].map(|apart| d.tokens_ended(a, apart));
             d.asked_apart();
             ends.iter()
                 .for_each(|nth| d.apart_ended(a, *nth, *nth == 2));
-            let ended = |of| [0..2, 2..4].map(|part| d.apart_answered(of, part));
-            assert_eq!(ended(a), answered, "{ends:?}");
-            assert_eq!(ended(b), [false; 2], "CONTROL: {ends:?}: another's");
-            assert!(d.apart_answered(a, 4..4), "{ends:?}: none was made");
+            assert_eq!(tokens(&d), alone, "{ends:?}, none of the rest");
+            assert_eq!(d.rest_ended(a, 2..4), rest, "{ends:?}");
+            assert_eq!(tokens(&d), behind_rest, "{ends:?}");
+            assert!(!d.tokens_ended(b, Some(2)), "CONTROL: {ends:?}: another's");
+            assert!(d.rest_ended(a, 4..4), "{ends:?}: none was made for it");
         }
         d.asked_apart();
-        assert!(!d.apart_answered(a, 2..4), "asked anew");
-        assert!(d.apart_answered(a, 0..0), "none was made");
+        assert!(!d.tokens_ended(a, Some(2)), "asked anew");
+        assert!(d.tokens_ended(a, Some(0)), "none was made");
+    }
+
+    /// An answer whose words were dropped but for its end is not taken for the whole of it, whichever its asks
+    /// were: of a node behind a late frame of its life before, until an ask it answers by numbers past that
+    /// one's. The CONTROLs are a word that came twice where no number was passed over, or an end was read
+    /// since, and another node's. Turned red by a word dropped that is not held against the turn
+    /// (`TurnEnds::drops`), by one that came twice held against it (`TurnEnds::read`), or by either kept over
+    /// the ask behind (`TurnEnds::anew`).
+    #[test]
+    fn an_answer_heard_in_part_is_no_whole_one() {
+        let stale = |met: HeadMet| met.judged.verdict() == Some(RxAdmit::Stale);
+        let ends: [fn(&Table<2>, u64) -> bool; 3] = [
+            |d, of| d.tokens_ended(of, None),
+            |d, of| d.tokens_ended(of, Some(0)),
+            |d, of| d.rest_ended(of, 0..0),
+        ];
+        for (nth, whole) in ends.into_iter().enumerate() {
+            let mut d = table::<2>();
+            let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            let _ = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_000);
+            let [a, b] = [d.sender_at(0), d.sender_at(1)];
+            let _ = says(&mut d, SRC_A, 0, 1_001);
+            d.asked_apart();
+            assert!(stale(says(&mut d, SRC_A, 0, 1_002)), "CONTROL: twice");
+            assert!(whole(&d, a), "{nth}: nothing was passed over");
+            let _ = says(&mut d, SRC_A, 4, 1_003);
+            for turn in [1, 3] {
+                d.asked_apart();
+                assert!(stale(says(&mut d, SRC_A, turn, 1_004)), "{turn}");
+                assert!(whole(&d, b), "CONTROL: {nth}: another's");
+            }
+            let _ = says(&mut d, SRC_A, 5, 1_005);
+            assert!(!whole(&d, a), "{nth}: heard in part");
+            d.asked_apart();
+            assert!(stale(says(&mut d, SRC_A, 5, 1_006)), "CONTROL: twice");
+            assert!(whole(&d, a), "{nth}: an end was read since");
+        }
     }
 
     /// A node met first is asked for what it declares only where it said something that no row heard: one

@@ -16907,13 +16907,13 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// marked unheard as they are asked, so what a member's answer leaves marked is what it undeclared
     /// where this node did not hear.
     ///
-    /// Their tokens are asked for ahead of the rest where something of them may be missing that a
-    /// liveliness subscriber hears, and as the session joins where one asks for those that stand: on every
-    /// key a wildcard stands for, with an ask for each to say its own again, by which one that reads it says
-    /// them as it declared them (`GroupFace::ask_every_token`), and ahead of that on the key of each subscriber
-    /// that names a chunk none stands for. A subscriber that asks for the history and a get ask for theirs as they are
-    /// declared. The rest is asked for on every key a wildcard stands for, and ahead of that on the key of
-    /// each write filter that names a chunk none stands for (`GroupFace::ask_met`).
+    /// Their tokens are asked for too where something of them may be missing that a liveliness subscriber
+    /// hears, and as the session joins where one asks for those that stand. Both are asked for on every key a
+    /// wildcard stands for in one message, with an ask for each to say its tokens again, by which one that
+    /// reads it says them as it declared them (`GroupFace::ask_every_token`), or the rest alone
+    /// (`GroupFace::ask_returned`). Ahead of that the tokens are asked for on the key of each subscriber that
+    /// names a chunk none stands for, and the rest on that of each such write filter (`GroupFace::ask_met`).
+    /// A subscriber that asks for the history and a get ask for theirs as they are declared.
     ///
     /// Nothing on a group the session asks nothing of
     /// (`GroupDeclarations::asks_for_liveliness`), whose upstream answers no member's Interest
@@ -17353,8 +17353,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             };
             // The keys the members number, which an answer may name what it says by, are asked for in the
             // frame of the first ask made. Where one of them was not heard, an end is read for them too:
-            // of the ask on every key for the tokens, or for the rest where none is for those, which they
-            // are asked for with again, as either datagram may be lost.
+            // of the ask on every key for the tokens, or for the rest where none is for those. They are
+            // asked for with that again, as the first may be lost alone.
             let keys_id = u64::from(push.keys_ask(id));
             let mut named = (!refused).then_some(keys_id);
             // Each ask on a key of the session's own, and whether all were made: one its rules refuse, or
@@ -17370,13 +17370,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             let mut told = None;
             #[cfg(feature = "liveliness")]
             if tokens {
-                // Ahead of the one on every key, the end of whose answer is the end of these too where the
-                // member ended its answer to each (`GroupNotes::answer_ended`).
+                // The end of the answer to the one on every key is the end of these too where the member ended
+                // its answer to each (`GroupNotes::answer_ended`).
                 let mut from = 0;
                 while let Some((past, key)) = next_verbatim(tables(app), group.nth(), from) {
                     let id = push.ask_apart(tables(app).next_entity_id()?);
                     // Whether it left is the whole's to say (`GroupTx::together`).
-                    let asked = group.ask_tokens_held(push, (id, key), (None, named));
+                    let keys = wz_session_core::group_ask::AsksBeside {
+                        keys: named,
+                        ..wz_session_core::group_ask::AsksBeside::NONE
+                    };
+                    let asked = group.ask_tokens_held(push, (id, key), keys);
                     if asked {
                         let _ = tables_mut(app).take_entity_id();
                         apart.made(id, true);
@@ -17385,17 +17389,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     verbatim &= asked;
                     from = past;
                 }
-                let beside = named.take().or(keys.then_some(keys_id));
-                // The id says that they were asked for: with no ask for them none goes.
-                let says_again = group.ask_every_token(push, id, beside)?;
-                // Said once, by the ask whose answer names the most.
-                let again_id = push.tokens_ask(id);
-                let (id, key) = if says_again {
-                    (again_id, None)
-                } else {
-                    (push.tokens_ask(again_id), Some(group::EVERY_KEY))
-                };
-                told = Some(own(id, [false, false, true], key));
             }
             // What the session's write filters count on a key the ask for the rest is not for.
             let mut from = 0;
@@ -17412,8 +17405,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 filters &= asked;
                 from = past;
             }
-            let beside = named.or((keys && !tokens).then_some(keys_id));
-            if !group.ask_returned(push, id, beside) {
+            let beside = named.or(keys.then_some(keys_id));
+            #[cfg(feature = "liveliness")]
+            if tokens {
+                // The id says that they were asked for: with no ask for them none goes.
+                let says_again = group.ask_every_token(push, id, beside)?;
+                // Said once, by the ask whose answer names the most.
+                let again_id = push.tokens_ask(id);
+                let (id, key) = if says_again {
+                    (again_id, None)
+                } else {
+                    (push.tokens_ask(again_id), Some(group::EVERY_KEY))
+                };
+                told = Some(own(id, [false, false, true], key));
+            }
+            // Asked for in the message of that ask, where there is one and no rule refuses it.
+            let asked = if tokens {
+                !refused
+            } else {
+                group.ask_returned(push, id, beside)
+            };
+            if !asked {
                 return None;
             }
             // Behind the last ask: a member takes them for its own as it reads that one, and reads the
