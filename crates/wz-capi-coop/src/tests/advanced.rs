@@ -1786,6 +1786,208 @@ unsafe fn hears_counted(
     (unsafe { place.assume_init_read() }, heard)
 }
 
+/// How a subscriber comes to ask for the history of a publisher of a group ([`hears_a_slow_cache`]).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    Every,
+    FirstUnanswered,
+    Late,
+}
+
+/// A publisher of a group whose cache gives a value of its history each so often, and its subscriber
+/// ([`hears_a_slow_cache`]).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Clone, Copy, Debug)]
+struct SlowCache {
+    lease_ms: u64,
+    /// The time of a get.
+    timeout_ms: u64,
+    /// How far apart an answer's values are, and the live ones.
+    apart_ms: u64,
+    /// How long of it the subscriber's process is stopped.
+    late_ms: u64,
+    numbered: bool,
+    asked: Asked,
+    recovers: bool,
+    /// An answer gives the values over and over, and never ends.
+    endless: bool,
+    /// The cache goes on with its answer to the newest question alone.
+    newest_alone: bool,
+    live: u32,
+}
+
+/// How many values the cache of a [`SlowCache`] gives.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+const KEPT: u32 = 10;
+
+/// What the subscriber of `scene` hears, what it counts, and how often the cache was asked. Every
+/// question is answered from the first value on, one asked again beside the one before it.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
+    use super::group_stack::{member_config, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom, ReplyMeta};
+    use wz_session_core::sample::{SourceInfo, TimestampHint};
+    let SlowCache {
+        lease_ms,
+        timeout_ms,
+        apart_ms,
+        late_ms,
+        numbered,
+        asked,
+        recovers,
+        endless,
+        newest_alone,
+        live,
+    } = scene;
+    let turns = Turns::new(60);
+    let network = Arc::new(Network::default());
+    network.keeps.store(true, SeqCst);
+    let members = [1u8, 2].map(|id| {
+        let config =
+            member_config(id, GROUP).with(|config| crate::CoopConfig { lease_ms, ..config });
+        turns.open(&network, id, config).expect("the member joins")
+    });
+    turns.until("each member to list the other", || {
+        members.iter().all(|m| m.group_member_zids().len() == 1)
+    });
+    let kept = keeping_all(&members[0]);
+    turns.for_ms(200);
+    let lost = AtomicU64::new(0);
+    let mut core = SubscriberCore::vacant();
+    let options = AdvancedSubscriberOptions::default()
+        .with_history(HistoryConfig::new().detect_late_publishers())
+        .with_query_timeout(Duration::from_millis(timeout_ms));
+    let options = if recovers {
+        options.with_recovery(RecoveryConfig::new())
+    } else {
+        options
+    };
+    // SAFETY: both places outlive the session, closed below.
+    let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
+    turns.until("the cache to be asked", || !kept.lock().unwrap().is_empty());
+    if asked == Asked::Late {
+        let first = kept.lock().unwrap()[0];
+        members[0].release_query(first);
+        turns.for_ms(200);
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[1; 4], &mut node);
+        let entity = if numbered { "7" } else { "uhlc" };
+        let token = publisher_adv_ke("demo/data", &node, entity, None);
+        members[0]
+            .declare_entity_on_wire(&token, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the publisher declares its token");
+        turns.until("the late one to be asked", || {
+            kept.lock().unwrap().len() > 1
+        });
+    }
+    let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
+    let mut gives = Vec::new();
+    for round in 0..2 * (KEPT + live) {
+        let rows = kept.lock().unwrap().clone();
+        gives.resize(rows.len(), 0);
+        let from = match rows.len() {
+            asks if newest_alone => asks - 1,
+            _ => usize::from(asked != Asked::Every),
+        };
+        let answered = rows.iter().zip(&mut gives).skip(from);
+        for (&row, given) in answered {
+            if endless || *given < KEPT {
+                let number = *given % KEPT;
+                let (source, stamp) = (SourceInfo::new(&[1; 4], 7, number), stamp(number));
+                let meta = ReplyMeta::new()
+                    .with_timestamp(Some(&stamp))
+                    .with_source_info(numbered.then_some(&source));
+                let payload = number.to_le_bytes();
+                let answer = AnswerParts::keyed_meta("demo/data", &payload, meta);
+                members[0]
+                    .reply_query(row, "demo/data", &(&answer).into(), ReplyFrom::default())
+                    .expect("a reply the group carries");
+            } else if *given == KEPT {
+                members[0].release_query(row);
+            }
+            *given += 1;
+        }
+        if round < live {
+            let number = KEPT + round;
+            let mut options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_timestamp(stamp(number));
+            if numbered {
+                options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
+            }
+            let payload = number.to_le_bytes();
+            members[0]
+                .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                .expect("a put the group carries");
+        }
+        if late_ms != 0 {
+            turns.for_ms_without(1, late_ms);
+        }
+        turns.for_ms(apart_ms - late_ms);
+    }
+    let came = (
+        heard.lock().unwrap().clone(),
+        lost.load(SeqCst),
+        gives.len(),
+    );
+    drop(subscriber);
+    for member in &members {
+        SessionDrive::close(&**member);
+    }
+    came
+}
+
 /// A cache of a group that gives a value of its history each so often, well within the time a get waits
 /// for its next answer and longer than an answer is silent for before it is asked again, gives all of
 /// it: each value is handed on once and in order, what is live after them, and nothing is counted.
@@ -1808,17 +2010,6 @@ unsafe fn hears_counted(
 ))]
 #[test]
 fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
-    use super::group_stack::{member_config, Network, Turns, GROUP};
-    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
-    use wz_ext_pubsub::advanced_contract::AdvancedContract;
-    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
-    use wz_session_core::locality::Locality;
-    use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::query_sink::{AnswerParts, ReplyFrom, ReplyMeta};
-    use wz_session_core::sample::{SourceInfo, TimestampHint};
-    const KEPT: u32 = 10;
-    const LIVE: u32 = 12;
     // The session's lease, the time of a get, and how far apart an answer's values are.
     let paces = [
         (10_000, 3_000, 1_200),
@@ -1826,113 +2017,82 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         (1_000, 1_000, 400),
         (1_000, 1_000, 900),
     ];
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Asked {
-        Every,
-        FirstUnanswered,
-        Late,
-    }
     let ways = [Asked::Every, Asked::FirstUnanswered, Asked::Late];
     let cases = [true, false].map(|numbered| ways.map(|way| (numbered, way)));
     let mut short = Vec::new();
-    for ((lease_ms, timeout_ms, apart_ms), (numbered, way)) in paces
+    for ((lease_ms, timeout_ms, apart_ms), (numbered, asked)) in paces
         .into_iter()
         .flat_map(|pace| cases.into_iter().flatten().map(move |case| (pace, case)))
     {
-        let run = format!(
-            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}, {way:?}"
-        );
-        let turns = Turns::new(60);
-        let network = Arc::new(Network::default());
-        network.keeps.store(true, SeqCst);
-        let members = [1u8, 2].map(|id| {
-            let config =
-                member_config(id, GROUP).with(|config| crate::CoopConfig { lease_ms, ..config });
-            turns.open(&network, id, config).expect("the member joins")
-        });
-        turns.until("each member to list the other", || {
-            members.iter().all(|m| m.group_member_zids().len() == 1)
-        });
-        let silence_ms = u64::from(members[1].silence_ms());
-        assert!((1..apart_ms).contains(&silence_ms), "CONTROL: {run}");
-        let kept = keeping_all(&members[0]);
-        turns.for_ms(200);
-        let lost = AtomicU64::new(0);
-        let mut core = SubscriberCore::vacant();
-        let options = AdvancedSubscriberOptions::default()
-            .with_history(HistoryConfig::new().detect_late_publishers())
-            .with_query_timeout(Duration::from_millis(timeout_ms));
-        // SAFETY: both places outlive the session, closed below.
-        let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
-        turns.until("the cache to be asked", || !kept.lock().unwrap().is_empty());
-        if way == Asked::Late {
-            let first = kept.lock().unwrap()[0];
-            members[0].release_query(first);
-            turns.for_ms(200);
-            let mut node = String::new();
-            AdvancedContract::default().write_zid(&[1; 4], &mut node);
-            let entity = if numbered { "7" } else { "uhlc" };
-            let token = publisher_adv_ke("demo/data", &node, entity, None);
-            members[0]
-                .declare_entity_on_wire(&token, WireKey::literal(), None, ListenerAsk::token(()))
-                .expect("the publisher declares its token");
-            turns.until("the late one to be asked", || {
-                kept.lock().unwrap().len() > 1
-            });
-        }
-        let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
-        let mut gives = Vec::new();
-        for round in 0..2 * (KEPT + LIVE) {
-            let rows = kept.lock().unwrap().clone();
-            gives.resize(rows.len(), 0);
-            let answered = rows
-                .iter()
-                .zip(&mut gives)
-                .skip(usize::from(way != Asked::Every));
-            for (&row, number) in answered {
-                if *number < KEPT {
-                    let (source, stamp) = (SourceInfo::new(&[1; 4], 7, *number), stamp(*number));
-                    let meta = ReplyMeta::new()
-                        .with_timestamp(Some(&stamp))
-                        .with_source_info(numbered.then_some(&source));
-                    let payload = number.to_le_bytes();
-                    let answer = AnswerParts::keyed_meta("demo/data", &payload, meta);
-                    members[0]
-                        .reply_query(row, "demo/data", &(&answer).into(), ReplyFrom::default())
-                        .expect("a reply the group carries");
-                } else if *number == KEPT {
-                    members[0].release_query(row);
-                }
-                *number += 1;
-            }
-            if round < LIVE {
-                let number = KEPT + round;
-                let mut options = PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_timestamp(stamp(number));
-                if numbered {
-                    options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
-                }
-                let payload = number.to_le_bytes();
-                members[0]
-                    .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
-                    .expect("a put the group carries");
-            }
-            turns.for_ms(apart_ms);
-        }
-        let least = if way == Asked::Late { 2 } else { 1 };
-        assert!(gives.len() > least, "CONTROL: {run}: asked again");
-        let whole: Vec<u32> = (0..KEPT + LIVE).collect();
-        let (heard, counted) = (heard.lock().unwrap().clone(), lost.load(SeqCst));
-        if heard != whole || counted != 0 {
-            let asked = gives.len();
+        let scene = SlowCache {
+            lease_ms,
+            timeout_ms,
+            apart_ms,
+            late_ms: 0,
+            numbered,
+            asked,
+            recovers: false,
+            endless: false,
+            newest_alone: false,
+            live: 12,
+        };
+        let (heard, counted, times) = hears_a_slow_cache(scene);
+        let least = if asked == Asked::Late { 2 } else { 1 };
+        assert!(times > least, "CONTROL: {scene:?}: asked again");
+        if heard != (0..KEPT + 12).collect::<Vec<u32>>() || counted != 0 {
             short.push(format!(
-                "{run}: asked {asked}, counted {counted}: {heard:?}"
+                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
             ));
         }
-        drop(subscriber);
-        for member in &members {
-            SessionDrive::close(&**member);
+    }
+    assert!(short.is_empty(), "{}", short.join("\n"));
+}
+
+/// A subscriber that waits a second for a get takes no answer for silent whose values come under half a
+/// second apart, its process on time or late: it hears them all and what is live, though the cache
+/// answers its newest question alone, from the first value on, and though the cache gives the same values
+/// over and over and never ends. Nothing is counted where the answer ends, and where it does not the history
+/// alone may be. The CONTROL is in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a
+/// get as short. Turned red by an answer taken for silent before a second (`State::note_asking_every`), which asks
+/// such a cache for its first value again and again.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
+    const LIVE: u32 = 24;
+    let all: Vec<u32> = (0..KEPT + LIVE).collect();
+    let mut short = Vec::new();
+    let paces = [(1_000, 0), (1_000, 350), (2_000, 0)];
+    for at in 0..paces.len() * 32 {
+        let (timeout_ms, late_ms) = paces[at / 32];
+        let is = |mark: usize| at & mark != 0;
+        let scene = SlowCache {
+            lease_ms: 10_000,
+            timeout_ms,
+            apart_ms: 400,
+            late_ms,
+            numbered: is(1),
+            asked: if is(2) { Asked::Late } else { Asked::Every },
+            recovers: is(4),
+            endless: is(8),
+            newest_alone: is(16),
+            live: LIVE,
+        };
+        let (heard, counted, times) = hears_a_slow_cache(scene);
+        if heard != all || counted != 0 && !scene.endless {
+            short.push(format!(
+                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+            ));
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
@@ -2332,10 +2492,11 @@ fn past_the_room(
     }
 }
 
-/// A history whose first answer lost all past its first values, its end with them, comes whole in the time
-/// of its get, before the values put live since, and counts none: its publisher keeps it still, and that
-/// the answer fell silent is told well within a get's time, however short that is. Turned red by a get
-/// that waits out its time for the end it lost, after which what is live goes on and the rest never comes.
+/// A history whose first answer lost all past its first values, its end with them, comes whole before the
+/// values put live since, and counts none: its publisher keeps it still, and it is asked for the rest once
+/// the answer fell silent, a second after its last word, or as the get's time is over where that is no
+/// longer. Turned red by a get given up as its time is over, after which what is live goes on and the rest
+/// never comes.
 #[cfg(all(
     feature = "std",
     feature = "push",

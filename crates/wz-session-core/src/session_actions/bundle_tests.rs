@@ -24076,9 +24076,10 @@ mod ring_lend {
         assert_eq!(link.committed().len(), 4, "each push is a frame of its own");
     }
 
-    /// A put written in its link's record whose link fails its frame is answered lost, its number
-    /// taken, and the next one that leaves is answered sent. Turned red by a put answered sent
-    /// whatever its link made of it.
+    /// A put written in its link's record whose link fails its frame is answered lost and takes no
+    /// number, so its peer sees no gap, and the next one that leaves is answered sent under it.
+    /// Turned red by a put answered sent whatever its link made of it, or by a frame numbered before
+    /// its link took it.
     #[test]
     fn a_put_in_its_links_record_answers_what_its_link_made_of_it() {
         use crate::tx_deadline::PushOutcome;
@@ -24090,8 +24091,8 @@ mod ring_lend {
         }
         assert_eq!(
             group.next_sn(Priority::DEFAULT, true),
-            9,
-            "a number past the group's first, 7, for each put"
+            8,
+            "one number past the group's first, 7: the put that left"
         );
         assert_eq!(link.committed().len(), 1);
     }

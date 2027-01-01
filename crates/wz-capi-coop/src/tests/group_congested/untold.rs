@@ -13,7 +13,6 @@ mod held {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists, SessionDrive, WireKey};
-    #[cfg(not(wz_told_at_once))]
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 

@@ -126,10 +126,15 @@
  * start at any address and hold anything; as many bytes as the object's
  * zext_*_storage_size answers hold it, and fewer are refused with Z_EINVAL. It
  * is free once the object's zext_*_drop has returned, and at once where the
- * call that was to make the object was refused. A replay subscriber's places
- * for its queries are of the library's memory, though they grow with its shape
- * (zext/replay.h): a query's callback under way may read its place after the
- * drop returned.
+ * call that was to make the object was refused.
+ *
+ * A REPLAY SUBSCRIBER IS THE EXCEPTION to both. Its storage is free only once
+ * the drop of the subscriber's closure has run, which may be after
+ * zext_replay_subscriber_drop has returned, and after a refused
+ * zext_replay_subscriber_new_in too (zext/replay.h). The places of its queries
+ * lie in that storage, and a query's callback under way may read its place
+ * until then. Release or give the storage again in the closure's drop, or after
+ * it ran, and never because one of these calls returned.
  *
  * THREADS THAT END. Two things are not supported: ending a thread from outside
  * while it is in a call of this library (pthread_cancel, TerminateThread), and
