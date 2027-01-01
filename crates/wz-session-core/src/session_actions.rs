@@ -3246,7 +3246,7 @@ enum Dispatched {
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-pub use crate::publish_options::SendAs;
+pub use crate::send_as::SendAs;
 
 /// Whether a put on a link at rest is written into the bytes its link lends and handed over in the
 /// call that sends it ([`SessionLinkActions::send_put`]): a build whose links each lend their one
@@ -18266,8 +18266,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         let mut push = build_push_literal(keyexpr_suffix, value)?;
                         crate::declare_ext_qos::set_push_qos(&mut push, qos)
                             .map_err(SendWireError::Codec)?;
-                        let send =
-                            crate::publish_options::SendAs::by_qos(qos, reliable, qos.priority());
+                        let send = crate::send_as::SendAs::by_qos(qos, reliable, qos.priority());
                         return self.dispatch_push(push, send);
                     }
                 }
@@ -18286,7 +18285,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // The borrowed composition the multicast TX of a build with no
                 // allocator encodes too (`multicast_tx::MulticastTxPut`).
                 &crate::transport_tx::OutboundMessage::publication(
-                    crate::publish_options::SendAs::by_qos(
+                    crate::send_as::SendAs::by_qos(
                         crate::sample::QosLevel::DEFAULT,
                         reliable,
                         priority,
@@ -18617,7 +18616,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.dispatch_network_message_of(
                 DispatchStage::FRESH,
                 &crate::transport_tx::OutboundMessage::publication(
-                    crate::publish_options::SendAs::by_qos(
+                    crate::send_as::SendAs::by_qos(
                         crate::sample::QosLevel::DEFAULT,
                         reliable,
                         Priority::DEFAULT,
