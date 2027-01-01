@@ -12,6 +12,7 @@
         "LateCounts": "TRUE",
         "AsksAgain": "TRUE",
         "CoveredOnly": "TRUE",
+        "PartWhole": "TRUE",
         "PutAgain": "TRUE",
         "BackAsks": "TRUE",
         "PassedAsked": "TRUE",
@@ -189,6 +190,11 @@
           "states": 1
         },
         {
+          "config": "GroupMemberKnowledge_live_apart.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
           "config": "GroupMemberKnowledge_live_subscriber.cfg",
           "expect": "holds",
           "states": 1
@@ -360,6 +366,13 @@
           "expect": "violates",
           "invariant": "NoneCut",
           "without": "CoveredOnly",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_part_whole.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "PartWhole",
           "promise": "broken"
         },
         {
@@ -712,6 +725,7 @@
         "WholeKnown": "TRUE",
         "LateCounts": "TRUE",
         "CoveredOnly": "TRUE",
+        "PartWhole": "TRUE",
         "PutAgain": "TRUE",
         "BackAsks": "TRUE",
         "PassedAsked": "TRUE",
@@ -870,6 +884,11 @@
           "states": 1
         },
         {
+          "config": "GroupMemberAsChart_apart.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
           "config": "GroupMemberAsChart_mixed.cfg",
           "expect": "holds",
           "states": 1
@@ -939,6 +958,12 @@
           "expect": "violates",
           "property": "AsTheChart",
           "without": "CoveredOnly"
+        },
+        {
+          "config": "GroupMemberAsChart_without_part_whole.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "PartWhole"
         },
         {
           "config": "GroupMemberAsChart_without_put_again.cfg",

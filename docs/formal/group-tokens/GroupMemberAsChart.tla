@@ -263,6 +263,10 @@ Word(here) ==
          [] Front.kind = "end" -> EndWord(here)
          [] Front.kind = "final of rest" -> final(FALSE, TRUE, FALSE)
          [] Front.kind = "final of first" -> final(FALSE, FALSE, Front.id > Ids)
+         \* The end of an ask of the first part is the end of that part as the last of them is.
+         [] Front.kind = "final of some" ->
+              Chart!Variant("Ev_answer_2eend", [ours |-> FALSE, again |-> FALSE, rest |-> FALSE,
+                                                alone |-> FALSE, held |-> FALSE])
          [] OTHER -> final(TRUE, FALSE, FALSE)
 
 \* A frame the chart reads hands on the word in it.

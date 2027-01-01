@@ -32,6 +32,7 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge_live_turns.cfg`, `_live_turns_deaf.cfg` | A member that counts apart at each of two addresses, as one of zenoh with two links to the group: the numbers each of its JOINs goes on from are those of its own address; `_deaf` where no subscriber hears tokens till one begins. |
 | `GroupMemberKnowledge_live_unkeyed.cfg`, `_live_beside.cfg` | A token on a key whose number was not heard, and a number missing of a channel no token goes by. |
 | `GroupMemberKnowledge_live_began*.cfg`, `_began_alike.cfg` | A life that says as it begins that what was heard before is over, in one datagram with its first JOIN: heard in its turn, late or not at all; `_alike` where its first number follows the last one heard. |
+| `GroupMemberKnowledge_live_apart.cfg` | A token on a key no wildcard meets, whose ask has a datagram of its own: that one lost, or the other, or its answer. |
 | `GroupMemberKnowledge_live_rejoin*.cfg` | A member that is cut off and joins again in the life it was in; `_lives` beside one that starts anew. |
 | `GroupMemberKnowledge_live_subscriber*.cfg`, `_live_deaf.cfg` | A subscriber that begins: in a session that was there after the member, and in one that heard no tokens before. |
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
@@ -62,6 +63,7 @@ Of one member (`GroupMemberKnowledge`):
 | `LateCounts` | a whole Final that comes after its window still counts, as long as no hole and no other ask came between | a token whose end was lost told for good (`Buried`) |
 | `AsksAgain` | the second part, whose Final is always whole | the same, of a member that never said a token in an answer (`Buried`) |
 | `CoveredOnly` | a whole answer ends only what its key covers | a token of another key told gone (`NoneCut`) |
+| `PartWhole` | the first part of an answer ends as every ask of that part was answered to its end: a key no wildcard meets is asked for by a datagram of its own, which may be lost alone | a token on such a key told gone by the end of the other ask, and never again of a member that says none of its own accord (`NoneCut`) |
 | `PutAgain` | a member back from doubt has its tokens told at once | one the row holds and does not tell (`BackAtOnce`) |
 | `BackAsks` | and is asked, unless its copy was right | a token missing for good whose every ask the cut link swallowed (`Returns`) |
 | `PassedAsked` | a life that begins past its first number is asked | a token it said before missing for good (`Returns`) |
