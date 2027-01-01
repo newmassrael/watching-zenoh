@@ -761,10 +761,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// The name a put that comes back is sent by at its links.
-    // Out of line, as `Self::comes_back_here` is: every send asks for its name, and few come back.
     #[cfg(wz_owes_answers)]
-    #[cold]
-    #[inline(never)]
     pub(super) fn sender(&self) -> u64 {
         self.link_here()
             .map_or(COMES_BACK, |run| link_sender(run.number()))
