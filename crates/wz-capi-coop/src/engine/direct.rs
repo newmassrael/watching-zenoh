@@ -1644,11 +1644,7 @@ fn answer_awaited<
 ///
 /// A get of a member told apart from no other is not asked again: its second Final would be taken for
 /// another's. One the group has no room for is asked behind the next JOIN.
-#[cfg(all(
-    feature = "group",
-    feature = "liveliness-get",
-    feature = "interest-answer"
-))]
+#[cfg(all(feature = "group", feature = "liveliness-get"))]
 #[cold]
 #[inline(never)]
 fn ask_tokens_again<
@@ -3130,8 +3126,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let tables = tables_mut(&mut held.0.app);
             if let Some((member, may_go_on)) = group.notes.came_anew(&event) {
                 let _asks = tables.member_began_anew(at, member, may_go_on);
-                // What waits for a JOIN goes where a member's Interest is answered (`answer_awaited`).
-                #[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
+                #[cfg(feature = "liveliness-get")]
                 if _asks {
                     group.notes.ask_gets_again();
                 }
