@@ -600,26 +600,18 @@ where
     let (done, told) = hear_join(
         dispatcher, params, datagram, whole, on_event, on_evict, stats,
     );
-    let Some(JoinTold {
-        zid,
-        whatami,
-        met,
-        lost,
-        #[cfg(wz_group_counts_loss)]
-        missed,
-        #[cfg(feature = "group-key-form")]
-        in_full,
-    }) = told
-    else {
+    // Read where it lies: taken apart, it would stand in this frame twice.
+    let Some(told) = &told else {
         return done;
     };
+    let (zid, met) = (told.zid, &told.met);
     #[cfg(feature = "group-key-form")]
-    if in_full {
+    if told.in_full {
         on_event.event(IterationEvent::MulticastKeysInFull);
     }
     #[cfg(wz_group_counts_loss)]
-    if missed != 0 && matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed) {
-        on_event.miss_frames(missed);
+    if told.missed != 0 && matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed) {
+        on_event.miss_frames(told.missed);
     }
     let gone = Lapsed {
         lost: met.left,
@@ -636,14 +628,14 @@ where
     // `_z_connectivity_peer_connected(`). A `Refreshed` beacon must
     // NOT re-announce: a consumer that builds per-peer state on arrival
     // would rebuild it every join interval.
-    if let (JoinOutcome::Admitted, Some(whatami)) = (met.outcome, whatami) {
+    if let (JoinOutcome::Admitted, Some(whatami)) = (met.outcome, told.whatami) {
         on_event.event(IterationEvent::MulticastPeerArrived(PeerFacts {
             zid,
             addr: src,
             whatami,
         }));
     }
-    if let (Some(sender), JoinOutcome::Refreshed) = (lost, met.outcome) {
+    if let (Some(sender), JoinOutcome::Refreshed) = (told.lost, met.outcome) {
         on_event.miss_answers(Some(zid), sender);
     }
     tell_duties(on_event, met.duties);

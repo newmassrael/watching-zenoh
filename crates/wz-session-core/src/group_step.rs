@@ -1294,6 +1294,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// step read, departures told `events`: after the first datagram the step read, as a link's
     /// lease is judged after the first unit of its turn, so a member heard in it lapses later, and
     /// after the last the socket held where a lease ended by then (`StepReads`).
+    // Out of line: what sweeps the members would stand under every record of the step's reads.
+    #[inline(never)]
     pub fn judge<L, H, Q, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         now_ms: u64,

@@ -4243,16 +4243,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             OpeningFlow::Stream(_) => at.write(FlowKind::stream(StreamFraming::LengthPrefix)),
             OpeningFlow::Datagram(peer) => {
                 let peer = DatagramPeer::new(*P::Datagrams::held(peer));
-                #[cfg(feature = "multicast-send-hold")]
-                peer.paced.hold_refused(holds);
-                #[cfg(feature = "app-link")]
-                peer.paced.offer_by_room(by_room);
-                #[cfg(feature = "group")]
-                let peer = match reads_nothing {
-                    true => peer.of_group(),
-                    false => peer,
-                };
-                at.write(FlowKind::datagram(peer))
+                let kind = at.write(FlowKind::datagram(peer));
+                // Stated where it lies, so the frame of an open holds it once.
+                #[cfg(any(
+                    feature = "multicast-send-hold",
+                    feature = "app-link",
+                    feature = "group"
+                ))]
+                if let FlowKind::Datagram(held) = &mut *kind {
+                    let peer = P::Datagrams::held_mut(held);
+                    #[cfg(feature = "multicast-send-hold")]
+                    peer.paced.hold_refused(holds);
+                    #[cfg(feature = "app-link")]
+                    peer.paced.offer_by_room(by_room);
+                    #[cfg(feature = "group")]
+                    if reads_nothing {
+                        peer.sends_to_group();
+                    }
+                }
+                kind
             }
         });
         #[cfg(feature = "group")]
