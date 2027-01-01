@@ -924,7 +924,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
         let (joined, of_its) = {
             let lost = self.replies.has(ShortOf::HOLED.0);
-            let ended = is_its == Some(false) && self.owed.end_marks(at).is_some();
+            let ended = is_its == Some(false) && self.owed.end_marks(at);
             (ended && lost, lost && self.owed.take_loss_of(at, node))
         };
         #[cfg(not(all(feature = "session-multicast", feature = "reply-loss-marks")))]
@@ -943,18 +943,14 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
-    /// The get is about to end, or keeps what was lost of a member of the group at place `at` apart no more
-    /// for one: what was lost of a node and no reply of its followed is so of the get, with the session held.
+    /// The get is about to end: what was lost of a node and no reply of its followed is so of the get, with
+    /// the session held.
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-    pub(super) fn joins_losses(&mut self, at: Option<usize>)
+    pub(super) fn joins_losses(&mut self)
     where
         L: crate::get_legs::LegColumn,
     {
-        let lost = match at {
-            Some(at) => self.owed.end_marks(at) == Some(true),
-            None => self.owed.lost_some(),
-        };
-        if lost {
+        if self.owed.lost_some() {
             self.replies.set(LOST_SINCE, true);
         }
     }

@@ -212,14 +212,19 @@ fn a_policy_left_off_beside_a_group_is_said_once() {
     }
 }
 
-/// A rule of the egress flow that denies the messages `messages` on `lab/secret/**` to every
-/// face, on every link, in a policy that allows what no rule names.
+/// [`sending_none`] on `lab/secret/**`.
 fn sending_no_secret(messages: Vec<AclMessage>) -> InterceptorConfig {
+    sending_none("lab/secret/**", messages)
+}
+
+/// A rule of the egress flow that denies the messages `messages` on `key` to every face, on every link,
+/// in a policy that allows what no rule names.
+pub(super) fn sending_none(key: &str, messages: Vec<AclMessage>) -> InterceptorConfig {
     InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
         default_permission: Permission::Allow,
         rules: vec![AclRule {
             subject: SubjectSelector::Any,
-            key_exprs: vec!["lab/secret/**".to_owned()],
+            key_exprs: vec![key.to_owned()],
             messages,
             flow: AclFlow::Egress,
             permission: Permission::Deny,

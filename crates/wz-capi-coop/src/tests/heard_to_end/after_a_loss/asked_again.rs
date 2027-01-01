@@ -611,7 +611,7 @@ fn a_peer_dials_again_the_link_it_closed_for_a_lost_number() {
 /// The liveliness subscribers are told once each of a token the link lost the declaration of and
 /// of one it lost the undeclaration of, and nothing more of the one that stood. Turned red by an
 /// answer read as a history's (`Reask::names`), which is told to no one, and by unheard tokens
-/// handed to no one (`Session::hand_unheard_tokens`).
+/// handed to no one (`Session::hand_untold_tokens`).
 #[test]
 fn a_token_the_link_lost_is_told_once_the_peer_says_it_again() {
     use LivelinessSampleKind::{Delete, Put};

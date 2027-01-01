@@ -264,7 +264,6 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
         feature = "local-queryable",
         all(
             wz_lays_on_groups,
-            not(wz_put_marks),
             feature = "app-transport",
             feature = "lease-beside-read",
             feature = "link-facts",
@@ -297,7 +296,6 @@ pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Sen
         all(feature = "query", feature = "local-queryable"),
         all(
             wz_lays_on_groups,
-            not(wz_put_marks),
             feature = "app-transport",
             feature = "lease-beside-read",
             feature = "link-facts",

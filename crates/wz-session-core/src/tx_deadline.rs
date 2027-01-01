@@ -214,6 +214,34 @@ pub const fn of_many_messages(sender: u64) -> u64 {
     }
 }
 
+/// The word a link keeps of its messages' sender (`SessionLinkActions::set_chain_sender`) where it
+/// says what a message that may be dropped has left of its one wait, in microseconds
+/// (`SessionLinkActions::with_wait_left`), and no name. No name is made of it: every one an engine
+/// gives has the word's top bit.
+#[cfg(wz_sender_word)]
+pub(crate) const fn time_left(left_us: u64) -> u64 {
+    if left_us < TIME_LEFT {
+        TIME_LEFT | left_us
+    } else {
+        TIME_LEFT | (TIME_LEFT - 1)
+    }
+}
+
+/// The mark of [`time_left`], above the longest time it says.
+#[cfg(wz_sender_word)]
+const TIME_LEFT: u64 = 1 << 61;
+
+/// What `word` says is left ([`time_left`]), `None` where it names a sender or none.
+#[cfg(all(wz_sender_word, wz_data_send))]
+#[inline(always)]
+pub(crate) const fn time_left_of(word: u64) -> Option<u64> {
+    if word & !(TIME_LEFT - 1) == TIME_LEFT {
+        Some(word & (TIME_LEFT - 1))
+    } else {
+        None
+    }
+}
+
 /// What every name of an answer's sends has above its request id ([`answer_sender`]): the marks of a
 /// sender of many messages, below the names an engine keeps for the sends its program comes back for.
 #[cfg(any(feature = "replay-cache", feature = "tx-kept-chain"))]
@@ -600,6 +628,17 @@ impl PushDeadline {
             }
         }
         self
+    }
+
+    /// This deadline with no more than `left_us` of its whole wait, what its sender has left of it
+    /// (`SessionLinkActions::with_wait_left`).
+    #[cfg(all(wz_sender_word, wz_data_send))]
+    #[must_use]
+    pub(crate) fn of_what_is_left(self, left_us: u64) -> Self {
+        Self {
+            left_us: self.left_us.min(left_us),
+            ..self
+        }
     }
 
     /// How long the message may still wait for room: what is left of its total wait, and, under

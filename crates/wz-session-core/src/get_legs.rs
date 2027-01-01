@@ -765,10 +765,9 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     fn take_loss_of(&mut self, at: usize, node: u64) -> bool;
 
     /// What is lost of the nodes of the group at place `at` is kept apart no more, so that one of any tag
-    /// may owe the get: whether something was of one of them since its last reply, `None` where nothing was
-    /// kept apart.
+    /// may owe the get: whether anything was.
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-    fn end_marks(&mut self, at: usize) -> Option<bool>;
+    fn end_marks(&mut self, at: usize) -> bool;
 
     /// Whether something was lost of a node of any group the get was asked of since that one's last reply,
     /// where it is kept apart.
@@ -893,14 +892,13 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-    fn end_marks(&mut self, at: usize) -> Option<bool> {
+    fn end_marks(&mut self, at: usize) -> bool {
         let groups = rows_of_mut(&mut self.groups);
         if !marks_at(groups, at) {
-            return None;
+            return false;
         }
         let (words, nth) = (groups.len(), debt_of(groups, at));
         let share = share(words, debts(groups));
-        let lost = upper_bits(groups, nth).is_some_and(|upper| upper != 0);
         for word in 0..share {
             if let Some(bits) = groups.get_mut(bits_at(words, nth, share, word)) {
                 *bits &= !MARKED;
@@ -909,7 +907,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
         if let Some(debt) = groups.get_mut(nth) {
             *debt &= !GroupDebt::MARKS;
         }
-        Some(lost)
+        true
     }
 
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]

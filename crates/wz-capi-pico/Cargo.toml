@@ -320,6 +320,7 @@ multicast-transport = [
     "link-udp",
     "peer",
     "wz-capi-coop?/group-host",
+    "wz-session-core/carries-multicast-transport",
 ]
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (`wz-capi-coop`'s feature of the same name). Off, as zenoh-pico's session holds one

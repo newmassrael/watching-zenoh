@@ -3405,6 +3405,57 @@ impl Default for KeepAlivePace {
     }
 }
 
+/// `token-end-on-link-loss`: When a liveliness subscriber is told that a group's nodes
+/// went, where the session lost its own link to the group. `at-lease-end`, the default,
+/// tells it of each node as that node's lease is over, unless the session has joined the
+/// group again and heard the node by then: the end of the session's own link says nothing
+/// of a node that goes on. `at-once` is zenoh-pico's: it is told that every token of the
+/// group's nodes went as the link ends, and again of each that is still there once the
+/// session has joined the group again. The end of the link itself is told by the session's
+/// connectivity events either way. Of a unicast link, whose peer goes with it, tokens go as
+/// the link ends whatever this says. A build without the multicast-transport capability
+/// joins no group and has only at-once.
+/// Upstream: zenoh-pico tells each subscriber of tokens that every token it holds went as
+/// its own link to the group fails (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+/// `_z_liveliness_subscription_undeclare_all(session);`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenEndOnLinkLoss {
+    /// `at-once`.
+    AtOnce,
+    /// `at-lease-end`.
+    AtLeaseEnd,
+}
+
+impl TokenEndOnLinkLoss {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::AtOnce => "at-once",
+            Self::AtLeaseEnd => "at-lease-end",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["at-once", "at-lease-end"];
+    const ALL: [Self; 2] = [Self::AtOnce, Self::AtLeaseEnd];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_TOKEN_END_ON_LINK_LOSS");
+        let unstated = if cfg!(feature = "carries-multicast-transport") {
+            Self::AtLeaseEnd
+        } else {
+            Self::AtOnce
+        };
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, unstated)
+    }
+}
+
+impl Default for TokenEndOnLinkLoss {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3575,6 +3626,7 @@ pub(crate) const RULED_DEFAULTS: &[(&str, &str)] = &[
     ("tx-held-wait", "off"),
     ("keep-alive-pace", "tick"),
     ("lease-beside-read", "off"),
+    ("token-end-on-link-loss", "at-once"),
 ];
 
 /// The value of every policy, as one snapshot: what a creator resolved and handed the machines of
@@ -4236,6 +4288,11 @@ pub struct SessionPolicy {
     /// `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,
     /// a no-op).
     lease_beside_read: LeaseBesideReadBound,
+    /// `token-end-on-link-loss`. Upstream: zenoh-pico tells each subscriber of tokens that
+    /// every token it holds went as its own link to the group fails
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `_z_liveliness_subscription_undeclare_all(session);`).
+    token_end_on_link_loss: TokenEndOnLinkLossBound,
 }
 
 impl SessionPolicy {
@@ -4367,6 +4424,7 @@ impl SessionPolicy {
             peer_ends_asks_on_peers: Bound::build_default(),
             keep_alive_pace: Bound::build_default(),
             lease_beside_read: Bound::build_default(),
+            token_end_on_link_loss: Bound::build_default(),
         }
     }
 
@@ -6355,6 +6413,20 @@ impl SessionPolicy {
         value: LeaseBesideRead,
     ) -> Result<(), OutsideDomain<LeaseBesideRead>> {
         self.lease_beside_read = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `token-end-on-link-loss` as this snapshot holds it.
+    pub const fn token_end_on_link_loss(&self) -> TokenEndOnLinkLoss {
+        self.token_end_on_link_loss.get()
+    }
+
+    /// Selects `token-end-on-link-loss`, when the build's domain holds `value`.
+    pub fn select_token_end_on_link_loss(
+        &mut self,
+        value: TokenEndOnLinkLoss,
+    ) -> Result<(), OutsideDomain<TokenEndOnLinkLoss>> {
+        self.token_end_on_link_loss = Bound::select(value)?;
         Ok(())
     }
 }
@@ -19623,9 +19695,84 @@ impl PolicyField for LeaseBesideRead {
     }
 }
 
+/// How `token-end-on-link-loss` is held: in no byte when its domain is one value.
+type TokenEndOnLinkLossBound = Bound<TokenEndOnLinkLoss, { TokenEndOnLinkLoss::HELD }>;
+
+impl PolicyValue for TokenEndOnLinkLoss {
+    const POLICY: &'static str = "token-end-on-link-loss";
+    const ALL: &'static [Self] = &[Self::AtOnce, Self::AtLeaseEnd];
+    const IDS: &'static [&'static str] = &["at-once", "at-lease-end"];
+    const NAMES: &'static str = "token-end-on-link-loss\x07at-once\x0cat-lease-end";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TOKEN_END_ON_LINK_LOSS_ALLOWS_AT_ONCE"),
+            option_env!("WZ_POLICY_TOKEN_END_ON_LINK_LOSS_ALLOWS_AT_LEASE_END"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-multicast-transport"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::AtLeaseEnd,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TokenEndOnLinkLoss {
+    /// The domain the build states of `token-end-on-link-loss`, read as though it carried
+    /// `carries-multicast-transport`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TOKEN_END_ON_LINK_LOSS_ALLOWS_AT_ONCE"),
+            option_env!("WZ_POLICY_TOKEN_END_ON_LINK_LOSS_ALLOWS_AT_LEASE_END"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl TokenEndOnLinkLoss {
+    /// Whether the build's environment states `token-end-on-link-loss` (`WZ_POLICY_TOKEN_END_ON_LINK_LOSS`), which
+    /// then holds over the declared default.
+    pub const STATED: bool = option_env!("WZ_POLICY_TOKEN_END_ON_LINK_LOSS").is_some();
+}
+
+const _: () = assert!(
+    TokenEndOnLinkLoss::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TokenEndOnLinkLoss>(TokenEndOnLinkLoss::DEFAULT as usize),
+    "the default of token-end-on-link-loss is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-multicast-transport")]
+impl PolicyField for TokenEndOnLinkLoss {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::TokenEndOnLinkLoss);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_token_end_on_link_loss(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.token_end_on_link_loss.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 54] = [
+const CARRIED: [bool; 55] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19680,6 +19827,7 @@ const CARRIED: [bool; 54] = [
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-keep-alive-after-send"),
     cfg!(feature = "carries-lease-beside-read"),
+    cfg!(feature = "carries-multicast-transport"),
 ];
 
 /// How many of `flags` are set.
@@ -19878,6 +20026,8 @@ pub enum SnapshotField {
     KeepAlivePace,
     #[cfg(feature = "carries-lease-beside-read")]
     LeaseBesideRead,
+    #[cfg(feature = "carries-multicast-transport")]
+    TokenEndOnLinkLoss,
 }
 
 impl SnapshotField {
@@ -20079,6 +20229,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(KeepAlivePace, keep_alive_pace),
     #[cfg(feature = "carries-lease-beside-read")]
     field_held!(LeaseBesideRead, lease_beside_read),
+    #[cfg(feature = "carries-multicast-transport")]
+    field_held!(TokenEndOnLinkLoss, token_end_on_link_loss),
 ];
 
 /// The values of each policy a session may run and become a node, a bit for each by its place
@@ -20263,6 +20415,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-keep-alive-after-send")]
     0b11,
     #[cfg(feature = "carries-lease-beside-read")]
+    0b11,
+    #[cfg(feature = "carries-multicast-transport")]
     0b11,
 ];
 
@@ -20450,6 +20604,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     KeepAlivePace::NAMES,
     #[cfg(feature = "carries-lease-beside-read")]
     LeaseBesideRead::NAMES,
+    #[cfg(feature = "carries-multicast-transport")]
+    TokenEndOnLinkLoss::NAMES,
 ];
 
 /// The names of every policy of the build in one text, each followed by a NUL, which
@@ -20648,6 +20804,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<KeepAlivePace>(),
     #[cfg(feature = "carries-lease-beside-read")]
     PolicyEntry::of::<LeaseBesideRead>(),
+    #[cfg(feature = "carries-multicast-transport")]
+    PolicyEntry::of::<TokenEndOnLinkLoss>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
@@ -20655,7 +20813,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 120] = [
+pub const STATABLE_POLICY_NAMES: [&str; 121] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20776,6 +20934,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 120] = [
     PeerEndsAsksOnPeers::NAMES,
     KeepAlivePace::NAMES,
     LeaseBesideRead::NAMES,
+    TokenEndOnLinkLoss::NAMES,
 ];
 
 /// The profile `standard`: Every policy at its default, stated explicitly, so a document
@@ -20960,6 +21119,8 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "on"),
+        #[cfg(feature = "carries-multicast-transport")]
+        Statement::new("token-end-on-link-loss", "at-lease-end"),
     ]),
 };
 
@@ -21146,6 +21307,8 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("keep-alive-pace", "after-last-send"),
         #[cfg(feature = "carries-lease-beside-read")]
         Statement::new("lease-beside-read", "on"),
+        #[cfg(feature = "carries-multicast-transport")]
+        Statement::new("token-end-on-link-loss", "at-lease-end"),
     ]),
 };
 
@@ -21157,7 +21320,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 124] = [
+const OWN_ZENOH_PICO: [OwnValue; 125] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21774,6 +21937,11 @@ const OWN_ZENOH_PICO: [OwnValue; 124] = [
         "off",
         <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "token-end-on-link-loss",
+        "at-once",
+        <TokenEndOnLinkLoss as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -21901,12 +22069,13 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "always"),
         Statement::new("keep-alive-pace", "tick"),
         Statement::new("lease-beside-read", "off"),
+        Statement::new("token-end-on-link-loss", "at-once"),
     ]),
 };
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 124] = [
+const OWN_ZENOH_C: [OwnValue; 125] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22523,6 +22692,11 @@ const OWN_ZENOH_C: [OwnValue; 124] = [
         "off",
         <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "token-end-on-link-loss",
+        "at-lease-end",
+        <TokenEndOnLinkLoss as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
@@ -22650,12 +22824,13 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "never"),
         Statement::new("keep-alive-pace", "after-last-send"),
         Statement::new("lease-beside-read", "off"),
+        Statement::new("token-end-on-link-loss", "at-lease-end"),
     ]),
 };
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 124] = [
+const OWN_ZENOH: [OwnValue; 125] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -23272,6 +23447,11 @@ const OWN_ZENOH: [OwnValue; 124] = [
         "off",
         <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "token-end-on-link-loss",
+        "at-lease-end",
+        <TokenEndOnLinkLoss as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
@@ -23399,6 +23579,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "never"),
         Statement::new("keep-alive-pace", "after-last-send"),
         Statement::new("lease-beside-read", "off"),
+        Statement::new("token-end-on-link-loss", "at-lease-end"),
     ]),
 };
 

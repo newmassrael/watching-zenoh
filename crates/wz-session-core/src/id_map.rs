@@ -103,8 +103,8 @@ pub trait IdMap<V> {
     /// Drop the binding of `id`, returning what it held.
     fn unbind(&mut self, id: u64) -> Option<V>;
 
-    /// Hand every value bound to `change`, in no order a caller may rely on.
-    fn change_each(&mut self, change: impl FnMut(&mut V));
+    /// Hand every value bound to `change` with its id, in no order a caller may rely on.
+    fn change_each(&mut self, change: impl FnMut(u64, &mut V));
 
     /// Drop every binding. The refusal count is kept: it counts what the table
     /// was asked and could not take over its life, not what it holds.
@@ -241,7 +241,7 @@ impl<V, T: IdMap<V> + ?Sized> IdMap<V> for &mut T {
         T::unbind(self, id)
     }
 
-    fn change_each(&mut self, change: impl FnMut(&mut V)) {
+    fn change_each(&mut self, change: impl FnMut(u64, &mut V)) {
         T::change_each(self, change);
     }
 
@@ -377,8 +377,10 @@ impl<V, const N: usize> IdMap<V> for FixedIdMap<V, N> {
         Some(self.rows.remove(at).1)
     }
 
-    fn change_each(&mut self, mut change: impl FnMut(&mut V)) {
-        self.rows.iter_mut().for_each(|(_, value)| change(value));
+    fn change_each(&mut self, mut change: impl FnMut(u64, &mut V)) {
+        self.rows
+            .iter_mut()
+            .for_each(|(id, value)| change(*id, value));
     }
 
     fn reset(&mut self) {
@@ -1170,8 +1172,10 @@ impl<V, const N: usize> IdMap<V> for LentIds<'_, V, N> {
         self.rows.remove_id(id)
     }
 
-    fn change_each(&mut self, mut change: impl FnMut(&mut V)) {
-        self.rows.iter_mut().for_each(|(_, value)| change(value));
+    fn change_each(&mut self, mut change: impl FnMut(u64, &mut V)) {
+        self.rows
+            .iter_mut()
+            .for_each(|(id, value)| change(id, value));
     }
 
     fn reset(&mut self) {
@@ -1318,8 +1322,8 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
         self.map.remove(&id)
     }
 
-    fn change_each(&mut self, change: impl FnMut(&mut V)) {
-        self.map.values_mut().for_each(change);
+    fn change_each(&mut self, mut change: impl FnMut(u64, &mut V)) {
+        (self.map.iter_mut()).for_each(|(id, value)| change(*id, value));
     }
 
     fn reset(&mut self) {
@@ -1800,6 +1804,41 @@ impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
     }
 }
 
+/// What the group's member whose word names something by `id` holds in `rows` under that number as it said
+/// it at another of its addresses ([`crate::wire_id::at_address`]), each of `marks` a bit the number may
+/// be held with there: the one of the least id, and none of the address of `id` itself. A step for each
+/// address the member said something at.
+#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn said_elsewhere<'a, V: 'a>(
+    rows: &impl IdRead<'a, V>,
+    id: u64,
+    marks: &[u64],
+) -> Option<(u64, &'a V)> {
+    use crate::wire_id::{entity_member, member_ids, ADDRESS_SHIFT};
+    const NUMBER: u64 = (1 << ADDRESS_SHIFT) - 1;
+    if !rows.is_bound() {
+        return None;
+    }
+    let ids = member_ids(entity_member(id)?);
+    let mut next = *ids.start();
+    while next <= *ids.end() {
+        let (first, _) = rows.least(next..=*ids.end(), |_| true)?;
+        let there = first & !NUMBER;
+        if there != id & !NUMBER {
+            for mark in marks {
+                let said = there | mark | (id & NUMBER);
+                if let Some(value) = rows.find(said) {
+                    return Some((said, value));
+                }
+            }
+        }
+        next = (first | NUMBER).saturating_add(1);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2219,6 +2258,54 @@ mod tests {
         }
         answers::<FixedIdMap<u32, 4>>();
         answers::<GrowableIdMap<u32>>();
+    }
+
+    /// What a member said by a number at another of its addresses is found by it at one it said nothing by
+    /// it at, under a mark too, and none of what it said at that one or of another member's is. Turned
+    /// red by a member whose first address alone is read, or one read past the last it holds a name at.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_number_is_found_where_its_member_said_it_at_another_address() {
+        use crate::wire_id::{at_address, sender_entity_id};
+        const MARK: u64 = 1 << 31;
+        let at = |member: u64, row: usize, id: u64| {
+            sender_entity_id(at_address(member, row, row == 0), id)
+        };
+        let mut table = FixedIdMap::<u32, 8>::default();
+        let none =
+            |table: &FixedIdMap<u32, 8>, id| said_elsewhere(&table, id, &[0, MARK]).is_none();
+        assert!(none(&table, at(2, 0, 7)), "CONTROL: nothing is held");
+        for (id, value) in [
+            (at(1, 0, 7), 1),
+            (at(2, 0, 6), 2),
+            (at(2, 3, 7), 3),
+            (at(2, 5, MARK | 8), 4),
+            (at(3, 0, 9), 5),
+        ] {
+            assert!(table.bind(id, value).is_ok());
+        }
+        let found = |id: u64, marks: &[u64]| {
+            said_elsewhere(&&table, id, marks).map(|(id, value)| (id, *value))
+        };
+        assert_eq!(found(at(2, 0, 7), &[0]), Some((at(2, 3, 7), 3)));
+        assert_eq!(found(at(2, 5, 7), &[0]), Some((at(2, 3, 7), 3)));
+        assert_eq!(found(at(2, 3, 6), &[0]), Some((at(2, 0, 6), 2)));
+        assert_eq!(
+            found(at(2, 0, 8), &[0, MARK]),
+            Some((at(2, 5, MARK | 8), 4))
+        );
+        assert_eq!(found(at(2, 0, 8), &[0]), None, "held under a mark alone");
+        assert!(none(&table, at(2, 3, 7)), "said at that address itself");
+        assert!(none(&table, at(2, 0, 9)), "another member's");
+        assert!(none(&table, 7), "a link's one peer has one address");
     }
 
     /// Under a bound of two, below the room of either backing: the third NEW id is refused
