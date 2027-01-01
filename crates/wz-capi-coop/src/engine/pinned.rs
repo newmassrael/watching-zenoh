@@ -1181,10 +1181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.live()?;
         let core = &held.0;
         let (_, place) = core.faces.placed().find(|(held, _)| *held == at)?;
-        #[cfg(feature = "listen")]
-        let came = place.facts.came(wz_capi_port::Comers::Later);
-        #[cfg(not(feature = "listen"))]
-        let came = core.engine.get_room.nodes_came();
+        let came = super::link_came(core, place);
         // The count wraps, so a node came after another where it is less than half of it on.
         let after = came.wrapping_sub(nodes);
         let stood = after == 0 || after > u32::MAX / 2;

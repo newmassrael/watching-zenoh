@@ -11450,6 +11450,30 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
     FaceRec::facts(place)?.peer
 }
 
+/// How many nodes the session had come to reach as the link of `face` came up.
+#[cfg(all(feature = "advanced", feature = "query"))]
+fn link_came<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    face: &FaceLocked<C, L, Abi>,
+) -> u32 {
+    #[cfg(feature = "listen")]
+    let came = {
+        let _ = core;
+        face.facts.came(wz_capi_port::Comers::Later)
+    };
+    #[cfg(not(feature = "listen"))]
+    let came = {
+        let _ = face;
+        // Where no group stands beside it, the one link there is came last.
+        #[cfg(wz_link_beside)]
+        let came = core.engine.get_room.link_came();
+        #[cfg(not(wz_link_beside))]
+        let came = core.engine.get_room.nodes_came();
+        came
+    };
+    came
+}
+
 /// [`link_peer_of`] as a sample states it: with whether that node may still tell what it declared
 /// as the link came up (`LinkPeer::untold_link`), which only an advanced subscriber asks.
 #[cfg(all(wz_samples_say_peer, feature = "push"))]
@@ -11465,12 +11489,7 @@ fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         any(feature = "listen", feature = "group")
     ))]
     let untold = if may_still_declare(core.engine.config.whatami, place, true) {
-        #[cfg(feature = "listen")]
-        let came = place.facts.came(wz_capi_port::Comers::Later);
-        // The one link there is came last.
-        #[cfg(not(feature = "listen"))]
-        let came = core.engine.get_room.nodes_came();
-        came
+        link_came(core, place)
     } else {
         0
     };
@@ -19884,6 +19903,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.links_so_far = LinksSoFar::CameUp;
         #[cfg(all(feature = "advanced", feature = "query"))]
         self.engine.node_came();
+        #[cfg(wz_link_beside)]
+        self.engine.get_room.link_comes();
         #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
         {
             let came = self.engine.get_room.nodes_came();
@@ -36266,7 +36287,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let core = &mut held.0;
         /// The tag of a link's peer, and of the session's own queryables.
-        #[cfg(any(feature = "listen", feature = "local-queryable", wz_own_snapshot))]
+        #[cfg(any(
+            feature = "listen",
+            feature = "local-queryable",
+            wz_link_beside,
+            wz_own_snapshot
+        ))]
         const LINK: u64 = 0;
         // None says that it was asked.
         #[cfg_attr(
@@ -36284,13 +36310,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let own = tables_mut(&mut core.app).heard_of_face(owner, registry::LOCAL_PLACE, LINK);
             heard = Some(own);
         }
-        #[cfg(feature = "listen")]
+        #[cfg(any(feature = "listen", wz_link_beside))]
         for (at, place) in core.faces.placed() {
             let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
             if !peer.is_some_and(|peer| names_node(peer.as_slice_apart(), node)) {
                 continue;
             }
-            let count = place.facts.came(wz_capi_port::Comers::Later);
+            let count = link_came(core, place);
             let asked =
                 since.is_none_or(|since| count != 0 && !wz_capi_port::came_after(count, since));
             heard = Some(if asked {

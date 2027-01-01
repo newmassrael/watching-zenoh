@@ -391,6 +391,20 @@ fn is_here(sender: u64) -> bool {
     sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0
 }
 
+/// How many nodes a session had come to reach as one of them came, by `low`, the low bits of that count, and
+/// `nodes`, those it came to by now: never zero. One that came before the last 256 is taken for one that came
+/// later than it did, and none for one that came before: what is asked of a node once each time it came is
+/// asked of that one once more at most for each 256 that come, and is never left unasked.
+pub const fn count_it_came_by(low: u8, nodes: u32) -> u32 {
+    let since = (nodes as u8).wrapping_sub(low);
+    let count = nodes.wrapping_sub(since as u32);
+    if count == 0 {
+        1
+    } else {
+        count
+    }
+}
+
 /// A row's number in the 16 bits a row names another by.
 fn short(row: usize) -> u16 {
     u16::try_from(row).unwrap_or(u16::MAX)
@@ -504,13 +518,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// How many nodes the session had come to reach as the node of the tag `sender` came last, of the
-    /// `nodes` it came to by now: never zero. The low bits of it are held, so a node that came before the
-    /// last 256 is taken for one that came later than it did, and none for one that came before.
+    /// `nodes` it came to by now ([`count_it_came_by`]).
     #[cfg(feature = "sample-link-peer")]
     pub fn met_at(&self, sender: u64, nodes: u32) -> Option<u32> {
         let seat = self.seat(self.home_tagged(sender)?)?;
-        let since = (nodes as u8).wrapping_sub(seat.met.get());
-        Some(nodes.wrapping_sub(u32::from(since)).max(1))
+        Some(count_it_came_by(seat.met.get(), nodes))
     }
 
     /// When a datagram of the node of the tag `sender` came last, at whichever address: the time of the
