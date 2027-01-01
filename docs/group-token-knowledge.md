@@ -40,7 +40,7 @@ lease is over; past those the one it was heard at least lately ends.
    form is chosen for all of them and not by who is known to be there.
 2. **Tokens that stand are asked for in one form.** The key is declared under a number no list of keys
    holds, the Interest names it by that number, and the number is taken back, in one frame
-   (`wz_session_core::group_ask::TokenAsk`). A node that names its keys by a list stops sending for
+   (`wz_session_core::group_ask::KeyedAsk`). A node that names its keys by a list stops sending for
    good on an ask that spells its key or names none. The tests hold each datagram a session sends its
    group to this form.
 3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
@@ -70,6 +70,14 @@ lease is over; past those the one it was heard at least lately ends.
 9. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
    life ends. No rule keeps both every token that stands and none that was taken back, for a member
    that never answers whole.
+10. **Subscribers and queryables that stand are asked for in the form of rule 2 too.** At an ask for them
+    on no key a node that names its keys by a list declares what it holds to the whole group by numbers of
+    the list, and a zenoh-pico opens its transport anew at each number it was not told. On `**` by a number
+    it declares nothing. What lies on a key with a chunk that begins with `@` is asked for on the key of
+    each write filter that counts it, and what no ask was for stands until its node says so. The keys the
+    members number are asked for alone ahead of it, where this session reads them.
+11. **The asks of one turn leave behind a JOIN in its datagram.** A zenoh-pico that opened anew lost the
+    JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
 
 ## What stays open
 

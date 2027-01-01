@@ -4297,13 +4297,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(all(feature = "interest-answer", not(feature = "liveliness")))]
         let (stand, again) = (false, false);
         #[cfg(feature = "interest-answer")]
-        let in_every_key = record.interest().filter(|_| KEEPS_ASKS).and_then(|asked| {
-            let kinds = wz_session_core::interest_build::asked_that_stand(asked);
-            let tokens = wz_session_core::interest_build::InterestKinds::TOKENS.bits();
-            let (kinds, _) = kinds.filter(|(_, every)| *every && asked.c())?;
-            let asker = wz_session_core::multicast_dispatch::group_asker(asked.interest_id);
-            asker.map(|_| (asked.interest_id, stand || kinds & tokens != 0))
-        });
+        let of_all = (record.interest().filter(|_| KEEPS_ASKS))
+            .and_then(wz_session_core::interest_build::group_entities_asked)
+            .map(|(id, tokens)| (id, stand || tokens));
         joins |= awaits && !KEEPS_ASKS;
         #[cfg(feature = "threads")]
         self.let_go();
@@ -4328,9 +4324,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         tx.join_ahead();
                     }
                     if let Some(mut held) = session.live() {
-                        if let Some((id, tokens)) = in_every_key {
-                            let id = id as wz_session_core::wire_id::InterestId;
-                            held.0.hear_ask(notes.at(), tx, id, (tokens, again));
+                        if let Some((id, tokens)) = of_all {
+                            use wz_session_core::interest_build::InterestKinds;
+                            if held.0.hear_ask(notes.at(), tx, id, (tokens, again)) {
+                                let all = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+                                notes.note_asked(record.sender(), all.bits());
+                            }
                         }
                         // Those kept ahead of a JOIN that left are not this one's to wait with.
                         answer_awaited(&mut held.0, notes, tx, true);

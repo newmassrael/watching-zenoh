@@ -14206,6 +14206,16 @@
 "wz-session-core:send_place::tests::lost_messages_of_a_batch:b6d46608 transport-batching" = ""
 "wz-session-core:send_place::tests::lost_messages_of_a_batch:b6d46608 transport-tx-lend" = ""
 
+# What lies ahead of a message in its datagram, a JOIN of a session that names its group's keys by a
+# list (`wz_lays_ahead`).
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b" = "wz-session-core|hook|send_place::tests::what_is_laid_ahead|"
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b codec-join" = ""
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b codec-push" = ""
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b group-key-form" = ""
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b session-unicast" = ""
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b storage-profile" = ""
+"wz-session-core:send_place::tests::what_is_laid_ahead:adabf08b transport-keepalive" = ""
+
 # `serialize-quota` over the codec: a value past the quota refused whole and counted. The
 # format's storage under the same build is the leg below; the two modules are the whole of it.
 "wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"

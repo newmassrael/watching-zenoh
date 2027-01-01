@@ -107,13 +107,14 @@ pub(super) fn hand_in_from(network: &Network, to: u8, from: &str, datagram: &[u8
 }
 
 /// Whether `asked` is a session's ask of its group for all that stands of its members' subscribers and
-/// queryables. Their tokens are asked for apart (`docs/group-token-knowledge.md`, rule 2).
+/// queryables, on the key it declared ahead of it. Their tokens are asked for apart
+/// (`docs/group-token-knowledge.md`, rule 2).
 #[cfg(feature = "liveliness")]
 pub(super) fn asks_what_stands(
     asked: &wz_session_core::transport_profile::owned::InterestOwned,
 ) -> bool {
     let of_all = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
-        .is_some_and(|body| body.su() && body.keyexpr.as_option().is_none());
+        .is_some_and(|body| body.su() && body.qu());
     asked.c() && of_all
 }
 
@@ -183,7 +184,9 @@ pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<Network
 
 /// What of `datagram`, which a session sent its group, would have a member of it that names its keys by
 /// a list send no more, or leave it with something to hold: an ask for tokens in any form but the one
-/// of `docs/group-token-knowledge.md`, rules 2, 4 and 5. Each datagram a session of a test sends is
+/// of `docs/group-token-knowledge.md`, rules 2, 4 and 5; or have it declare by numbers of that list what
+/// another member then opens its transport anew at: an ask for subscribers or queryables on no key (rule
+/// 10). Each datagram a session of a test sends is
 /// asked of (`super::group_stack`), so no way of it to its group goes past the one that writes that
 /// form (`wz_session_core::group_ask`).
 #[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
@@ -202,9 +205,15 @@ pub(super) fn harms(datagram: &[u8]) -> Option<String> {
         },
         Some(NetworkMessage::Interest(asked)) => {
             let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f);
-            let Some(body) = body.filter(|body| body.to() && (asked.c() || asked.f())) else {
+            let Some(body) = body.filter(|_| asked.c() || asked.f()) else {
                 return;
             };
+            if !body.to() {
+                if (body.su() || body.qu()) && body.keyexpr.as_option().is_none() {
+                    harm = Some(format!("an ask for what stands on no key: {asked:?}"));
+                }
+                return;
+            }
             if Ask::of(&asked).is_some_and(|ask| ask.again) {
                 return;
             }
@@ -224,7 +233,7 @@ pub(super) fn harms(datagram: &[u8]) -> Option<String> {
 
 /// The one form an ask for tokens has harms no member, and each that differs from it in one thing does:
 /// a key spelled, or none, one named by a number not declared ahead of it, one asked for what is to come
-/// too, and a number not taken back. Turned red by a check that lets any of them by ([`harms`]).
+/// too, and a number not taken back. So does one for a subscriber or a queryable on no key. Turned red by a check that lets any of them by ([`harms`]).
 #[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
 #[test]
 fn an_ask_for_tokens_harms_none_in_its_one_form() {
@@ -238,8 +247,11 @@ fn an_ask_for_tokens_harms_none_in_its_one_form() {
         (&[DECLARED, ASKED, TAKEN_BACK][..], false),
         (&[DECLARED, ASKED, AGAIN, TAKEN_BACK], false),
         (&[AGAIN], false),
-        // For the subscribers and the queryables.
-        (&[b"\x39\x06\x06"], false),
+        // For the subscribers and the queryables, and for the keys.
+        (&[DECLARED, b"\x39\x06\x56\xff\xff\x03", TAKEN_BACK], false),
+        (&[b"\x39\x06\x06"], true),
+        (&[b"\x39\x06\x03"], true),
+        (&[b"\x39\x06\x01"], false),
         (&[b"\x39\x05\x78\x00\x02**"], true),
         (&[b"\x39\x05\x08"], true),
         (&[ASKED], true),
