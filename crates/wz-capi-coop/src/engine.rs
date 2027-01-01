@@ -16732,15 +16732,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        // Every member of a group is told in one dialect, the session's.
-        let Some(group) =
-            group_at(&self.faces, at).filter(|group| group.declarations().asks_for_liveliness())
-        else {
+        let Some(group) = group_at(&self.faces, at) else {
             return false;
         };
+        let unmet = group.asks_unmet();
+        if unmet {
+            push.join_for_unmet();
+        }
+        // Every member of a group is told in one dialect, the session's.
+        if !group.declarations().asks_for_liveliness() {
+            group.unmet_told();
+            return false;
+        }
         let now_ms = push.now_ms();
         let due = group.ask_due(now_ms);
-        if due.is_none() && !joins {
+        if due.is_none() && !joins && !unmet {
             return false;
         }
         let app = &mut self.app;

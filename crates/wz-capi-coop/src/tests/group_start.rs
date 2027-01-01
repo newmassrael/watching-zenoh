@@ -3389,7 +3389,7 @@ fn is_drawn_out(was: Option<u8>) {
 /// that drew the same time. Each ask has every member say what it declares. The CONTROL is that they ask
 /// at all, and that without such a frame none does. Turned red by an ask for each address or frame, by a
 /// pause that widens no further (`MulticastDispatcher::takes_ask`), or by an ask of another member's that
-/// leaves this one wanted (`MulticastDispatcher::takes_anothers`). Run under each seed of `SEEDS`.
+/// leaves this one wanted (`MulticastDispatcher::another_asks`). Run under each seed of `SEEDS`.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn frames_of_no_member_have_a_group_asked_once_in_a_lease_at_the_most() {

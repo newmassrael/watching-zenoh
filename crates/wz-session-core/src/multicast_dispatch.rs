@@ -724,15 +724,17 @@ fn highest_next(
 }
 
 /// [`MulticastDispatcher::join_due_ms`] of a table of the debt `owes`, whose next ask is set for
-/// `ask_ms`.
+/// `ask_ms`, or whose last was made then, and whose lease is `lease_ms`.
 #[inline]
-fn join_due_ms(owes: &JoinDebt, ask_ms: impl FnOnce() -> u64) -> u64 {
+fn join_due_ms(owes: &JoinDebt, ask_ms: impl FnOnce() -> u64, lease_ms: u64) -> u64 {
     if !owes.is(JoinDebt::NONE) {
         owes.leaves_ms()
     } else if owes.next.is(NextAsk::SET) {
         ask_ms()
     } else if owes.next.is(NextAsk::WANTED) {
         0
+    } else if owes.holds(JoinDebt::UNMET) {
+        owes.unmet_from_ms(ask_ms(), lease_ms)
     } else {
         u64::MAX
     }
@@ -925,6 +927,13 @@ impl NextAsk {
         let made = self.made().saturating_add(1).min(Self::PAUSES);
         self.has(Self::MADES | Self::SET | Self::WANTED, false);
         self.has(made.saturating_mul(Self::MADE), true);
+    }
+
+    /// An ask is wanted of a node: its time is drawn anew where the one drawn is of frames of no member
+    /// alone ([`MulticastDispatcher::note_unmet`]), which waits longer.
+    fn wants(&self) {
+        self.unset_unwanted();
+        self.has(Self::WANTED, true);
     }
 
     /// Let go of the time drawn for frames of no member alone, which hid when the last was made: the next
@@ -1734,7 +1743,8 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TableRef<'t, M
         // borrows this handle mutably.
         unsafe {
             let at = self.at.as_ptr();
-            join_due_ms(&(*at).owes_join, || (*at).ask_ms.load(Ordering::Relaxed))
+            let ask_ms = || (*at).ask_ms.load(Ordering::Relaxed);
+            join_due_ms(&(*at).owes_join, ask_ms, (*at).config.lease_ms)
         }
     }
 
@@ -3445,7 +3455,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// ([`Self::owes_join`]), the next ask of the group ([`Self::takes_ask`]): 0 at once, `u64::MAX` for
     /// neither.
     pub fn join_due_ms(&self) -> u64 {
-        join_due_ms(&self.owes_join, || self.ask_ms.load(Ordering::Relaxed))
+        let ask_ms = || self.ask_ms.load(Ordering::Relaxed);
+        join_due_ms(&self.owes_join, ask_ms, self.config.lease_ms)
     }
 
     /// Whether the session owes the group a JOIN.

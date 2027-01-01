@@ -3946,6 +3946,20 @@ impl<
         self.table()?.ask_due(now_ms)
     }
 
+    /// Whether the group is to be asked for frames of no member
+    /// (`MulticastDispatcher::asks_unmet`). Under the session's lock.
+    pub(super) fn asks_unmet(&self) -> bool {
+        self.table().is_some_and(MemberTable::asks_unmet)
+    }
+
+    /// A group that is asked nothing said its JOIN for them, which is all it says
+    /// (`MulticastDispatcher::unmet_told`). Under the session's lock.
+    pub(super) fn unmet_told(&self) {
+        if let Some(table) = self.table() {
+            table.unmet_told();
+        }
+    }
+
     /// Those on keys apart were asked for ahead of the ask that is about to be told ([`Self::asked`]). Under
     /// the session's lock.
     #[cfg(feature = "liveliness")]
@@ -5979,6 +5993,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let _ = self.join_beside();
     }
 
+    /// Ask for the JOIN that goes ahead of the ask of the group for frames of no member
+    /// (`MulticastDispatcher::asks_unmet`): not while the next beacon is near, which their node hears as
+    /// soon, and one more would be taken for.
+    pub(super) fn join_for_unmet(&self) {
+        if self.cells().beacons_near() == 0 {
+            self.cells().ask_join();
+        }
+    }
+
     /// [`Self::join_or_owe`] beside the group's own sends: the beacon behind a JOIN that answered a member
     /// is made due by the session's next step, which is due at once.
     pub(super) fn join_beside(&self) -> bool {
@@ -7729,6 +7752,7 @@ impl<
         let Some((row, table)) = self.member_met(sender) else {
             return;
         };
+        table.another_asks(row);
         table.owe_kinds_no_more(row, kinds);
         let owed = self.cells().untold.load(Ordering::Relaxed);
         if owed & (NEWCOMERS | WALK_PLACE) == NEWCOMERS {
