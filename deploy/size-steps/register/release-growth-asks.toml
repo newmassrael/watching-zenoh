@@ -1,0 +1,9 @@
+title = "the history's asks: one table of asks and one body that sends and times one"
+design = "docs/size/steps/release-growth.md"
+section = "4"
+status = "not-started"
+families = ["advanced"]
+cases = ["*"]
+owner = "size-030"
+# Part R3 of the note, up to 3,000 B read from names and sizes, not from an attempt.
+deletes = ["ask_history","ask_recovery","ask_again"]
