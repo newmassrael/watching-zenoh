@@ -1300,8 +1300,12 @@ mod link_peer_tests {
         for kind in [SampleKind::Put, SampleKind::Del] {
             let bare = SampleRef::new("a/b", b"", kind, Reliability::Reliable);
             for peer in [Some(node(6)), None] {
-                let kept = Sample::from_record(&bare.stating_link_peer(peer));
+                let stated = bare.stating_link_peer(peer);
+                let kept = Sample::from_record(&stated);
                 assert_eq!(kept.record().stated_link_peer(), peer, "{kind:?}");
+                // A kept sample says what the live one said of its node, untold too.
+                let kept = Sample::from_record(&stated.stating_link_untold());
+                assert_eq!(kept.record().is_link_untold(), peer.is_some(), "{kind:?}");
             }
         }
     }
