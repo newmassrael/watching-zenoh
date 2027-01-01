@@ -2109,7 +2109,7 @@ pub(crate) fn stamp_word(stamp: Option<u64>) -> u64 {
 }
 
 /// The word that holds a reading of the session's clock, which no reading of it makes `NO_STAMP`.
-fn clock_word(now_ms: u64) -> u64 {
+pub(crate) fn clock_word(now_ms: u64) -> u64 {
     debug_assert!(now_ms != NO_STAMP, "a clock does not reach its last count");
     now_ms
 }
@@ -2144,6 +2144,13 @@ pub(crate) fn keepalive_start(word: u64) -> Option<Option<u64>> {
         FIRST_TICK => Some(None),
         start => Some(Some(start)),
     }
+}
+
+/// Whether `word` holds a stamp later than the one `than` holds, or holds one where that holds none:
+/// by what is one above each, as [`later_word`] compares them.
+#[cfg(feature = "carries-keep-alive-after-send")]
+pub(crate) const fn is_later(word: u64, than: u64) -> bool {
+    word.wrapping_add(1) > than.wrapping_add(1)
 }
 
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
