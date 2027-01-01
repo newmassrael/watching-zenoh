@@ -1566,7 +1566,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 // Out of line: a member met is never a record's path.
 #[cfg(all(
     feature = "group",
-    any(feature = "interest-answer", feature = "liveliness-get")
+    any(feature = "interest-answer", feature = "liveliness")
 ))]
 #[inline(never)]
 fn answer_awaited<
@@ -1625,15 +1625,17 @@ fn answer_awaited<
                 session.hand().let_go_owed_members(notes.face());
             }
         }
-        if awaited & super::group::AWAITS_TELLING != 0 {
-            notes.owe_newcomers();
-            #[cfg(feature = "liveliness")]
-            notes.say_tokens_owed(tx);
-        }
     }
-    // Such a build keeps no rest of an answer.
+    // A member met, where this build answers an Interest, and the tokens owed behind a JOIN.
+    if awaited & super::group::AWAITS_TELLING != 0 {
+        #[cfg(feature = "interest-answer")]
+        notes.owe_newcomers();
+        #[cfg(feature = "liveliness")]
+        notes.say_tokens_owed(tx);
+    }
+    // Such a build keeps no rest of an answer, and reaches the session only where it asks again.
     #[cfg(not(feature = "interest-answer"))]
-    let _ = (awaited, reads);
+    let _ = (&*session, awaited, reads);
 }
 
 /// Ask the group `notes` note once more, through `tx`, for the tokens of each liveliness get that a member
@@ -21848,7 +21850,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "interest-answer")]
         notes.answers_kept(tx, false);
-        #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+        #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
         answer_awaited(session, notes, tx, reads);
         if reads {
             let _ = notes.answer_owed(tx, super::tables(&session.app));
@@ -22313,11 +22315,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = laid_again;
-        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        #[cfg(feature = "liveliness")]
         if met_again {
             pump.notes().owe_tokens();
         }
-        #[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+        #[cfg(not(feature = "liveliness"))]
         let _ = met_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
