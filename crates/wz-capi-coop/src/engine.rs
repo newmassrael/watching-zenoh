@@ -35394,7 +35394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = self.left_of(left_us, wait);
         #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
         self.tell_silences(wait);
-        let mut sleep = sleep_us;
+        let mut sleep = sleep_idle;
         let drain = CloseDrain {
             waits: &InStack(self.rooms.waits()),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
