@@ -2454,6 +2454,10 @@ fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     }
 }
 
+/// Whether a session's policy admits what a caller states, asked of it under a take of the session
+/// (`Session::refuses_links_as`).
+type PolicyAdmits = fn(&SessionPolicy) -> bool;
+
 /// The policies a session `Session::open` opens from `config` runs under: the one place that
 /// open decides them. The build defaults: the config is what the ABI read from its own keys and
 /// values, not a zenoh document with a `zext` member, and it has no field for a policy yet; the
@@ -25342,15 +25346,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `entity-link-restriction` off. A closed session refuses none here, the call that states one
     /// being answered as every call on a closed session is.
     fn refuses_links(&self) -> bool {
+        self.refuses_links_as(|admits| self.live().is_none_or(|core| admits(&core.0.engine.policy)))
+    }
+
+    /// [`Self::refuses_links`], `admitted` answering whether the session's policy, read under a take
+    /// of it, admits what it is asked.
+    fn refuses_links_as(&self, admitted: impl FnOnce(PolicyAdmits) -> bool) -> bool {
         #[cfg(feature = "link-sets")]
         {
-            self.routes_its_own()
-                || self
-                    .live()
-                    .is_some_and(|core| !core.0.engine.policy.entity_link_restriction())
+            self.routes_its_own() || !admitted(|policy| policy.entity_link_restriction())
         }
         #[cfg(not(feature = "link-sets"))]
         {
+            let _ = admitted;
             true
         }
     }

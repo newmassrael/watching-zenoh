@@ -115,6 +115,13 @@ impl Linked {
                 policy
                     .select_held_publish_drop(drop)
                     .expect("the test build's domain holds every value");
+                // Read by a put that states a retry alone.
+                #[cfg(feature = "admission-retry")]
+                policy
+                    .select_publisher_admission_retry(
+                        wz_session_core::policy::PublisherAdmissionRetry::On,
+                    )
+                    .expect("the test build's domain holds every value");
                 // Nothing to a put to the links alone, which every put of [`put_of`] is.
                 #[cfg(feature = "local-subscriber")]
                 policy
@@ -989,12 +996,30 @@ mod searches {
     #[cfg(all(feature = "send-wait", wz_lays_puts))]
     type KeptFrom = (bool, usize, u64, Result<usize, FanoutError>, bool);
 
-    /// One droppable put on a link that has room, or after `ahead` puts left it none, while another
-    /// thread takes the session after the put passed `points` and runs no more until it answered, or for
-    /// a hundred milliseconds: what it came to ([`KeptFrom`]). `None` for `points` has nothing take the
-    /// session, and says after how many puts the link has none.
+    /// What the put kept from the session states ([`kept_from_the_session`]).
     #[cfg(all(feature = "send-wait", wz_lays_puts))]
-    fn kept_from_the_session(points: Option<usize>, ahead: Option<usize>) -> KeptFrom {
+    #[derive(Clone, Copy, Debug)]
+    enum States {
+        /// Nothing.
+        Nothing,
+        /// An admission retry of two further passes, a millisecond apart.
+        #[cfg(feature = "admission-retry")]
+        ARetry,
+        /// The client's node, as a set sent to whole or to none.
+        #[cfg(feature = "publish-targets")]
+        ASetOfNodes,
+    }
+
+    /// One droppable put that states `states`, on a link that has room, or after `ahead` puts left it
+    /// none, while another thread takes the session after the put passed `points` and runs no more until
+    /// it answered, or for a hundred milliseconds: what it came to ([`KeptFrom`]). `None` for `points`
+    /// has nothing take the session, and says after how many puts the link has none.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    fn kept_from_the_session(
+        points: Option<usize>,
+        ahead: Option<usize>,
+        states: States,
+    ) -> KeptFrom {
         use super::super::sim::room_again;
 
         const WAIT_US: u64 = 10_000;
@@ -1031,7 +1056,31 @@ mod searches {
                 sim.turns_to_rest();
                 return (false, puts, 0, Ok(0), false);
             };
-            let (stood, took_ns, own) = beside_a_holder(sim, listener, points, droppable);
+            #[cfg(feature = "publish-targets")]
+            let node = [super::super::put_targets::padded(
+                super::super::config_zid(0xc1).expect("the client's id"),
+            )];
+            let stating = || {
+                let opts = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop);
+                let opts = match states {
+                    States::Nothing => opts,
+                    #[cfg(feature = "admission-retry")]
+                    States::ARetry => opts.with_admission_retry(
+                        wz_session_core::admission_retry::AdmissionRetry::new(2, 1_000)
+                            .expect("two further passes"),
+                    ),
+                    #[cfg(feature = "publish-targets")]
+                    States::ASetOfNodes => opts.with_target_nodes(
+                        wz_session_core::peer_target::TargetNodes::new(&node)
+                            .expect("a set of one node"),
+                    ),
+                };
+                let payload = &LONG[..BATCH / 2];
+                listener.publish_on_wire_all(DOWN, &WireKey::literal(), payload, &opts)
+            };
+            let (stood, took_ns, own) = beside_a_holder(sim, listener, points, stating);
             if ahead.is_some() {
                 room_again(client);
             }
@@ -1041,7 +1090,7 @@ mod searches {
             assert_eq!(
                 heard + lost,
                 puts + 1,
-                "{points} {ahead:?}: {heard} heard, {lost} lost, {own:?}"
+                "{states:?} {points} {ahead:?}: {heard} heard, {lost} lost, {own:?}"
             );
             (stood, puts, took_ns, own, lost == 0)
         })
@@ -1049,39 +1098,56 @@ mod searches {
 
     /// A droppable put is answered within its one wait before a drop, and a look beside it, wherever it
     /// stood as another thread took the session and runs no more: as it begins, where a full link has it
-    /// wait, and as it is counted. It is heard, or counted lost once. CONTROL: in some order it was not
-    /// heard, and on a link that has room in some it was. Turned red by a take of the session that no time bounds on the
-    /// put's way (`Session::live_in_turn`, `Session::count_dropped_on`).
+    /// wait, and as it is counted; and as one that states a retry or a set of nodes asks whether the
+    /// session refuses it, between its passes, and under its promises. It is heard, or counted lost once.
+    /// CONTROL: in some order it was not heard, and on a link that has room in some it was. Turned red by a
+    /// take of the session that no time bounds on the put's way (`Session::live_in_turn`,
+    /// `Session::count_dropped_on`, `Session::refuses_retry`, `Session::writes_owed_between`,
+    /// `Session::faces_still_reached`).
     #[cfg(all(feature = "send-wait", wz_lays_puts))]
     #[test]
     fn a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {
         /// The put's wait, a look, and the two turns of the clock a wait may end within.
         const MOST_NS: u64 = 13_000_000;
+        /// What the pauses of a stated retry, which its caller asks for, take beside them.
+        const PAUSES_NS: u64 = 4_000_000;
         // The put the link has no room for is the one after those it took.
-        let took = kept_from_the_session(None, Some(64)).1;
+        let took = kept_from_the_session(None, Some(64), States::Nothing).1;
         assert!((1..64).contains(&took), "CONTROL: {took} puts were taken");
         let (mut late, mut runs) = (Vec::new(), Vec::new());
-        for ahead in [None, Some(took - 1)] {
-            let mut came_to = [0; 2];
-            for points in 0.. {
-                let (stood, _, took_ns, own, heard) = kept_from_the_session(Some(points), ahead);
-                came_to[usize::from(heard)] += 1;
-                if took_ns > MOST_NS {
-                    late.push((ahead, points, took_ns / 1_000, own));
+        for (states, most_ns) in [
+            (States::Nothing, MOST_NS),
+            #[cfg(feature = "admission-retry")]
+            (States::ARetry, MOST_NS + PAUSES_NS),
+            #[cfg(feature = "publish-targets")]
+            (States::ASetOfNodes, MOST_NS),
+        ] {
+            for ahead in [None, Some(took - 1)] {
+                let mut came_to = [0; 2];
+                for points in 0.. {
+                    let (stood, _, took_ns, own, heard) =
+                        kept_from_the_session(Some(points), ahead, states);
+                    came_to[usize::from(heard)] += 1;
+                    if took_ns > most_ns {
+                        late.push((states, ahead, points, took_ns / 1_000, own));
+                    }
+                    if !stood {
+                        break;
+                    }
                 }
-                if !stood {
-                    break;
-                }
+                runs.push((came_to, ahead, states));
             }
-            runs.push((came_to, ahead));
         }
         assert!(
             late.is_empty(),
-            "answered late (puts ahead, points, us, answer): {late:?}"
+            "answered late (statement, puts ahead, points, us, answer): {late:?}"
         );
-        for ([unheard, heard], ahead) in runs {
+        for ([unheard, heard], ahead, states) in runs {
             let sent = ahead.is_some() || heard > 0;
-            assert!(unheard > 0 && sent, "CONTROL: {ahead:?}: {heard} heard");
+            assert!(
+                unheard > 0 && sent,
+                "CONTROL: {states:?} {ahead:?}: {heard} heard"
+            );
         }
     }
 

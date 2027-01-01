@@ -297,9 +297,9 @@ pub(in crate::engine) struct PutOn<'a> {
 #[cfg(all(feature = "transport-shm", feature = "local-subscriber"))]
 pub(in crate::engine) struct AtLinks {
     sent: usize,
-    /// The wait of a put that may be dropped, which its own leg's goes on from.
+    /// Whether the put may be dropped, so its own leg goes on from its one wait.
     #[cfg(wz_session_turns)]
-    drops: Option<crate::engine::room_wait::DropWait>,
+    droppable: bool,
     /// What the put is told where no subscriber of the session took it either.
     unsent: Option<FanoutError>,
 }
@@ -2088,7 +2088,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "replay-cache")]
             || put.link_runs_filter(),
             || {
-                let made = self.put_once(put);
+                #[cfg(wz_session_turns)]
+                let began = crate::engine::room_wait::DropWait::new();
+                let made = self.put_once(
+                    put,
+                    #[cfg(wz_session_turns)]
+                    &began,
+                );
                 #[cfg(wz_beats_wait)]
                 let made = self.told_of_a_pass(put, made);
                 made
@@ -2279,10 +2285,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// [`Self::put_on_links`] once.
+    /// [`Self::put_on_links`] once. The put's one wait, which each take of the session it makes, and
+    /// each wait for a place or for room, goes on from, is `began`, one made again's too.
     // Out of line: the doors' three entries send through this one body.
     #[inline(never)]
-    fn put_once(&self, put: &PutOn<'_>) -> FilteredPut {
+    fn put_once(
+        &self,
+        put: &PutOn<'_>,
+        #[cfg(wz_session_turns)] began: &crate::engine::room_wait::DropWait,
+    ) -> FilteredPut {
         // The router sends the session's puts to its faces from the options it is handed
         // (`Self::route_own_put`), so a plain put is sent the general way, as the router node of
         // the tokio engine answers one.
@@ -2302,6 +2313,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return FilteredPut::NotPlain;
             }
         }
+        // Whether the put is dropped where it would wait: judged once, by how its caller says it
+        // rides, before anything it would wait for is taken (`Self::drops`). A bare put reaches here
+        // where no plan of its faces stood for it (`Self::publish_kept`), so this reads none.
+        let droppable = self.drops_put(&put.by);
+        // One that restates stands back from a link behind another send and is owed it, rather than
+        // dropped there: the legs of the forms whose faces hold a place of their own say so
+        // (`FaceLeg::dropped_at`), and those of the forms that share a lock are no droppable put's.
+        #[cfg(all(wz_beats_wait, any(wz_one_lock, wz_send_lock)))]
+        let droppable = droppable && !put.restates();
         // This engine reserves no frame, offers one without waiting only where the build and the
         // arm carry a retry out and the session's policy admits one, and honours a set of links
         // only where the build keeps sets and the session's policy admits one, so a publish that
@@ -2309,13 +2329,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // link or to a subscriber of the session: a refusal of the call, whatever its filter
         // answers.
         if let PutBy::Options(opts) = put.by {
+            // A statement the session could not be asked about within the put's wait is not known to
+            // be refused, and the put is dropped as at any other take.
+            #[cfg(wz_session_turns)]
+            let unasked = core::cell::Cell::new(false);
+            let admitted = |admits: PolicyAdmits| {
+                #[cfg(wz_session_turns)]
+                let core = match self.live_in_turn(droppable.then_some(began)) {
+                    Err(NoTake::Held) => {
+                        unasked.set(true);
+                        None
+                    }
+                    took => took.ok(),
+                };
+                #[cfg(not(wz_session_turns))]
+                let core = self.live();
+                core.is_none_or(|core| admits(&core.0.engine.policy))
+            };
             if let Err(refused) = statements::refused_of_publish(
                 opts,
-                || self.refuses_links(),
-                || self.refuses_retry(),
-                || self.refuses_atomic(),
+                || self.refuses_links_as(admitted),
+                || self.refuses_retry(admitted),
+                || self.refuses_atomic(admitted),
             ) {
                 return FilteredPut::Sent(Err(refused.into()));
+            }
+            #[cfg(wz_session_turns)]
+            if unasked.get() {
+                return FilteredPut::Sent(self.kept_out_put(self.tells_drop()).1);
             }
             // A router speaks for the session on its faces by routes to one node, and sends a set
             // of nodes nowhere.
@@ -2344,15 +2385,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
-        // Whether the put is dropped where it would wait: judged once, by how its caller says it
-        // rides, before anything it would wait for is taken (`Self::drops`). A bare put reaches here
-        // where no plan of its faces stood for it (`Self::publish_kept`), so this reads none.
-        let droppable = self.drops_put(&put.by);
-        // One that restates stands back from a link behind another send and is owed it, rather than
-        // dropped there: the legs of the forms whose faces hold a place of their own say so
-        // (`FaceLeg::dropped_at`), and those of the forms that share a lock are no droppable put's.
-        #[cfg(all(wz_beats_wait, any(wz_one_lock, wz_send_lock)))]
-        let droppable = droppable && !put.restates();
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
         // a holder of the session.
@@ -2397,17 +2429,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // decide (no face or group it may reach, or dropped before it) is answered by a take of its
         // own. A put let through is answered with the key its take named it on, which the session's
         // own subscribers are handed it on after the legs, so one put reads its filter's row once.
-        // The put's one wait, which each take of the session it makes, and each wait for a place or
-        // for room, goes on from.
-        #[cfg(wz_session_turns)]
-        let began = crate::engine::room_wait::DropWait::new();
         #[cfg(wz_send_lock)]
         let (answer, sent) = {
             let (decided, sent) = self.put_on_faces(
                 put,
                 droppable,
                 #[cfg(wz_session_turns)]
-                &began,
+                began,
                 remote,
             );
             (decided.unwrap_or_else(|| self.closed_answer()), sent)
@@ -2419,7 +2447,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     put,
                     droppable,
                     #[cfg(wz_session_turns)]
-                    &began,
+                    began,
                     #[cfg(feature = "router")]
                     router.is_some(),
                 )
@@ -2435,7 +2463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_session_turns)]
             let decided = match decided {
                 Some(answer) => (answer, sent),
-                None => match self.decide_in_turn(put, to_links, droppable.then_some(&began)) {
+                None => match self.decide_in_turn(put, to_links, droppable.then_some(began)) {
                     Some(answer) => (answer, sent),
                     None => self.kept_out_put(self.tells_drop()),
                 },
@@ -2530,7 +2558,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Made again no oftener than what decided it moves: a session turns into a node once, and
             // a put loses only links its take found up.
             #[cfg(any(feature = "router", wz_puts_let_go))]
-            Answer::Again => return self.put_once(put),
+            Answer::Again => {
+                return self.put_once(
+                    put,
+                    #[cfg(wz_session_turns)]
+                    began,
+                )
+            }
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -2546,7 +2580,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "app-transport")]
             Answer::InCall => return FilteredPut::Sent(Err(FanoutError::NoRoom)),
             #[cfg(any(feature = "router", wz_puts_let_go))]
-            Answer::Again => return self.put_once(put),
+            Answer::Again => {
+                return self.put_once(
+                    put,
+                    #[cfg(wz_session_turns)]
+                    began,
+                )
+            }
             Answer::Through(_) => {}
         }
         // The faces' leg of a put the router speaks for the session on, which no face's leg above
@@ -2612,7 +2652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         sent,
                         unsent,
                         #[cfg(wz_session_turns)]
-                        drops: droppable.then_some(began),
+                        droppable,
                     }));
                     return FilteredPut::Sent(Ok(sent));
                 }
@@ -2622,7 +2662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         put.payload,
                         opts,
                         #[cfg(wz_session_turns)]
-                        droppable.then_some(&began),
+                        droppable.then_some(began),
                     )
                 }) {
                     Ok(more) => sent.saturating_add(more),
@@ -6101,15 +6141,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
-            let Some(core) = self.live() else {
+            if !self.writes_owed_between(
+                #[cfg(wz_session_turns)]
+                drops,
+            ) {
                 self.lost_in_wait(wait, None);
                 return told.and(Ok(0));
-            };
-            // A link whose stack failed the write writes nothing more, and the next pass's send on it
-            // answers the failure.
-            #[cfg(wz_runtime_link_owes)]
-            let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
-            drop(core);
+            }
             again = Some(no_room);
             ask = EgressAsk::Qos;
         }
@@ -6157,6 +6195,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
         wait: &SendWait,
     ) -> Result<Option<usize>, FanoutError> {
+        // Read before the wait turns into one to the end: between two passes nothing is begun.
+        #[cfg(wz_session_turns)]
+        let drops = wait.droppable().then(|| wait.began());
         wait.go_to_the_end();
         #[cfg(feature = "group")]
         let groups = core::cell::Cell::new(Ok(0));
@@ -6201,12 +6242,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             |delay_us| {
                 Self::retry_pause(delay_us);
-                if let Some(core) = self.live() {
-                    // A link whose stack failed the write writes nothing more, and the next pass's send on it
-                    // answers the failure.
-                    #[cfg(wz_runtime_link_owes)]
-                    let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
-                }
+                // Its next pass answers a session that closed.
+                let _ = self.writes_owed_between(
+                    #[cfg(wz_session_turns)]
+                    drops,
+                );
             },
         )?;
         #[cfg(wz_counts_refused)]
@@ -6543,13 +6583,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first = begun.is_none();
             if first {
-                let first_droppable = droppable && again.is_none();
+                // A place held is a drop on a pass after a wait too where the put's one wait bounds
+                // the turn for it, as no other bound would end that turn.
+                let may_drop = droppable && (cfg!(wz_session_turns) || again.is_none());
                 let (pass, asked) = self.promise_faces(
                     atomic::Promising::Set,
                     leg,
                     reached,
                     (&mut verdicts, &mut promises),
-                    (first_droppable.then(|| wait.began()), again),
+                    (may_drop.then(|| wait.began()), again),
                     Some(no_room),
                 );
                 let unsent = match asked {
@@ -6558,14 +6600,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // its queue, and promise room or want room it will never be given: the set
                     // is lost whatever the other faces had. Read with the promises held, so a
                     // face lost after it is lost after the send.
-                    Ok(_) if self.faces_still_reached(reached) != expected => Some(NodesPass::Lost),
-                    Ok(asked) => match asked.decide_set(expected) {
-                        SetVerdict::Commit => None,
-                        SetVerdict::Short => Some(NodesPass::Short),
-                        SetVerdict::Missing if first_droppable => {
-                            Some(NodesPass::Held(pass == Err(FanoutError::HeldConduit)))
-                        }
-                        SetVerdict::Missing => Some(NodesPass::Lost),
+                    Ok(asked) => match self.faces_still_reached(
+                        reached,
+                        #[cfg(wz_session_turns)]
+                        droppable.then(|| wait.began()),
+                    ) {
+                        #[cfg(wz_session_turns)]
+                        None => Some(NodesPass::Held(
+                            self.kept_out_put(self.tells_drop()).1.is_err(),
+                        )),
+                        #[cfg(not(wz_session_turns))]
+                        None => Some(NodesPass::Lost),
+                        Some(still) if still != expected => Some(NodesPass::Lost),
+                        Some(_) => match asked.decide_set(expected) {
+                            SetVerdict::Commit => None,
+                            SetVerdict::Short => Some(NodesPass::Short),
+                            SetVerdict::Missing if may_drop => {
+                                Some(NodesPass::Held(pass == Err(FanoutError::HeldConduit)))
+                            }
+                            SetVerdict::Missing => Some(NodesPass::Lost),
+                        },
                     },
                 };
                 if let Some(unsent) = unsent {
@@ -8692,14 +8746,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let make = || {
             #[cfg(feature = "local-subscriber")]
             let owed = core::cell::Cell::new(None);
-            let made = self.put_once(&PutOn {
-                named: PutNamed::Given { keyexpr, wire },
-                payload: payload.bytes(),
-                by: PutBy::Options(opts),
-                shm: Some(&payload),
-                #[cfg(feature = "local-subscriber")]
-                own: Some(&owed),
-            });
+            #[cfg(wz_session_turns)]
+            let began = crate::engine::room_wait::DropWait::new();
+            let made = self.put_once(
+                &PutOn {
+                    named: PutNamed::Given { keyexpr, wire },
+                    payload: payload.bytes(),
+                    by: PutBy::Options(opts),
+                    shm: Some(&payload),
+                    #[cfg(feature = "local-subscriber")]
+                    own: Some(&owed),
+                },
+                #[cfg(wz_session_turns)]
+                &began,
+            );
             #[cfg(feature = "local-subscriber")]
             if let Some(links) = owed.take() {
                 let (sent, unsent) = (links.sent, links.unsent);
@@ -8709,7 +8769,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         payload,
                         opts,
                         #[cfg(wz_session_turns)]
-                        links.drops.as_ref(),
+                        links.droppable.then_some(&began),
                     )
                 };
                 return match self.own_leg(given) {
@@ -8997,25 +9057,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether this session refuses an admission retry: a build that cannot carry one out
     /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, a session its router speaks for
     /// (`Self::routes_its_own`), and a session opened with its `publisher-admission-retry` off. A
-    /// closed session refuses none here, as `Self::refuses_links` says.
-    fn refuses_retry(&self) -> bool {
+    /// closed session refuses none here, as `Self::refuses_links` says: `admitted` answers whether
+    /// the session's policy, read under a take of it, admits what it is asked.
+    fn refuses_retry(&self, admitted: impl FnOnce(PolicyAdmits) -> bool) -> bool {
         !crate::CARRIES_ADMISSION_RETRY
             || self.routes_its_own()
-            || self
-                .live()
-                .is_some_and(|core| !core.0.engine.policy.publisher_admission_retry())
+            || !admitted(|policy| policy.publisher_admission_retry())
     }
 
     /// Whether this session refuses the all-or-none form of a publish: a build that cannot carry it
     /// out ([`crate::CARRIES_ATOMIC_TX`]) always, a session its router speaks for
     /// (`Self::routes_its_own`), and a session opened with its `multi-route-atomic-tx` off. A closed
-    /// session refuses none here, as `Self::refuses_links` says.
-    fn refuses_atomic(&self) -> bool {
+    /// session refuses none here, as `Self::refuses_retry` says.
+    fn refuses_atomic(&self, admitted: impl FnOnce(PolicyAdmits) -> bool) -> bool {
         !crate::CARRIES_ATOMIC_TX
             || self.routes_its_own()
-            || self
-                .live()
-                .is_some_and(|core| !core.0.engine.policy.multi_route_atomic_tx())
+            || !admitted(|policy| policy.multi_route_atomic_tx())
+    }
+
+    /// Have the session's links write what their stacks are owed, between two passes of a put: a link
+    /// whose stack failed the write writes nothing more, and the next pass's send on it answers the
+    /// failure. Nothing where the session is held past what is left of the put's one wait `drops`,
+    /// the next pass's sends writing it. `false` once the session is closed.
+    #[cfg(all(
+        wz_face_places,
+        any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen"))
+    ))]
+    fn writes_owed_between(
+        &self,
+        #[cfg(wz_session_turns)] drops: crate::engine::room_wait::Drops<'_>,
+    ) -> bool {
+        #[cfg(wz_session_turns)]
+        let core = match self.live_in_turn(drops) {
+            Err(NoTake::Held) => return true,
+            took => took.ok(),
+        };
+        #[cfg(not(wz_session_turns))]
+        let core = self.live();
+        #[cfg(wz_runtime_link_owes)]
+        if let Some(core) = &core {
+            let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
+        }
+        core.is_some()
     }
 }
 
