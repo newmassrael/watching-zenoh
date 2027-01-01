@@ -6654,18 +6654,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let limit = now_us <= CLOSE_OVER_US;
         // Asked of the stream only where it is told: to the log, or to who counts what links lose.
         let told = cfg!(feature = "link-loss-count") || wz_session_core::diag::WRITES;
-        let left = if !(told && state.served_a_session()) {
-            Unacknowledged::NONE
-        } else if shaped && lives && limit && !self.error.held() {
+        let mut left = if told && state.served_a_session() {
             self.unacknowledged(undelivered)
         } else {
-            // A peer that ended the stream, fell silent or was given no time is told of by its count
-            // alone: a stack that counts nothing would say of each such link that nothing tells.
-            Unacknowledged {
-                bytes: (self.stream_socket().peer_counts()).map_or(0, |counts| counts.held),
-                untold: false,
-            }
+            Unacknowledged::NONE
         };
+        // A peer that ended the stream, fell silent or was given no time is told of by its count
+        // alone: a stack that counts nothing would say of each such link that nothing tells.
+        left.untold &= shaped && lives && limit && !self.error.held();
         #[cfg(not(feature = "link-loss-count"))]
         {
             if gave_up {
