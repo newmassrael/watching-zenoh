@@ -11554,7 +11554,7 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 }
 
 /// [`link_peer_of`] as a sample states it: with whether that node may still tell what it declared
-/// as the link came up (`LinkPeer::untold`), which only an advanced subscriber asks.
+/// as the link came up (`LinkPeer::untold_link`), which only an advanced subscriber asks.
 #[cfg(all(wz_samples_say_peer, feature = "push"))]
 fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
