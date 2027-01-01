@@ -580,7 +580,8 @@ pub enum IterationEvent<'a, 'f> {
     KeyTable(KeyTableReading),
     /// A message of a kind this build reads nothing of, or one that does not decode where the read
     /// goes on past it (a group's, or one rejoined from fragments: a link ends with a `Frame` that
-    /// holds one, and says so by its end), passed over with the rest of its frame
+    /// holds one, and says so by its end, which names no id, so one whose id names no kind is told
+    /// here too: [`Undecoded::ends_link`](crate::dropped::Undecoded::ends_link)), passed over with the rest of its frame
     /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
     /// after the records before it, for a host that says so in its log or counts what it let go of. A
     /// host that reads it sends nothing there, as the frame is still under the walk. Gated with the
@@ -3847,8 +3848,13 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     #[cold]
     #[inline(never)]
     fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
-        if self.lends && !(undecoded.broken && self.ends_link) {
-            self.on_event.event(IterationEvent::Undecoded(undecoded));
+        let ends_link = undecoded.broken && self.ends_link;
+        if self.lends && !(ends_link && undecoded.names_a_kind()) {
+            self.on_event
+                .event(IterationEvent::Undecoded(crate::dropped::Undecoded {
+                    ends_link,
+                    ..undecoded
+                }));
         }
     }
 
@@ -4715,7 +4721,8 @@ impl<'a> LentWalk<'a> {
     }
 
     /// The same walk of a frame whose link ends with a record that does not decode: that end says
-    /// what was lost, so the walk tells nothing of the record. Any other walk's reader goes on past
+    /// its cause, so the walk tells nothing of the record but where its id names no kind, which the end
+    /// does not say. Any other walk's reader goes on past
     /// one, and tells of it.
     #[cfg(all(wz_tells_undecoded, feature = "session-unicast"))]
     pub(crate) fn ending_link(mut self) -> Self {
@@ -5322,6 +5329,7 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
                 kind: header & 0x1F,
                 bytes: bytes.len().saturating_sub(*read),
                 broken: false,
+                ends_link: false,
             }));
         }
     }
@@ -6160,9 +6168,10 @@ mod repeats_tests {
 
     /// A message that does not decode, or whose id is of neither space, is told once, after the
     /// records before it, with its kind and the bytes from it on, where the read goes on past it; a
-    /// walk whose link ends with it tells nothing, and neither does one that lends nothing, and each
-    /// answers the error. Turned red by a walk that ends at it in silence (`pull::hand_records`), or that tells it of a link's `Frame`
-    /// (`LentWalk::ending_link`).
+    /// walk whose link ends with it tells the one whose id is of neither space, as what ends the link,
+    /// and nothing of the other, and one that lends nothing tells neither, and each answers the error.
+    /// Turned red by a walk that ends at it in silence (`pull::hand_records`), or that tells a link's
+    /// `Frame` of the one cut short, or nothing of the other (`LentRecords::leave_undecoded`).
     #[cfg(any(
         feature = "log",
         feature = "received-loss-count",
@@ -6174,17 +6183,17 @@ mod repeats_tests {
         let cut = known.get(..known.len() - 1).expect("a message of bytes");
         let of_no_kind = [&[0x08, 0x01], known.as_slice()].concat();
         let cases = [
-            ("goes on", true),
-            ("ends its link", false),
-            ("unlent", false),
+            ("goes on", [true, true]),
+            ("ends its link", [false, true]),
+            ("unlent", [false, false]),
         ];
         let tails = [
             (cut, wz_codecs::wire_const::N_MID_PUSH),
             (&of_no_kind[..], 0x08),
         ];
-        for ((what, tells), (tail, kind)) in cases
+        for (what, tells, (tail, kind)) in cases
             .into_iter()
-            .flat_map(|case| tails.map(|tail| (case, tail)))
+            .flat_map(|(what, tells)| [0, 1].map(|at| (what, tells[at], tails[at])))
         {
             let payload = [known.as_slice(), tail].concat();
             #[cfg(feature = "transport-stats")]
@@ -6211,9 +6220,14 @@ mod repeats_tests {
                 kind,
                 bytes: tail.len(),
                 broken: true,
+                ends_link: what == "ends its link",
             };
             let expected = [(1, undecoded)];
-            assert_eq!(told.1, &expected[..usize::from(tells)], "{what}");
+            assert_eq!(
+                told.1,
+                &expected[..usize::from(tells)],
+                "{what}: {kind:#04x}"
+            );
         }
     }
 
@@ -6263,6 +6277,7 @@ mod repeats_tests {
                                 kind,
                                 bytes,
                                 broken,
+                                ends_link: false,
                             },
                         )
                     })
@@ -6313,6 +6328,7 @@ mod repeats_tests {
                 kind: RESPONSE,
                 bytes: 2 + known.len(),
                 broken: false,
+                ends_link: false,
             };
             let expected = [(1, undecoded)];
             assert_eq!(told.1, &expected[..usize::from(lends)], "lends: {lends}");

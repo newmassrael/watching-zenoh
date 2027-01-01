@@ -74,6 +74,22 @@ pub enum Finish {
     Again,
 }
 
+impl Finish {
+    /// The end of a call of a row retired or owed another, `before` the latch's word as it ended.
+    // Out of line: nearly every call ends on a row that is neither, and each place a call ends laid
+    // these out.
+    #[cold]
+    #[inline(never)]
+    fn told(before: u32) -> Self {
+        match before & !AGAIN {
+            last if last == RETIRED | 1 => Self::Last,
+            last if last == RETIRED | JOINED | 1 => Self::Joined,
+            _ if before & AGAIN != 0 => Self::Again,
+            _ => Self::Running,
+        }
+    }
+}
+
 /// The word a latch counts in, read and changed as one step.
 trait Word {
     /// The word now.
@@ -170,12 +186,7 @@ impl<W: Word> Counter<W> {
         if before & (RETIRED | AGAIN) == 0 {
             return Finish::Running;
         }
-        match before & !AGAIN {
-            last if last == RETIRED | 1 => Finish::Last,
-            last if last == RETIRED | JOINED | 1 => Finish::Joined,
-            _ if before & AGAIN != 0 => Finish::Again,
-            _ => Finish::Running,
-        }
+        Finish::told(before)
     }
 
     fn end(&self) -> bool {

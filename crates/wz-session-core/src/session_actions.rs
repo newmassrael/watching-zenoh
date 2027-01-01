@@ -275,12 +275,12 @@ pub struct OutOfBand<R: SessionRuntime> {
     /// `wait_before_close` (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `tl.pipeline.mark_disabled();`); this is what the send gate reads for it. Outside
     /// `state`, because every data send reads it and none needs the requests with it.
-    #[cfg(not(feature = "codec-linkstate"))]
-    congestion_close_ordered: crate::send_gate::Latch<R::Flag>,
-    /// The same latch, which here also holds the data sends back behind a topology list the
-    /// session's owner owes the peer ([`SessionLinkActions::hold_sends`]).
-    #[cfg(feature = "codec-linkstate")]
-    congestion_close_ordered: crate::send_gate::HoldingLatch<R::Word>,
+    ///
+    /// It also holds the data sends back behind what the session's owner owes the peer first
+    /// ([`SessionLinkActions::hold_sends`]), so a send reads one flag for both. Which of the two
+    /// stands is `state`'s, under whose hold the flag is written wherever both may be, so neither
+    /// writer loses the other's.
+    sends_stopped: crate::send_gate::Latch<R::Flag>,
 }
 
 /// The requests an [`OutOfBand`] can hold, and the waker of the loop parked on
@@ -302,6 +302,13 @@ pub struct OutOfBandState {
     /// (`tx.congestion.exhaust`), as zenoh's `handle_push_result` deletes its
     /// transport, without a Close frame since 1.10.2.
     pub tx_congested: bool,
+    /// Whether that close was ever ordered: what `OutOfBand::sends_stopped` says where nothing
+    /// holds the sends back.
+    #[cfg(wz_send_hold)]
+    congestion_close_ordered: bool,
+    /// Whether the session's owner holds its data sends back ([`SessionLinkActions::hold_sends`]).
+    #[cfg(wz_send_hold)]
+    sends_held: bool,
     /// Ask the node's admission again of a link that waits for the end of a dial of the node
     /// ([`SessionLinkActions::ask_admission_again`]).
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
@@ -369,7 +376,7 @@ impl<R: SessionRuntime> OutOfBand<R> {
     fn new() -> Self {
         Self {
             state: R::new_local(OutOfBandState::default()),
-            congestion_close_ordered: Default::default(),
+            sends_stopped: Default::default(),
             any: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(wz_chain_hold)]
             chains_held: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
@@ -416,6 +423,50 @@ impl<R: SessionRuntime> OutOfBand<R> {
     #[inline]
     fn left(&self, state: &OutOfBandState) {
         crate::runtime_cell::FlagCell::store(&self.any, state.any(), Ordering::Release);
+    }
+
+    /// Order the close for congestion: every data send is refused from here on.
+    fn order_congestion_close(&self) {
+        #[cfg(not(wz_send_hold))]
+        self.sends_stopped.raise();
+        #[cfg(wz_send_hold)]
+        let _ = R::with_local(&self.state, |s| {
+            s.congestion_close_ordered = true;
+            self.sends_stopped.raise();
+        });
+    }
+
+    /// Whether the close for congestion was ever ordered.
+    fn congestion_close_ordered(&self) -> bool {
+        let stopped = self.sends_stopped.is_raised();
+        #[cfg(wz_send_hold)]
+        let stopped =
+            stopped && R::with_local(&self.state, |s| s.congestion_close_ordered).unwrap_or(false);
+        stopped
+    }
+
+    /// Hold the data sends back, or let them go; a close ordered stays so. Nothing is written, and
+    /// no hold taken, where nothing stops the sends and nothing is to.
+    #[cfg(wz_send_hold)]
+    fn hold_sends(&self, held: bool) {
+        if !held && !self.sends_stopped.is_raised() {
+            return;
+        }
+        let _ = R::with_local(&self.state, |s| {
+            s.sends_held = held;
+            if held || s.congestion_close_ordered {
+                self.sends_stopped.raise();
+            } else {
+                self.sends_stopped.lower();
+            }
+        });
+    }
+
+    /// Whether the data sends are held back.
+    #[cfg(wz_send_hold)]
+    fn sends_held(&self) -> bool {
+        self.sends_stopped.is_raised()
+            && R::with_local(&self.state, |s| s.sends_held).unwrap_or(false)
     }
 
     /// Whether any request is staged, read and left for the drive loop to take: one load, with
@@ -11994,7 +12045,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn request_congestion_close(&self) {
         // Ordered before the request is staged, so a send made after the drive loop takes the
         // request is refused too.
-        self.core.out_of_band.congestion_close_ordered.raise();
+        self.core.out_of_band.order_congestion_close();
         self.core.out_of_band.raise(|s| s.tx_congested = true);
         self.owe_request();
     }
@@ -12003,7 +12054,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// to it is refused at once ([`SendWireError::TransportUnavailable`]), where it would have
     /// waited out `wait_before_close` again on a link already known not to take it.
     pub fn congestion_close_ordered(&self) -> bool {
-        self.core.out_of_band.congestion_close_ordered.is_raised()
+        self.core.out_of_band.congestion_close_ordered()
     }
 
     /// A blocking message found no room in its deadline: settle what that costs, by the
@@ -13518,12 +13569,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`TxRoute::push`): the gate is all a send asks here.
         let wire_reliability =
             crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
-        #[cfg(not(feature = "codec-linkstate"))]
+        #[cfg(not(wz_send_hold))]
         let open = self.sends_open();
-        // The word that says whether a close was ordered says whether the sends are held back too,
+        // The flag that says whether a close was ordered says whether the sends are held back too,
         // so where it says neither nothing more is asked of a hold, here or below.
-        #[cfg(feature = "codec-linkstate")]
-        let open = if self.core.out_of_band.congestion_close_ordered.is_clear() {
+        #[cfg(wz_send_hold)]
+        let open = if !self.core.out_of_band.sends_stopped.is_raised() {
             self.session_send_available()
         } else {
             let open = self.sends_open();
@@ -15836,7 +15887,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.congestion_close_ordered() || !self.session_send_available() {
             return Err(SendWireError::TransportUnavailable);
         }
-        #[cfg(feature = "codec-linkstate")]
+        #[cfg(wz_send_hold)]
         if self.sends_held() {
             return Ok(None);
         }
@@ -16252,7 +16303,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.congestion_close_ordered() || !self.session_send_available() {
             return Err(SendWireError::TransportUnavailable);
         }
-        #[cfg(feature = "codec-linkstate")]
+        #[cfg(wz_send_hold)]
         if self.sends_held() {
             return Ok(None);
         }
@@ -16281,7 +16332,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.congestion_close_ordered() || !self.session_send_available() {
             return false;
         }
-        #[cfg(feature = "codec-linkstate")]
+        #[cfg(wz_send_hold)]
         if self.sends_held() {
             return false;
         }
@@ -20046,19 +20097,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Hold this session's data sends back, or let them go: what an owner that owes the peer a
-    /// topology list does until its link takes the list, so no message overtakes it. A send made
-    /// meanwhile is one its link has no room for, but for one whose chain left in part or whose
-    /// room was promised, which began before the list was owed. The sends of every link the
-    /// session aggregates are held.
-    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    /// topology list, or the tokens the session holds, does until its link takes them, so no message
+    /// overtakes them. A send made meanwhile is one its link has no room for, but for one whose chain
+    /// left in part or whose room was promised, which began before they were owed. The sends of every
+    /// link the session aggregates are held.
+    #[cfg(wz_send_hold)]
     pub fn hold_sends(&self, held: bool) {
-        self.core.out_of_band.congestion_close_ordered.hold(held);
+        self.core.out_of_band.hold_sends(held);
     }
 
     /// Whether this session's data sends are held back ([`Self::hold_sends`]).
-    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    #[cfg(wz_send_hold)]
     pub fn sends_held(&self) -> bool {
-        self.core.out_of_band.congestion_close_ordered.read().held
+        self.core.out_of_band.sends_held()
     }
 
     /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
@@ -20067,7 +20118,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// rest of what it sends, as no sender does in a build with no heap. `stage` is read by the
     /// schedule and by the count of a loss, and `priority`, its conduit's, by the schedule and by the
     /// counts of a drop.
-    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    #[cfg(wz_send_hold)]
     #[cold]
     #[inline(never)]
     fn answer_held_back(
@@ -20130,7 +20181,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the message sent now goes on with a chain a send place keeps for its sender
     /// ([`Self::set_chain_sender`]).
-    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    #[cfg(wz_send_hold)]
     #[cold]
     #[inline(never)]
     fn goes_on_with_a_chain(&self, stage: DispatchStage) -> bool {
@@ -21213,13 +21264,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::extbound::InterestSent;
         cfg!(all(feature = "declare-interest", feature = "alloc"))
             && self.meets_remote_as_peer_hat() == Some(true)
-            && self.carries_interest(InterestSent::Final)
-            && self.carries_interest(InterestSent::Ask {
-                current: true,
-                future: true,
-                entities: true,
-                tokens: true,
-            })
+            && [
+                InterestSent::Final,
+                InterestSent::Ask {
+                    current: true,
+                    future: true,
+                    entities: true,
+                    tokens: true,
+                },
+            ]
+            .into_iter()
+            .all(|sent| self.carries_interest(sent))
     }
 
     /// Ask the peer of this link for the key it declared under `number`, under `interest_id`

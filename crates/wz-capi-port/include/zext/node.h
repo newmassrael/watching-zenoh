@@ -378,6 +378,14 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * their count, naming no node and no key. Requires: the log-sink capability. A
  * build without it formats no record.
  *
+ * A message whose id names no kind (0x08 to 0x18) ends the link whose frame it
+ * comes in: an ERROR record names the id and the link, and the WARN record of
+ * the link's end follows it. One of a group's member, or sent in fragments, is
+ * dropped with the ERROR record alone. A message of a kind the protocol assigns
+ * and this build does not read is passed over with the rest of its frame: a
+ * WARN record tells the first of each kind, and the link goes on. A query sent
+ * to a build that has gets and no queryable is the exception: it ends the link.
+ *
  * A record at the level or a more serious one is formatted where it is
  * written into a ring of the library's context, the head of the block its
  * object pools lie in (LOG_RECORDS_HELD records of LOG_MESSAGE_BYTES, build

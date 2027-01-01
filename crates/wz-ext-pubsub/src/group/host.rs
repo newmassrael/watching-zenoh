@@ -263,6 +263,9 @@ where
             let beacon = encode_net_event(&GroupNetEvent::KeepAlive(member.mid.clone()));
             let sender = H::downgrade(&engine);
             let key = event_key.clone();
+            // It says again that the member lives, so a link with less room than beacons may pass it over.
+            let mut options = options;
+            options.restates = true;
             // A beacon that cannot be sent is transient: the next tick sends again, and the
             // peers' leases have not yet run out.
             held.keep_alive = Ticker::start_on(

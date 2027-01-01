@@ -351,6 +351,7 @@ fn beacon_options() -> PublishOptions<'static> {
     let mut options = PublishOptions::default();
     pico_publish(&mut options);
     options.kind = SampleKind::Put;
+    options.restates = true;
     options
 }
 
