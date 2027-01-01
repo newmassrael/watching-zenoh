@@ -10,9 +10,9 @@
    "end_sites": 6643
   },
   "pico-client": {
-   "reaching": 52,
-   "reaching_or_indirect": 134,
-   "sites": 12,
+   "reaching": 0,
+   "reaching_or_indirect": 0,
+   "sites": 0,
    "ending": 0,
    "end_sites": 0
   }
