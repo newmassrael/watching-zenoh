@@ -750,7 +750,16 @@ mod searches {
                 let given_us = listener.takes.turns_given_us.load(Ordering::SeqCst);
                 assert!(given_us <= WAIT_US, "{bytes}: given {given_us} us more");
                 sim.turns_to_rest();
-                assert_eq!(*order.lock(), vec![(b'l', bytes); puts], "{bytes}");
+                let first = order.lock().clone();
+                let lost = listener.messages_lost_on_the_books();
+                let again = put_of(listener, b"z", CongestionControl::Block);
+                sim.turns_to_rest();
+                let then = order.lock().clone();
+                assert_eq!(
+                    first,
+                    vec![(b'l', bytes); puts],
+                    "{bytes}: {lost} lost, {again:?}, {then:?}"
+                );
             });
         }
     }

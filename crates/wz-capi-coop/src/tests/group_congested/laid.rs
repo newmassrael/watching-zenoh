@@ -222,7 +222,7 @@ fn a_put_back_from_a_wait_beside_its_link_waits_for_its_groups_place_in_what_is_
     drawn_schedules(|sim| {
         let (member, peers) = super::one_limit::member_beside(sim, 1, |_| {}, |_| {});
         let member: &MemberEngine = &member;
-        sim.fill_group(GROUP_AT);
+        sim.fill_group_refusing(GROUP_AT, 0, FULL_FOR);
         let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
         let answered = Parker::new();
         sim.beside_idle_wait(|| true, {
