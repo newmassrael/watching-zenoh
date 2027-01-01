@@ -8,6 +8,7 @@
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
 use std::cell::Cell;
 
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
 use wz_capi_port::{EntityRow, GetOf, GetOrder, ReplyCallback};
 use wz_session_core::qos::CongestionControl;
 
