@@ -757,24 +757,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send holds is waited for, as that send waits for no room while it holds it
     /// (`Self::write_leg_on`); passed over, the list would come after what the same send tells the
     /// new face next. A place the program keeps across its own calls (`transmit-hold`) is tried.
+    /// For a message whose waits are bounded (`turn`) a held place is tried too, and the walk ends at
+    /// the first list not written: whether none of them is left behind one.
     #[cfg(not(wz_told_at_once))]
     #[inline(never)]
-    pub(super) fn tell_older_lists(&self, than: Option<usize>) {
+    pub(super) fn tell_older_lists(
+        &self,
+        than: Option<usize>,
+        turn: room_wait::StateTurn<'_>,
+    ) -> bool {
         #[cfg(all(wz_plans, wz_transmit_hold))]
         let wait = self.transmit_holder.load(Ordering::Acquire) == 0;
         #[cfg(all(wz_plans, not(wz_transmit_hold)))]
         let wait = true;
         let mut after = None;
+        // The face the walk wrote last, where its waits are bounded.
+        let mut wrote = None;
         loop {
-            let owed = self
-                .live()
-                .and_then(|live| oldest_owed_list(&live.0, after, than));
-            let Some((id, at)) = owed else {
-                return;
+            let live = match self.live_by(turn) {
+                Ok(live) => live,
+                Err(room_wait::NoTake::Closed) => return true,
+                #[cfg(wz_session_turns)]
+                Err(room_wait::NoTake::Held) => return false,
             };
-            after = Some(id);
+            let owed = oldest_owed_list(&live.0, after, than);
+            drop(live);
+            let Some((id, at)) = owed else {
+                return true;
+            };
+            if turn.is_bounded() {
+                // A list still owed after its write is behind a place or a room not waited for.
+                if wrote == Some(id) {
+                    return false;
+                }
+                wrote = Some(id);
+            } else {
+                after = Some(id);
+            }
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(at, wait, None, None);
+            let _ = self.write_told_of(at, wait && !turn.is_bounded(), None, None, turn);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }

@@ -205,6 +205,8 @@ use super::push::repeats::RunGoes;
 #[cfg(feature = "group")]
 use super::room_wait::GroupsSent;
 #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
+#[cfg(wz_state_turns)]
+use super::room_wait::StateTurn;
 use super::room_wait::{DropWait, Drops};
 
 #[cfg(wz_leaves_answers)]
@@ -4480,7 +4482,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
         if owes {
             #[cfg(wz_plans)]
-            let _ = engine.write_told_of(at, false, None, None);
+            let _ = engine.write_told_of(at, false, None, None, StateTurn::default());
             #[cfg(not(wz_plans))]
             engine.write_told_at(at);
         }
@@ -21477,9 +21479,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "group", wz_behind_waiters))]
     #[cold]
     #[inline(never)]
-    pub(super) fn leave_room_to_the_read(&self, waited: &DroppedOn) {
-        let Some(core) = self.live() else {
-            return;
+    pub(super) fn leave_room_to_the_read(&self, waited: &DroppedOn, turn: StateTurn<'_>) {
+        let core = match self.live_by(turn) {
+            Ok(core) => core,
+            Err(super::room_wait::NoTake::Closed) => return,
+            // Whether a group waits apart is not read: the read of each looks for itself.
+            #[cfg(wz_session_turns)]
+            Err(super::room_wait::NoTake::Held) => {
+                let mut from = 0;
+                while let Some(at) = waited.next_from(from) {
+                    from = at.saturating_add(1);
+                    let group = |face: &&DirectFace<L, C, Abi>| {
+                        face.words.read.marks.kind() == RowKind::Group
+                    };
+                    if let Some(face) = self.direct.get(at).filter(group) {
+                        if !self.rooms.is_waited_on(at) {
+                            self.wake_face(face);
+                        }
+                    }
+                }
+                return;
+            }
         };
         for group in groups_of(&core.0.faces).joins() {
             let at = group.at();
@@ -22864,7 +22884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the replay writes the new face its list, which opens it to every send.
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
         if life.brought_up {
-            self.tell_older_lists(Some(face.at()));
+            let _ = self.tell_older_lists(Some(face.at()), StateTurn::default());
         }
         // A Final left in its row goes at the face's look too, so one whose link had no room is
         // sent again however quiet the faces' input is.
@@ -24675,7 +24695,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(face.words.row, false, None, None);
+            let _ = self.write_told_of(face.words.row, false, None, None, StateTurn::default());
             #[cfg(not(wz_plans))]
             self.write_told();
         }
@@ -25447,12 +25467,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// among it: a send that waits for that end may be made where no read turns the replay beside
     /// it. A turn not due yet, and a place another send holds, are left.
     #[cfg(wz_holds_chains)]
-    pub(super) fn tell_untold(&self, untold: &DroppedOn) {
+    pub(super) fn tell_untold(&self, untold: &DroppedOn, turn: StateTurn<'_>) {
+        #[cfg(not(wz_plans))]
+        let _ = turn;
         let mut from = 0;
         while let Some(at) = untold.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(at, false, None, None);
+            let _ = self.write_told_of(at, false, None, None, turn);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }
@@ -25469,7 +25491,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
     /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
     /// for (`Self::waits_holder`). Whether the link refused `whole`, the change whose refusal is the
-    /// operation's answer, which it `takes_back` in the same take.
+    /// operation's answer, which it `takes_back` in the same take. The session is waited for as `turn`
+    /// says.
     #[cfg(wz_plans)]
     #[inline(never)]
     pub(super) fn write_told_of(
@@ -25478,6 +25501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: bool,
         whole: Option<Owed>,
         takes_back: super::TakesBack<'_, (), L, C, Abi>,
+        turn: StateTurn<'_>,
     ) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
@@ -25491,7 +25515,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let first = false;
             if first || !self.passes_over(at, None, false, || false) {
                 refused = self
-                    .tell_owed_on(at, actions, whole, takes_back)
+                    .tell_owed_on(at, actions, whole, takes_back, turn)
                     .whole_refused;
             }
             if face.words.owes.owes_told() {
@@ -26589,7 +26613,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_plans)]
         {
-            face.words.owes.owes_told() && self.tell_owed_on(at, actions, None, None).owes
+            face.words.owes.owes_told()
+                && self
+                    .tell_owed_on(at, actions, None, None, StateTurn::default())
+                    .owes
         }
         #[cfg(not(wz_plans))]
         {
@@ -29781,7 +29808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(feature = "gossip")]
         if !waits.is_empty() {
-            self.tell_older_lists(None);
+            let _ = self.tell_older_lists(None, StateTurn::default());
         }
         for at in waits.places() {
             // One taken back is the answer of no write after it.
@@ -29790,7 +29817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(take_back) => Some(&mut **take_back),
                 None => None,
             };
-            refused |= self.write_told_of(at, true, whole, take_back);
+            refused |= self.write_told_of(at, true, whole, take_back, StateTurn::default());
         }
         let written = if refused {
             super::AtWrite::Refused
@@ -30128,7 +30155,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // them leaves.
                 || (self.told_owes(at)
                     && !wire.actions.keeps_chain_for(sender)
-                    && self.tell_owed_on(at, &wire.actions, None, None).owes
+                    && self
+                        .tell_owed_on(at, &wire.actions, None, None, StateTurn::default())
+                        .owes
                     && !ahead)
             {
                 #[cfg(feature = "queryable")]
@@ -31275,7 +31304,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Err(why) => {
                 let told = self.tells_no_place(why);
-                self.note_dropped_on(at, told);
+                self.note_dropped_on(at, told, walk.tries);
                 leg.dropped_at(at);
                 walk.dropped = Some(told || walk.dropped.unwrap_or(false));
                 if walk.whole {
@@ -31989,7 +32018,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_write_reports)]
                 Self::note_group(legs.put, at, &GroupsSent::MISSED);
                 #[cfg(feature = "link-facts")]
-                self.count_missed_on(at);
+                self.count_missed_on(at, StateTurn::from(legs.drops));
                 continue;
             };
             #[cfg(wz_send_waits)]
@@ -32027,7 +32056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::note_group(legs.put, at, &leg);
             #[cfg(feature = "link-facts")]
             if leg.is_missed() {
-                self.count_missed_on(at);
+                self.count_missed_on(at, StateTurn::from(legs.drops));
             }
             #[cfg(wz_send_waits)]
             if let Some(refused) = refused.as_deref_mut().filter(|_| leg.is_refused()) {
@@ -32135,7 +32164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Err(why) => {
                 let told = self.tells_no_place(why);
-                let sent = self.dropped_on_face(at, told).map_or(Ok(0), Err);
+                let sent = self.dropped_on_face(at, told, drops).map_or(Ok(0), Err);
                 let sent = GroupsSent::row(sent, false);
                 #[cfg(wz_write_reports)]
                 let sent = sent.dropped_where(true);
@@ -32284,7 +32313,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The send lock is taken before the session's, as here.
             #[cfg(feature = "link-facts")]
             if leg.is_missed() {
-                self.count_missed_on(at);
+                self.count_missed_on(at, StateTurn::default());
             }
             sent.and_row(leg);
         }
@@ -32755,7 +32784,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let mut dial = DroppedOn::none(0);
                     dial.insert(0);
                     #[cfg(feature = "link-facts")]
-                    self.count_lost_waiting(1, &dial);
+                    self.count_lost_waiting(wait, 1, &dial);
                     self.lost_in_wait(wait, Some((&dial, &DroppedOn::none(0))));
                     return sent;
                 }
@@ -32767,7 +32796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         self.beat_dropped_at(0);
                     }
                     #[cfg(all(feature = "link-facts", wz_behind_waiters))]
-                    self.count_dropped_on(0);
+                    self.count_dropped_on(0, StateTurn::default());
                     let told = self.tells_no_place(why);
                     return dropped.take().map_or(Ok(0), |dropped| dropped(told));
                 }
@@ -33006,21 +33035,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// there. The dial role's face alone is tried before the session is taken, so its drop is
     /// answered by its caller (`Self::on_faces`).
     #[cfg(all(wz_face_places, feature = "group"))]
-    fn dropped_on_face(&self, at: usize, told: bool) -> Option<FanoutError> {
+    fn dropped_on_face(&self, at: usize, told: bool, drops: Drops<'_>) -> Option<FanoutError> {
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
-        self.note_dropped_on(at, told);
+        self.note_dropped_on(at, told, drops);
         told.then_some(FanoutError::HeldConduit)
     }
 
     /// Count a publish dropped on the face at place `at` on the face's link, and note it for the
     /// caller where it is `told`.
     #[cfg(wz_face_writes)]
-    fn note_dropped_on(&self, at: usize, told: bool) {
+    fn note_dropped_on(&self, at: usize, told: bool, drops: Drops<'_>) {
         #[cfg(feature = "link-facts")]
-        self.count_dropped_on(at);
+        self.count_dropped_on(at, StateTurn::from(drops));
         #[cfg(not(feature = "link-facts"))]
-        let _ = at;
+        let _ = (at, drops);
         #[cfg(feature = "call-cause")]
         if told {
             self.note_unsent_at(at, FanoutError::HeldConduit);

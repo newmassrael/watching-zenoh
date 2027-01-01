@@ -308,8 +308,49 @@ pub(super) struct DropWait {
     kept_out: core::cell::Cell<bool>,
 }
 
-/// Why a message came to nothing of the session's state (`Session::live_in_turn`).
-#[cfg(any(wz_session_turns, all(wz_send_waits, not(wz_one_link))))]
+/// How a take of the session made for a message waits for it (`Session::live_by`): as any take does,
+/// its default, or within what is left of the one wait of a message that may be dropped, where a
+/// build bounds that (`wz_session_turns`).
+#[cfg(wz_state_turns)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct StateTurn<'w> {
+    #[cfg(wz_session_turns)]
+    drops: Drops<'w>,
+    #[cfg(not(wz_session_turns))]
+    of: core::marker::PhantomData<&'w ()>,
+}
+
+#[cfg(all(wz_state_turns, any(wz_face_writes, wz_session_turns)))]
+impl<'w> From<Drops<'w>> for StateTurn<'w> {
+    fn from(drops: Drops<'w>) -> Self {
+        #[cfg(not(wz_session_turns))]
+        let _ = drops;
+        Self {
+            #[cfg(wz_session_turns)]
+            drops,
+            #[cfg(not(wz_session_turns))]
+            of: core::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(all(wz_state_turns, wz_holds_sends))]
+impl StateTurn<'_> {
+    /// Whether the take, and every other lock taken for the message, is waited for within a bound.
+    const fn is_bounded(self) -> bool {
+        #[cfg(wz_session_turns)]
+        {
+            self.drops.is_some()
+        }
+        #[cfg(not(wz_session_turns))]
+        {
+            false
+        }
+    }
+}
+
+/// Why a message came to nothing of the session's state (`Session::live_by`).
+#[cfg(wz_state_turns)]
 pub(super) enum NoTake {
     /// The session is closed.
     Closed,
@@ -984,6 +1025,27 @@ impl SendWait {
         }
         #[cfg(not(wz_promises))]
         false
+    }
+
+    /// How a take of the session made for the message waits for it: within its one wait where it may be
+    /// dropped. Not one that goes on to the end of a chain begun, which nothing but the loss of its
+    /// links ends.
+    #[cfg(wz_state_turns)]
+    fn turn(&self) -> StateTurn<'_> {
+        #[cfg(wz_session_turns)]
+        {
+            #[cfg(wz_promises)]
+            let to_end = self.to_end.get();
+            #[cfg(not(wz_promises))]
+            let to_end = false;
+            StateTurn {
+                drops: (self.droppable() && !to_end).then(|| self.began()),
+            }
+        }
+        #[cfg(not(wz_session_turns))]
+        {
+            StateTurn::default()
+        }
     }
 
     /// Whether the message may be dropped.
@@ -1750,7 +1812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(all(feature = "group", wz_behind_waiters))]
         if self.joins_groups {
-            self.leave_room_to_the_read(&waited);
+            self.leave_room_to_the_read(&waited, wait.turn());
         }
         match ended {
             PassesEnded::Done => {
@@ -1784,7 +1846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it since the pass found it owed, none is left to write, and the link has the room the send
         // was held back from.
         #[cfg(wz_holds_sends)]
-        if self.tell_first(&no_room) || (self.waits_for_no_room() && self.tells_first()) {
+        if self.tell_first(wait, &no_room) || (self.waits_for_no_room() && self.tells_first(wait)) {
             let again = Again::outside_the_lines(no_room, false);
             no_room = self.pass_over(mark, wait, (false, false), &again, &mut pass);
             if no_room.is_empty() {
@@ -1989,9 +2051,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             };
             #[cfg(wz_holds_sends)]
-            self.tell_first(&no_room);
+            self.tell_first(wait, &no_room);
             #[cfg(wz_holds_chains)]
-            self.tell_untold(&untold);
+            self.tell_untold(&untold, wait.turn());
             let found = self.pass_over(
                 mark,
                 wait,
@@ -2064,17 +2126,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         if !self.keeps_refused(wait.settles_refused()) {
-            self.count_refused_on(refused);
+            self.count_refused_on(wait, refused);
         }
     }
 
     /// Count one message lost on each link of `refused`, which its sender does not keep.
     #[cfg(wz_counts_refused)]
-    pub(super) fn count_refused_on(&self, refused: &DroppedOn) {
+    pub(super) fn count_refused_on(&self, wait: &SendWait, refused: &DroppedOn) {
         if refused.is_empty() {
             return;
         }
-        let Some(core) = self.live() else {
+        let Some(core) = self.live_to_count(wait.turn(), refused.len()) else {
             return;
         };
         let mut from = 0;
@@ -2199,7 +2261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let unmet = wait.unmet.get().saturating_sub(no_room.len());
             if unmet != 0 {
-                self.count_lost_waiting(unmet, asked);
+                self.count_lost_waiting(wait, unmet, asked);
             }
         }
         if wait.left_by(no_room) && !(last && wait.ends_in_a_drop()) {
@@ -2225,19 +2287,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// no turn of the reader: it may be the reader's own.
     #[cfg(all(wz_holds_sends, wz_send_waits, not(wz_one_link)))]
     #[inline(never)]
-    fn tell_first(&self, faces: &DroppedOn) -> bool {
+    fn tell_first(&self, wait: &SendWait, faces: &DroppedOn) -> bool {
+        let turn = wait.turn();
         let (mut owed, mut from) = (false, 0);
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
-            if !self.live().is_some_and(|mut live| live.0.ask_first(at)) {
+            if !self
+                .live_by(turn)
+                .is_ok_and(|mut live| live.0.ask_first(at))
+            {
                 continue;
             }
             #[cfg(feature = "gossip")]
-            if !owed {
-                self.tell_older_lists(None);
+            if !owed && !self.tell_older_lists(None, turn) {
+                return true;
             }
             owed = true;
-            // A place the program keeps across its own calls (`transmit-hold`) is tried.
+            // A place the program keeps across its own calls (`transmit-hold`) is tried, and one
+            // another send holds is left to that send by a message whose waits are bounded.
             #[cfg(all(wz_tokens_first, wz_plans))]
             {
                 #[cfg(wz_transmit_hold)]
@@ -2247,7 +2314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     == 0;
                 #[cfg(not(wz_transmit_hold))]
                 let wait = true;
-                let _ = self.write_told_of(at, wait, None, None);
+                let _ = self.write_told_of(at, wait && !turn.is_bounded(), None, None, turn);
             }
             #[cfg(all(wz_tokens_first, not(wz_plans)))]
             self.write_told_at(at);
@@ -2258,8 +2325,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the session tells a peer anything its sends stand behind
     /// (`Replays::sends_first_at`): one that gossips, or holds a token.
     #[cfg(all(wz_holds_sends, wz_send_waits, not(wz_one_link)))]
-    fn tells_first(&self) -> bool {
-        self.live().is_some_and(|live| {
+    fn tells_first(&self, wait: &SendWait) -> bool {
+        self.live_by(wait.turn()).is_ok_and(|live| {
             #[cfg(feature = "gossip")]
             if live.0.engine.gossip.is_some() {
                 return true;
@@ -2329,7 +2396,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn note_lost_of(&self, wait: &SendWait, of: &DroppedOn) {
         let mut told = wait.told_lost();
         let mut unsaid = told == 0;
-        if self.live().is_none() {
+        if matches!(self.live_by(wait.turn()), Err(NoTake::Closed)) {
             if unsaid {
                 self.note_last_end();
             }
@@ -2425,8 +2492,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
-    pub(super) fn count_lost_waiting(&self, legs: usize, asked: &DroppedOn) {
-        let Some(mut core) = self.live() else {
+    pub(super) fn count_lost_waiting(&self, wait: &SendWait, legs: usize, asked: &DroppedOn) {
+        let Some(mut core) = self.live_to_count(wait.turn(), legs) else {
             return;
         };
         let core = &mut core.0;
@@ -2467,7 +2534,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_holds_chains)] untold: &DroppedOn,
         #[cfg(wz_links_end_apart)] faces: (&mut DroppedOn, &mut DroppedOn),
     ) -> Option<u64> {
-        let core = self.live()?;
+        let core = match self.live_by(wait.turn()) {
+            Ok(core) => core,
+            Err(NoTake::Closed) => return None,
+            // The message's wait is over, for the links' room as for the session.
+            #[cfg(wz_session_turns)]
+            Err(NoTake::Held) => return Some(0),
+        };
         #[cfg(not(any(wz_behind_waiters, wz_runtime_link_owes)))]
         let _ = owing;
         #[cfg(wz_runtime_link_owes)]
@@ -2741,6 +2814,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.at_most_stated(at, left_us)
     }
 
+    /// [`Self::live`], waited for as `turn` says.
+    #[cfg(wz_state_turns)]
+    #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    pub(super) fn live_by(&self, turn: StateTurn<'_>) -> Result<LiveCore<'_, L, C, Abi>, NoTake> {
+        #[cfg(wz_session_turns)]
+        {
+            self.live_in_turn(turn.drops)
+        }
+        #[cfg(not(wz_session_turns))]
+        {
+            let _ = turn;
+            self.live().ok_or(NoTake::Closed)
+        }
+    }
+
+    /// The session's state to count `lost` legs of a message in, each on its link: `None` once the
+    /// session is closed, and where `turn` bounds the wait and another thread held the session for
+    /// all of it, the legs then counted in the session's totals alone (`Self::count_kept_out`).
+    #[cfg(all(wz_state_turns, feature = "link-facts"))]
+    fn live_to_count(&self, turn: StateTurn<'_>, lost: usize) -> Option<LiveCore<'_, L, C, Abi>> {
+        #[cfg(not(wz_session_turns))]
+        let _ = lost;
+        match self.live_by(turn) {
+            Ok(core) => Some(core),
+            Err(NoTake::Closed) => None,
+            #[cfg(wz_session_turns)]
+            Err(NoTake::Held) => {
+                self.count_kept_out(lost);
+                None
+            }
+        }
+    }
+
     /// The session's state for a message whose one wait before a drop is `drops`, `None` for one that
     /// may not be dropped, which waits for the session as [`Self::live`] does. One that may be dropped
     /// waits for its turn in the line of the session's lock within what is left of that wait
@@ -2840,7 +2947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let dropped = self.drops_behind(behind, at);
         #[cfg(feature = "link-facts")]
         if dropped {
-            self.count_dropped_on(at);
+            self.count_dropped_on(at, StateTurn::from(behind.wait));
         }
         dropped
     }
@@ -2855,11 +2962,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn count_dropped_on(&self, at: usize) {
+    pub(super) fn count_dropped_on(&self, at: usize, turn: StateTurn<'_>) {
         if self.comes_back() {
             return;
         }
-        let Some(mut core) = self.live() else {
+        let Some(mut core) = self.live_to_count(turn, 1) else {
             return;
         };
         let core = &mut core.0;
@@ -2881,8 +2988,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn count_missed_on(&self, at: usize) {
-        if let Some(core) = self.live() {
+    pub(super) fn count_missed_on(&self, at: usize, turn: StateTurn<'_>) {
+        if let Some(core) = self.live_to_count(turn, 1) {
             count_missed_in(&core.0, at);
         }
     }
@@ -2976,7 +3083,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_behind_waiters)]
         {
             drop(waiting);
-            self.leave_room_to_the_read(&group);
+            self.leave_room_to_the_read(&group, StateTurn::default());
         }
         #[cfg(wz_drop_marks)]
         if spent && wait.droppable {
@@ -3229,7 +3336,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             #[cfg(wz_runtime_link_owes)]
             use wz_runtime_coop::faces::RoomOwed;
-            let Some(core) = self.live() else {
+            // One kept out of the session has no wait left, and its next pass is its last.
+            let Ok(core) = self.live_by(wait.turn()) else {
                 return true;
             };
             let mut from = 0;

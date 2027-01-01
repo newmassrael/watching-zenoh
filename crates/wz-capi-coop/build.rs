@@ -261,6 +261,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_group_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_session_turns)");
+    println!("cargo:rustc-check-cfg=cfg(wz_state_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
@@ -1065,6 +1066,13 @@ fn main() {
     let counts_refused = set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up);
     if counts_refused {
         println!("cargo:rustc-cfg=wz_counts_refused");
+    }
+    // A take of the session made for a message that waits for room, or that counts what became of it,
+    // says by what wait of the message's it may wait for the session (`StateTurn`).
+    let counts_drops = set("CARGO_FEATURE_LINK_FACTS")
+        && ((face_places && pushes) || (set("CARGO_FEATURE_GROUP") && (face_places || send_lock)));
+    if (send_waits && !one_link) || counts_refused || counts_drops {
+        println!("cargo:rustc-cfg=wz_state_turns");
     }
     // A put that goes on past a wait to faces no pass of that wait asked: those a gateway of its
     // region lets in meanwhile, and those the router sends itself. What the wait's links refused is

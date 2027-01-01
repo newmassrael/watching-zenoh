@@ -24411,7 +24411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// so no message overtakes what it may name. `whole` is the change whose refusal is the
     /// operation's answer (`Made::whole`): a plan's, whose refusal at the write is the operation's
     /// as one under the lock is, which `takes_back` what it declared in the same take, what that leaves the
-    /// face owed written there too.
+    /// face owed written there too. The session is waited for as `turn` says.
     #[cfg(all(wz_send_waits, wz_plans))]
     #[inline(never)]
     fn tell_owed_on(
@@ -24420,9 +24420,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions: &LinkHandle<C, SinkOf<L>>,
         whole: Option<wz_session_core::session_tables::told::Owed>,
         takes_back: TakesBack<'_, (), L, C, Abi>,
+        turn: room_wait::StateTurn<'_>,
     ) -> OwedOn {
-        let Some(mut live) = self.live() else {
-            return OwedOn::default();
+        let mut live = match self.live_by(turn) {
+            Ok(live) => live,
+            Err(room_wait::NoTake::Closed) => return OwedOn::default(),
+            // What the face is owed stays so.
+            #[cfg(wz_session_turns)]
+            Err(room_wait::NoTake::Held) => {
+                return OwedOn {
+                    owes: true,
+                    whole_refused: false,
+                };
+            }
         };
         let core = &mut live.0;
         let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
@@ -35699,20 +35709,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         totals
     }
 
-    /// Count one message that may be dropped and was, as the session was held for the whole of its
-    /// wait (`Self::live_in_turn`): lost by the session, and by no link, as the tables that name
-    /// its links were not read. One that comes back is dropped nowhere.
+    /// Count `lost` legs of a message that may be dropped and was, as the session was held for the
+    /// whole of its wait (`Self::live_in_turn`): lost by the session, and by no link, as the tables
+    /// that name its links were not read. One that comes back is dropped nowhere.
     #[cfg(wz_session_turns)]
     #[cold]
     #[inline(never)]
-    fn count_kept_out(&self) {
+    fn count_kept_out(&self, lost: usize) {
+        #[cfg(not(feature = "session-counts"))]
+        let _ = lost;
         #[cfg(feature = "session-counts")]
         if !self.comes_back() {
+            let lost = u32::try_from(lost).unwrap_or(u32::MAX);
             // At the top the count stays there, as the links' do.
             let _ = self
                 .kept_out
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
-                    lost.checked_add(1)
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |so_far| {
+                    Some(so_far.saturating_add(lost))
                 });
         }
     }

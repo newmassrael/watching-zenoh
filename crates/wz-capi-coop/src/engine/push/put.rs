@@ -2896,7 +2896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn kept_out_put<'p>(&self, told: bool) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         self.count_unsent_drop();
-        self.count_kept_out();
+        self.count_kept_out(1);
         let sent = if told {
             Err(FanoutError::HeldConduit)
         } else {
@@ -6155,7 +6155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         self.count_on_groups(missed);
         if !sent && !self.keeps_refused(true) {
-            self.count_refused_on(missed);
+            self.count_refused_on(wait, missed);
         }
     }
 
