@@ -1069,6 +1069,7 @@ fn a_loss_at_one_address_of_a_node_is_told_with_its_reply_from_the_other() {
     let mut opts = wz_session_core::query_options::QueryOptions::get();
     opts.allowed_destination = wz_session_core::locality::Locality::Remote;
     opts.timeout_ms = 60_000;
+    opts.consolidation = Some(wz_session_core::query_mode::ConsolidationMode::None);
     let mut world = Hears::opens_deaf(PICO_LEASE_MS);
     world.passes(1_500);
     let hears = |world: &Hears, at, datagram: &[u8]| {
