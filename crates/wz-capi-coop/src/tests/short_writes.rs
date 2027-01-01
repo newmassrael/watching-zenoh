@@ -211,8 +211,8 @@ fn assert_one_write_cut(sim: &Sim, cut: usize) {
 
 /// That the link of `client`, which waited as long as a blocking put may for a stream that took a
 /// frame in part and then nothing, stands while its peer reads nothing on, and writes the rest of
-/// the frame with its next KeepAlive once the peer reads again: `router` hears `expected`, each
-/// whole, and keeps the session.
+/// the frame on once the peer reads again: `router` hears `expected`, each whole, and keeps the
+/// session.
 fn assert_the_cut_frame_goes_on(
     sim: &Sim,
     client: &EngineHold<IpEngine>,
@@ -236,7 +236,7 @@ fn assert_the_cut_frame_goes_on(
     assert_heard(
         &heard(router),
         expected,
-        "the router hears the cut frame whole, once the link's KeepAlive wrote its rest",
+        "the router hears the cut frame whole, once it reads again",
     );
     assert!(!router.ended(), "the router's session ended");
 }
@@ -685,6 +685,80 @@ fn a_chain_whose_fragment_the_stream_takes_in_part_is_rejoined_whole() {
     });
 }
 
+/// A droppable put whose frame a full stream cuts returns within its own wait, and the rest of the
+/// frame leaves as the peer reads again, written by the session's read with no KeepAlive due and no
+/// send behind it: a put of one frame is heard whole, at the clock the room came at. A chain cut so
+/// is refused once its one wait is spent and is never heard, and holds nothing back: a blocking put
+/// made as the peer reads again finds room at once, and it and a chain behind it are heard whole.
+/// CONTROLS: the cut took part of a frame longer than it, and the peer hears none of it before it
+/// reads. Turned red by a droppable frame that waits in its write (`StreamFlow::write_frame`), or by a
+/// read that leaves the rest to the link's next send (`Session::write_rest_on`).
+#[cfg(not(wz_runtime_link_owes))]
+#[test]
+fn a_droppable_put_a_full_stream_cuts_returns_in_its_wait_and_its_rest_leaves_as_the_peer_reads() {
+    each_seed(|seed| {
+        let runs = CUTS
+            .into_iter()
+            .flat_map(|cut| [PAYLOAD, CHAIN].map(|len| (cut, len)));
+        for (cut, len) in runs {
+            let what = format!("(cut {cut}, {len} bytes)");
+            let sim = Sim::new(seed);
+            let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let publisher = publisher(&sim);
+            sim.rest(&publisher);
+            let warm = payload(0, 0, PAYLOAD);
+            put_with_room(&sim, &publisher, &warm);
+            let clock = sim.clock();
+            let timed_put = |payload: &[u8], congestion| {
+                let started = clock.now_us();
+                let options = put(congestion);
+                let answer =
+                    publisher.publish_on_wire_all(KEY, &WireKey::literal(), payload, &options);
+                (answer.is_ok(), clock.now_us() - started)
+            };
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            let short = payload(6, 0, len);
+            let answer = timed_put(&short, CongestionControl::Drop);
+            assert_one_write_cut(&sim, cut);
+            let mut expected = vec![warm];
+            if len == PAYLOAD {
+                assert_eq!(answer, (true, 0), "{what} its frame was sent at once");
+                expected.push(short);
+            } else {
+                let waits = PushDeadline::drop_wait_us(&queue(), 1);
+                assert_eq!(answer, (false, waits), "{what} refused after its one wait");
+            }
+            for _ in 0..3 {
+                assert!(SessionDrive::step_once(&*publisher, 0).is_ok());
+            }
+            assert_heard(&heard(&peer), &expected[..1], "CONTROL: none of it yet");
+            let given_us = clock.now_us();
+            room_again(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert_eq!(clock.now_us(), given_us, "CONTROL: no time has passed");
+            assert_heard(
+                &heard(&peer),
+                &expected,
+                &format!("{what} the rest leaves as the peer reads"),
+            );
+            for (n, len) in [(1, PAYLOAD), (2, CHAIN)] {
+                let behind = payload(6, n, len);
+                let answer = timed_put(&behind, CongestionControl::Block);
+                assert_eq!(answer, (true, 0), "{what} a put finds room");
+                expected.push(behind);
+            }
+            sim.rest(&publisher);
+            assert_heard(
+                &heard(&peer),
+                &expected,
+                &format!("{what} what follows is heard whole"),
+            );
+            assert!(!peer.ended(), "{what} the peer's session ended");
+            assert_eq!(publisher.faces_up(), 1, "{what} the link stands");
+        }
+    });
+}
+
 /// The bytes of a put made into a batch window: three of them are one batch, longer than every cut
 /// of [`CUTS`].
 const WINDOWED: usize = 250;
@@ -1101,7 +1175,7 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
 /// answers that its link did not write the batch, once that wait is spent, and the rest is
 /// written whole once the peer reads again: the router hears every put of the window and keeps
 /// the session. A link that writes in its call answers the batch it began sent, as a put it began
-/// is, and writes the rest with its next KeepAlive. CONTROL: one write was cut.
+/// is, and the session's read writes the rest on. CONTROL: one write was cut.
 /// Turned red by a flush that answers written before its link wrote all (`Session::batch_written`),
 /// or waits past the bound, or by a link that ends for a frame its peer read in part.
 #[test]
@@ -1136,7 +1210,7 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking
         let took_us = clock.now_us() - started;
         assert_one_write_cut(&sim, 2);
         assert!(
-            stepped.written != KEEPS_REST && client.owes_write() == KEEPS_REST,
+            stepped.written != KEEPS_REST && client.owes_write(),
             "the flush answered {stepped:?} with a rest of its batch left"
         );
         assert!(
@@ -1257,7 +1331,7 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
             "the flush asked a wait for room that ends at once"
         );
         assert!(
-            stepped.written != KEEPS_REST && client.owes_write() == KEEPS_REST,
+            stepped.written != KEEPS_REST && client.owes_write(),
             "the flush answered {stepped:?} with a rest of its batch left"
         );
         assert!(

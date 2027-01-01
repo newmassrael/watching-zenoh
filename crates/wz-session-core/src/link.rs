@@ -973,8 +973,8 @@ pub struct TxPipeline {
     /// stack taking nothing, in microseconds: as long as a blocking send waits for room, which is
     /// `transport/link/tx/queue/congestion_control/block/wait_before_close` within what the lease
     /// leaves (`crate::lease::lease_left_us`). What its end costs is the message: a frame no byte of
-    /// which went is let go, and the rest of one its stack began is written on by the link's next
-    /// send. The link ends for its time by its lease alone.
+    /// which went is let go, and the rest of one its stack began is written on by the session's read
+    /// or the link's next send. The link ends for its time by its lease alone.
     pub write_wait_us: u64,
 }
 
@@ -2061,10 +2061,11 @@ pub trait BoxedLinkDriver {
         LinkCause::UNSTATED
     }
 
-    /// Whether the rest of a frame its stream took in part waits in the link for the session's next
-    /// send: the peer can use no byte of that frame yet, so it is no speech in its keep-alive tick,
-    /// and the KeepAlive the tick owes writes the rest on. The default is a link that leaves none to
-    /// the session.
+    /// Whether the rest of a frame its stream took in part waits in the link for the session to
+    /// write it on, as its read does once the stream has room, and any send of the link before its
+    /// own frame: the peer can use no byte of that frame yet, so it is no speech in its keep-alive
+    /// tick. None of a link that writes nothing more. The default is a link that leaves none to the
+    /// session.
     fn leaves_rest(&self) -> bool {
         false
     }

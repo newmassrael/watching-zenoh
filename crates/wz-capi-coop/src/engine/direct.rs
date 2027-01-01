@@ -108,6 +108,7 @@ use wz_session_core::session_tables::told::Owed;
     wz_keeps_between,
     wz_peer_progress,
     wz_owes_answers,
+    not(wz_runtime_link_owes),
     feature = "app-transport"
 ))]
 use row_site::hold_written;
@@ -7672,6 +7673,10 @@ struct StepFront {
     mark: WriteMark,
     #[cfg(all(feature = "router", wz_runtime_link_owes))]
     owed_write: bool,
+    /// Another send kept the step from writing on the rest of a frame its link leaves
+    /// (`Session::write_rest_on`).
+    #[cfg(not(wz_runtime_link_owes))]
+    kept_out: bool,
     input: ThroughInput,
     /// The record the walk ended at was handed, and the step ends there for the call it made.
     #[cfg(wz_step_ends)]
@@ -24214,6 +24219,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             DebtsLeft::NONE
         };
+        // A rest another send kept the step from is waited for no more than that send: room its link
+        // has would end the wait at once. The lock that send holds names no reader to wake, so the
+        // step comes a tick on.
+        #[cfg(not(wz_runtime_link_owes))]
+        let left = if front.kept_out {
+            cold_path();
+            DebtsLeft {
+                #[cfg(wz_place_waits)]
+                waits_holder: true,
+                due_us: left.due_us.min(
+                    pass.now_us()
+                        .saturating_add(wz_runtime_coop::session_drive::LOOK_US),
+                ),
+                ..left
+            }
+        } else {
+            left
+        };
+        #[cfg(not(wz_runtime_link_owes))]
+        let stands = !front.kept_out;
+        #[cfg(wz_runtime_link_owes)]
+        let stands = true;
         let due_us = due_us.min(left.due_us);
         // A block-first message that waits at the link is offered it by the read's next step, and
         // the link tells the read of no room it makes: the step comes a tick on, as the look of a
@@ -24238,7 +24265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A step of the link's machine that moved its session has its due read anew
             // (`wz_session_core::drive::step_session`), and the walk alone steps it: a step that
             // read none of the deadlines and leaves the due as held moved nothing.
-            undue && in_word && !anew && !debts.serves(),
+            stands && undue && in_word && !anew && !debts.serves(),
         );
         // A step that reads the session tells facts, those of an established link among them.
         #[cfg(test)]
@@ -24373,6 +24400,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if face.site.facts().owes_write() && self.program_drives() {
             self.write_left(face);
         }
+        #[cfg(not(wz_runtime_link_owes))]
+        let kept_out = face.site.facts().leaves_rest() && !self.write_rest_on(face);
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
         #[cfg(all(test, any(feature = "listen", feature = "group")))]
         if wz_session_core::due_word::wait_due_ms(&face.words.due_word.0) == 0 {
@@ -24469,6 +24498,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             mark,
             #[cfg(all(feature = "router", wz_runtime_link_owes))]
             owed_write,
+            #[cfg(not(wz_runtime_link_owes))]
+            kept_out,
             input,
             #[cfg(wz_step_ends)]
             ends: false,
@@ -24509,6 +24540,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             send
         };
         send.write_left();
+    }
+
+    /// Write on the rest of a frame that stands first in the link of `face`, as far as its stream
+    /// takes it now: whether the step was let in to. What a send of the session left there, answered
+    /// sent, leaves so as the peer reads, with no send of the link's to wait for. Made before the
+    /// step reads the link, as a link of one thread may be read ahead by the write. Nothing is waited
+    /// for: another send that holds the place, or the lock the places are taken under, may wait in it
+    /// for room only this session's read makes.
+    #[cfg(not(wz_runtime_link_owes))]
+    #[cold]
+    #[inline(never)]
+    fn write_rest_on(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        #[cfg(wz_send_lock)]
+        let Some(_send) = self.try_send_held() else {
+            return false;
+        };
+        #[cfg(wz_one_lock)]
+        let _core = self.lock_called();
+        match hold_written(face, None) {
+            Lend::Lent(held) => {
+                if let Some(link) = held.link() {
+                    link.session.actions.write_rest_on();
+                }
+                true
+            }
+            Lend::Empty => true,
+            Lend::Held => false,
+        }
     }
 
     /// Serve what `face` owes before its input is read, its word `debts` read once by the walk

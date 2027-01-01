@@ -809,8 +809,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    zenoh-pico's client leaves its session open past a send its socket failed. A stream that took
    nothing for its wait is asked once by each send behind, with no wait, until it takes a byte, which
    gives its link the whole wait again. A frame the stream took a part of was sent: its rest stands
-   first in the link's ring, and the next send of the link, its KeepAlive or its close writes it on
-   before anything of its own, so the peer reads every frame whole. No wait's end ends a link: its
+   first in the link's ring, and the session's read, woken for it, writes it on as the stream takes it;
+   the next send of the link, its KeepAlive or its close does so before anything of its own. So the
+   peer reads every frame whole, as soon as it reads. No wait's end ends a link: its
    lease alone judges its time, and a peer that is slow and speaks keeps it. A session closed by the
    policy drains its links as every closed link does, within its keep-alive interval
    (`docs/upstream-parity.md`, the row on a link's close).
@@ -818,7 +819,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.
 4. A droppable message waits for the transmit lock and for its link's room no longer than
-   `wait_before_drop`, and is dropped and counted. A get's request that waits with nothing held
+   `wait_before_drop`, and is dropped and counted. That is one wait for all of its fragments, made
+   where each asks for room: its frame waits for nothing in its write, and what the stream does not
+   take of it is the rest clause 2 speaks of. A get's request that waits with nothing held
    (`wz_request_waits`, `wz-capi-coop`'s `build.rs`) waits no longer than the get's own deadline
    either, in every build: one no link took by then is refused by its call, and its callback is let go
    of with nothing told; one a link took ends by its deadline, told once.
