@@ -26235,6 +26235,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         given_us
     }
 
+    /// Whether the close takes no more puts laid (`Self::end_kept_puts`).
+    #[cfg(all(test, wz_lays_puts, feature = "model", debug_assertions))]
+    pub(crate) fn lays_over(&self) -> bool {
+        self.answers_owed.lays_over()
+    }
+
     /// The puts of [`Self::end_kept_puts`], once some link is owed something or a put is being laid.
     #[cfg(wz_put_rings)]
     #[inline(never)]

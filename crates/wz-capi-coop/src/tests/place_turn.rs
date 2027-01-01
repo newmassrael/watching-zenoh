@@ -843,6 +843,69 @@ mod searches {
         }
     }
 
+    /// A droppable put whose link keeps the rest of its fragments, and that comes back from the wait for
+    /// room to a link whose place a thread holds that runs no more, is told the close of a session that
+    /// closes meanwhile, before that thread lets go. CONTROL: it waited for the room, and found the place
+    /// held. Turned red by a put that waits for its chain's place with no bound beside a close as it does
+    /// else (`FaceLeg::has_begun`), which leaves the two threads waiting for each other.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn a_droppable_put_back_from_a_wait_for_room_beside_a_close_is_told_it() {
+        use wz_runtime_coop::ClockSource;
+
+        drawn_schedules(|sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                config.tx_queue.wait_before_drop_us = 10_000;
+                config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+            });
+            let listener: &IpEngine = &world.listener;
+            let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+            let client = sim
+                .dialled_from(super::super::sim::host(3), port)
+                .expect("the client dialled");
+            sim.withhold_room(client);
+            let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let waited = Arc::new(AtomicUsize::new(0));
+            sim.beside_withheld_room({
+                let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+                let waited = Arc::clone(&waited);
+                move || {
+                    waited.fetch_add(1, Ordering::SeqCst);
+                    waits.unpark();
+                    held.park();
+                }
+            });
+            sim.room_again_at(client, sim.clock().now_us() + 100);
+            let (closes, answered) = (Parker::new(), Parker::new());
+            let own = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    waits.park();
+                    holding(listener, || {
+                        closes.unpark();
+                        while !listener.lays_over() {
+                            Parker::new().park_timeout_ns(1_000_000);
+                        }
+                        held.unpark();
+                        answered.park();
+                    });
+                });
+                let closer = threads.spawn(|| {
+                    closes.park();
+                    wz_capi_port::SessionDrive::close(listener);
+                });
+                let own = put_of(listener, &LONG, CongestionControl::Drop);
+                answered.unpark();
+                holder.join();
+                closer.join();
+                own
+            });
+            assert_eq!(waited.load(Ordering::SeqCst), 1, "CONTROL: it waited");
+            assert!(found_held(listener) > 0, "CONTROL: the place was held");
+            assert_eq!(own, Err(FanoutError::SessionClosed), "told the close");
+        });
+    }
+
     /// A droppable put's wait for its turn ends at its own wait before a drop, the place still
     /// held; one that states no wait ends it at once. The put is then laid for the link and answered as
     /// sent, or, in a build that lays none, dropped and its caller told. Turned red by a wait

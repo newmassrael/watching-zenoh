@@ -1722,7 +1722,12 @@ fn a_droppable_put_to_two_full_links_waits_once_in_all() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let full = two_full_links(&sim);
+        assert!(!full.taken.is_empty(), "the links take puts until full");
         assert_eq!(full.refused, Some((false, DROP_WAIT_US)), "one wait, told");
+        assert!(
+            !full.peers.iter().any(StandIn::ended),
+            "a peer's session ended"
+        );
         assert_eq!(full.publisher.faces_up(), 2, "a drop ends no link");
     });
 }
@@ -1774,7 +1779,7 @@ fn a_droppable_put_has_for_its_next_link_what_the_one_before_left_of_its_wait() 
 /// in its own send, a droppable put the second link alone has no room for waits its whole wait there,
 /// and a blocking one, whose wait is each peer's, the whole of its own on the second however long it
 /// waited on the first. CONTROL: a put before it waited on both links. Turned red by a bound the walk
-/// of a put's links leaves on one (`SessionLinkActions::set_drop_wait_left`), or by a blocking put
+/// of a put's links leaves on one (`SessionLinkActions::with_wait_left`), or by a blocking put
 /// bounded as a droppable one is.
 #[cfg(all(feature = "listen", wz_in_place))]
 #[test]
