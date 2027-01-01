@@ -3747,9 +3747,9 @@ fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
 
 /// The replies the maker of one says come after it.
 #[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
-struct Next<'a> {
-    answers: Vec<wz_session_core::query_sink::AnswerParts<'a>>,
-    went: std::cell::Cell<usize>,
+pub(super) struct Next<'a> {
+    pub(super) answers: Vec<wz_session_core::query_sink::AnswerParts<'a>>,
+    pub(super) went: std::cell::Cell<usize>,
 }
 
 #[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
