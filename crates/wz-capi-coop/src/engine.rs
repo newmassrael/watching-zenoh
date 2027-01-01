@@ -4389,6 +4389,12 @@ impl Standing {
         self.stage() == Self::OVER
     }
 
+    /// Whether a close of the session began ([`Self::BEGUN`]), or its links ended it.
+    #[cfg(any(wz_owners, all(wz_leaders, wz_close_waits_place)))]
+    fn begun(&self) -> bool {
+        self.stage() >= Self::BEGUN
+    }
+
     /// Whether the session's close is under way ([`Self::CLOSING`]) and did not release it yet:
     /// each row is that close's until then, whose links it still waits for.
     #[cfg(feature = "threads")]
@@ -4461,9 +4467,27 @@ struct NotCounted<'a>(core::marker::PhantomData<&'a ()>);
 
 /// The count of a drop under way (`Session::under_way`).
 #[cfg(feature = "threads")]
-type UnderWay<'a> = wz_session_core::round::Releasing<'a>;
+struct UnderWay<'a> {
+    // Dropped in this order: the count, and then who waits for it is told, the unwind of a panic of the
+    // program's drop among the ways here.
+    _count: wz_session_core::round::Releasing<'a>,
+    _tells: TellsLetGo<'a>,
+}
 #[cfg(not(feature = "threads"))]
 type UnderWay<'a> = NotCounted<'a>;
+
+/// Tells the waits for what the session lets go of (`Deliveries::tell_let_go`) as it is dropped, with no
+/// lock of the session held.
+#[cfg(feature = "threads")]
+struct TellsLetGo<'a>(&'a Deliveries);
+
+#[cfg(feature = "threads")]
+impl Drop for TellsLetGo<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.tell_let_go();
+    }
+}
 
 /// Which end of a row runs its callback's drop (`Session::drop_by`).
 #[derive(Clone, Copy)]
@@ -4592,7 +4616,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .waits()
                 .between_calls(&mut |still| self.standing.0.raise(stage, still));
         }
-        #[cfg(all(not(feature = "app-transport"), feature = "threads"))]
+        // A close that another thread finishes may say a stage beside that one (`Self::finish_the_close`).
+        #[cfg(all(
+            not(feature = "app-transport"),
+            feature = "threads",
+            not(wz_close_hands_on)
+        ))]
         if stage >= Standing::RELEASED {
             self.standing.0.store(stage, Ordering::Release);
             return;
@@ -4985,6 +5014,9 @@ pub(crate) struct Takes {
     /// The walks the one loop of calls (`Session::make_calls`) took up, one for each producer's
     /// walk however many pins and calls it made.
     pub(crate) hand_outs: core::sync::atomic::AtomicUsize,
+    /// Those of them that entered a delivery, of the atomics a model counts its points by: a point a
+    /// thread may stand at inside one, whose own words are none.
+    pub(crate) hand_outs_in: crate::atomic::AtomicUsize,
     /// The walks of the table for the matching listeners owed a verdict (`Session::pin_walk`).
     pub(crate) verdict_pins: core::sync::atomic::AtomicUsize,
     /// The reads that found the one link holding input it had already taken from its stack, and
@@ -5369,6 +5401,11 @@ pub(crate) struct Takes {
     /// another thread may take that place before the look (`direct`, `Session::look`).
     #[cfg(all(feature = "std", any(wz_face_places, wz_dial_alone)))]
     pub(crate) before_ended_look: AfterBringUp,
+    /// What a test runs once, on the thread a close left its rest to, as that one let go of the session's
+    /// lock and before it goes on with the close: another thread that waits for the lock may take it there
+    /// (`Session::take_up`).
+    #[cfg(all(feature = "std", wz_close_hands_on))]
+    pub(crate) before_close_goes_on: AfterBringUp,
     /// What a test runs once, on the thread whose look took a lost joined link out of its face's
     /// links, the face's send place let go of and the link's parts not paid yet, the session held:
     /// a send on another thread that waited for the place may take it there (`direct`,
@@ -6011,7 +6048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg_attr(all(test, feature = "std"), track_caller)]
-    #[cfg(any(wz_session_tries, all(test, feature = "std")))]
+    #[cfg(any(wz_session_tries, wz_close_hands_on, all(test, feature = "std")))]
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
         // A word handed to a take that waits is refused as a held one: the try never passes it.
         let guard = self.lock.try_lock()?;
@@ -6024,6 +6061,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held,
             crate::form::rank_tried(HoldRank::Session, self),
         ))
+    }
+
+    /// [`Self::lock_called`] by a close, within what `wait` has left of its time: `None` where another
+    /// thread holds the session past that, which `wait` keeps (`direct::HoldersWait::missed`), and then
+    /// each take after it is a try. Elsewhere, and for a close that gives up nothing, it is waited for as
+    /// long as it takes.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn lock_by(&self, wait: &mut direct::HoldersWait) -> Option<CoreGuard<'_, L, C, Abi>> {
+        #[cfg(wz_close_hands_on)]
+        if let Some(left_us) = wait.lock_left_us(self.due.now_us()) {
+            if let Some(held) = self.try_lock() {
+                return Some(held);
+            }
+            let guard = if left_us == 0 {
+                None
+            } else {
+                crate::form::check_wait(HoldRank::Session);
+                self.lock.try_lock_for(left_us.saturating_mul(1_000))
+            };
+            let Some(guard) = guard else {
+                wait.miss_the_lock();
+                return None;
+            };
+            wait.waited(None);
+            #[cfg(all(test, feature = "std"))]
+            self.sites.note();
+            let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
+            let rank = crate::form::rank_tried(HoldRank::Session, self);
+            return Some(CoreGuard::taken(guard, self, held, rank));
+        }
+        #[cfg(not(wz_close_hands_on))]
+        let _ = wait;
+        Some(self.lock_called())
+    }
+
+    /// Do what was left to the hold the calling thread just let go of ([`left_to_holder`]), with nothing
+    /// of the session held by it.
+    // Out of line: a hold is seldom left anything, and every one ends here.
+    #[cfg(wz_close_hands_on)]
+    #[cold]
+    #[inline(never)]
+    fn take_up(&self, left: u8) {
+        if left & left_to_holder::TELL != 0 {
+            self.changed.notify_all();
+        }
+        #[cfg(all(wz_group_rings, feature = "paced-window"))]
+        if left & left_to_holder::KEEPER != 0 {
+            self.ring_keeper();
+        }
+        if left & left_to_holder::CLOSE != 0 {
+            #[cfg(all(test, feature = "std"))]
+            Takes::run_once(&self.takes.before_close_goes_on);
+            self.finish_the_close();
+        }
     }
 
     /// Whether the session's lock is free: what another thread's take of it would find at a point
@@ -6143,6 +6235,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell(&self, _held: &CoreGuard<'_, L, C, Abi>) {
         self.changed.notify_all();
     }
+
+    // A thread another keeps from running may hold the session, and the one that tells here may be its
+    // close: the holder tells instead, as it lets go. What a waiter looks for was written before the note
+    // was left, so one that looks under the lock after that holder finds it.
+    #[cfg(wz_close_hands_on)]
+    fn tell_if(&self, waits: impl Fn() -> bool) {
+        loop {
+            if let Some(held) = self.try_lock() {
+                if waits() {
+                    self.tell(&held);
+                }
+                return;
+            }
+            if self.lock.leave_held(left_to_holder::TELL) {
+                return;
+            }
+        }
+    }
+}
+
+/// What a thread that may not wait for the session leaves the one that holds it to do as it lets go
+/// (`wz_host_sync::NotedRawMutex`), which it does with nothing of the session held
+/// (`Session::take_up`).
+#[cfg(wz_close_hands_on)]
+mod left_to_holder {
+    /// Finish the close whose time ran out (`Session::finish_the_close`).
+    pub(super) const CLOSE: u8 = 1;
+    /// Tell the threads that wait on `Session::changed`.
+    pub(super) const TELL: u8 = 1 << 1;
+    /// Ring the thread that keeps the groups, which the session's state names (`Session::ring_keeper`).
+    #[cfg(all(wz_group_rings, feature = "paced-window"))]
+    pub(super) const KEEPER: u8 = 1 << 2;
+}
+
+/// Let the session's lock go, and answer what was left to its holder meanwhile.
+#[cfg(wz_close_hands_on)]
+#[inline(always)]
+fn unlock_told(guard: SessionGuard<'_, ()>) -> u8 {
+    /// The hold found left a note: each is taken out and the lock let go of again.
+    #[cold]
+    #[inline(never)]
+    fn unlock_left(mut guard: SessionGuard<'_, ()>, mut told: u8) -> u8 {
+        while let Err((back, left)) = SessionGuard::unlock_noted(guard) {
+            guard = back;
+            told |= left;
+        }
+        told
+    }
+    match SessionGuard::unlock_noted(guard) {
+        Ok(()) => 0,
+        Err((guard, told)) => unlock_left(guard, told),
+    }
 }
 
 /// A hold of [`Session::lock`]: the key arena is marked held from its taking to its drop.
@@ -6153,12 +6297,13 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A
     /// which a call hands on in a register.
     lock: &'a Session<L, C, Abi>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
-    // this thread, or a C ABI's place given back under it, fails there instead of waiting.
-    _held: wz_platform::sync::SessionHeld,
+    // this thread, or a C ABI's place given back under it, fails there instead of waiting. Let go of
+    // by hand, as the next, once the lock was (`Self::end`).
+    _held: core::mem::ManuallyDrop<wz_platform::sync::SessionHeld>,
     // The last of the session's locks (`HoldRank::Session`): a read waits for it inside its face's
     // slot and its lend of the face's place, so under it a face's slot and place are only tried,
     // never waited on, and the mark fails a debug build on such a wait.
-    _rank: RankHeld,
+    _rank: core::mem::ManuallyDrop<RankHeld>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -6205,8 +6350,53 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn let_go(&mut self, tells: bool) -> bool {
         let owed = self.letting_go(tells);
         // SAFETY: each caller calls this once and nothing reads the guard after.
-        drop(unsafe { self.release() });
+        unsafe { self.end() };
         owed
+    }
+
+    /// The lock let go of, then the thread's marks of the hold, in the order they were taken back. What
+    /// was left to the holder (`Session::take_up`) is done after both, by a thread that holds the session
+    /// no more.
+    ///
+    /// # Safety
+    /// As for [`Self::release`], and the marks are read no more either.
+    #[inline(always)]
+    unsafe fn end(&mut self) {
+        // SAFETY: the caller's.
+        let guard = unsafe { self.release() };
+        #[cfg(wz_close_hands_on)]
+        let left = unlock_told(guard);
+        #[cfg(not(wz_close_hands_on))]
+        drop(guard);
+        // SAFETY: the caller's: each is dropped here alone.
+        unsafe {
+            core::mem::ManuallyDrop::drop(&mut self._held);
+            core::mem::ManuallyDrop::drop(&mut self._rank);
+        }
+        #[cfg(wz_close_hands_on)]
+        if left != 0 {
+            self.lock.take_up(left);
+        }
+    }
+
+    /// [`Self::end`] as the one call it is at each site of `Self::let_go_read`, as a release of the lock
+    /// is a call.
+    ///
+    /// # Safety
+    /// As for [`Self::end`].
+    #[cfg(all(
+        wz_close_hands_on,
+        any(
+            feature = "declare",
+            feature = "link-facts",
+            all(feature = "link-sets", feature = "liveliness"),
+            wz_push_runs
+        )
+    ))]
+    #[inline(never)]
+    unsafe fn end_called(mut this: core::mem::ManuallyDrop<Self>) {
+        // SAFETY: the caller's.
+        unsafe { this.end() };
     }
 
     /// The guard of the lock this hold is of, forgotten as the hold was made of it
@@ -6236,12 +6426,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
     #[inline(always)]
     fn let_go_telling(self) -> bool {
-        let mut this = core::mem::ManuallyDrop::new(self);
-        let owed = this.let_go(true);
-        // SAFETY: `this` is never dropped, so each mark of the thread's is read out of it once and
-        // let go of here, after the lock's guard, as the guard's own drop lets them go.
-        drop(unsafe { (core::ptr::read(&this._held), core::ptr::read(&this._rank)) });
-        owed
+        // Never dropped: its drop is this let-go with nothing told.
+        core::mem::ManuallyDrop::new(self).let_go(true)
     }
 
     /// Let the lock go at the end of a hold that changed nothing of the state: the verdicts and the
@@ -6263,17 +6449,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             Self::check_let_go_skipped(&self.0, self.lock);
         }
-        let this = core::mem::ManuallyDrop::new(self);
+        #[cfg_attr(wz_close_hands_on, allow(unused_mut))]
+        let mut this = core::mem::ManuallyDrop::new(self);
         this.0.keys.owner_lock_released();
-        // SAFETY: `this` is never dropped, so each field is read out of it once and owned here
-        // alone; they are let go of in the order the guard's own drop lets them go.
-        drop(unsafe {
-            (
-                this.release(),
-                core::ptr::read(&this._held),
-                core::ptr::read(&this._rank),
-            )
-        });
+        // SAFETY: `this` is never dropped, and nothing reads it after.
+        #[cfg(wz_close_hands_on)]
+        unsafe {
+            Self::end_called(this)
+        };
+        // SAFETY: as above.
+        #[cfg(not(wz_close_hands_on))]
+        unsafe {
+            this.end()
+        };
     }
 
     /// Whether what the session's own due is read off stands as its word was last written at
@@ -6370,12 +6558,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let (guard, held, rank) = unsafe {
             (
                 this.release(),
-                core::ptr::read(&this._held),
-                core::ptr::read(&this._rank),
+                core::ptr::read(&*this._held),
+                core::ptr::read(&*this._rank),
             )
         };
         let (guard, ended) = wait(guard);
-        (Self::taken(guard, lock, held, rank), ended)
+        let again = Self::taken(guard, lock, held, rank);
+        // What was left to this hold ended the wait, or came with the take after it: done as any hold's is,
+        // the session let go of for it.
+        #[cfg(wz_close_hands_on)]
+        if lock.lock.noted() != 0 {
+            core::hint::cold_path();
+            drop(again);
+            return (lock.lock_called(), ended);
+        }
+        (again, ended)
     }
 
     /// The proof that this hold holds the lock that guards the session's key arena, for as long as
@@ -6401,8 +6598,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core::mem::forget(guard);
         let this = Self {
             lock,
-            _held: held,
-            _rank: rank,
+            _held: core::mem::ManuallyDrop::new(held),
+            _rank: core::mem::ManuallyDrop::new(rank),
         };
         this.0.keys.owner_lock_taken();
         this
@@ -6455,6 +6652,65 @@ struct Slept {
     moved: bool,
 }
 
+/// The one note of the table's lock (`wz_host_sync::NotedRawMutex`): the session closed, for whoever
+/// holds the table to ring the sends that sleep.
+#[cfg(wz_close_hands_on)]
+const ROOMS_CLOSED: u8 = 1;
+
+/// A hold of the table of rooms ([`LinkRooms::table`]), which does as it lets go what a close left it
+/// meanwhile ([`LinkRooms::close`]).
+#[cfg(wz_close_hands_on)]
+struct HeldRooms<'r, W: LinkWaits> {
+    rooms: &'r LinkRooms<W>,
+    /// Taken out once, as the hold ends.
+    guard: core::mem::ManuallyDrop<MutexGuard<'r, RoomTable>>,
+}
+
+#[cfg(wz_close_hands_on)]
+impl<'r, W: LinkWaits> HeldRooms<'r, W> {
+    fn of(rooms: &'r LinkRooms<W>, guard: MutexGuard<'r, RoomTable>) -> Self {
+        Self {
+            rooms,
+            guard: core::mem::ManuallyDrop::new(guard),
+        }
+    }
+
+    /// The hold's guard, the hold over.
+    #[cfg(wz_behind_waiters)]
+    fn into_guard(self) -> MutexGuard<'r, RoomTable> {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: taken once: `this` is neither read nor dropped after.
+        unsafe { core::mem::ManuallyDrop::take(&mut this.guard) }
+    }
+}
+
+#[cfg(wz_close_hands_on)]
+impl<W: LinkWaits> core::ops::Deref for HeldRooms<'_, W> {
+    type Target = RoomTable;
+    fn deref(&self) -> &RoomTable {
+        &self.guard
+    }
+}
+
+#[cfg(wz_close_hands_on)]
+impl<W: LinkWaits> core::ops::DerefMut for HeldRooms<'_, W> {
+    fn deref_mut(&mut self) -> &mut RoomTable {
+        &mut self.guard
+    }
+}
+
+#[cfg(wz_close_hands_on)]
+impl<W: LinkWaits> Drop for HeldRooms<'_, W> {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here: the hold is over (`Self::into_guard` runs no drop).
+        let guard = unsafe { core::mem::ManuallyDrop::take(&mut self.guard) };
+        if let Err((guard, _closed)) = MutexGuard::unlock_noted(guard) {
+            cold_path();
+            self.rooms.ring_closed(Self::of(self.rooms, guard));
+        }
+    }
+}
+
 /// The waits of the session's stack (`W`, [`SessionLinks::waits`]), and what each face that is
 /// up names for a wait for its room, kept outside the engine's state so that a publish that finds the
 /// session held asks them with nothing of it held, and a read waits with them with nothing of it
@@ -6466,6 +6722,10 @@ struct Slept {
 pub(crate) struct LinkRooms<W: LinkWaits> {
     waits: W,
     rooms: Mutex<RoomTable>,
+    /// Whether the session closed (`Self::close`): from then on nobody waits for the table, which the
+    /// thread that holds it may keep for as long as it is stopped (`Self::table`).
+    #[cfg(wz_close_hands_on)]
+    closed: AtomicBool,
     /// What a send passed over on every face it waits on sleeps on, the table's lock let go of, until
     /// what holds it back there may have gone (`Self::ring`).
     #[cfg(wz_behind_waiters)]
@@ -7076,7 +7336,7 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn begins(&mut self) -> bool {
         let begins = self.seen.is_none();
         if begins {
-            self.seen = Some(lock(&self.rooms.rooms).in_stack.rings());
+            self.seen = Some(self.rooms.table().map_or(0, |rooms| rooms.in_stack.rings()));
         }
         begins
     }
@@ -7381,6 +7641,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         // so each field is too, and each is written once.
         unsafe {
             core::ptr::addr_of_mut!((*at).waits).write(waits());
+            #[cfg(wz_close_hands_on)]
+            core::ptr::addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).table_reads)
                 .write(core::sync::atomic::AtomicUsize::new(0));
@@ -7406,6 +7668,26 @@ impl<W: LinkWaits> LinkRooms<W> {
         &self.waits
     }
 
+    /// The table, taken, and waited for while the session is open. `None` once it closed, where another
+    /// thread holds the table: no send waits for room any more, so each asker answers as of a table of
+    /// no face, and no close waits for a thread that is stopped with it.
+    #[cfg(wz_close_hands_on)]
+    fn table(&self) -> Option<HeldRooms<'_, W>> {
+        let guard = if self.closed.load(Ordering::Acquire) {
+            self.rooms.try_lock()?
+        } else {
+            lock(&self.rooms)
+        };
+        Some(HeldRooms::of(self, guard))
+    }
+
+    /// The table, taken.
+    #[cfg(not(wz_close_hands_on))]
+    #[inline(always)]
+    fn table(&self) -> Option<MutexGuard<'_, RoomTable>> {
+        Some(lock(&self.rooms))
+    }
+
     /// Whether a send waits for the room of the link of the face at place `at`: the one at the front of
     /// its line is woken by it, and rings the rest.
     #[cfg(feature = "group")]
@@ -7427,7 +7709,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
         #[cfg(wz_held_waits)]
         {
-            let place = lock(&self.rooms).places.get(at).copied().flatten();
+            let place = self.table()?.places.get(at).copied().flatten();
             place?.on
         }
         #[cfg(not(wz_held_waits))]
@@ -7460,7 +7742,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// face named before (a group joined again keeps the mark it took the place at), or as the face
     /// that takes the place now.
     pub(crate) fn hold(&self, at: usize, on: WaitOn) {
-        let mut guard = lock(&self.rooms);
+        let Some(mut guard) = self.table() else {
+            return;
+        };
         let rooms = &mut *guard;
         let mark = rooms.mark.wrapping_add(1);
         let Some(place) = rooms.place_to_take(at) else {
@@ -7495,7 +7779,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// Let go of what the face at place `at` named: its link is lost, or the face has gone. Its
     /// place is free.
     pub(crate) fn forget(&self, at: usize) {
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return;
+        };
         if let Some(place) = rooms.places.get_mut(at) {
             *place = None;
         }
@@ -7509,7 +7795,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// stays the group's.
     #[cfg(all(feature = "group", feature = "threads", wz_held_waits))]
     pub(crate) fn unname(&self, at: usize) {
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return;
+        };
         if let Some(Some(place)) = rooms.places.get_mut(at) {
             place.on = None;
         }
@@ -7532,20 +7820,63 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn ring(&self) {
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.rings.fetch_add(1, Ordering::Relaxed);
-        self.ring_held(lock(&self.rooms));
+        if let Some(rooms) = self.table() {
+            self.ring_held(rooms);
+        }
+    }
+
+    /// The session closed, which its mark says already: each send that sleeps finds it so. A thread that
+    /// holds the table is waited for by nothing: it is left the ring, which it makes as it lets go
+    /// (delegation to the lock's holder, as the rest of a close is left to the session's).
+    #[cfg(wz_close_hands_on)]
+    pub(crate) fn close(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        loop {
+            if let Some(rooms) = self.table() {
+                return self.ring_closed(rooms);
+            }
+            if self.rooms.leave_held(ROOMS_CLOSED) {
+                // Those asleep already wake beside that one.
+                #[cfg(wz_behind_waiters)]
+                {
+                    self.rung.notify_all();
+                    self.ring_bell();
+                }
+                return;
+            }
+        }
     }
 
     /// The session closed, which its mark says already: each send that sleeps finds it so.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(all(wz_behind_waiters, not(wz_close_hands_on)))]
     pub(crate) fn close(&self) {
         let mut rooms = lock(&self.rooms);
         rooms.closed = true;
         self.ring_held(rooms);
     }
 
+    /// Ring for the session's close, the table held.
+    #[cfg(wz_close_hands_on)]
+    fn ring_closed(&self, rooms: HeldRooms<'_, W>) {
+        #[cfg(wz_behind_waiters)]
+        {
+            let mut rooms = rooms;
+            rooms.closed = true;
+            self.ring_held(rooms);
+        }
+        #[cfg(not(wz_behind_waiters))]
+        drop(rooms);
+    }
+
     /// Let go of the table and wake the sends that sleep, if any does.
     #[cfg(wz_behind_waiters)]
-    fn ring_held(&self, mut rooms: MutexGuard<'_, RoomTable>) {
+    fn ring_held(
+        &self,
+        #[cfg(wz_close_hands_on)] mut rooms: HeldRooms<'_, W>,
+        #[cfg(not(wz_close_hands_on))] mut rooms: MutexGuard<'_, RoomTable>,
+    ) {
         let in_stack = rooms.in_stack.ring();
         let asleep = rooms.asleep != 0;
         drop(rooms);
@@ -7579,7 +7910,14 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> Slept {
-        let mut rooms = lock(&self.rooms);
+        // What a table taken by nobody any more answers: the session closed.
+        let over = Slept {
+            rings: seen.unwrap_or(0),
+            moved: true,
+        };
+        let Some(mut rooms) = self.table() else {
+            return over;
+        };
         let rings = rooms.in_stack.rings();
         // What `rooms` came to since.
         let slept = |rooms: &RoomTable| Slept {
@@ -7596,10 +7934,13 @@ impl<W: LinkWaits> LinkRooms<W> {
                 drop(rooms);
                 let look_us = bound_us.min(wz_runtime_coop::session_drive::LOOK_US);
                 if crate::tests::passes_in_the_world(look_us) {
-                    return slept(&lock(&self.rooms));
+                    return self.table().map_or(over, |rooms| slept(&rooms));
                 }
                 self.sleep_us.store(bound_us, Ordering::Relaxed);
-                rooms = lock(&self.rooms);
+                let Some(again) = self.table() else {
+                    return over;
+                };
+                rooms = again;
                 if rooms.closed
                     || rooms.in_stack.rings() != rings
                     || (others_bell && !self.bell_is_anothers(&rooms))
@@ -7609,7 +7950,15 @@ impl<W: LinkWaits> LinkRooms<W> {
             }
             rooms.asleep = rooms.asleep.saturating_add(1);
             let ms = u64::from(wz_runtime_coop::session_drive::wait_ms(bound_us));
-            (rooms, _) = self.rung.wait_timeout_ms(rooms, ms);
+            #[cfg(wz_close_hands_on)]
+            {
+                let (guard, _) = self.rung.wait_timeout_ms(rooms.into_guard(), ms);
+                rooms = HeldRooms::of(self, guard);
+            }
+            #[cfg(not(wz_close_hands_on))]
+            {
+                (rooms, _) = self.rung.wait_timeout_ms(rooms, ms);
+            }
             rooms.asleep = rooms.asleep.saturating_sub(1);
             return slept(&rooms);
         }
@@ -7642,7 +7991,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     fn sleep_in_stack(
         &self,
-        mut rooms: MutexGuard<'_, RoomTable>,
+        #[cfg(wz_close_hands_on)] mut rooms: HeldRooms<'_, W>,
+        #[cfg(not(wz_close_hands_on))] mut rooms: MutexGuard<'_, RoomTable>,
         on: &mut [wz_runtime_coop::session_drive::LinkWait],
         bell: bool,
         bound_us: u64,
@@ -7655,7 +8005,11 @@ impl<W: LinkWaits> LinkRooms<W> {
             bound_us.min(wz_runtime_coop::session_drive::LOOK_US)
         };
         let found = InStack(&self.waits).wait_ready(on, bound_us) != 0;
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            // The holder rings the others; the bell this wait took from them is rung again for them.
+            self.ring_bell();
+            return Slept { rings, moved: true };
+        };
         let again = rooms.in_stack.wakes(rings);
         let now = rooms.in_stack.rings();
         let told = self.waits.bell_owed().map_or(now != rings, |owed| !owed);
@@ -7684,7 +8038,10 @@ impl<W: LinkWaits> LinkRooms<W> {
         on: &mut WaitsOf<N>,
         bound_us: u64,
     ) -> bool {
-        let rooms = lock(&self.rooms);
+        // A table a stopped thread holds is no wait's: the close looks again, and rests by itself.
+        let Some(rooms) = self.table() else {
+            return true;
+        };
         if rooms.in_stack.rings() != seen {
             return true;
         }
@@ -7732,7 +8089,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// `Self::rest_in_stack`).
     #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
     pub(crate) fn rings_now(&self) -> u32 {
-        lock(&self.rooms).in_stack.rings()
+        self.table().map_or(0, |rooms| rooms.in_stack.rings())
     }
 
     /// Sleep for the room of one link, `left_us` at most, with nothing of the session held but what the
@@ -7815,7 +8172,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn stand(&self, line: &mut Line, set: &DroppedOn) -> bool {
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return false;
+        };
         let (behind, lined, left) = rooms.stand(line, set);
         self.lined.store(lined, Ordering::Release);
         if left {
@@ -7863,7 +8222,9 @@ impl<W: LinkWaits> LinkRooms<W> {
             return;
         }
         let held = held();
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return;
+        };
         let place = rooms.places.get_mut(at).and_then(Option::as_mut);
         if place.is_some_and(|place| place.line.owed_left(held)) {
             self.ring_held(rooms);
@@ -7883,7 +8244,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn line_at<O>(&self, at: usize, asked: impl FnOnce(&mut FaceLine) -> O) -> Option<O> {
-        let mut rooms = lock(&self.rooms);
+        let mut rooms = self.table()?;
         let place = rooms.places.get_mut(at)?.as_mut()?;
         Some(asked(&mut place.line))
     }
@@ -7903,7 +8264,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     fn behind_in_table(&self, at: usize, line: Option<&Line>) -> bool {
         #[cfg(all(test, feature = "std"))]
         self.read_table();
-        let Some(place) = lock(&self.rooms).place(at).flatten() else {
+        let place = self.table().and_then(|mut rooms| rooms.place(at)).flatten();
+        let Some(place) = place else {
             return false;
         };
         line.map_or(place.line.waited(), |line| line.behind_at(at, &place))
@@ -7920,7 +8282,9 @@ impl<W: LinkWaits> LinkRooms<W> {
         }
         #[cfg(all(test, feature = "std"))]
         self.read_table();
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return DroppedOn::none(0);
+        };
         let mut waited = DroppedOn::none(rooms.mark);
         for (at, place) in rooms.held_rows() {
             if place.line.waited() {
@@ -8095,15 +8459,15 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// session held, and `None` where the place names no wait: what is left of the time is left in
     /// `left_us`. A face that goes in the wait has room: the send after it finds the link's end.
     ///
-    /// The link is held from under the table's lock, which its end takes before it closes the socket
-    /// (`Self::forget`), to the wait's end. One that cannot be held is asked under that lock alone,
-    /// a look apart.
+    /// The link is held from under the table's lock to the wait's end, and its socket is asked under that
+    /// hold alone: a close that finds the table held ends the link beside it. One that cannot be held
+    /// ended, or has all the waits for its room a link counts: it is looked at again a look apart.
     #[cfg(all(feature = "push", wz_held_waits))]
     fn room_within(&self, at: usize, left_us: &mut u64, links: &impl LinkHolds) -> Option<bool> {
         // Let go of after the table's lock, whichever way the wait ends.
         #[cfg(feature = "threads")]
         let mut held = HeldLinks::none(links);
-        let mut rooms = lock(&self.rooms);
+        let mut rooms = self.table()?;
         #[cfg(not(feature = "threads"))]
         {
             let _ = links;
@@ -8122,14 +8486,8 @@ impl<W: LinkWaits> LinkRooms<W> {
                 #[cfg(wz_behind_waiters)]
                 let seen = rooms.in_stack.rings();
                 let holds = held.hold(at);
-                let room = if holds {
-                    drop(rooms);
-                    self.waits.wait_room(on, 0)
-                } else {
-                    let room = self.waits.wait_room(on, 0);
-                    drop(rooms);
-                    room
-                };
+                drop(rooms);
+                let room = holds && self.waits.wait_room(on, 0);
                 if room || *left_us == 0 {
                     return Some(room);
                 }
@@ -8140,7 +8498,10 @@ impl<W: LinkWaits> LinkRooms<W> {
                     holds.then_some(on),
                     *left_us,
                 );
-                rooms = lock(&self.rooms);
+                let Some(again) = self.table() else {
+                    return Some(true);
+                };
+                rooms = again;
                 #[cfg(wz_behind_waiters)]
                 if rooms.closed {
                     return Some(true);
@@ -8160,7 +8521,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         all(feature = "group", wz_face_places, wz_send_waits)
     ))]
     fn mark(&self) -> u64 {
-        lock(&self.rooms).mark
+        self.table().map_or(0, |rooms| rooms.mark)
     }
 
     /// Ask each face that is up for room, within `wait_us` in all: the first face that takes none
@@ -8172,7 +8533,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn within(&self, wait_us: u64, links: &impl LinkHolds) -> Room {
         let mut left_us = wait_us;
         let (mark, places) = {
-            let rooms = lock(&self.rooms);
+            let Some(rooms) = self.table() else {
+                return Room::Unasked;
+            };
             (rooms.mark, rooms.places.len())
         };
         let mut congested = DroppedOn::none(mark);
@@ -10205,15 +10568,59 @@ pub(crate) type StopEnded = ();
 #[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
 pub(crate) type StopEnded = bool;
 
+/// Until when a stop waits for the threads it ends. The deadline is the host's clock's, and made by the
+/// first wait that asks for it: a stop that finds no thread to wait for reads no clock.
+#[cfg(feature = "task-deadlines")]
+pub(crate) struct StopBy {
+    /// How long the stop waits, in milliseconds: `None` for as long as each thread takes.
+    left_ms: Option<u32>,
+    at: core::cell::Cell<Option<os::Deadline>>,
+}
+
+#[cfg(feature = "task-deadlines")]
+impl StopBy {
+    /// `stop_ms` milliseconds from the first wait on, and no deadline for 0.
+    pub(crate) const fn within_ms(stop_ms: u32) -> Self {
+        Self::of(if stop_ms == 0 { None } else { Some(stop_ms) })
+    }
+
+    /// What is left of a time given before, `left_ms` milliseconds from the first wait on: over by then
+    /// for 0, each thread asked once whether it ended.
+    #[cfg(wz_close_hands_on)]
+    pub(crate) const fn left_ms(left_ms: u32) -> Self {
+        Self::of(Some(left_ms))
+    }
+
+    const fn of(left_ms: Option<u32>) -> Self {
+        Self {
+            left_ms,
+            at: core::cell::Cell::new(None),
+        }
+    }
+
+    /// The deadline, for a wait about to be made: `None` for none.
+    pub(crate) fn deadline(&self) -> Option<os::Deadline> {
+        if self.at.get().is_none() {
+            self.at.set(self.left_ms.and_then(os::Deadline::within_ms));
+        }
+        self.at.get()
+    }
+
+    /// Whether it passed, asked by a wait about to be made.
+    pub(crate) fn passed(&self) -> bool {
+        self.deadline().is_some_and(|by| by.passed())
+    }
+}
+
 /// Wait on `ended` under `guard` until notified, or until `by` passes: the caller reads its own
 /// condition and its own deadline again.
 #[cfg(feature = "task-deadlines")]
 pub(crate) fn wait_by<'a, T>(
     ended: &os::Condvar,
     guard: MutexGuard<'a, T>,
-    by: Option<os::Deadline>,
+    by: &StopBy,
 ) -> MutexGuard<'a, T> {
-    match by {
+    match by.deadline() {
         None => ended.wait(guard),
         Some(by) => ended.wait_timeout_ms(guard, by.left_ms()).0,
     }
@@ -10818,11 +11225,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`Session::count_untold_links`), whose rows it lets go of from then on with no peer told.
     #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
     untold_counted: bool,
-    /// Whether a walk that lets a closed session's rows go sleeps on the session's wake, or was
-    /// woken off it and has not told the others yet: they wait on `Session::changed` meanwhile
-    /// (`Session::wait_for_a_holder`).
-    #[cfg(all(wz_leaders, wz_close_waits_place))]
-    walk_led: bool,
     /// What the session's links came to so far, read for whether it holds a transport
     /// ([`transport_under`]).
     links_so_far: LinksSoFar,
@@ -18915,6 +19317,12 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(feature = "link-facts")]
     fn left_by_the_close(&mut self) -> wz_session_core::link::NeverLeft;
 
+    /// Keep `left` beside what the links let go of left, which the next line says
+    /// ([`Self::say_never_left`]). What a thread the close passed over finds once the close's line was
+    /// said says a line of its own here: the lines come to what the report tells.
+    #[cfg(feature = "link-facts")]
+    fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft);
+
     /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
     /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
     /// where it had (`UpFacts::declared_to`): a link that joined the face is told none of its own,
@@ -18952,6 +19360,30 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// place: a group keeps no replay.
     /// Out of line: a lost face and a group that ended each take what the peer declared.
     fn lose_link(&mut self, id: FaceId);
+}
+
+/// Say in the log what links were answered as sent for and never sent, and, where they went with their
+/// session, which `closed`, what of the rest no peer's host had acknowledged: nothing where there is
+/// neither.
+#[cfg(feature = "link-facts")]
+#[cold]
+#[inline(never)]
+fn say_left_behind(left: wz_session_core::link::NeverLeft, closed: bool) {
+    let left = wz_session_core::link::CloseLeft {
+        never_left: left.messages,
+        of: "messages",
+        bytes: left.bytes,
+        session_closed: closed,
+        // A link that ends under a session that stands is told as lost, its stream's bytes with it.
+        unacknowledged: if closed {
+            left.unacknowledged
+        } else {
+            wz_session_core::link::Unacknowledged::NONE
+        },
+    };
+    if !left.is_none() {
+        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -19189,11 +19621,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-facts")]
     fn left_by_the_close(&mut self) -> wz_session_core::link::NeverLeft {
         if core::mem::replace(&mut self.engine.left_said, true) {
+            #[cfg(feature = "group")]
+            {
+                let mut late = wz_session_core::link::NeverLeft::default();
+                for group in groups_of(&self.faces).joins() {
+                    late.add(group.take_never_left());
+                }
+                self.leave_behind(late);
+            }
             return self.engine.transport.links.never_left();
         }
         let left = self.say_never_left();
         self.engine.transport.links.retire_never_left(left);
         left
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft) {
+        if self.engine.left_said {
+            say_left_behind(left, self.engine.released);
+        }
+        self.engine.transport.links.retire_never_left(left);
     }
 
     #[cfg(feature = "link-facts")]
@@ -19206,21 +19654,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for group in groups_of(&self.faces).joins() {
             left.add(group.take_never_left());
         }
-        let said = left;
-        let left = wz_session_core::link::CloseLeft {
-            never_left: left.messages,
-            of: "messages",
-            bytes: left.bytes,
-            unacknowledged: left.unacknowledged,
-            limit_us: match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
-                0 => self.engine.config.tx_queue.wait_before_close_us,
-                linger_us => linger_us,
-            },
-        };
-        if !left.is_none() {
-            wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
-        }
-        said
+        say_left_behind(left, self.engine.released);
+        left
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
@@ -21505,8 +21940,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at).engine.left_said));
             #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
             left_empty(addr_of_mut!((*at).engine.untold_counted));
-            #[cfg(all(wz_leaders, wz_close_waits_place))]
-            left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
             #[cfg(feature = "call-cause")]
             left_empty(addr_of_mut!((*at).engine.tries));
@@ -21689,8 +22122,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             left_said: _,
                         #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
                             untold_counted: _,
-                        #[cfg(all(wz_leaders, wz_close_waits_place))]
-                            walk_led: _,
                         links_so_far: _,
                         #[cfg(feature = "listen")]
                             links_unplaced: _,
@@ -25404,8 +25835,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "advanced")]
         let links_ended = core.0.engine.ended_by.is_some();
-        self.deliveries
-            .within(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
+        self.deliveries.within(|| {
+            self.retire_gets_by(
+                GetsPicked::Claim(ended),
+                false,
+                core,
+                #[cfg(wz_close_hands_on)]
+                &mut direct::HoldersWait::new(),
+            )
+        });
         // Of a get whose end was left to its running call, the walk took none.
         #[cfg(wz_leaves_answers)]
         self.tell_left();
@@ -25547,7 +25985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |held| self.join(held),
             |sink| self.drop_by(LetGoBy::Undeclaration, sink),
         );
-        self.over(under_way);
+        drop(under_way);
         true
     }
 
@@ -26539,7 +26977,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         if let Some(core) = self.unreleased() {
-            self.retire_gets_by(GetsPicked::One(get), false, core);
+            self.retire_gets_by(
+                GetsPicked::One(get),
+                false,
+                core,
+                #[cfg(wz_close_hands_on)]
+                &mut direct::HoldersWait::new(),
+            );
         }
     }
 
@@ -26570,6 +27014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         picked: GetsPicked,
         joins: bool,
         mut core: CoreGuard<'a, L, C, Abi>,
+        #[cfg(wz_close_hands_on)] by: &mut direct::HoldersWait,
     ) {
         const {
             assert!(
@@ -26650,9 +27095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
                 .give_back()
             };
-            if let Some(under_way) = under_way {
-                self.over(under_way);
-            }
+            drop(under_way);
             // The session's gets share its hold: what this one held may be the room another's waits for.
             #[cfg(wz_leaves_answers)]
             self.tell_left();
@@ -26666,6 +27109,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Most ends are of one get.
             core::hint::cold_path();
             core = match picked {
+                #[cfg(wz_close_hands_on)]
+                GetsPicked::Each => match self.lock_by(by) {
+                    Some(core) => core,
+                    None => break,
+                },
+                #[cfg(not(wz_close_hands_on))]
                 GetsPicked::Each => self.lock_called(),
                 GetsPicked::Owner(_) | GetsPicked::One(_) | GetsPicked::Claim(_) => {
                     match self.unreleased() {
@@ -27797,9 +28246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A write filter's row and a key's hold have no call to wait for.
             self.release_joined(row, going.joined.take(), LetGoBy::Undeclaration);
         }
-        if let Some(under_way) = going.under_way.take() {
-            self.over(under_way);
-        }
+        drop(going.under_way.take());
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         if going.counted {
             self.hand_own_token_counted();
@@ -27880,7 +28327,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline(always)]
     fn under_way(&self) -> UnderWay<'_> {
-        self.releases().releasing()
+        UnderWay {
+            _count: self.releases().releasing(),
+            _tells: TellsLetGo(&self.deliveries),
+        }
     }
 
     /// See the build with threads: where every call runs on one thread no undeclaration waits
@@ -27890,19 +28340,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn under_way(&self) -> UnderWay<'_> {
         NotCounted(core::marker::PhantomData)
     }
-
-    /// What `under_way` counted ([`Self::under_way`]) is over: a wait for it is told.
-    #[cfg(feature = "threads")]
-    #[inline(always)]
-    fn over(&self, under_way: UnderWay<'_>) {
-        drop(under_way);
-        self.deliveries.tell_let_go();
-    }
-
-    /// See the build with threads: no drop is counted, and no wait is told.
-    #[cfg(not(feature = "threads"))]
-    #[inline(always)]
-    fn over(&self, _: UnderWay<'_>) {}
 
     /// Whether this thread is inside the drop of what an undeclaration of its own took out
     /// (`Deliveries::drops_here`).
@@ -28010,8 +28447,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|taken| (taken, self.under_way()))
         });
         self.drop_by(by, taken);
-        #[cfg(feature = "threads")]
-        self.deliveries.tell_let_go();
     }
 
     /// Drop `gone`, which holds a callback of the program's, with no lock held. The close's is a
@@ -28046,15 +28481,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: a row on its way out lies in no frame of the close's waits, and a job in none of
     // the rows'.
     #[inline(never)]
-    fn let_go_of_rows(&self, joins: bool) {
+    fn let_go_of_rows(&self, joins: bool, wait: &mut direct::HoldersWait) {
         #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
-        self.count_untold_links();
+        self.count_untold_links(wait);
         #[cfg(feature = "ticker")]
-        self.let_go_of_jobs();
+        self.let_go_of_jobs(wait);
+        // Before the rows they are read off go.
+        #[cfg(all(wz_close_hands_on, feature = "group", feature = "link-facts"))]
+        if self.seat.take_left(seat::LEFT_UNTOLD) {
+            self.count_untold_groups(wait);
+        }
         loop {
             let mut taken = None;
             let undeclared = {
-                let mut guard = self.lock_called();
+                let Some(mut guard) = self.lock_by(wait) else {
+                    break;
+                };
                 let Some(row) = tables(&guard.0.app).first_entity() else {
                     break;
                 };
@@ -28094,8 +28536,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some((_, Some(under_way), _)) => {
                     // The callback goes before the word that its drop is under way does.
                     self.drop_by(LetGoBy::Close, (taken, under_way));
-                    #[cfg(feature = "threads")]
-                    self.deliveries.tell_let_go();
                 }
                 Some((row, None, joined)) => self.release_joined(row, joined, LetGoBy::Close),
                 None => {}
@@ -28106,10 +28546,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's periodic jobs, which its close ended, each let go of after the session's lock.
     #[cfg(feature = "ticker")]
     #[inline(never)]
-    fn let_go_of_jobs(&self) {
+    fn let_go_of_jobs(&self, wait: &mut direct::HoldersWait) {
         loop {
             // The lock is a temporary of this statement, let go of before the job is.
-            let job = self.lock_called().0.engine.tickers.take_closed();
+            let job = (self.lock_by(wait)).and_then(|mut held| held.0.engine.tickers.take_closed());
             let Some(job) = job else {
                 break;
             };
@@ -31667,7 +32107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn past_a_stop(
         &self,
-        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+        #[cfg(feature = "task-deadlines")] by: &StopBy,
     ) -> Result<MutexGuard<'_, Option<ReadTask>>, ReadTaskStopRefused> {
         let mut reader = lock(&self.reader);
         while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
@@ -31680,7 +32120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "task-deadlines")]
             {
-                if by.is_some_and(|by| by.passed()) {
+                if by.passed() {
                     return Err(ReadTaskStopRefused::TimedOut);
                 }
                 reader = wait_by(&self.reader_ended, reader, by);
@@ -31700,7 +32140,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn stop_reader(
         &self,
-        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+        #[cfg(feature = "task-deadlines")] by: &StopBy,
     ) -> Result<(), ReadTaskStopRefused> {
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
@@ -31802,7 +32242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "read-team", feature = "task-deadlines"))]
         for place in team.iter_mut() {
             if let Some((thread, id)) = place.take() {
-                if let Err(thread) = thread.join_by(by) {
+                if let Err(thread) = thread.join_by(by.deadline()) {
                     *place = Some((thread, id));
                 }
             }
@@ -31830,9 +32270,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "read-team"))]
             let team_left = false;
             let own = match own {
-                Some((thread, id)) if !team_left => {
-                    thread.join_by(by).err().map(|thread| (thread, id))
-                }
+                Some((thread, id)) if !team_left => thread
+                    .join_by(by.deadline())
+                    .err()
+                    .map(|thread| (thread, id)),
                 Some(own) => Some(own),
                 None => {
                     let mut reader = lock(&self.reader);
@@ -31841,7 +32282,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .and_then(ReadTask::program_run)
                         .is_some_and(|run| stop_ends(run, stopped))
                     {
-                        if by.is_some_and(|by| by.passed()) {
+                        if by.passed() {
                             ended = false;
                             break;
                         }
@@ -34365,8 +34806,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.raise(Standing::BEGUN);
     }
 
-    /// The session's [`SessionDrive::close`].
+    /// The session's [`SessionDrive::close`]. It returns within the time a close is given
+    /// (`Self::close_wait_us`) whatever a thread stopped inside a call of the session keeps, where the
+    /// build hands the rest of a close on (`wz_close_hands_on`); what of the program's runs still on
+    /// another thread is waited for to its end.
+    #[cfg_attr(not(wz_close_hands_on), inline(always))]
     pub fn close(&self) {
+        self.close_by(
+            #[cfg(wz_close_hands_on)]
+            true,
+        );
+    }
+
+    /// [`Self::close`] by the one that lets go of the session: it waits for the session's lock as long as
+    /// another thread has it, and leaves nothing to that thread.
+    #[cfg_attr(not(wz_close_hands_on), inline(always))]
+    pub(crate) fn close_to_the_end(&self) {
+        #[cfg(wz_close_hands_on)]
+        self.close_by(false);
+        #[cfg(not(wz_close_hands_on))]
+        self.close();
+    }
+
+    /// The body of [`Self::close`] and of [`Self::close_to_the_end`], which `gives_up` tells apart.
+    fn close_by(&self, #[cfg(wz_close_hands_on)] gives_up: bool) {
         if self.standing.over() {
             return;
         }
@@ -34379,13 +34842,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Told before the close waits for anything a send holds, with nothing of the session taken.
         #[cfg(wz_close_bounds_sends)]
         self.close_time.begin(given_us);
-        // The holders of the links' places are waited for in what is left of the same time.
+        // Every wait of the close is made in what is left of the same time.
         #[cfg(wz_close_waits_place)]
-        let over_at_us = self.close_over_at_us(given_us);
+        let wait = &mut self.close_waits(
+            given_us,
+            #[cfg(wz_close_hands_on)]
+            gives_up,
+        );
+        #[cfg(not(wz_close_waits_place))]
+        let wait = &mut direct::HoldersWait::new();
         // Whether the close waits for the calls in flight on other threads, as an undeclaration
         // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
         // may be below on this stack.
         let joins = self.joins();
+        // Whether the close may wait for a reader or for a close before it: one from inside a call of
+        // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
+        #[cfg(feature = "threads")]
+        let waits = joins && !self.seat.sits_here();
+        // Nor does that one wait for a send of another thread that holds a face's place, which may be
+        // its own thread's.
+        #[cfg(wz_close_waits_place)]
+        if !waits {
+            wait.wait_for_no_place();
+        }
         // A hold of the links' places this thread keeps goes first: the read task may wait on a
         // held place, and the close waits for the read task. A hold of another thread is that
         // thread's to let go of.
@@ -34393,11 +34872,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.let_go_transmit();
         // The puts kept for the end of a link's declarations leave while the read task still makes
         // their links' room: their callers were answered as sent.
+        // The waits for the links' room leave the stop of the read task a look of the close's time: one
+        // that took it all would leave behind a task that ends as it is told.
+        #[cfg(wz_close_hands_on)]
+        let stop_us = direct::READER_LOOK_US.min(given_us / 2);
+        #[cfg(not(wz_close_hands_on))]
+        let stop_us = 0;
+        let left_us = given_us - stop_us;
         #[cfg(wz_put_rings)]
-        let left_us = self.end_kept_puts(given_us);
-        #[cfg(not(wz_put_rings))]
-        let left_us = given_us;
-        let left_us = self.end_batching(left_us);
+        let left_us = self.end_kept_puts(left_us, wait);
+        #[cfg(all(wz_put_rings, wz_close_hands_on))]
+        wait.leave_at_most(self.due.now_us(), left_us.saturating_add(stop_us));
+        let left_us = self.end_batching(left_us).saturating_add(stop_us);
+        #[cfg(wz_close_hands_on)]
+        wait.leave_at_most(self.due.now_us(), left_us);
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
         // be in a call that waits for this one. Each task is told below, once the session is
@@ -34406,16 +34894,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let stopped = joins && {
             #[cfg(not(feature = "task-deadlines"))]
             let stopped = self.stop_reader();
-            // The close waits as long as the task takes, what a stop that gave up left too.
+            // The close waits as long as the task takes, what a stop that gave up left too, or for what
+            // is left of its time: a stop that gives up leaves the task to the next close.
             #[cfg(feature = "task-deadlines")]
-            let stopped = self.stop_reader(None);
+            let stopped = self.stop_reader(&self.stops_by(wait));
+            #[cfg(wz_close_hands_on)]
+            if stopped == Err(ReadTaskStopRefused::TimedOut) {
+                wait.ran_out();
+            }
             stopped.is_ok()
         };
-        let _left_us = self.write_rows_left(left_us);
-        // Whether the close may wait for a reader or for a close before it: one from inside a call of
-        // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
-        #[cfg(feature = "threads")]
-        let waits = joins && !self.seat.sits_here();
+        #[cfg(wz_close_hands_on)]
+        let left_us = self.left_of(left_us, wait);
+        let left_us = self.write_rows_left(left_us, wait);
+        #[cfg(wz_close_hands_on)]
+        wait.leave_at_most(self.due.now_us(), left_us);
         // A write that waits as the session closes is told that close, and no end of a link before
         // it. A session its links ended keeps what they ended by.
         #[cfg(feature = "call-cause")]
@@ -34428,7 +34921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.raise(Standing::CLOSING);
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::CLOSED);
-        #[cfg(wz_behind_waiters)]
+        #[cfg(any(wz_behind_waiters, wz_close_hands_on))]
         self.rooms.close();
         #[cfg(feature = "threads")]
         if !joins {
@@ -34449,7 +34942,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_path_tasks, not(feature = "task-deadlines")))]
         self.stop_path_tasks(None, joins);
         #[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
-        let _ = self.stop_path_tasks(None, joins, None);
+        {
+            let ended = self.stop_path_tasks(None, joins, &self.stops_by(wait));
+            #[cfg(wz_close_hands_on)]
+            if !ended {
+                wait.ran_out();
+            }
+            #[cfg(not(wz_close_hands_on))]
+            let _ = ended;
+        }
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
         // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
@@ -34462,7 +34963,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
         self.reclaim_owned(None, joins);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
-        let _ = self.reclaim_owned(None, joins, None);
+        {
+            let ended = self.reclaim_owned(None, joins, &self.stops_by(wait));
+            // Not waited for, one owned still is no wait that ran out.
+            #[cfg(wz_close_hands_on)]
+            if joins && !ended {
+                wait.ran_out();
+            }
+            #[cfg(not(wz_close_hands_on))]
+            let _ = ended;
+        }
         // The owners stand while a session that started its read in the pool is open: the last
         // close ends them.
         #[cfg(wz_owners)]
@@ -34471,50 +34981,212 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its row's send place held before the session's lock, as every send on the row takes
         // them.
         #[cfg(feature = "group")]
-        self.leave_group_rows();
-        // A get still pending, or ended and not yet handed out, ends with its session as a
-        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
-        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
-        // for the callbacks in flight; from inside a delivery by the call that ends last. Before the
-        // session is released, which writes each link's Close and, where a send ends in its call,
-        // waits there for the link's room: no answer reaches it from here on, and a peer that reads
-        // no more would hold its end past the time it was asked with.
-        #[cfg(feature = "query")]
-        self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        self.let_go_of_watches(joins);
+        self.leave_group_rows(wait);
+        let gets_ended = self.end_gets_with_session(joins, wait);
+        #[cfg(wz_close_hands_on)]
+        if !gets_ended {
+            return self.leave_the_close();
+        }
+        #[cfg(not(wz_close_hands_on))]
+        let _ = gets_ended;
         // Out of this frame: what the session is released in lies under none of the waits and the
         // drops behind it.
         #[cfg(feature = "threads")]
         let mut ends = None;
         if !self.release(
+            wait,
             #[cfg(feature = "threads")]
             &mut ends,
         ) {
-            #[cfg(feature = "threads")]
-            if waits && !self.drops_here() {
-                self.close_again(
-                    stopped,
-                    direct::HoldersWait::until(
-                        #[cfg(wz_close_waits_place)]
-                        over_at_us,
-                    ),
-                );
+            #[cfg(wz_close_hands_on)]
+            if wait.missed() {
+                return self.leave_the_close();
             }
-            return;
+            #[cfg(feature = "threads")]
+            let goes_on = waits
+                && !self.drops_here()
+                && self.close_again(
+                    stopped,
+                    wait,
+                    #[cfg(wz_close_hands_on)]
+                    &mut ends,
+                );
+            #[cfg(not(feature = "threads"))]
+            let goes_on = false;
+            if !goes_on {
+                return;
+            }
         }
+        let whole = self.close_the_rest(
+            joins,
+            #[cfg(feature = "threads")]
+            stopped,
+            #[cfg(feature = "threads")]
+            waits,
+            left_us,
+            wait,
+        );
+        #[cfg(wz_close_hands_on)]
+        if !whole {
+            self.leave_the_rest(&mut ends);
+            return self.leave_the_close();
+        }
+        #[cfg(not(wz_close_hands_on))]
+        let _ = whole;
+        // A close beside this one returns from here on, and its program may let go of the session.
+        #[cfg(feature = "threads")]
+        drop(ends);
+        // A row whose place a thread holds still goes as that one lets go of the place. One passed over
+        // by a close that waits for none is the reader's below it, which waits for that holder.
+        #[cfg(wz_close_hands_on)]
+        if wait.passed() && (waits || wait.is_spent()) {
+            self.leave_the_rows();
+            self.finish_the_close();
+        }
+    }
+
+    /// Until when the stops of the session's threads a close makes are waited for, of what `wait` has
+    /// left: for as long as each takes where the close gives up on none.
+    #[cfg(feature = "task-deadlines")]
+    #[inline(always)]
+    fn stops_by(&self, wait: &mut direct::HoldersWait) -> StopBy {
+        #[cfg(wz_close_hands_on)]
+        {
+            wait.stops_by(self.due.now_us())
+        }
+        #[cfg(not(wz_close_hands_on))]
+        {
+            let _ = wait;
+            StopBy::within_ms(0)
+        }
+    }
+
+    /// What of `left_us`, which a wait of a close left, the waits after it left still (`wait`).
+    #[cfg(wz_close_hands_on)]
+    fn left_of(&self, left_us: u64, wait: &mut direct::HoldersWait) -> u64 {
+        let left_of_all_us = wait.lock_left_us(self.due.now_us());
+        left_us.min(left_of_all_us.unwrap_or(u64::MAX))
+    }
+
+    /// Leave a close that ran out of its time to the thread that holds the session's lock, which finishes
+    /// it as it lets go: made here where that one did meanwhile.
+    #[cfg(wz_close_hands_on)]
+    #[cold]
+    #[inline(never)]
+    fn leave_the_close(&self) {
+        self.refuse_the_decided();
+        if !self.lock.leave_held(left_to_holder::CLOSE) {
+            self.finish_the_close();
+        }
+    }
+
+    /// Leave what a close of the released session did not come to (`Self::close_the_rest`) to the next:
+    /// every other close goes on waiting for it, which `ends` then tells in its own name.
+    #[cfg(wz_close_hands_on)]
+    fn leave_the_rest(&self, ends: &mut Option<EndsForTheOthers<'_, L, C, Abi>>) {
+        core::mem::forget(ends.take());
+        let _again = self.seat.leave(seat::LEFT_REST);
+    }
+
+    /// Leave the rows a close that ended passed over to the threads that hold their places, each of which
+    /// reads so once it let go (`direct::Session::close_after_a_holder`): the fence here, between the word
+    /// and the next tries of the places, is paired with the one there.
+    #[cfg(wz_close_hands_on)]
+    fn leave_the_rows(&self) {
+        self.refuse_the_decided();
+        let _again = self.seat.leave(seat::LEFT_ROWS);
+        crate::atomic::fence(Ordering::SeqCst);
+    }
+
+    /// Finish a close that returned at the end of its time, by the thread that kept it waiting, once it let
+    /// go of what it held: the rest of a close is a job of whoever holds the session last, as a count's
+    /// last holder frees what it counts. Nothing is waited for, as this is the end of a call of that
+    /// thread's: a session another thread holds by now is left to that one in turn, and a row whose place
+    /// one holds, to it. No call of the program's in flight is waited for either: the one that ends last
+    /// lets its row go.
+    #[cfg(wz_close_hands_on)]
+    #[cold]
+    #[inline(never)]
+    fn finish_the_close(&self) {
+        loop {
+            let wait = &mut direct::HoldersWait::tries();
+            #[cfg(all(feature = "group", feature = "link-facts"))]
+            if self.seat.take_left(seat::LEFT_UNTOLD) {
+                self.count_untold_groups(wait);
+            }
+            let mut ends = None;
+            if !self.standing.released() {
+                #[cfg(feature = "group")]
+                self.leave_group_rows(wait);
+                if self.end_gets_with_session(false, wait) {
+                    self.release(wait, &mut ends);
+                } else {
+                    wait.miss_the_lock();
+                }
+            }
+            if ends.is_none() && self.seat.take_left(seat::LEFT_REST) {
+                ends = Some(EndsForTheOthers(self));
+            }
+            let mut again = false;
+            if ends.is_some() {
+                let _ = wait.missed();
+                if self.close_the_rest(false, false, false, 0, wait) {
+                    drop(ends);
+                    again = wait.passed();
+                    if again {
+                        self.leave_the_rows();
+                    }
+                } else {
+                    self.leave_the_rest(&mut ends);
+                    wait.miss_the_lock();
+                }
+            } else if self.standing.ended() && self.seat.is_left(seat::LEFT_ROWS) {
+                // The time the close gave is over, for every walk of its rows.
+                self.raise(Standing::EXPIRED_ENDED);
+                let _again = self.seat.leave(seat::LEFT_WALK);
+                self.let_go_link(u64::MAX, wait);
+            }
+            if wait.missed() {
+                if self.lock.leave_held(left_to_holder::CLOSE) {
+                    return;
+                }
+            } else if !again {
+                return;
+            }
+        }
+    }
+
+    /// What a close does of the session once it released it (`Self::release`), `joins` and `waits` as in
+    /// [`Self::close_by`], `stopped` whether the read task was seen to end, and `left_us` what is left for
+    /// its links. Whether all of it was done: not where `wait` gave the session's lock up, and then it is
+    /// called again, each step finding what the last call left of it.
+    #[cfg_attr(not(wz_close_hands_on), inline(always))]
+    #[cfg_attr(wz_close_hands_on, inline(never))]
+    fn close_the_rest(
+        &self,
+        joins: bool,
+        #[cfg(feature = "threads")] stopped: bool,
+        #[cfg(feature = "threads")] waits: bool,
+        left_us: u64,
+        wait: &mut direct::HoldersWait,
+    ) -> bool {
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let _ = left_us;
+        #[cfg(all(feature = "threads", not(any(feature = "listen", feature = "group"))))]
+        let _ = waits;
         // On one thread a close after this one has no call to wait for, and what this one leaves is a
         // read's, whose frame lies below it.
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::OVER);
         // The sends that waited in their links beside this close had their part of its time.
         #[cfg(wz_close_bounds_sends)]
-        let _left_us = self.close_time.left_us().unwrap_or(u64::MAX).min(_left_us);
+        let left_us = self.close_time.left_us().unwrap_or(u64::MAX).min(left_us);
         #[cfg(any(feature = "listen", feature = "group"))]
-        let read_us = self.drain_links(_left_us);
+        let read_us = self.drain_links(left_us, wait);
+        #[cfg(all(wz_close_hands_on, any(feature = "listen", feature = "group")))]
+        if read_us != 0 {
+            wait.leave_at_most(self.due.now_us(), read_us);
+        }
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
         // reader that waits for the session.
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -34530,7 +35202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A reader that stands up from here closes the rows where this close finds the seat taken
         // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        self.raise(if refused {
+        self.raise(if refused || wait.is_spent() {
             Standing::EXPIRED
         } else {
             Standing::RELEASED
@@ -34553,18 +35225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A send of another thread that holds a face's place writes the Close it was left as it lets
         // go, or the walk writes it once it has the place, which it waits for as zenoh-pico's close
         // waits for the lock its sends hold: the program is answered with the Close handed to the
-        // link. A close from inside a call waits for none, which may be its own thread's.
-        #[cfg(feature = "threads")]
-        let wait = &mut if waits {
-            direct::HoldersWait::until(
-                #[cfg(wz_close_waits_place)]
-                over_at_us,
-            )
-        } else {
-            direct::HoldersWait::none()
-        };
-        #[cfg(not(feature = "threads"))]
-        let wait = &mut direct::HoldersWait::none();
+        // link.
         // Its one link's own due bounds how long its peer is read out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let read_us = u64::MAX;
@@ -34596,39 +35257,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.drop_by(LetGoBy::Close, handed);
         }
-        self.let_go_of_rows(joins);
+        self.let_go_of_rows(joins, wait);
         // No Final leaves from here on, so what waits for one waits for nothing.
         #[cfg(feature = "replay-cache")]
         self.answered.close();
-        // Last, what runs of the program's on other threads: a get its deadline retired whose last
-        // call runs, a column's let-go deferred behind a delivery in flight, an undeclaration's drop.
-        #[cfg(feature = "threads")]
-        let over = self.is_over(stopped);
-        // No call of the session runs any more where this close waited for them; elsewhere one does,
-        // below this close, and the engine's last holder takes it out (`Drop`).
-        #[cfg(all(any(feature = "query", feature = "send-wait"), feature = "threads"))]
-        if joins {
-            self.reach.vacate(NonNull::from(self));
+        if wait.missed() {
+            return false;
         }
-        // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
-        {
+        if joins {
+            // Last, what runs of the program's on other threads: a get its deadline retired whose last
+            // call runs, a column's let-go deferred behind a delivery in flight, an undeclaration's drop.
+            let over = self.is_over(stopped, wait);
+            // No call of the session runs any more where this close waited for them; elsewhere one does,
+            // below this close, and the engine's last holder takes it out (`Drop`).
+            #[cfg(any(feature = "query", feature = "send-wait"))]
+            self.reach.vacate(NonNull::from(self));
             if over {
                 self.raise(Standing::OVER);
             }
-            drop(ends);
         }
+        true
     }
 
     /// The close's one hold of the session, which releases it: its links are told their end, no key
     /// is counted, no get and no job runs from here on. Whether this close released it, and not one
     /// before: from then on every other close waits for this one (`Self::close_again`), whose end, or
-    /// unwind, `ends` tells them.
+    /// unwind, `ends` tells them. `false` too where `wait` gave the session's lock up, which it then says.
     // One thread keeps nothing to tell the others, and then the lifetime names the session alone.
     #[cfg_attr(not(feature = "threads"), allow(clippy::needless_lifetimes))]
     #[inline(never)]
     fn release<'s>(
         &'s self,
+        wait: &mut direct::HoldersWait,
         #[cfg(feature = "threads")] ends: &mut Option<EndsForTheOthers<'s, L, C, Abi>>,
     ) -> bool {
         // Each link's Close is one send more, made under the session's send lock as zenoh-pico's is
@@ -34637,7 +35298,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // itself, which no stop above ends, may be sending beside this close.
         #[cfg(all(wz_send_lock, wz_in_place))]
         let send = self.send_held();
-        let mut guard = self.lock_called();
+        let Some(mut guard) = self.lock_by(wait) else {
+            return false;
+        };
         // A session a step ended is closed already, and still holds its row and its links: the
         // close lets them go all the same, whoever said the session closed first.
         if core::mem::replace(&mut guard.0.engine.released, true) {
@@ -34693,7 +35356,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The watches of the peers' declarations end with the session, which its close released: each
+    /// End what answers the program of the session's gets and of its watches, as the close is about to
+    /// release it: whether all of it was ended, which it was not where `wait` gave the session's lock up.
+    ///
+    /// A get still pending, or ended and not yet handed out, ends with its session as a cancellation
+    /// ends it: nothing more of it is handed out, and its row is dropped here with no lock held, after a
+    /// call of it in flight on another thread, as zenoh-pico's close waits for the callbacks in flight;
+    /// from inside a delivery by the call that ends last. Before the session is released, which writes
+    /// each link's Close and, where a send ends in its call, waits there for the link's room: no answer
+    /// reaches it from here on, and a peer that reads no more would hold its end past the time it was
+    /// asked with.
+    #[inline(always)]
+    fn end_gets_with_session(&self, joins: bool, wait: &mut direct::HoldersWait) -> bool {
+        // A group not left above is, by the close of its row.
+        let _ = wait.missed();
+        let _ = joins;
+        #[cfg(feature = "query")]
+        if let Some(core) = self.lock_by(wait) {
+            self.retire_gets_by(
+                GetsPicked::Each,
+                joins,
+                core,
+                #[cfg(wz_close_hands_on)]
+                wait,
+            );
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        self.let_go_of_watches(joins, wait);
+        !wait.missed()
+    }
+
+    /// The watches of the peers' declarations end with the session, which its close is about to release: each
     /// sink, and the C context it holds, is let go of here with no lock held, one out for a call on
     /// another thread after the call returns.
     // Out of line, ahead of the waits for the links: what every watch left lies in this frame, which
@@ -34703,9 +35399,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "declarations-synced-event"
     ))]
     #[inline(never)]
-    fn let_go_of_watches(&self, joins: bool) {
+    fn let_go_of_watches(&self, joins: bool, wait: &mut direct::HoldersWait) {
         let watches = {
-            let _held = self.lock_called();
+            let Some(_held) = self.lock_by(wait) else {
+                return;
+            };
             self.decl_watches.close(joins)
         };
         for gone in watches {
@@ -34727,15 +35425,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the drain's clock lies in this frame, which is gone before the rows are closed.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
-    fn drain_links(&self, left_us: u64) -> u64 {
-        // Links that linger for nothing are each held to a wait of their own.
+    fn drain_links(&self, left_us: u64, wait: &mut direct::HoldersWait) -> u64 {
+        // Links that linger for nothing are each held to a wait of their own, where the close has time.
         let left_us = if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
             u64::MAX
         } else {
             left_us
         };
+        #[cfg(wz_close_hands_on)]
+        let left_us = self.left_of(left_us, wait);
         #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
-        self.tell_silences();
+        self.tell_silences(wait);
         let mut sleep = sleep_us;
         let drain = CloseDrain {
             waits: &InStack(self.rooms.waits()),
@@ -34834,24 +35534,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// calls: it returns once the first ended, as if it had let go of the session itself, the rows the
     /// first left to a reader that went since let go of here. A first made inside a callback waited
     /// for no call: this one waits for those that run still, and for what they let go of. `stopped`
-    /// is whether it saw the read task end, and `wait` its own wait for the holders of the rows.
+    /// is whether it saw the read task end, and `wait` its own waits. Whether the first left the rest of
+    /// the close, which is this one's from here on: `ends` then tells the others. One that gives up
+    /// returns once its time is over, what the first does still left to that one.
     #[cfg(feature = "threads")]
-    fn close_again(&self, stopped: bool, mut wait: direct::HoldersWait) {
+    #[cfg_attr(not(wz_close_hands_on), allow(clippy::needless_lifetimes))]
+    fn close_again<'s>(
+        &'s self,
+        stopped: bool,
+        wait: &mut direct::HoldersWait,
+        #[cfg(wz_close_hands_on)] ends: &mut Option<EndsForTheOthers<'s, L, C, Abi>>,
+    ) -> bool {
         while !self.standing.ended() {
+            #[cfg(wz_close_hands_on)]
+            {
+                if self.seat.take_left(seat::LEFT_REST) {
+                    *ends = Some(EndsForTheOthers(self));
+                    return true;
+                }
+                if wait.lock_left_us(self.due.now_us()) == Some(0) {
+                    return false;
+                }
+            }
             sleep_us(direct::READER_LOOK_US);
+            #[cfg(wz_close_hands_on)]
+            wait.waited(Some(direct::READER_LOOK_US));
         }
-        self.let_go_link(u64::MAX, &mut wait);
+        #[cfg(wz_close_hands_on)]
+        let read_us = (wait.lock_left_us(self.due.now_us())).map_or(u64::MAX, |left| left.max(1));
+        #[cfg(not(wz_close_hands_on))]
+        let read_us = u64::MAX;
+        self.let_go_link(read_us, wait);
         // No stage lower is written after the end read above.
-        if self.is_over(stopped) {
+        if self.is_over(stopped, wait) {
             self.raise(Standing::OVER);
         }
+        false
     }
 
     /// Whether the released session came to its end ([`Standing::OVER`]), once this close waited for
     /// what of the program's runs ([`Self::join_rest`]) and, where it `stopped` it, for the read task.
     #[cfg(feature = "threads")]
-    fn is_over(&self, stopped: bool) -> bool {
-        self.join_rest() && stopped && !self.lock_called().0.holds_a_link()
+    fn is_over(&self, stopped: bool, wait: &mut direct::HoldersWait) -> bool {
+        self.join_rest()
+            && stopped
+            && (self.lock_by(wait)).is_some_and(|held| !held.0.holds_a_link())
     }
 
     /// The session's close where it owes the program nothing it asked for
@@ -34997,8 +35724,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             // The timing's lock is let go of here: held through the stop, it would keep a second
             // stop past its own deadline, and a callback's from its refusal for good.
-            let by = os::Deadline::after_ms(lock(&self.read_timing).stop_ms);
-            self.stop_reader(by)
+            let by = StopBy::within_ms(lock(&self.read_timing).stop_ms);
+            self.stop_reader(&by)
         }
     }
 
@@ -35731,7 +36458,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let joins = wait && self.joins();
         if let Some(core) = self.unreleased() {
-            self.retire_gets_by(GetsPicked::Owner(owner), joins, core);
+            self.retire_gets_by(
+                GetsPicked::Owner(owner),
+                joins,
+                core,
+                #[cfg(wz_close_hands_on)]
+                &mut direct::HoldersWait::new(),
+            );
         }
         // A get of the owner its deadline or its answer retired before the walk, whose last call
         // or drop still runs on another thread, is out of the tables: waited for as owed.
@@ -36374,7 +37107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.dropping(|| stop(self.faces.listeners()));
         #[cfg(not(feature = "threads"))]
         stop(self.faces.listeners());
-        self.over(under_way);
+        drop(under_way);
     }
 
     /// Stop every watcher of the session's faces, as its close does (`FacePlane::close`): what a
@@ -36575,7 +37308,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             wz_session_core::periodic_jobs::Stopped::Not => {}
         }
-        self.over(under_way);
+        drop(under_way);
     }
 
     /// Run `with` over the tables of the ABI's own (`EngineCallbacks::Places`), handed `arg`,
@@ -38022,7 +38755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task, which holds the engine too, is stopped and joined, and an entity declared on the
     /// session that outlives it finds it closed.
     fn drop(&mut self) {
-        Session::close(self.engine_ref());
+        Session::close_to_the_end(self.engine_ref());
     }
 }
 

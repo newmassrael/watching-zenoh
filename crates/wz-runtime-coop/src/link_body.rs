@@ -345,8 +345,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 
     // A flow keeps what its wire did not take in its ring; an added link is asked as it is made.
     #[cfg(feature = "link-loss-count")]
-    fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
-        on_flow!(self, flow => flow.take_unwritten())
+    fn take_unwritten(&self, given_up: bool) -> wz_session_core::link::LostFrames {
+        on_flow!(self, flow => flow.take_unwritten(given_up))
     }
 
     #[cfg(feature = "link-loss-count")]

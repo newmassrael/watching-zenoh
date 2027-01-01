@@ -887,6 +887,9 @@ impl StreamSocket for PosixTcpSocket {
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         // `TCP_FIN_WAIT1`, `TCP_LAST_ACK` and `TCP_CLOSING` of the kernel's `include/net/tcp_states.h`.
         const END_UNACKNOWLEDGED: [u8; 3] = [4, 9, 11];
+        // `TCP_CLOSE`, which a reset brings: the count stays as it found it, and nothing tells whether
+        // the end is in it. One alone is read as the end, and more as they are.
+        const RESET: u8 = 7;
         let mut info = [0u64; 17];
         let size = core::mem::size_of_val(&info) as libc::socklen_t;
         let mut len = size;
@@ -907,7 +910,7 @@ impl StreamSocket for PosixTcpSocket {
         // SAFETY: `held` is a live, writable `c_int`, which the request writes.
         let rc = unsafe { libc::ioctl(self.fd, libc::TIOCOUTQ, &mut held as *mut c_int) };
         let [state, ..] = info[0].to_ne_bytes();
-        let end = u32::from(END_UNACKNOWLEDGED.contains(&state));
+        let end = u32::from(END_UNACKNOWLEDGED.contains(&state) || (state == RESET && held == 1));
         Some(wz_runtime_coop::session_drive::PeerCounts {
             acked: info[15] as u32,
             came: info[16] as u32,
