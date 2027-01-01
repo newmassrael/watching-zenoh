@@ -355,6 +355,34 @@ mod models {
         });
     }
 
+    /// A thread that stands still as it sleeps to a deadline goes on once it no longer does, though every
+    /// other thread sleeps to none. CONTROL: it stood still at some point it passed. Turned red by a clock
+    /// moved once alone, to the deadline the thread stands still past, where the run then reads as a
+    /// deadlock.
+    #[test]
+    fn a_thread_that_stands_still_past_its_deadline_goes_on() {
+        const STILL_NS: u64 = 1_000;
+        for points in 0.. {
+            let stood = Arc::new(AtomicBool::new(false));
+            let told = Arc::clone(&stood);
+            model::simulate(move || {
+                model::in_one_order();
+                let sleeper = spawn_fn(move || {
+                    model::stand_back_after(points, STILL_NS);
+                    Parker::new().park_timeout_ns(1);
+                    assert!(!model::stood_back() || model::now_ns() >= STILL_NS);
+                    told.store(model::stood_back(), Ordering::Relaxed);
+                })
+                .expect("a thread of the model");
+                sleeper.join();
+            });
+            if !stood.load(Ordering::Relaxed) {
+                assert!(points > 0, "CONTROL");
+                break;
+            }
+        }
+    }
+
     /// The steps a scenario makes outside its search are one schedule, whose first thread goes on while
     /// it can, so the lost increment of two threads among them is not looked for and the search ends
     /// with its first run.
