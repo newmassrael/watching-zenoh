@@ -430,7 +430,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        let us = if named { most_us } else { most_us.min(LOOK_US) };
+        // Nothing named is nothing that ends a rest.
+        let us = match named && !rooms.is_empty() {
+            true => most_us,
+            false => most_us.min(LOOK_US),
+        };
         if rooms.is_empty() {
             super::super::sleep_idle(us);
             wait.room_came = true;

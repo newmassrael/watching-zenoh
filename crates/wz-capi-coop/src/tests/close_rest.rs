@@ -591,6 +591,39 @@ fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
     }
 }
 
+/// A peer that says once while the close sleeps that it lives, and then falls silent, is waited for the
+/// lease it said from there, and not from the look that heard of it: past the lease by the part of it between two
+/// such looks at most. The CONTROL is that what it said moved the close's end. Turned red by a rest for
+/// room bounded at the end of the lease alone (`Session::look_at_owed`).
+#[cfg(all(
+    feature = "liveliness",
+    wz_window_waits,
+    wz_peer_progress,
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_peer_that_falls_silent_while_the_close_sleeps_is_waited_for_its_lease_from_there() {
+    const LEASE_MS: u64 = 4_000;
+    const SPEAKS_AT_MS: u64 = 1_000;
+    /// The looks the close ends in, past the part of the lease between two at the peer.
+    const LOOKS_MS: u64 = 30;
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (_router, engine, _) = tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, false);
+    let _runs = read_again(&sim, vec![], 0);
+    let clock = sim.clock();
+    let speaks_us = clock.now_us() + SPEAKS_AT_MS * 1_000;
+    let spoke = Cell::new(false);
+    let _speaks = sim.beside_each_turn(move || {
+        if clock.now_us() >= speaks_us && !spoke.replace(true) {
+            speak_beside(STAND_IN_AT);
+        }
+    });
+    let took_ms = closed_in_ms(&sim.clock(), &engine);
+    assert!(took_ms > LEASE_MS + LEASE_MS / 8, "CONTROL: {took_ms} ms");
+    let most_ms = SPEAKS_AT_MS + LEASE_MS + LEASE_MS / 64 * 2 + LOOKS_MS;
+    assert!(took_ms <= most_ms, "closed in {took_ms} ms, past {most_ms}");
+}
+
 /// The whole close waits for its peer once, for the linger of a link's close, whatever the session holds
 /// for it past the link: a peer that says all the while that it lives and reads nothing is let go of
 /// then, and one that says nothing once the lease it said is over, sooner. Each time the log says what was
