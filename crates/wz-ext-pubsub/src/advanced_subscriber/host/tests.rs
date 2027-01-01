@@ -5994,6 +5994,55 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
     assert_eq!(script.get_count(), 2, "nothing more");
 }
 
+/// What a publisher kept that nothing names it by, its values stamped by another session and come through
+/// a router, is delivered in its order or counted, each value once: whether the later value came before
+/// its token or while the history the token asks for is out. Turned red by one that is let go of as an
+/// older value of that session and counted by none.
+#[test]
+fn what_nothing_names_its_publisher_by_is_heard_or_counted() {
+    const KEPT: u8 = 3;
+    let by = NamedBy::AnothersTime;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let mut wrong = Vec::new();
+    for (ahead, over) in [(true, 1), (false, 1), (true, 2), (false, 2)] {
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.answer_leg(0, 0);
+            let puts = || {
+                let sample = by.live(KEPT + 1);
+                let record = sample.record();
+                let over = SessionZid::new(&[ROUTER]).ok();
+                script.callback(0)(&record.stating_link_peer(over));
+            };
+            if ahead {
+                puts();
+            }
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            assert_eq!(script.get_count(), 2, "CONTROL: its cache is asked");
+            if !ahead {
+                puts();
+            }
+            for v in 1..=KEPT {
+                for _ in 0..over {
+                    script.reply(1, 0, &by.kept(v));
+                }
+            }
+            script.answer_leg(1, 0);
+            let heard = delivered.lock().unwrap().clone();
+            let lost = losses.load(Ordering::SeqCst);
+            let whole = heard == (1..=KEPT + 1).collect::<Vec<u8>>() && lost == 0;
+            let counted = heard == [KEPT + 1] && lost == u64::from(KEPT);
+            if !whole && !counted {
+                wrong.push(format!(
+                    "ahead {ahead}, {over} each: {heard:?}, {lost} lost"
+                ));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The values of a node that forwards what others stamped and never says that it told all go on at once,
 /// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
 #[test]
