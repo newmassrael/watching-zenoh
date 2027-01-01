@@ -3908,7 +3908,7 @@ impl<
     }
 
     /// Whether the session's egress rules refuse it that ask.
-    fn refuses_rest(&self, push: &GroupTx<K, C>) -> bool {
+    pub(super) fn refuses_rest(&self, push: &GroupTx<K, C>) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         let refuses = {
             let kind = JudgedKind::Interest {
@@ -3933,8 +3933,8 @@ impl<
     /// no such ask, or lost it. With `keys` one for the keys they number goes ahead of both, in the
     /// datagram the first rides. `None` where it was not asked: the lists leave no number to ask by, or
     /// the group had no room for it; else whether it was asked for the tokens said again too, which rules
-    /// of their own judge. Asked where [`Self::may_ask_tokens`]. Under the row's send place and the
-    /// session's lock.
+    /// of their own judge. Asked where [`Self::may_ask_tokens`], with `keys` where none refuse that
+    /// ([`Self::refuses_rest`]). Under the row's send place and the session's lock.
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_every_token(
         &self,
@@ -3942,9 +3942,6 @@ impl<
         ask_id: wz_session_core::wire_id::InterestId,
         keys: bool,
     ) -> Option<bool> {
-        if keys && self.refuses_rest(push) {
-            return None;
-        }
         let again_id = push.tokens_ask(ask_id);
         let says_again = self.may_ask_again(push);
         let beside = (

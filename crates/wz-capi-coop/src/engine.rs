@@ -16042,8 +16042,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Their tokens are asked for ahead of the rest where something of them may be missing that a
     /// liveliness subscriber hears, and as the session joins where one asks for those that stand: on every
     /// key a wildcard stands for, with an ask for each to say its own again, by which one that reads it says
-    /// them as it declared them (`GroupFace::ask_every_token`), and on the key of each subscriber that names
-    /// a chunk none stands for. A subscriber that asks for the history and a get ask for theirs as they are
+    /// them as it declared them (`GroupFace::ask_every_token`), and ahead of that on the key of each subscriber
+    /// that names a chunk none stands for. A subscriber that asks for the history and a get ask for theirs as they are
     /// declared.
     ///
     /// Nothing on a group the session asks nothing of
@@ -16444,17 +16444,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             let mut told = None;
             #[cfg(feature = "liveliness")]
             if tokens {
-                // The id says that they were asked for: with no ask for them none goes.
-                let says_again = group.ask_every_token(push, id, keys)?;
+                if keys && group.refuses_rest(push) {
+                    return None;
+                }
+                // Ahead of the one on every key, the end of whose answer is the end of these too, as a
+                // member answers in the order it is asked. Each number a key is said by there is asked
+                // for with the first of them.
+                let mut named = keys.then(|| u64::from(push.keys_ask(id)));
                 let mut from = 0;
                 while let Some((past, _)) = next_verbatim(tables(app), group.nth(), from) {
                     let id = tables_mut(app).take_entity_id()?;
                     if let Some((_, key)) = next_verbatim(tables(app), group.nth(), from) {
                         // Whether it left is the whole's to say (`GroupTx::together`).
-                        verbatim &= group.ask_tokens_held(push, (id, key), (None, None));
+                        verbatim &= group.ask_tokens_held(push, (id, key), (None, named.take()));
                     }
                     from = past;
                 }
+                // The id says that they were asked for: with no ask for them none goes.
+                let says_again = group.ask_every_token(push, id, keys)?;
                 // Said once, by the ask whose answer names the most.
                 let again_id = push.tokens_ask(id);
                 let own = if says_again {
