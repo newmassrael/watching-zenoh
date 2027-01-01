@@ -26622,7 +26622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(wz_asks_again, wz_beats_wait))]
     #[cold]
     #[inline(never)]
-    pub(super) fn has_room(&self, at: usize) -> bool {
+    pub(crate) fn has_room(&self, at: usize) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };

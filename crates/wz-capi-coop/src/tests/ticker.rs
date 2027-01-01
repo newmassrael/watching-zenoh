@@ -725,8 +725,8 @@ fn beaten_as_the_world_changes(
     (told, heard, before)
 }
 
-/// A heartbeat given a link that another send fills before its own is told by what its send came to: not
-/// sent, and owed that link, which is told it once it has room, behind the value that filled it, and the
+/// A heartbeat given a link that other sends fill before its own is told by what its send came to: not
+/// sent, and owed that link, which is told it once it has room, behind the values that filled it, and the
 /// other link no second time. So of a periodic one, which may be dropped, and of a sporadic one, which
 /// may not. Turned red by a heartbeat counted as told by the look before its send, whose drop on the
 /// full link the job never hears of.
@@ -734,28 +734,43 @@ fn beaten_as_the_world_changes(
 #[test]
 fn a_heartbeat_whose_link_fills_before_its_send_is_owed_that_link() {
     for blocks in [false, true] {
+        let values = Arc::new(AtomicUsize::new(0));
+        let fills = values.clone();
         let (told, heard, before) = beaten_as_the_world_changes(
             blocks,
             true,
-            |engine| {
+            move |engine| {
                 let value = PublishOptions::put();
-                let put =
-                    engine.publish_on_wire_all("demo/value", &WireKey::literal(), b"value", &value);
-                assert_eq!(
-                    put.map(|_| ()),
-                    Ok(()),
-                    "CONTROL: each link takes the value"
-                );
+                while (0..2).all(|at| engine.has_room(at)) {
+                    let put = engine.publish_on_wire_all(
+                        "demo/value",
+                        &WireKey::literal(),
+                        b"value",
+                        &value,
+                    );
+                    assert_eq!(
+                        put.map(|_| ()),
+                        Ok(()),
+                        "CONTROL: each link takes the value"
+                    );
+                    fills.fetch_add(1, Ordering::Relaxed);
+                }
             },
             || (),
         );
+        let values = values.load(Ordering::Relaxed);
+        assert!(values > 0, "CONTROL: the link had room at the look");
         assert_eq!(before, 0, "CONTROL: the second link wrote nothing");
         assert_eq!(
             told,
             [Err(wz_capi_port::FanoutError::NoRoom), Ok(())],
             "blocks: {blocks}"
         );
-        assert_eq!(heard, [2, 2], "the value and one beat each, {blocks}");
+        assert_eq!(
+            heard,
+            [values + 1; 2],
+            "the values and one beat each, blocks: {blocks}"
+        );
     }
 }
 

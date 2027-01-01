@@ -1740,14 +1740,15 @@ fn the_nodes_own_put_a_face_never_takes_is_answered_as_it_rides() {
 }
 
 /// A heartbeat of the routing session's own goes to each face its router picks that has room, and is owed
-/// any other: C's link, filled by a value put between the look that gave it to the beat and the beat's
-/// send (`Takes::beat_given`), is told it behind that value once it has room, D, which took it, no second
+/// any other: C's link, filled by values put between the look that gave it to the beat and the beat's
+/// send (`Takes::beat_given`), is told it behind those values once it has room, D, which took it, no second
 /// time, and B, which asked for nothing, is owed nothing. So of a beat that may be dropped and of one that
 /// may not. Turned red by a beat left to the router's shared bytes (`OwnSends::apart`), whose drop at C
 /// the job never hears of.
 #[cfg(all(wz_beats_wait, wz_face_places))]
 #[test]
 fn the_nodes_own_heartbeat_is_owed_a_face_that_fills_before_its_send() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_capi_port::{FanoutError, Tick};
     const PERIOD_MS: u64 = 200;
     for congestion in [CongestionControl::Block, CongestionControl::Drop] {
@@ -1773,6 +1774,8 @@ fn the_nodes_own_heartbeat_is_owed_a_face_that_fills_before_its_send() {
                 .dialled_from(host(4), hub_addr)
                 .expect("CONTROL: C dialled the hub");
             sim.withhold_room(to_c);
+            let values = Arc::new(AtomicUsize::new(0));
+            let fills = values.clone();
             let told = Arc::new(Mutex::new(Vec::new()));
             let (slot, session) = (told.clone(), weak.clone());
             hub.start_ticker(
@@ -1791,23 +1794,30 @@ fn the_nodes_own_heartbeat_is_owed_a_face_that_fills_before_its_send() {
             .expect("the engine runs periodic jobs");
             hub.takes.beat_given.set(Box::new(move || {
                 let hub = weak.upgrade().expect("the session that beats");
-                let put = put_riding(&hub, KEY, b"value", CongestionControl::Block);
-                assert_eq!(
-                    put.map(|_| ()),
-                    Ok(()),
-                    "CONTROL: each face takes the value"
-                );
+                while (0..3).all(|at| hub.has_room(at)) {
+                    let put = put_riding(&hub, KEY, b"value", CongestionControl::Block);
+                    assert_eq!(
+                        put.map(|_| ()),
+                        Ok(()),
+                        "CONTROL: each face takes the value"
+                    );
+                    fills.fetch_add(1, Ordering::Relaxed);
+                }
             }));
             sim.advance_ms(PERIOD_MS + 1);
-            sim.turns_until("D to hear the beat", || at_d.lock().len() == 2);
+            let values = || values.load(Ordering::Relaxed);
+            sim.turns_until("D to hear the beat", || at_d.lock().len() == values() + 1);
+            assert!(values() > 0, "CONTROL: C's link had room at the look");
             assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
             assert_eq!(*told.lock(), [Err(FanoutError::NoRoom)], "{case}");
             sim.give_room(to_c);
-            sim.turns_until("C to hear the beat", || at_c.lock().len() == 2);
+            sim.turns_until("C to hear the beat", || at_c.lock().len() == values() + 1);
             sim.turns_to_rest();
             assert_eq!(*told.lock(), [Err(FanoutError::NoRoom), Ok(())], "{case}");
+            let mut each = vec![b"value".to_vec(); values()];
+            each.push(b"beat".to_vec());
             for at in [&at_c, &at_d] {
-                assert_eq!(heard(at), [b"value".to_vec(), b"beat".to_vec()], "{case}");
+                assert_eq!(heard(at), each, "{case}");
             }
         });
     }
