@@ -223,6 +223,19 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
             .dispatch_datagram(datagram, actions, peer, engine, self.now_ms, on_event)
     }
 
+    /// What the link holds so far of its next unit (`UnicastRx::hear_part`), for a host that hears parts
+    /// ([`EventSink::hears_parts`]).
+    #[cfg(wz_hears_parts)]
+    #[inline(always)]
+    pub fn hear_part<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        part: &[u8],
+        actions: &SessionLinkActions<R, T>,
+        on_event: &mut F,
+    ) {
+        self.transport.rx.hear_part(part, actions, on_event);
+    }
+
     /// Whether the dispatch of the datagram this turn was lent stopped before its end
     /// ([`UnicastRx::resumes_datagram`]), so its link is to keep it for a later turn.
     #[cfg(feature = "rx-in-place")]

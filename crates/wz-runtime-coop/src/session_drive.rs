@@ -709,6 +709,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// What the link holds so far of the unit [`Self::part_came`] told of, without what frames it, where
+    /// its bytes read before they are all there: lent until the link's next receive, and not a unit it is
+    /// to be told is over. The provided form answers none, as a link does whose framing says what a unit
+    /// is once it is whole.
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        None
+    }
+
     /// Whether the link holds input the next step reads without a wait: a whole batch read
     /// together with the one before it, a datagram read while the loop waited, which a wait on
     /// the stack would not see (`input_wait`, the heap profile's), or what the program queued on
@@ -1846,6 +1855,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).part_came()
     }
 
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        (**self).held_part()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -2010,6 +2024,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).part_came()
     }
 
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        (**self).held_part()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -2172,6 +2191,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn part_came(&self) -> bool {
         (**self).part_came()
+    }
+
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        (**self).held_part()
     }
 
     fn holds_input(&self) -> bool {
@@ -6243,6 +6267,14 @@ impl<
                     if let Some(cause) = self.link.lost() {
                         turn.lose(&mut self.engine, cause, on_event);
                     } else if self.link.part_came() {
+                        // Before the stamp, which the part is read by.
+                        #[cfg(feature = "hears-parts")]
+                        if on_event.hears_parts() {
+                            if let Some(part) = self.link.held_part() {
+                                // SAFETY: the link stands, and receives nothing before this returns.
+                                turn.hear_part(unsafe { part.bytes() }, actions, on_event);
+                            }
+                        }
                         // At an instant of its own: a callback may have run since the walk's.
                         ReadClock.stamp(actions);
                     }
@@ -7237,6 +7269,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn part_came(&self) -> bool {
         self.0.part_came()
+    }
+
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        self.0.held_part()
     }
 
     fn holds_input(&self) -> bool {
@@ -9433,6 +9470,12 @@ mod wake_budget_tests {
                 self.part.take()
             }
 
+            #[cfg(feature = "hears-parts")]
+            fn held_part(&self) -> Option<HeldUnit> {
+                // SAFETY: as above.
+                Some(unsafe { HeldUnit::at(&self.unit, 0) })
+            }
+
             fn holds_input(&self) -> bool {
                 self.asked.set(self.asked.get() + 1);
                 self.left.get() != 0
@@ -9717,6 +9760,63 @@ mod wake_budget_tests {
                     assert_eq!(told, walked, "{units}");
                 });
                 assert_eq!(link.left.get(), units, "none was taken");
+            }
+        }
+
+        /// A take that finds a part of an answer tells a sink that hears parts of it, and no other sink;
+        /// one that no part came to tells nothing. Turned red by a part told to a sink that hears none,
+        /// or by what the link held before told again.
+        #[cfg(feature = "hears-parts")]
+        #[test]
+        fn a_part_of_an_answer_is_told_to_a_sink_that_hears_parts() {
+            use wz_session_core::network_message::Answered;
+            use wz_session_core::wire_const::{FLAG_T_FRAME_R, N_MID_RESPONSE, T_MID_FRAME};
+
+            struct Hearing {
+                hears: bool,
+                told: Vec<Answered>,
+            }
+
+            impl EventSink for Hearing {
+                fn event(&mut self, event: IterationEvent<'_, '_>) {
+                    if let IterationEvent::AnswerComes(answered) = event {
+                        self.told.push(answered);
+                    }
+                }
+
+                fn hears_parts(&mut self) -> bool {
+                    self.hears
+                }
+
+                fn takes_units(&mut self, _begun: bool) {}
+            }
+
+            // The answer's head alone: its key and its value are still to come.
+            let part = alloc::vec![T_MID_FRAME | FLAG_T_FRAME_R, 0, N_MID_RESPONSE | 0x20, 9];
+            let answered = alloc::vec![Answered::Request(9)];
+            for (hears, came, told) in [
+                (true, true, answered),
+                (false, true, Vec::new()),
+                (true, false, Vec::new()),
+            ] {
+                let link = Whole::of_unit(0, part.clone());
+                link.part.set(came);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let mut sink = Hearing {
+                        hears,
+                        told: Vec::new(),
+                    };
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    for _ in 0..2 {
+                        read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
+                    }
+                    assert_eq!(sink.told, told, "hears {hears}, came {came}");
+                });
             }
         }
 

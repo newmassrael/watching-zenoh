@@ -2905,11 +2905,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// A part of a reply to the get `answered` names came, and is not its last: a subscriber's own get
     /// waits on from it.
+    // The clock read here: the calls of what the read handed before it may have run past the wait.
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[cold]
     #[inline(never)]
     fn answer_comes(&mut self, answered: wz_session_core::network_message::Answered) {
-        let at = self.read_us;
+        let at = self.engine.due.now_us();
         self.of_answered(answered, AnswerNews::Part { at });
     }
 
@@ -6197,6 +6198,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn ends_alone(&self) -> bool {
         self.ends_alone
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    fn hears_parts(&mut self) -> bool {
+        let mut hears = false;
+        self.under_hold(|core| hears = tables_mut(&mut core.app).hears_parts());
+        hears
     }
 
     // The wait reaches the group's receive half alone, which no face shares: the session's lock

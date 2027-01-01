@@ -5283,6 +5283,37 @@ fn a_columns_get_waits_on_the_last_answer_and_a_programs_ends_at_its_deadline() 
     );
 }
 
+/// A part of an answer is heard for a standing get of a column alone: with none asked, with a
+/// program's own, and once the column's is over, no part is read. Turned red by a get of no column
+/// heard for, or one that is over.
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn parts_are_heard_for_a_columns_standing_get_alone() {
+    let mut tables = keys_open(of_build::<Calls>());
+    let place = 7u32;
+    assert!(!tables.hears_parts(), "none asked");
+    for (owner, hears, deadline) in [
+        (None, false, 1_000),
+        (Some(GetsOwner::of_column(&place, 100)), true, 500),
+    ] {
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::Latest,
+                deadline,
+            })
+            .unwrap()
+            .fill(1, false, owner, &[], GetArrival::default())
+            .0
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        assert_eq!(tables.hears_parts(), hears, "{deadline}");
+    }
+    tables.time_out_gets(500);
+    assert!(!tables.hears_parts(), "over, the program's own stands");
+}
+
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
 /// while a leg is owed leaves it standing. Turned red by `settle_get_issue` ending a get whose column
 /// still owes.

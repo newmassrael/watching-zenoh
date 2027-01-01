@@ -603,6 +603,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.part_came()
     }
 
+    #[cfg(feature = "hears-parts")]
+    fn held_part(&self) -> Option<HeldUnit> {
+        self.0.held_part()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }
