@@ -14874,7 +14874,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
                     lost = self.flush_open_batch();
                 });
-            lost |= self.tx.conduits.end_burst();
+            // A build that sends no data opens no burst, so it marks none.
+            #[cfg(wz_data_send)]
+            {
+                lost |= self.tx.conduits.end_burst();
+            }
         }
         lost
     }
