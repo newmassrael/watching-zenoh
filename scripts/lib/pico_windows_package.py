@@ -565,6 +565,7 @@ from pico_windows_c_names import RUNTIME_LABELS as MSVC_RUNTIME_LABELS, runtime_
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
 import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
+import git_tree  # noqa: E402  (the one reading of a declared path's glob)
 import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
 import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
@@ -11052,14 +11053,13 @@ def selftest() -> int:
     # The history above is read with the pending records of the tree, and a tree with none shows the
     # audit no read of them; the files a landing generates from a register are read up to the first
     # that is not as its pending records would have it. Red where the declaration leaves one out.
-    records = [pathlib.PurePosixPath(abi_register.PICO_REGISTER.as_posix()),
-               pathlib.PurePosixPath((abi_register.PENDING / "lane.toml").as_posix())]
-    records += [pathlib.PurePosixPath(path.as_posix())
+    records = [abi_register.PICO_REGISTER.as_posix(), (abi_register.PENDING / "lane.toml").as_posix()]
+    records += [path.as_posix()
                 for family, (_, stated) in zip(abi_register.FAMILIES, abi_register.stated_registers(ROOT).values())
                 for path in abi_register.generated(stated, family)]
     expect("the selftest declares the registers, the pending records and the generated files it reads",
-           all(any(record.match(glob) for glob in ARM_READS["--selftest"] if isinstance(glob, str))
-               for record in records))
+           all(any(git_tree.glob_regex(glob).fullmatch(record) for glob in ARM_READS["--selftest"]
+                   if isinstance(glob, str)) for record in records))
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
