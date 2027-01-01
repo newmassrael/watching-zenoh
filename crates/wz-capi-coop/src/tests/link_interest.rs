@@ -3657,26 +3657,7 @@ mod searches {
         idle_wait_ms: u32,
         lease_ms: u64,
     ) -> (EngineHold<IpEngine>, StandIn) {
-        let listener = sim
-            .open_ip_keyed(
-                SESSION_HOST,
-                client_config()
-                    .with(|config| CoopConfig {
-                        whatami: WhatAmI::Peer,
-                        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                        idle_wait_ms,
-                        lease_ms,
-                        ..config
-                    })
-                    .asking(|asks| crate::OpenAsks {
-                        zid: config_zid(0xa1),
-                        ..asks
-                    })
-                    .listen(vec![format!("tcp/{LISTENER_AT}")]),
-                answering(),
-                crate::OpenKeyIds::none(),
-            )
-            .expect("the listener opens");
+        let listener = a_listener(sim, idle_wait_ms, lease_ms);
         let client = {
             let turned = sim.beside(&listener);
             let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, role);
@@ -3688,6 +3669,106 @@ mod searches {
             client
         };
         (listener, client)
+    }
+
+    /// The listener of [`a_listener_and`], which no peer dialled yet.
+    fn a_listener(sim: &Sim, idle_wait_ms: u32, lease_ms: u64) -> EngineHold<IpEngine> {
+        sim.open_ip_keyed(
+            SESSION_HOST,
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    idle_wait_ms,
+                    lease_ms,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]),
+            answering(),
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the listener opens")
+    }
+
+    /// A put of another thread beside the turns that bring a peer's link up on a session that holds a
+    /// token, in every order they meet in, reaches the peer behind the token wherever it reaches it:
+    /// the face is shown to that thread as the look lets go of the session, and the token is told by
+    /// a take made later. The put sleeps until the listener wrote its first message. The CONTROL is
+    /// that among the schedules the put reached the peer and that it missed it. Turned red by a link
+    /// shown with its sends let go before its token was told, and by a put refused where it finds
+    /// them held.
+    #[cfg(wz_tokens_first)]
+    #[test]
+    fn a_put_that_meets_a_new_link_stands_behind_the_token_the_session_holds() {
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::qos::CongestionControl;
+
+        const TOKEN: &str = "alive/pub";
+        let met: Arc<[AtomicUsize; 2]> = Arc::default();
+        let counted = met.clone();
+        every_schedule(move |sim| {
+            let listener = a_listener(sim, 10_000, 60_000);
+            hold_token(&listener, TOKEN);
+            sim.record_writes_from(SESSION_HOST);
+            let spoke = Arc::new(Parker::new());
+            sim.beside_stream_writes({
+                let spoke = spoke.clone();
+                move || {
+                    if !super::super::sim::recorded_beside().is_empty() {
+                        spoke.unpark();
+                    }
+                }
+            });
+            let engine: &IpEngine = &listener;
+            let _peer = scope(|threads| {
+                let putting = threads.spawn(move || {
+                    spoke.park();
+                    engine.publish_on_wire_all(
+                        "pub/live",
+                        &WireKey::literal(),
+                        b"beside",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Block),
+                    )
+                });
+                let peer = sim.tcp_stand_in_dialling_with(
+                    CLIENT_HOST,
+                    LISTENER_AT,
+                    0xc1,
+                    WhatAmI::Peer,
+                    CatchAll::Held,
+                );
+                sim.turns_until("the listener to hold the peer's face", || {
+                    listener.faces_up() == 1
+                });
+                putting.join().expect("no link refuses the put");
+                peer
+            });
+            sim.turns_to_rest();
+            let written = sim.recorded_writes();
+            let at = |bytes: &[u8]| {
+                let mut windows = written[0].windows(bytes.len());
+                windows.position(|window| window == bytes)
+            };
+            let token = at(TOKEN.as_bytes()).expect("the peer is told the token");
+            let put = at(b"beside");
+            counted[usize::from(put.is_some())].fetch_add(1, Ordering::SeqCst);
+            assert!(
+                put.is_none_or(|put| token < put),
+                "the put at byte {put:?} overtook the token at {token}"
+            );
+        });
+        for (met, which) in met.iter().zip(["missed", "reached"]) {
+            assert!(
+                met.load(Ordering::SeqCst) > 0,
+                "CONTROL: a schedule's put {which} the peer"
+            );
+        }
     }
 
     /// Read `engine` until `done`, fewer than [`READS`] of the reads awake: one whose wait spent its

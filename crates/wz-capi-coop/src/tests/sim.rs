@@ -3034,7 +3034,7 @@ pub(super) fn datagram_sockets_at(host: IpAddr) -> usize {
         not(wz_runtime_link_owes)
     ),
     all(
-        feature = "gossip",
+        any(feature = "gossip", all(wz_tokens_first, feature = "listen")),
         feature = "push",
         feature = "threads",
         feature = "model",

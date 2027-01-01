@@ -25,7 +25,7 @@ impl RowCallback for Quiet {
     const CALLED: bool = false;
 }
 
-/// Tables that keep what each face was told: subscribers alone.
+/// Tables that keep what each face was told: subscribers, and tokens where a test declares some.
 enum Kept {}
 
 impl RowCallbacks for Kept {
@@ -36,7 +36,7 @@ impl RowCallbacks for Kept {
     type Reply = Quiet;
     type Latch = wz_session_core::row_callback::NoCalls;
     type QueryablePresence = Absent;
-    type LivelinessPresence = Absent;
+    type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Absent;
     type Told = ToldRows<1>;
@@ -71,7 +71,7 @@ fn tables() -> (Box<Tables>, DeclaredRow) {
         subscribers: caps::MAX_SUBSCRIPTIONS,
         queryables: 0,
         history_queryables: 0,
-        tokens: 0,
+        tokens: 2,
         liveliness_subscribers: 0,
         publishers: caps::MAX_PUBLISHERS,
         queriers: caps::MAX_QUERIERS,
@@ -512,4 +512,53 @@ fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
     again.room = 8;
     assert_eq!(write_first(&mut tables, 0, row, &mut again), WriteEnd::Done);
     assert_eq!(again.written, ["keyexpr", "entity"]);
+}
+
+/// The tokens a face is owed are given ahead one after another, each alone, in the order they were
+/// made, and none of them twice: a link with no room is left owing the one it did not take, which a
+/// walk begun again gives first, and the subscriber before them in the walk's order stays owed. The
+/// CONTROL is the first token written. Turned red by a walk of the tokens that reads the rows before
+/// them (`SessionTables::next_untold_token`), or that goes on from no place past the last given.
+#[test]
+fn the_tokens_a_face_is_owed_are_given_ahead_one_after_another() {
+    let (mut tables, subscriber) = tables();
+    let tokens = ["live/a", "live/b"].map(|key| {
+        let token = tables
+            .declare_token(key, KeyForm::default())
+            .expect("a token");
+        DeclaredRow::of(token.handle)
+    });
+    for token in tokens {
+        owe(&mut tables, token);
+    }
+    let mut link = Link::with_room(1);
+    let mut from = 0;
+    let mut next = |tables: &mut Tables, from: &mut usize, link: &mut Link| {
+        OwedWalk::token_ahead(tables, 0, FACE, Telling::Again, from)
+            .map(|walk| written(walk, tables, link))
+    };
+    assert_eq!(
+        next(&mut tables, &mut from, &mut link),
+        Some(WriteEnd::Done)
+    );
+    assert_eq!(link.written, ["entity"], "CONTROL");
+    assert!(!tables.owes_row(0, FACE, tokens[0]) && tables.owes_row(0, FACE, tokens[1]));
+    assert_eq!(
+        next(&mut tables, &mut from, &mut link),
+        Some(WriteEnd::NoRoom)
+    );
+    assert_eq!(
+        next(&mut tables, &mut from, &mut link),
+        None,
+        "past the last"
+    );
+    link.room = 8;
+    assert_eq!(next(&mut tables, &mut 0, &mut link), Some(WriteEnd::Done));
+    assert_eq!(next(&mut tables, &mut 0, &mut link), None, "each told");
+    assert_eq!(link.written, ["entity", "entity"], "each once, alone");
+    assert!(
+        tables.owes_row(0, FACE, subscriber),
+        "the subscriber is owed"
+    );
+    assert!(tables.owes_row(1, FACE, tokens[0]), "and the other face");
 }
