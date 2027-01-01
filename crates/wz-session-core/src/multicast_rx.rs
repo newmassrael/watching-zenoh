@@ -865,13 +865,21 @@ where
                 {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }
-                #[cfg(not(wz_keeps_unmet))]
-                return FrameRead::ended(MulticastRxNext::Done, bytes);
-                #[cfg(wz_keeps_unmet)]
-                return FrameRead {
-                    unmet: judged == HeadIngest::UnknownPeer,
-                    ..FrameRead::ended(MulticastRxNext::Done, bytes)
-                };
+                let mut read = FrameRead::ended(MulticastRxNext::Done, bytes);
+                if judged == HeadIngest::UnknownPeer {
+                    #[cfg(wz_keeps_unmet)]
+                    {
+                        read.unmet = true;
+                    }
+                    if crate::session_tables::MAY_TELL_CUT {
+                        let rules = dispatcher.get(on_event.hold()).chain_rules();
+                        let records = bytes.get(payload_at..).unwrap_or_default();
+                        let unread =
+                            tell_unmet_answers(&mut on_event, rules, records, sn, priority);
+                        read.end = bytes.len().saturating_sub(unread);
+                    }
+                }
+                return read;
             }
         }
     }
@@ -898,6 +906,73 @@ where
         unmet: false,
         end,
     }
+}
+
+/// Step over the record `rest` begins with, of a frame numbered `sn` at `priority`, shown to `look` by
+/// the walk of `on_event`, which is handed none: the record, what lies behind it, and whether the
+/// frame's records go on there. `None` where it does not decode by `rules`.
+#[cold]
+#[inline(never)]
+fn show_record<'b, F: EventSink + ?Sized>(
+    on_event: &mut Held<'_, F>,
+    rules: crate::ext_admit::ChainRules,
+    rest: &'b [u8],
+    (sn, priority): (u64, crate::qos::Priority),
+    look: &dyn Fn(&crate::driver_loop::InPlaceRecord<'_, '_>),
+) -> Option<(&'b [u8], &'b [u8], bool)> {
+    // One record a walk, whose end says where its bytes do.
+    let shown = |record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
+        look(record);
+        false
+    };
+    let shown: &crate::driver_loop::Look<'_> = &shown;
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+    let mut walk = crate::driver_loop::LentWalk::new(
+        rules,
+        rest,
+        true,
+        sn,
+        priority,
+        false,
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        &mut uncounted,
+    )
+    .shown_to(&shown);
+    let (read, more) = on_event.show(&mut walk).ok()?;
+    let (record, behind) = rest.split_at_checked(read)?;
+    Some((record, behind, more && !record.is_empty()))
+}
+
+/// Tell `on_event` of each reply among `records`, those of a frame from an address no member holds, as of
+/// one lost ([`IterationEvent::AnswerUnread`]): its node heard who asked, which would take the end of the
+/// members' answers for the end of all there are. Answers how many bytes lie behind the frame's records,
+/// of a message that follows it in its datagram.
+#[cold]
+#[inline(never)]
+fn tell_unmet_answers<F: EventSink + ?Sized>(
+    on_event: &mut Held<'_, F>,
+    rules: crate::ext_admit::ChainRules,
+    records: &[u8],
+    sn: u64,
+    priority: crate::qos::Priority,
+) -> usize {
+    let mut rest = records;
+    while !rest.is_empty() {
+        let Some((record, behind, more)) =
+            show_record(on_event, rules, rest, (sn, priority), &|_| {})
+        else {
+            return 0;
+        };
+        if let Some(answered) = crate::network_message::reply_to(record) {
+            on_event.event(IterationEvent::AnswerUnread(answered));
+        }
+        rest = behind;
+        if !more {
+            break;
+        }
+    }
+    rest.len()
 }
 
 /// Keep what `frame`, one of the reliable channel from an address no member holds, declares in the place
@@ -934,10 +1009,7 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
             !crate::extbound::answers_current_interest(asked)
                 && !matches!(declare.body, V::CodecZenohDeclFinal(_))
         }));
-        // One record a walk, whose end says where its bytes do.
-        false
     };
-    let look: &crate::driver_loop::Look<'_> = &look;
     if let Some(mut unmet) = chains.unmet(false) {
         if !unmet.follow(&frame, ring, now_ms) {
             return;
@@ -948,24 +1020,9 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
         if rest.is_empty() {
             break true;
         }
-        #[cfg(feature = "transport-stats")]
-        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
-        let mut walk = crate::driver_loop::LentWalk::new(
-            rules,
-            rest,
-            true,
-            sn,
-            priority,
-            false,
-            #[cfg(feature = "transport-stats")]
-            &mut uncounted,
-        )
-        .shown_to(&look);
         kept.set(false);
-        let read = on_event.show(&mut walk);
-        let Some((more, (record, behind))) = read
-            .ok()
-            .and_then(|(read, more)| Some((more, rest.split_at_checked(read)?)))
+        let Some((record, behind, more)) =
+            show_record(on_event, rules, rest, (sn, priority), &look)
         else {
             break false;
         };
@@ -977,7 +1034,7 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
         {
             break false;
         }
-        if !more || record.is_empty() {
+        if !more {
             break true;
         }
         rest = behind;

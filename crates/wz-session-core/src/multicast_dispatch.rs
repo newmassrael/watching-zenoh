@@ -6625,6 +6625,15 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             {
                 on_event.event(crate::driver_loop::IterationEvent::FrameTurnedAway);
             }
+            // Its first fragment says what it answers (`multicast_rx::tell_unmet_answers`).
+            if crate::session_tables::MAY_TELL_CUT
+                && judged == HeadIngest::UnknownPeer
+                && fragment.markers.first
+            {
+                if let Some(answered) = crate::network_message::reply_to(fragment.payload) {
+                    on_event.event(crate::driver_loop::IterationEvent::AnswerUnread(answered));
+                }
+            }
             return;
         }
     };

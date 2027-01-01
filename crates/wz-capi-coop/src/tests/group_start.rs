@@ -3307,10 +3307,11 @@ fn is_drawn_out(was: Option<u8>) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Unheard {
     /// A reply, in a frame of the reliable channel or of the other, behind another message of its
-    /// frame, or in fragments.
+    /// frame or another frame of its datagram, or in fragments.
     Reply,
     BestEffort,
     Behind,
+    InTheNext,
     InParts,
     /// A token, of a liveliness get.
     #[cfg(feature = "liveliness-get")]
@@ -3321,6 +3322,9 @@ enum Unheard {
     NoReply,
     /// A reply to another member's get.
     OfAnother,
+    /// A reply to a get asked of the member that stands alone.
+    #[cfg(feature = "get-to-peer")]
+    Addressed,
 }
 
 #[cfg(all(feature = "query", feature = "queryable"))]
@@ -3329,6 +3333,7 @@ impl Unheard {
         Self::Reply,
         Self::BestEffort,
         Self::Behind,
+        Self::InTheNext,
         Self::InParts,
         #[cfg(feature = "liveliness-get")]
         Self::Token,
@@ -3336,6 +3341,8 @@ impl Unheard {
         Self::NoToken,
         Self::NoReply,
         Self::OfAnother,
+        #[cfg(feature = "get-to-peer")]
+        Self::Addressed,
     ];
 
     fn of_tokens(self) -> bool {
@@ -3352,7 +3359,7 @@ impl Unheard {
         }
         matches!(
             self,
-            Self::Reply | Self::BestEffort | Self::Behind | Self::InParts
+            Self::Reply | Self::BestEffort | Self::Behind | Self::InTheNext | Self::InParts
         )
     }
 
@@ -3376,14 +3383,17 @@ impl Unheard {
         let reply = encode_frame_with_response(2, reply, self != Self::BestEffort);
         match self {
             Self::Reply | Self::BestEffort | Self::OfAnother => vec![reply],
-            Self::Behind => {
+            #[cfg(feature = "get-to-peer")]
+            Self::Addressed => vec![reply],
+            Self::Behind | Self::InTheNext => {
                 let declares = fx::declare_envelope_decl_queryable(fx::decl_queryable(
                     1,
                     0,
                     Some("demo/asked"),
                 ));
                 let ahead = encode_frame_with_declare(2, declares, true);
-                vec![[&ahead[..], &reply[HEAD..]].concat()]
+                let behind = if self == Self::Behind { HEAD } else { 0 };
+                vec![[&ahead[..], &reply[behind..]].concat()]
             }
             Self::InParts => {
                 // Fragment, reliable: with more to come and the extension that says it is the first,
@@ -3416,8 +3426,9 @@ impl Unheard {
 /// An answer that comes from an address no member is at is read by nobody, and who asked is told that
 /// one was lost, once, before the get ends with the Final of the member that stands: so of a query and of
 /// a liveliness get, whichever channel it came by, behind another message, and in fragments. The
-/// CONTROLs are a node there that ends its answer and had none, and one that answers another member's
-/// get, of which nothing is told, and the get before the member's Final, which stands. Turned red by an
+/// CONTROLs are a node there that ends its answer and had none, one that answers another member's get,
+/// and one that answers a get asked of the member alone, whose frame was the last read, of which nothing
+/// is told, and the get before the member's Final, which stands. Turned red by an
 /// answer let go of with its frame (`multicast_rx::member_frame_in_place`), or with its fragment
 /// (`multicast_dispatch::ingest_multicast_fragment_in_place`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "query", feature = "queryable"))]
@@ -3445,6 +3456,12 @@ fn an_answer_from_an_address_of_no_member_is_told_lost_to_who_asked() {
             turns.for_ms(OPENING_MS);
             let since = network.datagrams.lock().unwrap().len();
             let mut ask = QueryOptions::get();
+            #[cfg(feature = "get-to-peer")]
+            if says == Unheard::Addressed {
+                ask = ask
+                    .with_target_peer([MEMBER; 4])
+                    .with_node_fallback(wz_session_core::peer_target::NodeFallback::Groups);
+            }
             ask.allowed_destination = wz_session_core::locality::Locality::Remote;
             ask.timeout_ms = GET_MS;
             let of = if says.of_tokens() {
@@ -3472,6 +3489,11 @@ fn an_answer_from_an_address_of_no_member_is_told_lost_to_who_asked() {
                 });
             }
             let asked = asked.expect("the get left");
+            // The last read of a member is of this one, which has not ended its answer.
+            let other = wz_session_core::query::response_final_for(!asked);
+            let other = encode_frame_with_response_final(0, other, true);
+            hand_in(&network, 1, MEMBER, &other);
+            turns.for_ms(1);
             for datagram in says.datagrams(asked) {
                 hand_in(&network, 1, STOCK, &datagram);
                 turns.for_ms(1);
@@ -3479,10 +3501,10 @@ fn an_answer_from_an_address_of_no_member_is_told_lost_to_who_asked() {
             assert!(!heard.lock().unwrap().1, "CONTROL: {says:?}: owed yet");
             let ends = if says.of_tokens() {
                 let ends = fx::declare_envelope_decl_final_with_interest(asked.into());
-                encode_frame_with_declare(0, ends, true)
+                encode_frame_with_declare(1, ends, true)
             } else {
                 let ends = wz_session_core::query::response_final_for(asked);
-                encode_frame_with_response_final(0, ends, true)
+                encode_frame_with_response_final(1, ends, true)
             };
             hand_in(&network, 1, MEMBER, &ends);
             turns.for_ms(5);

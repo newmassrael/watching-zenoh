@@ -595,6 +595,10 @@ pub enum IterationEvent<'a, 'f> {
     /// so a host tells who asked that a reply is missing. A message whose staged bytes end before
     /// the id it answers is told by the drop alone. `Copy`.
     AnswerOverlong(crate::network_message::Answered),
+    /// An answer came on a group from an address no member holds, whose records nobody reads, and is
+    /// lost, by what its first bytes say it answers: who sent it is not known, and the member a group
+    /// named last ([`IterationEvent::MulticastSource`]) did not. `Copy`.
+    AnswerUnread(crate::network_message::Answered),
     /// A part of an answer came, and is not its last: one of its fragments, or what a stream brought so
     /// far of the unit it lies in, told of to a host that hears parts ([`EventSink::hears_parts`]).
     /// Whoever asked, by what the answer's first bytes say, is being answered. A group names the member
@@ -2601,7 +2605,7 @@ impl EventSink for Unread {
 
 /// What a walk shows each record it reads to in place of a host ([`LentWalk::shown_to`]): whether it
 /// reads the next.
-#[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+#[cfg(wz_group_frames)]
 pub(crate) type Look<'f> = dyn Fn(&InPlaceRecord<'_, '_>) -> bool + 'f;
 
 /// What the records of a walk are read for. A key and a look are borrowed where they lie, so every walk
@@ -2628,7 +2632,7 @@ pub(crate) enum ReadTo<'f> {
     #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
     LateKeys,
     /// To be stepped over, each shown to this.
-    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    #[cfg(wz_group_frames)]
     Look(&'f &'f Look<'f>),
     /// To be stepped over up to the first that answers, whole or not, which is noted here.
     #[cfg(wz_hears_parts)]
@@ -3686,14 +3690,14 @@ fn takes_late<'f, F: EventSink + ?Sized>(
     )
 ))]
 // One body for every kind's read and every consumer, where a walk of the build is shown to a look.
-#[cfg_attr(any(wz_keeps_unmet, wz_hears_lists), cold, inline(never))]
-#[cfg_attr(not(any(wz_keeps_unmet, wz_hears_lists)), inline(always))]
+#[cfg_attr(wz_group_frames, cold, inline(never))]
+#[cfg_attr(not(wz_group_frames), inline(always))]
 fn pass_over<'f>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: &RecordPlace<'f, 'f>,
 ) -> bool {
     match place.to {
-        #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+        #[cfg(wz_group_frames)]
         ReadTo::Look(look) => lent_in_place(one, place.head).is_some_and(|record| !look(&record)),
         _ => {
             let _ = one;
@@ -4792,7 +4796,7 @@ impl<'a> LentWalk<'a> {
     /// The same walk showing each record to `look` where it lies, and to no host ([`Self::unlent`]),
     /// until `look` answers `false`: the walk ends behind that record. What a receive asks of records
     /// it hands to nobody, or before it hands them, is asked by the one record reader too.
-    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    #[cfg(wz_group_frames)]
     pub(crate) fn shown_to(mut self, look: &'a &'a Look<'a>) -> Self {
         self.lends = false;
         self.place.to = ReadTo::Look(look);
@@ -7127,7 +7131,7 @@ mod lending_walk_tests {
     /// Of a walk shown to a look each record is shown it, in order and by the number of its frame, up to
     /// the one it asks no more behind, where the walk ends as one that left the rest; the host is handed
     /// and told nothing. Turned red by a look asked again, or by a record handed beside it.
-    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    #[cfg(wz_group_frames)]
     #[test]
     fn a_walk_shown_to_a_look_ends_behind_the_record_it_asked_for() {
         let query = crate::request_build::laid_out::literal(5, "demo/query");

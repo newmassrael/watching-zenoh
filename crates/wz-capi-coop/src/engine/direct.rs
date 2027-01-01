@@ -1759,6 +1759,7 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::MulticastPeerReturned
             | IterationEvent::MulticastPeerBeganAnew(_)
             | IterationEvent::AnswerOverlong(_)
+            | IterationEvent::AnswerUnread(_)
             | IterationEvent::AnswerComes(_)
     )
 }
@@ -1768,6 +1769,9 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
 enum AnswerNews {
     /// It is lost.
     Lost,
+    /// It is lost, and came from no member of the group.
+    #[cfg(feature = "group")]
+    Unread,
     /// A part of it that is not its last came, read `at` this microsecond.
     #[cfg(feature = "advanced")]
     Part { at: u64 },
@@ -2901,16 +2905,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
-    /// Tell the get `answered` names that a reply to it was lost, one longer than the longest the
-    /// session rejoins: its caller is told so at its end, which is behind the reply on the link.
+    /// Tell the get `answered` names that a reply to it was lost, as `news` says how, one longer than the
+    /// longest the session rejoins or one of no member: its caller is told so at its end, which is behind
+    /// the reply on the link.
     #[cfg(feature = "query")]
     #[cold]
     #[inline(never)]
-    fn answer_lost(&mut self, answered: wz_session_core::network_message::Answered) {
+    fn answer_lost(
+        &mut self,
+        answered: wz_session_core::network_message::Answered,
+        news: AnswerNews,
+    ) {
         // What was taken to hand it by is another answer's to take.
         #[cfg(wz_leaves_answers)]
         self.let_go_answer();
-        self.of_answered(answered, AnswerNews::Lost);
+        self.of_answered(answered, news);
     }
 
     /// A part of a reply to the get `answered` names came, and is not its last: a subscriber's own get
@@ -2936,8 +2945,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "group")]
         use wz_session_core::network_message::Answered;
         let at = self.records.face.at();
+        // One unread came from no member, and the one the read named last sent another datagram.
         #[cfg(wz_group_senders)]
-        let sender = self.sender();
+        let sender = self
+            .sender()
+            .filter(|_| !matches!(news, AnswerNews::Unread));
         #[cfg(feature = "group")]
         let names = self.request_names();
         self.under_hold(|core| {
@@ -2956,6 +2968,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let member = None;
             match news {
                 AnswerNews::Lost => tables.lose_reply(get, answers, at, member),
+                #[cfg(feature = "group")]
+                AnswerNews::Unread => tables.lose_reply(get, answers, at, None),
                 #[cfg(feature = "advanced")]
                 AnswerNews::Part { at: now } => tables.hear_part(get, answers, at, member, now),
             }
@@ -5394,7 +5408,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "query")]
         if let IterationEvent::AnswerOverlong(answered) = event {
-            self.answer_lost(answered);
+            self.answer_lost(answered, AnswerNews::Lost);
+            return;
+        }
+        #[cfg(all(feature = "group", feature = "query"))]
+        if let IterationEvent::AnswerUnread(answered) = event {
+            self.answer_lost(answered, AnswerNews::Unread);
             return;
         }
         #[cfg(all(feature = "advanced", feature = "query"))]
