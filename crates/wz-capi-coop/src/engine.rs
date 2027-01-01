@@ -27378,13 +27378,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: DeclaredRow,
         word: Option<u64>,
         joins: bool,
-        going: &mut RowGoing<'s, Abi>,
+        going: &mut RowGoing<'s, '_, Abi>,
         closed: &mut bool,
     ) -> Option<Result<Result<(), MatchingListenerHandle>, StaleWord>> {
         let mut core = self.unreleased()?;
         *closed |= self.is_closing();
         let mut untold = Legs::untold(self.unheld_tx());
-        let taken = &mut going.taken;
+        let taken = &mut *going.taken;
         let removed = core
             .0
             .undo(row, word, Going::Told, joins, taken, &mut untold);
@@ -27444,7 +27444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// may have counted it as it was declared, lets go of it too.
     #[cold]
     #[inline(never)]
-    fn row_taken_back(&self, row: DeclaredRow, going: &mut RowGoing<'_, Abi>) {
+    fn row_taken_back(&self, row: DeclaredRow, going: &mut RowGoing<'_, '_, Abi>) {
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
         self.row_taken(row, going);
@@ -27452,7 +27452,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of `row`, taken out of the tables, and tell what its going moved, as `going` says, with
     /// nothing of the session held: its callback dropped, or waited for where a call of it runs.
-    fn row_taken(&self, row: DeclaredRow, going: &mut RowGoing<'_, Abi>) {
+    fn row_taken(&self, row: DeclaredRow, going: &mut RowGoing<'_, '_, Abi>) {
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
         // it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -31855,7 +31855,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held_back: HeldBack,
         says: Option<&MadeSays>,
         #[cfg(feature = "liveliness-by-key")] known: Option<pinned::KnownKeys>,
-        refused: &core::cell::RefCell<RowGoing<'s, Abi>>,
+        refused: &core::cell::RefCell<RowGoing<'s, '_, Abi>>,
     ) -> Result<(), DeclareRefusal> {
         // The subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
