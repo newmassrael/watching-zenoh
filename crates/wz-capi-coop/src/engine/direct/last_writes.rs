@@ -128,6 +128,7 @@ impl LinksWait {
     }
 
     /// Whether the link or the group at place `at` is waited for by the end of a batch window.
+    #[cfg(any(feature = "group", wz_window_waits))]
     fn ends_window_at(&self, at: usize) -> bool {
         #[cfg(wz_windows_wait)]
         let keeps = self.windows.contains(at);
@@ -174,13 +175,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// does and no longer (`Session::window_wait_us`), while the read task still makes that room. What is
     /// left of the time then.
     ///
+    /// Made where the window is closed and a stop that waited for no room left some of it held; a session
+    /// with none waits for no send's place here.
+    ///
     /// Each pass takes the places and the session as every step of the close does, in what `by` has left. A
     /// window on a link another thread has past that is left to it, as the rest of the close is, and what
     /// it held leaves ahead of that link's Close or is counted as the link goes.
     // Out of line: what a step of the windows notes would lie under all the close does after it.
     #[inline(never)]
     pub(in crate::engine) fn end_batching(&self, given_us: u64, by: &mut HoldersWait) -> u64 {
-        if !self.batching.load(Ordering::SeqCst) {
+        if self.batching.load(Ordering::SeqCst) == 0 {
             return given_us;
         }
         // Counted from ahead of the first pass, which may wait for a place.
