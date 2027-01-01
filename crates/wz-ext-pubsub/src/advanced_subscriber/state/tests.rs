@@ -4309,3 +4309,15 @@ fn a_need_is_asked_again_and_settled_by_one_rule() {
     assert_eq!(plain.settled(2, GetOutcome::Answered, false), Some(2));
     assert_eq!(plain.need(), Attempt::NEW.need());
 }
+
+/// A source's row is held once per source, so what a need's record is made of must not widen it.
+/// Turned red by a field, or by a nested record whose padding is not reused.
+#[cfg(all(
+    feature = "engine-host",
+    not(feature = "advanced-retention"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn a_source_row_takes_these_bytes() {
+    assert!(core::mem::size_of::<SourceState>() <= 56);
+}
