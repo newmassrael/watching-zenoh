@@ -242,7 +242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if core::mem::take(&mut wait.room_told) {
                 let us = left_us.min(LOOK_US);
                 super::super::sleep_idle(us);
-                wait.rested(us);
+                wait.rested(us, false);
             } else {
                 self.rest_for_room(&mut wait, left_us, by);
             }
