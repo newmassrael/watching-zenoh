@@ -28,7 +28,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
-use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::reply_sink::{LostBefore, ReplyRef};
 use wz_session_core::row_callback::EntityCallback;
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint};
 use wz_session_core::serde_codec::z_serialize;
@@ -402,6 +402,16 @@ impl Script {
 
     /// [`Self::reply`], where a message of the node was lost since the reply before (`after_loss`).
     fn reply_after(&self, get: usize, reply: &InboundReply, after_loss: bool) {
+        let after_loss = if after_loss {
+            LostBefore::OfAny
+        } else {
+            LostBefore::Nothing
+        };
+        self.reply_past(get, reply, after_loss);
+    }
+
+    /// [`Self::reply`], after what was lost that `after_loss` says.
+    fn reply_past(&self, get: usize, reply: &InboundReply, after_loss: LostBefore) {
         let callback = self.calling(get, 0);
         callback.call(&ReplyRef {
             after_loss,
@@ -9184,6 +9194,162 @@ fn a_sample_a_history_lost_is_asked_for_again_where_its_answers_fill_the_room() 
         });
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What one node lost is no loss of another's: a history of two nodes each of whose samples an answer
+/// brought after none was lost is whole, and is asked for no more. It is of every source that node has one of,
+/// one first met after it too. The CONTROL is a loss nobody names the node of, after which the other's
+/// first is asked for again. Turned red by a loss of one node told of every source
+/// (`State::follows_loss`), or of the one it was told with alone.
+#[test]
+fn what_one_node_lost_is_told_of_its_own_sources_alone() {
+    use LostBefore::{Nothing, OfAny, OfResponder};
+    /// Who a sample is of: the node that loses, its numbered publisher, or the other node.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Of {
+        Loses,
+        Numbers,
+        Other,
+    }
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let sample = |of: Of, v: u8| match of {
+        Of::Loses => stamped(v),
+        Of::Numbers => reply(u32::from(v), v),
+        Of::Other => {
+            let mut other = stamped(v);
+            if let InboundReplyBody::Put { timestamp, .. } = &mut other.body {
+                *timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x03]).unwrap());
+            }
+            other
+        }
+    };
+    for (name, loses, lost, met_after, asked) in [
+        ("one node's", Of::Loses, OfResponder, Of::Other, 2),
+        ("CONTROL: of nobody named", Of::Loses, OfAny, Of::Other, 3),
+        (
+            "another source of it",
+            Of::Numbers,
+            OfResponder,
+            Of::Loses,
+            3,
+        ),
+    ] {
+        counting_in(1024 * 1024, &options, |script, _, losses| {
+            // Each answer loses one the other brings, and the other source comes behind that.
+            for (get, held) in [[1, 3, 4, 5], [1, 2, 3, 5]].iter().enumerate() {
+                let mut before = 0;
+                for &v in held {
+                    let after = if v == before + 1 { Nothing } else { lost };
+                    script.reply_past(get, &sample(loses, v), after);
+                    before = v;
+                }
+                for v in [11, 12] {
+                    script.reply_past(get, &sample(met_after, v), Nothing);
+                }
+                script.calling(get, 0).note_end(GetOutcome::HOLED_EARLIER);
+                script.end_leg(get, 0);
+            }
+            assert_eq!(script.get_count(), asked, "{name}");
+            assert_eq!(losses.load(Ordering::SeqCst), 0, "{name}");
+        });
+    }
+}
+
+/// A node that gave all of its answer, nothing lost, ends the wait of its own publisher, whose samples go
+/// on while another node's history is asked for again: gone on, they are whole still, and the history is
+/// over as the other's is. The CONTROLS are a loss nobody names the node of after them, which may be of a
+/// sample of theirs another node keeps, and samples an earlier answer left a hole between, which the whole
+/// one begins past, and all of the other's lost each time: what nobody can say of is counted. Turned red by
+/// one that went on whole taken for one nothing is known of (`State::node_answered`), by a loss of
+/// anybody's that leaves it whole (`State::follows_loss`), by a wait that ends whole whatever is held, or
+/// by what went on whole taken for the word of every node (`State::history_told`).
+#[test]
+fn what_went_on_whole_leaves_no_hole_in_the_history_of_every_node() {
+    use LostBefore::{Nothing, OfAny, OfResponder};
+    type Part = &'static [(u8, LostBefore)];
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let of = |node: u8, v: u8| {
+        let mut sample = stamped(v);
+        if let InboundReplyBody::Put { timestamp, .. } = &mut sample.body {
+            *timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[node]).unwrap());
+        }
+        sample
+    };
+    let (own, other) = (0x02, 0x03);
+    // What each answer brings of the node heard, with the first of which or the second it is heard whole,
+    // what the other's loses in the first, none for all of it in each, and how many are counted and asked.
+    type Cell = (
+        &'static str,
+        [Part; 2],
+        usize,
+        Option<LostBefore>,
+        (u64, usize),
+    );
+    let cells: [Cell; 4] = [
+        (
+            "whole",
+            [&[(1, Nothing), (2, Nothing)], &[]],
+            0,
+            Some(OfResponder),
+            (0, 2),
+        ),
+        (
+            "CONTROL: of nobody named",
+            [&[(1, Nothing), (2, Nothing)], &[]],
+            0,
+            Some(OfAny),
+            (1, 3),
+        ),
+        (
+            "CONTROL: past a hole",
+            [&[(1, Nothing), (3, OfResponder)], &[(5, Nothing)]],
+            1,
+            Some(OfResponder),
+            (1, 3),
+        ),
+        (
+            "CONTROL: all of the other's",
+            [&[(1, Nothing), (2, Nothing)], &[]],
+            0,
+            None,
+            (1, 4),
+        ),
+    ];
+    for (name, brings, heard_at, lost, expected) in cells {
+        counting_in(1024 * 1024, &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            for get in 0..expected.1 {
+                for &(v, after) in brings.get(get).copied().unwrap_or_default() {
+                    script.reply_past(get, &of(own, v), after);
+                }
+                if get == heard_at {
+                    let node = SessionZid::new(&[own]).unwrap();
+                    script.answered.lock().unwrap().push(node);
+                    tell_room(script, false);
+                    let went: Vec<u8> = brings.concat().iter().map(|&(v, _)| v).collect();
+                    assert_eq!(*delivered.lock().unwrap(), went, "{name}");
+                }
+                // The other's answer loses one the next brings.
+                if let Some(lost) = lost {
+                    script.reply_past(get, &of(other, 11), Nothing);
+                    if get != 0 {
+                        script.reply_past(get, &of(other, 12), Nothing);
+                    }
+                    let after = if get == 0 { lost } else { Nothing };
+                    script.reply_past(get, &of(other, 13), after);
+                }
+                let end = if lost.is_some() {
+                    GetOutcome::HOLED_EARLIER
+                } else {
+                    GetOutcome::HOLED
+                };
+                script.calling(get, 0).note_end(end);
+                script.end_leg(get, 0);
+            }
+            let came = (losses.load(Ordering::SeqCst), script.get_count());
+            assert_eq!(came, expected, "{name}");
+        });
+    }
 }
 
 /// Two histories out at once, whose answers come among each other: together whole they count nothing, and

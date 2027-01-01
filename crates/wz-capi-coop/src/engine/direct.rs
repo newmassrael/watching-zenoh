@@ -2979,7 +2979,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            tables_mut(&mut core.app).miss_replies(at, member, sender);
+            #[cfg(all(feature = "group", feature = "query"))]
+            let alone = core.faces.tag_beside(at, sender, None).is_none();
+            #[cfg(not(all(feature = "group", feature = "query")))]
+            let alone = true;
+            tables_mut(&mut core.app).miss_replies(at, member, sender, alone);
         });
     }
 
