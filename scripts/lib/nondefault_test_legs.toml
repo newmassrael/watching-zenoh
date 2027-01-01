@@ -14849,10 +14849,6 @@
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
-
-# What a member that reads no list of the session's is owed of a get (`group-key-form`).
-"wz-session-core:session_tables::tests::a_member_of_another_list_owes_no_more_past_its_final:b322dcbd" = "wz-session-core|hook|session_tables::tests::a_member_of_another_list_owes_no_more_past_its_final|"
-"wz-session-core:session_tables::tests::a_member_of_another_list_owes_no_more_past_its_final:b322dcbd group-key-form" = ""
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742" = "wz-session-core|hook|session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends|"
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 carries-interest-answer" = ""
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-subscriber" = ""

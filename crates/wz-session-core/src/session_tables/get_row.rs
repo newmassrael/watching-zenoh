@@ -409,8 +409,8 @@ const _: () = assert!(
     "a row of the table of entities is one the own tokens' walk cannot name"
 );
 
-/// Whether the member `node` of the group at place `at`, whose records are handed under the tag
-/// `sender`, owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
+/// Whether the node `node` of the group at place `at`, tagged `tag`
+/// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
 /// one the column tells apart from no other. What a get's row and one taken out of it
 /// ([`super::TakenGet::owes_member`]) are read by.
 #[cfg(feature = "session-multicast")]
@@ -418,7 +418,7 @@ pub(super) fn member_owes(
     owed: &impl crate::get_legs::LegColumn,
     #[cfg(feature = "addressed-gets")] answerer: Option<&crate::session_zid::SessionZid>,
     at: usize,
-    sender: u64,
+    tag: u64,
     node: &[u8],
 ) -> Option<bool> {
     #[cfg(feature = "addressed-gets")]
@@ -427,7 +427,7 @@ pub(super) fn member_owes(
     }
     #[cfg(not(feature = "addressed-gets"))]
     let _ = node;
-    owed.member_owes(at, sender)
+    owed.member_owes(at, tag)
 }
 
 /// How a get judges the replies it takes.
@@ -610,28 +610,28 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.is_of(GetKind::Snapshot) && self.fate() == GetFate::Standing
     }
 
-    /// Whether the face at place `at` owes the get a Final, and where a group's member is named by the
-    /// tag `sender` (0 for a link's peer), whether that member may be one that does
+    /// Whether the face at place `at` owes the get a Final, and where a group's node is named by its
+    /// tag `node` (0 for a link's peer), whether that node may be one that does
     /// (`crate::get_legs::LegColumn::member_owes`).
     #[cfg(feature = "storage-profile")]
-    pub(super) fn owes_from(&self, at: usize, sender: u64) -> bool
+    pub(super) fn owes_from(&self, at: usize, node: u64) -> bool
     where
         L: crate::get_legs::LegColumn,
     {
         #[cfg(feature = "session-multicast")]
-        let over = self.owed.member_owes(at, sender) == Some(false);
+        let over = self.owed.member_owes(at, node) == Some(false);
         #[cfg(not(feature = "session-multicast"))]
         let over = {
-            let _ = sender;
+            let _ = node;
             false
         };
         !over && self.owed.owes(at)
     }
 
-    /// Whether the member `node` of the group at place `at`, tagged `sender`, owes the get its Final
+    /// Whether the node `node` of the group at place `at`, tagged `tag`, owes the get its Final
     /// ([`member_owes`]).
     #[cfg(feature = "session-multicast")]
-    pub(super) fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool>
+    pub(super) fn owes_member(&self, at: usize, tag: u64, node: &[u8]) -> Option<bool>
     where
         L: crate::get_legs::LegColumn,
     {
@@ -640,7 +640,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             #[cfg(feature = "addressed-gets")]
             self.answerer.as_ref(),
             at,
-            sender,
+            tag,
             node,
         )
     }

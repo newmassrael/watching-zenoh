@@ -46,9 +46,9 @@ pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
 /// ([`LegColumn::owe`]) and reads no ended debt again. Zero is a word no group ever held, and the first
 /// word is the first one taken, so a get asked of no group reads it alone.
 ///
-/// The words the debts leave are shared evenly between them: a bit for each of the first rows of the
-/// group's member table, set while the member there owes. The Finals are counted beside them, as a node
-/// says one Final however many of the rows are its, and a member past the bits is told apart from none.
+/// The words the debts leave are shared evenly between them: a bit for each of the first tags of the
+/// group's nodes (`crate::multicast_dispatch::MulticastDispatcher::node_tag`), set while the node owes. A
+/// node says one Final however many addresses it stands at, and one past the bits is told apart from none.
 #[derive(Clone, Copy)]
 struct GroupDebt(u32);
 
@@ -211,27 +211,26 @@ fn group_owes_on(groups: &mut [u32], at: usize) -> bool {
     finals > 0
 }
 
-/// The row of the group's member table the tag `sender` names, past every row for a link's peer, tagged 0.
+/// Which of a group's nodes the tag `node` names, past every one for a link's peer, tagged 0.
 #[cfg(feature = "session-multicast")]
-fn member_row(sender: u64) -> u64 {
-    crate::wire_id::sender_tag(sender).wrapping_sub(1)
+fn member_nth(node: u64) -> u64 {
+    node.wrapping_sub(1)
 }
 
-/// The bit of the member tagged `sender` in its word ([`member_word`]).
+/// The bit of the node tagged `node` in its word ([`member_word`]).
 #[cfg(feature = "session-multicast")]
-fn member_bit(sender: u64) -> u32 {
-    1u32.wrapping_shl(member_row(sender) as u32)
+fn member_bit(node: u64) -> u32 {
+    1u32.wrapping_shl(member_nth(node) as u32)
 }
 
-/// Which word holds the bit of the member of the group at place `at` whose records are handed under the
-/// tag `sender`: past them all for a link's peer, a member of a row past the group's bits, and a group the
-/// get was not asked of.
+/// Which word holds the bit of the node tagged `node` of the group at place `at`: past them all for a
+/// link's peer, a node past the group's bits, and a group the get was not asked of.
 #[cfg(feature = "session-multicast")]
 #[cold]
 #[inline(never)]
-fn member_word(groups: &[u32], at: usize, sender: u64) -> usize {
+fn member_word(groups: &[u32], at: usize, node: u64) -> usize {
     let (words, nth) = (groups.len(), debt_of(groups, at));
-    let word = member_row(sender) >> u32::BITS.trailing_zeros();
+    let word = member_nth(node) >> u32::BITS.trailing_zeros();
     let share = share(words, debts(groups));
     if nth >= words || word >= share as u64 {
         return words;
@@ -680,21 +679,21 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// Whether no face owes the get anything.
     fn is_empty(&self) -> bool;
 
-    /// Whether the member of the group at place `at` whose records are handed under the tag `sender`
-    /// (`crate::driver_loop::InPlaceRecord::sender`) owes the get its Final: `None` for one told apart
-    /// from no other, a link's peer, tagged 0, among them.
+    /// Whether the node tagged `node` of the group at place `at`
+    /// (`crate::multicast_dispatch::MulticastDispatcher::node_tag`) owes the get its Final: `None` for one
+    /// told apart from no other, a link's peer, tagged 0, among them.
     #[cfg(feature = "session-multicast")]
-    fn member_owes(&self, at: usize, sender: u64) -> Option<bool>;
+    fn member_owes(&self, at: usize, node: u64) -> Option<bool>;
 
-    /// That member owes the get its Final from now on, or no more: whether it did, as
+    /// That node owes the get its Final from now on, or no more: whether it did, as
     /// [`Self::member_owes`] says it. The group's count is not touched.
     #[cfg(feature = "session-multicast")]
-    fn set_member(&mut self, at: usize, sender: u64, owes: bool) -> Option<bool>;
+    fn set_member(&mut self, at: usize, node: u64, owes: bool) -> Option<bool>;
 
-    /// The member of the group at place `at` tagged `sender` came again since the get was asked: whether
+    /// The node tagged `node` of the group at place `at` came again since the get was asked: whether
     /// it owes the get its Final, which is noted for the group ([`Self::asks_again`]).
     #[cfg(feature = "session-multicast")]
-    fn came_again(&mut self, at: usize, sender: u64) -> bool;
+    fn came_again(&mut self, at: usize, node: u64) -> bool;
 
     /// Whether a member of the group at place `at` that owed the get its Final came again since it was
     /// asked, and the group owes it still.
@@ -759,25 +758,25 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     #[cfg(feature = "session-multicast")]
-    fn member_owes(&self, at: usize, sender: u64) -> Option<bool> {
+    fn member_owes(&self, at: usize, node: u64) -> Option<bool> {
         let groups = rows_of(&self.groups);
-        let bits = groups.get(member_word(groups, at, sender))?;
-        Some(bits & member_bit(sender) != 0)
+        let bits = groups.get(member_word(groups, at, node))?;
+        Some(bits & member_bit(node) != 0)
     }
 
     #[cfg(feature = "session-multicast")]
-    fn set_member(&mut self, at: usize, sender: u64, owes: bool) -> Option<bool> {
+    fn set_member(&mut self, at: usize, node: u64, owes: bool) -> Option<bool> {
         let groups = rows_of_mut(&mut self.groups);
-        let word = member_word(groups, at, sender);
-        let (bits, bit) = (groups.get_mut(word)?, member_bit(sender));
+        let word = member_word(groups, at, node);
+        let (bits, bit) = (groups.get_mut(word)?, member_bit(node));
         let owed = *bits & bit != 0;
         *bits = if owes { *bits | bit } else { *bits & !bit };
         Some(owed)
     }
 
     #[cfg(feature = "session-multicast")]
-    fn came_again(&mut self, at: usize, sender: u64) -> bool {
-        if !self.owes(at) || self.member_owes(at, sender) != Some(true) {
+    fn came_again(&mut self, at: usize, node: u64) -> bool {
+        if !self.owes(at) || self.member_owes(at, node) != Some(true) {
             return false;
         }
         let groups = rows_of_mut(&mut self.groups);

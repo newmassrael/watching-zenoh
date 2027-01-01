@@ -1117,19 +1117,14 @@ pub(super) trait FaceGroups {
             .map(|_| 0)
     }
 
-    /// The tag past `after` of another address the node that says a record of the face at place `at` of
-    /// `faces` under the tag `sender` stands at there.
+    /// The tag of the node that says a record of the face at place `at` of `faces` under the tag `sender`,
+    /// which a get's debt is kept by.
     #[cfg(all(feature = "group", feature = "query"))]
-    fn tag_beside(
-        faces: &FaceTable<Self>,
-        at: usize,
-        sender: u64,
-        after: Option<u64>,
-    ) -> Option<u64>
+    fn node_tag(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<u64>
     where
         Self: RowParts + Sized,
     {
-        let _ = (faces, at, sender, after);
+        let _ = (faces, at, sender);
         None
     }
 }
@@ -1390,8 +1385,8 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
     }
 
     #[cfg(all(feature = "group", feature = "query"))]
-    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64> {
-        Rec::tag_beside(self, at, sender, after)
+    fn node_tag(&self, at: usize, sender: u64) -> Option<u64> {
+        Rec::node_tag(self, at, sender)
     }
 
     // Out of line: the node of a group's member lies behind its table, and three walks begin with it.
@@ -1562,9 +1557,9 @@ pub(super) trait FaceSets {
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn token_beside(&self, said: &SaidToken, at: (usize, Option<u64>)) -> Option<u64>;
 
-    /// [`FaceGroups::tag_beside`] of the face at place `at`.
+    /// [`FaceGroups::node_tag`] of the face at place `at`.
     #[cfg(all(feature = "group", feature = "query"))]
-    fn tag_beside(&self, at: usize, sender: u64, after: Option<u64>) -> Option<u64>;
+    fn node_tag(&self, at: usize, sender: u64) -> Option<u64>;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -2437,8 +2432,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     }
 
     /// The member of the group at `face` tagged `tag`, 0 for a link's peer, said its Final of the get
-    /// `handle` names: its node owes no other, at whichever of its addresses. Whether it owed one at any
-    /// of them, or may have, so that the Final ends a leg (`SessionTables::end_member`): a link's peer
+    /// `handle` names: its node owes no other, at whichever of its addresses. Whether it owed one, or
+    /// may have, so that the Final ends a leg (`SessionTables::end_member`): a link's peer
     /// is asked no more than its leg says.
     #[cfg(all(feature = "group", feature = "query"))]
     #[inline]
@@ -2447,14 +2442,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             return true;
         }
         let at = face.at();
-        let (mut said, mut after, mut owed) = (tag, None, false);
-        loop {
-            owed |= self.app.tables.end_member(handle, at, said);
-            let Some(other) = self.faces.tag_beside(at, tag, after) else {
-                return owed;
-            };
-            (said, after) = (other, Some(other));
-        }
+        (self.faces.node_tag(at, tag))
+            .is_some_and(|node| self.app.tables.end_member(handle, at, node))
     }
 
     /// What a lost link of face `id` takes with it: what its peer declared, the legs of the gets
@@ -5637,8 +5626,8 @@ pub(super) mod test_faces {
         }
 
         #[cfg(all(feature = "group", feature = "query"))]
-        fn tag_beside(&self, _: usize, _: u64, _: Option<u64>) -> Option<u64> {
-            None
+        fn node_tag(&self, _: usize, sender: u64) -> Option<u64> {
+            Some(sender)
         }
 
         #[cfg(feature = "liveliness")]
