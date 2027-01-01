@@ -5578,8 +5578,10 @@ mod asked {
     /// owe the read no send, so no step waits for the place. Turned red by a Final sent past the
     /// held place, or one dropped or left in its row once the place is free (`keep_final`,
     /// `Session::write_owed`), or by a step that waits for the place once a member's JOIN re-armed
-    /// its due (`GroupPump::owes_sends`). Run under each seed of `SEEDS`, both members stepped by
-    /// the test's turns; the other thread only holds the place.
+    /// its due (`GroupPump::owes_sends`) or ended the last ask (`GroupNotes::end_ask`), which the
+    /// other thread, holding it no longer than `HELD_NS`, lets go of so the test says it. Run under
+    /// each seed of `SEEDS`, both members stepped by the test's turns; the other thread only holds
+    /// the place.
     #[cfg(all(
         feature = "threads",
         feature = "std",
@@ -5591,6 +5593,9 @@ mod asked {
         use std::sync::atomic::Ordering::Relaxed;
 
         use wz_host_sync::Parker;
+
+        /// The most the place is held, of the host's time: past any run in which no step waits.
+        const HELD_NS: u64 = 60_000_000_000;
 
         /// Lets go of the place as it is dropped, however the closure that holds it ends, so the
         /// thread that holds the place never outlives it.
@@ -5619,13 +5624,14 @@ mod asked {
             members_know_each_other(&turns, &first, &second);
 
             let (held, released) = (Parker::new(), Parker::new());
+            let waited_out = core::sync::atomic::AtomicBool::new(false);
             let seen = std::thread::scope(|threads| {
                 let let_go = LetsGo(&released);
                 let engine: &WorldMember = &second;
                 let holder = threads.spawn(|| {
                     let answer = engine.holding_the_group_place(|| {
                         held.unpark();
-                        released.park();
+                        waited_out.store(!released.park_timeout_ns(HELD_NS), Relaxed);
                     });
                     // Woken too where there was no place to hold, which the join below tells.
                     held.unpark();
@@ -5640,6 +5646,10 @@ mod asked {
                 turns.until("two beacons of the first", || {
                     network.beacons_of(1) >= beacons + 2
                 });
+                assert!(
+                    !waited_out.load(Relaxed),
+                    "seed {seed:#x}: a step stood behind the thread that held the place"
+                );
                 let tries = second.takes.owed_place_waits.load(Relaxed);
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
