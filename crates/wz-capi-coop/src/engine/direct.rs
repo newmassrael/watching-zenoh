@@ -6688,12 +6688,17 @@ struct Planning<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     held: Option<PlanHeld<'a, L, C, Abi>>,
 }
 
+/// What a decision is made over while a plan holds the session (`Planning::parts`): the session's
+/// state, and the legs the faces are told through.
+#[cfg(wz_plans)]
+type DecidedOver<'p, L, C, Abi> = (&'p mut EngineState<L, C, Abi>, Legs<'p, C, L, Abi>);
+
 #[cfg(wz_plans)]
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Planning<'a, L, C, Abi>
 {
-    /// The session's state and the legs the decision tells the faces through, while it is held.
-    fn parts(&mut self) -> Option<(&mut EngineState<L, C, Abi>, Legs<'_, C, L, Abi>)> {
+    /// What the decision is made over, while the session is held.
+    fn parts(&mut self) -> Option<DecidedOver<'_, L, C, Abi>> {
         let Self { engine, slot, held } = self;
         let (core, tx) = held.as_mut()?.parts();
         Some((

@@ -9348,9 +9348,12 @@ impl<Abi: EngineCallbacks> RowGoing<'_, Abi> {
 
 /// How an operation that declares takes back what a link refused, handed what it decided: called under
 /// the hold the refusal is read in, before it is let go of, so nothing else writes the faces what the
-/// operation answers it did not declare. `None` for an operation that takes nothing back.
-type TakesBack<'b, U, L, C, Abi> =
-    Option<&'b mut dyn FnMut(&U, &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>)>;
+/// operation answers it did not declare.
+type TakeBack<'b, U, L, C, Abi> =
+    &'b mut dyn FnMut(&U, &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>);
+
+/// The [`TakeBack`] of an operation that has one: `None` for one that takes nothing back.
+type TakesBack<'b, U, L, C, Abi> = Option<TakeBack<'b, U, L, C, Abi>>;
 
 /// What the decision of a declaration ([`Session::declare_row`]) leaves the call past the
 /// session's lock, in the call's own place.
@@ -24359,7 +24362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_back_untold(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        take_back: &mut dyn FnMut(&(), &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+        take_back: TakeBack<'_, (), L, C, Abi>,
     ) {
         take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
     }
