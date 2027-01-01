@@ -2158,7 +2158,8 @@ unsafe fn ask_history<E: SubscriberHost>(
                     Finish::Source(tag) => Some(tag),
                     _ => None,
                 };
-                let nodes = engine.nodes_came();
+                // Read for a source alone.
+                let nodes = of.map_or(0, |_| engine.nodes_came());
                 decide(shared, |state| state.note_asking(of, by, nodes, at))
             };
             if by != now.saturating_add(u64::from(timeout_ms)) {
