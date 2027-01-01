@@ -1653,6 +1653,142 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
     });
 }
 
+/// A publisher with a face to each of two peers, whose streams take nothing from here on.
+#[cfg(feature = "listen")]
+fn two_stopped_peers(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
+    let peers = [
+        stand_in(sim, STAND_IN_AT, ROUTER_ZID),
+        stand_in(sim, SECOND_AT, 0xc8),
+    ];
+    let publisher = publisher(sim);
+    publisher
+        .attach_face(&format!("tcp/{SECOND_AT}"))
+        .expect("the second peer is dialled");
+    sim.steps_until(&publisher, 0, "both faces to be up", || {
+        publisher.faces_up() == 2
+    });
+    sim.rest(&publisher);
+    sim.withhold_room(STAND_IN_AT);
+    sim.withhold_room(SECOND_AT);
+    (peers, publisher)
+}
+
+/// What a put of `payload` under `congestion` is answered, and the session's clock it took.
+#[cfg(feature = "listen")]
+fn timed_put(
+    sim: &Sim,
+    publisher: &EngineHold<IpEngine>,
+    payload: &[u8],
+    congestion: CongestionControl,
+) -> (bool, u64) {
+    let started = sim.clock().now_us();
+    let answer = publisher.publish_on_wire_all(KEY, &WireKey::literal(), payload, &put(congestion));
+    (answer.is_ok(), sim.clock().now_us() - started)
+}
+
+/// A droppable put two peers have no room for waits `wait_before_drop` once over them both, whichever
+/// way its sends wait, and is told. CONTROL: a put found both links full. Turned red by a send that
+/// gives each link the put's whole wait (`Session::write_lane`, `Session::send_on_links`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_droppable_put_to_two_full_links_waits_once_in_all() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_peers, publisher) = two_stopped_peers(&sim);
+        let waited = (0..FILL_AT_MOST)
+            .map(|n| {
+                timed_put(
+                    &sim,
+                    &publisher,
+                    &payload(2, n, PAYLOAD),
+                    CongestionControl::Drop,
+                )
+            })
+            .find(|(_, took_us)| *took_us > 0);
+        assert_eq!(waited, Some((false, DROP_WAIT_US)), "one wait, and told");
+        assert_eq!(publisher.faces_up(), 2, "a drop ends no link");
+    });
+}
+
+/// Where each link's room is waited for in its own send, a droppable put whose first peer reads again
+/// within the wait has for the second what the first left of it: the first hears the put, and the put
+/// returns as its one wait ends. Turned red by a second link asked for the whole wait, or for none of it
+/// once the first waited.
+#[cfg(all(feature = "listen", wz_in_place))]
+#[test]
+fn a_droppable_put_has_for_its_next_link_what_the_one_before_left_of_its_wait() {
+    const FIRST_US: u64 = DROP_WAIT_US / 4;
+    /// When the second peer reads again: inside the put's one wait, or never in it.
+    const SECOND_US: [Option<u64>; 2] = [Some(DROP_WAIT_US / 2), None];
+    each_seed(|seed| {
+        for second_us in SECOND_US {
+            let sim = Sim::new(seed);
+            let ([first, second], publisher) = two_stopped_peers(&sim);
+            let now_us = sim.clock().now_us();
+            sim.room_again_at(STAND_IN_AT, now_us + FIRST_US);
+            if let Some(second_us) = second_us {
+                sim.room_again_at(SECOND_AT, now_us + second_us);
+            }
+            let short = payload(2, 0, PAYLOAD);
+            let answer = timed_put(&sim, &publisher, &short, CongestionControl::Drop);
+            assert_eq!(
+                answer,
+                (true, second_us.unwrap_or(DROP_WAIT_US)),
+                "the second peer reads at {second_us:?}"
+            );
+            sim.rest(&publisher);
+            let expected = [short];
+            assert_heard(&heard(&first), &expected, "the first hears it");
+            let took = usize::from(second_us.is_some());
+            assert_heard(&heard(&second), &expected[..took], "the second in time");
+        }
+    });
+}
+
+/// What one droppable put left of its wait bounds no message after it: where each link's room is waited
+/// for in its own send, a droppable put only the second link has no room for waits its whole wait
+/// there, and a blocking put, whose wait is each peer's, the whole of its own on the second however long
+/// it waited on the first. CONTROL: the put before them found both links full. Turned red by a wait the
+/// walk of a put's links leaves named on a link (`SessionLinkActions::set_drop_wait_left`), or by a
+/// blocking put bounded as a droppable one is.
+#[cfg(all(feature = "listen", wz_in_place))]
+#[test]
+fn what_a_droppable_put_left_of_its_wait_bounds_no_put_after_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let ([_first, second], publisher) = two_stopped_peers(&sim);
+        let put = |n, congestion| timed_put(&sim, &publisher, &payload(4, n, PAYLOAD), congestion);
+        assert_eq!(
+            put(0, CongestionControl::Drop),
+            (false, DROP_WAIT_US),
+            "CONTROL"
+        );
+        room_again(STAND_IN_AT);
+        assert_eq!(
+            put(1, CongestionControl::Drop),
+            (true, DROP_WAIT_US),
+            "the second link is waited for its whole wait"
+        );
+        sim.withhold_room(STAND_IN_AT);
+        let (first_us, second_us) = (CLOSE_WAIT_US / 2, CLOSE_WAIT_US);
+        let now_us = sim.clock().now_us();
+        sim.room_again_at(STAND_IN_AT, now_us + first_us);
+        sim.room_again_at(SECOND_AT, now_us + second_us);
+        assert_eq!(
+            put(2, CongestionControl::Block),
+            (true, second_us),
+            "a blocking put waits for each peer its whole wait"
+        );
+        sim.rest(&publisher);
+        assert_heard(
+            &heard(&second),
+            &[payload(4, 2, PAYLOAD)],
+            "the second peer",
+        );
+        assert_eq!(publisher.faces_up(), 2, "no link ended");
+    });
+}
+
 /// A session with two peer faces that closes while the stream of one holds part of a put's frame
 /// tells each peer its end: the cut face's peer hears the put whole and reads the Close behind it,
 /// and the other face's peer hears the same, whichever lock a send to a face is made under. Where a
