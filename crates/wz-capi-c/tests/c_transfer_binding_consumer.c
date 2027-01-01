@@ -128,9 +128,11 @@ static void check_binding(const z_loaned_session_t *session) {
     memset(&options, 0xa5, sizeof options);
     options.struct_size = sizeof options;
     wz_capi_c_transfer_binding_options_default(&options);
-    CHECK(sizeof options == 16, "the options are %zu bytes", sizeof options);
+    CHECK(sizeof options == 40, "the options are %zu bytes", sizeof options);
     CHECK(options.struct_size == sizeof options, "the default size is %zu", options.struct_size);
     CHECK(options.time_base == NULL, "the default names a time base");
+    CHECK(options.wake == NULL && options.wake_drop == NULL && options.wake_context == NULL,
+          "the default names a wake");
 
     /* Unbound it is not driven, and a refused bind leaves it unbound. */
     uint64_t next_ms = 0;
