@@ -2303,6 +2303,14 @@ pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
     | (cfg!(feature = "storage-profile") as u16) << 9
     | (cfg!(wz_token_lists) as u16) << 10;
 
+/// The bytes a write filter's row takes for its sets of faces past the word one set takes where the
+/// table holds no faces besides its dial ([`told::ROW_FACES`]): the faces that answered and, where
+/// the row keeps them, those told. It grows with the faces and groups the build is sized for, and
+/// with no column of [`WRITE_FILTER_ROW_FEATURES`].
+pub const WRITE_FILTER_ROW_FACE_BYTES: usize = (told::ROW_FACES.div_ceil(u8::BITS as usize)
+    - (u16::BITS / u8::BITS) as usize)
+    * (1 + cfg!(feature = "told-rows") as usize);
+
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, read where
 /// they lie while the row stands, so the ABI keeps no record of the entity of
 /// its own: the entity's id, written as the row is put by the entity's one declaration

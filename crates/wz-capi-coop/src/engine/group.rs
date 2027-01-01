@@ -2409,6 +2409,7 @@ impl GroupRow {
     /// (`GroupFace::ask_every_token`): the one before it, and always one that says
     /// whose it is, by which a member
     /// knows the ask from what a program asks (`wz_session_core::interest_build::TOKENS_AGAIN`).
+    #[cfg(any(feature = "liveliness", test))]
     fn tokens_ask(
         &self,
         id: wz_session_core::wire_id::InterestId,
@@ -7804,7 +7805,7 @@ impl<
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
-    #[cfg(any(feature = "interest-answer", feature = "query"))]
+    #[cfg(feature = "interest-answer")]
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         let table = self.member_table()?;
         Some(table.sender_at(table.row_of(addr)?))
