@@ -889,7 +889,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> direct::FaceLeg<C, D, Droppe
 
 /// One put as each of the session's links is sent it ([`Session::send_on_links`]): the key as
 /// the session's tables name it, and how it rides.
+#[repr(C)]
 pub(in crate::engine) struct LinkLeg<'a> {
+    /// The caller's report of the put's sends, link by link, which each face's send of the leg
+    /// settles by the face's place (`ReportedLegs::settle_on`); `None` for a put that states none.
+    /// First, as in a kept put (`KeptBeside::report`): a leg's is read without asking which it is.
+    #[cfg(wz_write_reports)]
+    pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
     /// What the put sends, the one record every leg of it borrows.
     pub(in crate::engine) put: &'a PutBody<'a>,
     pub(in crate::engine) named: NamedKey<'a>,
@@ -897,10 +903,6 @@ pub(in crate::engine) struct LinkLeg<'a> {
     /// a put's plan found standing (`Session::put_leg`): no link is
     /// asked how it names the key.
     pub(in crate::engine) planned: bool,
-    /// The caller's report of the put's sends, link by link, which each face's send of the leg
-    /// settles by the face's place (`ReportedLegs::settle_on`); `None` for a put that states none.
-    #[cfg(wz_write_reports)]
-    pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
 }
 
 /// What the take of a put hands the send of it to every face (`Session::fan_out_unheld`), read under
@@ -991,6 +993,7 @@ type KeptReport<'l> = core::marker::PhantomData<&'l ()>;
 /// declarations is written under (`Session::keep_put`): the head names its key by an id alone.
 #[cfg(wz_keeps_puts)]
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub(in crate::engine) struct KeptBeside<'l> {
     #[cfg(wz_write_reports)]
     report: KeptReport<'l>,
@@ -998,6 +1001,14 @@ pub(in crate::engine) struct KeptBeside<'l> {
 }
 #[cfg(all(wz_prepared_puts, not(wz_keeps_puts)))]
 type KeptBeside<'l> = KeptReport<'l>;
+
+/// Both legs hold their report at one place.
+#[cfg(all(wz_keeps_puts, wz_write_reports))]
+const _: () = assert!(
+    core::mem::offset_of!(LinkLeg<'static>, report) == 0
+        && core::mem::offset_of!(KeptPut<'static, KeptBeside<'static>>, beside) == 0
+        && core::mem::offset_of!(KeptBeside<'static>, report) == 0
+);
 
 /// The leg each face of a put is sent: a take's, which each link writes as its parts say, or a
 /// kept put's, the one message made of what its take kept.

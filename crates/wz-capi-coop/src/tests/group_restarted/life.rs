@@ -480,16 +480,19 @@ fn what_a_node_changed_while_it_was_cut_off_is_asked_about_once() {
 /// A word of the life before that comes behind the JOIN of the next one ends nothing: a number that is
 /// not the next one says of no life, so nothing is read before the node's next JOIN, whose count says
 /// whether something was said in between. A JOIN of the life before that comes so changes nothing either.
-/// Of a node that says no life the ask that follows sets right what such a word ended. Turned red by the
-/// late retraction read, by what was not read left unasked, or by an ask where the count is the one
-/// heard.
+/// Of a node that says no life the ask that follows sets right what such a word ended, by whichever number
+/// it came: the words of the next life up to that one are not read, so an answer may be heard in part. Turned
+/// red by the late retraction read, by what was not read left unasked, by an ask where the count is the one
+/// heard, or by the end of an answer heard in part read as that of the whole (`TurnEnds::drops`).
 #[test]
 fn a_late_word_of_the_life_before_ends_nothing_of_the_next() {
-    for (named, says_more) in [(false, false), (false, true), (true, false), (true, true)] {
-        let case = format!("named {named}, says more {says_more}");
+    // From the first that is not the next of the next life.
+    for (at, (named, says_more)) in (2..30).flat_map(|at| {
+        [(false, false), (false, true), (true, false), (true, true)].map(|case| (at, case))
+    }) {
+        let case = format!("number {at}, named {named}, says more {says_more}");
         let (mut world, mut node) = settled_one(named);
-        let (late_join, late) = (node.join(), retraction(node.next, 1));
-        assert!(node.next > 1, "CONTROL: not the next of the next life");
+        let (late_join, late) = (node.join(), retraction(at, 1));
         node.starts_again(OLD_AT);
         node.beacons(&world);
         node.declares(&world, (1, OLD), true);

@@ -47,7 +47,7 @@ use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::face_read::{FaceRead, ReadInput};
 use wz_session_core::face_table::{PlaceStore, Strided};
-use wz_session_core::group_ask::{multicast_tx_ask, GroupAsk};
+use wz_session_core::group_ask::{multicast_tx_ask, AsksBeside, GroupAsk};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
@@ -1296,9 +1296,9 @@ const ASKED_TOKENS: wz_session_core::wire_id::InterestId = 1 << 1;
 const ASKED_KEYS: wz_session_core::wire_id::InterestId = 1;
 
 /// The asks for what the members hold on each key with a chunk that begins with `@`, which no wildcard
-/// stands for: each of a datagram of its own, made one behind another by the ids of counts that follow one
-/// another. Those for the tokens go ahead of the one for them on every other key, and those for what the
-/// write filters count behind that and ahead of the one for the rest.
+/// stands for: each a message of its own, which the group may lose alone, made one behind another by the
+/// ids of counts that follow one another. Those for the tokens go first, those for what the write filters
+/// count behind them, and the asks on every other key, which are one message, behind them all.
 #[derive(Clone, Copy)]
 pub(super) struct AskedApart {
     first: wz_session_core::wire_id::InterestId,
@@ -2409,6 +2409,7 @@ impl GroupRow {
     /// (`GroupFace::ask_every_token`): the one before it, and always one that says
     /// whose it is, by which a member
     /// knows the ask from what a program asks (`wz_session_core::interest_build::TOKENS_AGAIN`).
+    #[cfg(any(feature = "liveliness", test))]
     fn tokens_ask(
         &self,
         id: wz_session_core::wire_id::InterestId,
@@ -3505,7 +3506,7 @@ impl<
         push.ask_on(
             InterestKinds::TOKENS,
             (u64::from(id), keyexpr),
-            (None, None),
+            AsksBeside::NONE,
             &ask,
         )
         .map_or(GroupAsked::Unwritten, GroupAsked::of)
@@ -4099,7 +4100,7 @@ impl<
         self.table().is_some_and(MemberTable::asks_keys_of_all)
     }
 
-    /// Ask the group by `interest_id` for all its members declared and hold but tokens, as what one of
+    /// Ask the group by `interest_id`, and for no token, for all its members declared and hold, as what one of
     /// them declared may have gone unheard (`MulticastDispatcher::takes_ask`) and as this session joins: every
     /// kind a loss takes back, and the keyexprs where no ask ahead is for them, which they answer ahead
     /// of what is named by them. One
@@ -4120,7 +4121,15 @@ impl<
     ) -> bool {
         let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
         let ask = (u64::from(interest_id), EVERY_KEY);
-        !self.refuses_rest(push) && push.asks_on(kinds, ask, (None, keys))
+        !self.refuses_rest(push)
+            && push.asks_on(
+                kinds,
+                ask,
+                AsksBeside {
+                    keys,
+                    ..AsksBeside::NONE
+                },
+            )
     }
 
     /// Ask the group by `id` for the queryables its members hold on `key`, a write filter's, or the
@@ -4149,7 +4158,14 @@ impl<
         } else {
             InterestKinds::SUBSCRIBERS
         };
-        push.asks_on(kinds, (u64::from(id), key), (None, keys))
+        push.asks_on(
+            kinds,
+            (u64::from(id), key),
+            AsksBeside {
+                keys,
+                ..AsksBeside::NONE
+            },
+        )
     }
 
     /// Whether the session's egress rules refuse it that ask.
@@ -4172,14 +4188,14 @@ impl<
     }
 
     /// Ask the group for the tokens its members hold on every key a wildcard stands for, and beside it
-    /// for each to say its own again (`wz_session_core::interest_build::TOKENS_AGAIN`), ahead of the ask
-    /// `ask_id` for the rest ([`Self::ask_returned`]), by the two ids before it. A member answers in the
-    /// order it is asked, so where it ends its answer to that with none to the one beside this, it reads
-    /// no such ask, or lost it. With `keys` one for the keys they number goes ahead of both in their
-    /// frame. `None` where it was not asked: the lists leave no number to ask by, or
-    /// the group had no room for it; else whether it was asked for the tokens said again too, which rules
-    /// of their own judge. Asked where [`Self::may_ask_tokens`], with `keys` where none refuse that
-    /// ([`Self::refuses_rest`]). Under the row's send place and the session's lock.
+    /// for each to say its own again (`wz_session_core::interest_build::TOKENS_AGAIN`), by the two ids before
+    /// `ask_id`, and ahead of both by that one for the rest they declare, all in one message: a turn whose
+    /// tokens a member ended its answer to, and whose rest it did not hear asked for, would be made no more.
+    /// With `keys` one for the keys they number goes ahead of them. `None` where it was not asked: the lists
+    /// leave no number to ask by, or the group had no room for it; else whether it was asked for the tokens
+    /// said again too, which rules of their own judge. Asked where [`Self::may_ask_tokens`], with `keys`
+    /// where none refuse that ([`Self::refuses_rest`]), and for no rest where they do. Under the row's send
+    /// place and the session's lock.
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_every_token(
         &self,
@@ -4189,7 +4205,11 @@ impl<
     ) -> Option<bool> {
         let again_id = push.tokens_ask(ask_id);
         let says_again = self.may_ask_again(push);
-        let beside = (says_again.then_some(u64::from(again_id)), keys);
+        let beside = AsksBeside {
+            keys,
+            rest: (!self.refuses_rest(push)).then_some(u64::from(ask_id)),
+            again: says_again.then_some(u64::from(again_id)),
+        };
         self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), beside)
             .then_some(says_again)
     }
@@ -4216,14 +4236,14 @@ impl<
     }
 
     /// Ask the group, by the Interest and on the key `ask` names, for the tokens its members hold there,
-    /// with the asks `beside` it (`wz_session_core::group_ask::KeyedAsk`'s `again` and `keys`), offered at once.
+    /// with the asks `beside` it, offered at once.
     /// Whether it was asked. Under the row's send place and the session's lock.
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_tokens_held(
         &self,
         push: &GroupTx<K, C>,
         ask: (wz_session_core::wire_id::InterestId, &str),
-        beside: (Option<u64>, Option<u64>),
+        beside: AsksBeside,
     ) -> bool {
         let (id, key) = ask;
         if !self.may_ask_held(push, key) {
@@ -4571,20 +4591,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// [`Self::ask_on`], offered at once. Whether the group had room for it.
-    fn asks_on(
-        &self,
-        kinds: InterestKinds,
-        ask: (u64, &str),
-        beside: (Option<u64>, Option<u64>),
-    ) -> bool {
+    fn asks_on(&self, kinds: InterestKinds, ask: (u64, &str), beside: AsksBeside) -> bool {
         let send = |message: &OutboundMessage<'_>| self.push(message, RoomAsk::Tries);
         self.ask_on(kinds, ask, beside, &send)
             .is_some_and(found_room)
     }
 
     /// Ask the group, by the Interest and on the key `ask` names, for the `kinds` its members hold there
-    /// (`wz_session_core::group_ask::KeyedAsk`), and beside it for each to say its own tokens `again` and the
-    /// `keys` it numbers, by the ids given: what `send`, handed them as one message, made of it. A key one
+    /// (`wz_session_core::group_ask::KeyedAsk`), and `beside` it for what those say: what `send`, handed them
+    /// as one message, made of it. A key one
     /// datagram of the group does not hold beside the ask is asked for by a wider one
     /// (`wz_session_core::group_ask::widened`), as the group is asked in no other form; the asker takes
     /// of the answers what its own key meets. `None` where none is made: the lists leave no number to
@@ -4593,7 +4608,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         &self,
         kinds: InterestKinds,
         ask: (u64, &str),
-        (again, keys): (Option<u64>, Option<u64>),
+        beside: AsksBeside,
         send: &dyn Fn(&OutboundMessage<'_>) -> PushOutcome,
     ) -> Option<PushOutcome> {
         let (id, key) = ask;
@@ -4611,8 +4626,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             kinds,
             key: wide.as_deref().unwrap_or(key),
             number,
-            again,
-            keys,
+            beside,
             form: self.declare_form(),
             #[cfg(feature = "routing-namespace")]
             namespace: (self.actions.egress_namespace()).map(|namespace| namespace.as_str()),
@@ -7860,7 +7874,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -7899,14 +7913,22 @@ impl<
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
     /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
         }
+        #[cfg(feature = "interest-answer")]
         let waits = !tx.answers_due(self.answers_apart_ms());
+        // A build that answers no Interest keeps none for others to join.
+        #[cfg(not(feature = "interest-answer"))]
+        let waits = {
+            let _ = tx;
+            false
+        };
         let kept = if waits { AWAITS_ASKS } else { 0 };
         let taken = self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN & !kept);
+        #[cfg(feature = "interest-answer")]
         if taken & AWAITS_ASKS != 0 {
             tx.answered(0);
         }
@@ -8076,8 +8098,9 @@ impl<
     /// The node of the tag `sender` ended an answer to the Interest `id`: what the member table reads of it
     /// (`AnswerEnd`), `None` where it was no ask of the last, or is no end of a part of it. The asks for the
     /// tokens on a key apart and the one on every other are one part, and so are those for the rest: each
-    /// ends with the last of its own where the node ended its answer to each of them, whatever it ended of
-    /// the other. Under the session's lock, which `held` proves.
+    /// ends with the last of its own where the node ended its answer to each of them
+    /// (`MulticastDispatcher::rest_ended`, `MulticastDispatcher::tokens_ended`). Under the session's lock,
+    /// which `held` proves.
     pub(super) fn answer_ended(&self, held: Hold<'_>, sender: u64, id: u64) -> Option<AnswerEnd> {
         let end = AnswerEnd {
             ours: true,
@@ -8087,27 +8110,29 @@ impl<
             held: false,
         };
         let apart = self.cells().asked_apart.at(held).get();
-        let (part, end) = match self.own_ask(held, id)? {
+        let table = self.member_table()?;
+        let (whole, end) = match self.own_ask(held, id)? {
             OwnAsk::Rest { alone } => {
                 let end = AnswerEnd {
                     rest: true,
                     alone,
                     ..end
                 };
-                (apart.tokens..apart.many, end)
+                (table.rest_ended(sender, apart.tokens..apart.many), end)
             }
             #[cfg(feature = "liveliness")]
-            OwnAsk::Again => return Some(AnswerEnd { again: true, ..end }),
+            OwnAsk::Again => (
+                table.tokens_ended(sender, None),
+                AnswerEnd { again: true, ..end },
+            ),
             #[cfg(feature = "liveliness")]
-            OwnAsk::EveryToken => (0..apart.tokens, end),
+            OwnAsk::EveryToken => (table.tokens_ended(sender, Some(apart.tokens)), end),
             OwnAsk::Apart(nth) => {
-                let begins = nth == apart.tokens;
-                self.member_table()?.apart_ended(sender, nth, begins);
+                table.apart_ended(sender, nth, nth == apart.tokens);
                 return None;
             }
         };
-        let table = self.member_table()?;
-        table.apart_answered(sender, part).then_some(end)
+        whole.then_some(end)
     }
 
     /// The node of the tag `sender` ended an answer to the Interest `id`: where the last ask was for the keys
@@ -9974,7 +9999,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             let sent = push.ask_on(
                 InterestKinds::TOKENS,
                 (u64::from(id), key),
-                (None, None),
+                AsksBeside::NONE,
                 send,
             );
             let sent = sent.map(found_room);

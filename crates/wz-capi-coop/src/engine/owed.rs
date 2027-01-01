@@ -58,6 +58,44 @@ use wz_session_core::session_actions::WrittenReply;
 #[cfg(wz_owes_answers)]
 use wz_session_core::unsent_replies::UnsentReplies;
 
+/// A link had no room for a column's get (`Session::looks_owed`, `unasked`).
+#[cfg(wz_asks_again)]
+pub(super) const UNASKED: u8 = 1;
+/// A periodic job may owe a link its word (`Session::looks_owed`, `direct::beats`).
+#[cfg(wz_beats_wait)]
+pub(super) const BEATS: u8 = 1 << 1;
+
+/// What the reader's look at a link and a put ask after of the session, a bit each, so one load tells
+/// whether any stands. Each is written under the one lock its holder names.
+#[cfg(any(feature = "replay-cache", wz_asks_again, wz_beats_wait))]
+pub(super) struct Marks(crate::atomic::AtomicU8);
+
+#[cfg(any(feature = "replay-cache", wz_asks_again, wz_beats_wait))]
+impl Marks {
+    pub(super) fn none() -> Self {
+        Self(crate::atomic::AtomicU8::new(0))
+    }
+
+    /// Have `mark` stand or not, the others left as they are: under the lock they are written by.
+    #[inline(always)]
+    pub(super) fn set(&self, mark: u8, stands: bool) {
+        let others = self.0.load(Ordering::Relaxed) & !mark;
+        self.tell(others | if stands { mark } else { 0 });
+    }
+
+    /// Have `marks` stand and no other, under the same lock.
+    #[inline(always)]
+    pub(super) fn tell(&self, marks: u8) {
+        self.0.store(marks, Ordering::SeqCst);
+    }
+
+    /// Whether any of `marks` stands, read as `order` says.
+    #[inline(always)]
+    pub(super) fn any(&self, marks: u8, order: Ordering) -> bool {
+        self.0.load(order) & marks != 0
+    }
+}
+
 /// What a place of the faces holds for its link: the replies the link had no room for, under the lock of
 /// the answers owed, and the puts laid for whoever sends on the place next, under none.
 #[cfg(wz_replies_by_link)]
@@ -3194,6 +3232,28 @@ mod told_tests {
             "a debt noted past the take wakes the read again"
         );
         assert!(mark.owes_told());
+    }
+}
+
+#[cfg(all(test, any(feature = "replay-cache", wz_asks_again, wz_beats_wait)))]
+mod marks_tests {
+    use super::{Marks, Ordering};
+
+    /// Each mark stands and goes with the others left as they are, and all are told at once. Turned
+    /// red by a mark written over its neighbour (`Marks::set`), by which a put passes over what
+    /// another waits for.
+    #[test]
+    fn a_mark_stands_and_goes_with_its_neighbour_left() {
+        let marks = Marks::none();
+        let read = || [1, 2].map(|mark| marks.any(mark, Ordering::Acquire));
+        assert_eq!(read(), [false, false], "CONTROL: none stands");
+        marks.set(1, true);
+        marks.set(2, true);
+        assert_eq!(read(), [true, true]);
+        marks.set(1, false);
+        assert_eq!(read(), [false, true], "its neighbour stands");
+        marks.tell(1);
+        assert_eq!(read(), [true, false], "told at once");
     }
 }
 

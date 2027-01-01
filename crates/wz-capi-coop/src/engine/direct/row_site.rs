@@ -329,20 +329,21 @@ where
     wz_runtime_coop::faces::hold_written(row, waits.is_some())
 }
 
-/// [`wz_runtime_coop::faces::lend_written`] of `row`'s link, waited for by `_who`.
+/// [`wz_runtime_coop::faces::lend_written`] of `row`'s link, waited for by the `waits` named, else
+/// tried.
 #[cfg(any(wz_face_places, wz_send_lock))]
 #[inline(always)]
 pub(super) fn lend_written<L, C, Abi, U>(
     row: &DirectFace<L, C, Abi>,
-    _who: Waiter,
+    waits: Option<Waiter>,
     f: impl FnMut(&mut DirectParts<L, C, Abi>) -> U,
-) -> Option<U>
+) -> Lend<U>
 where
     L: CoopLinks + 'static,
     C: ClockSource + 'static,
     Abi: EngineCallbacks,
 {
-    wz_runtime_coop::faces::lend_written(row, f)
+    wz_runtime_coop::faces::lend_written(row, waits.is_some(), f)
 }
 
 /// A view of the face's link reads its place and its end off the face's row: the session's record
