@@ -26383,8 +26383,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait.wait_for_groups(self.groups_laid_for());
             let next = match self.look_at_owed(&mut wait) {
                 // No link's word, and no room, tells when another thread is done laying one.
-                NextLook::Never | NextLook::Room(_) if laying => {
-                    wait.a_look_more(self.read_out_clock_us())
+                NextLook::Never if laying => wait.a_look_more(self.read_out_clock_us()),
+                NextLook::Room(us) if laying => {
+                    NextLook::After(us.min(wz_runtime_coop::session_drive::LOOK_US))
                 }
                 next => next,
             };

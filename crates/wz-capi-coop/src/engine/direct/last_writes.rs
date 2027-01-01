@@ -258,9 +258,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             true => after,
             false => NextLook::Room(us.min(left_us)),
         };
-        // A group's room comes by itself, and says no word of the wait that a lease could be read of.
+        // How long a rest may hear of none of the links' peers.
+        let hears_us = |lease_us: u64| (lease_us / SILENCE_LOOKS).max(LOOK_US);
+        // A group's room comes by itself, and says no word of the wait that a lease could be read of. The
+        // peers of the links beside it are heard meanwhile, so each is waited for from its last word; a
+        // lease of naught is no link's.
         if wait.groups != 0 {
-            return until(left_us);
+            let lease_us = owing.lease_us.filter(|&lease_us| lease_us != 0);
+            return until(lease_us.map_or(left_us, hears_us));
         }
         if !self.room_comes() {
             return NextLook::Never;
@@ -274,8 +279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_owed_silent(silent_us);
             return NextLook::Never;
         }
-        let hears_us = (lease_us / SILENCE_LOOKS).max(LOOK_US);
-        until(hears_us.min(lease_us.saturating_sub(silent_us)))
+        until(hears_us(lease_us).min(lease_us.saturating_sub(silent_us)))
     }
 
     /// Tell each link that is owed something that its peer was silent for `silent_us`, so the drain

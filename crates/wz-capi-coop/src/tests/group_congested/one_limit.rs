@@ -252,8 +252,9 @@ fn a_close_sleeps_for_the_room_of_its_group_and_of_its_link_at_once() {
 
     const GROUP_FULL_US: u64 = 500_000;
     const LINK_FULL_US: u64 = 1_500_000;
-    /// What the group is told its token in past its room: less than any part of the lease between two looks.
-    const TELLS_US: u64 = 10_000;
+    /// What the group is heard to be told in past its room: its reader is turned as the next wait ends,
+    /// which the lease of the link's peer bounds.
+    const TELLS_US: u64 = 10_000_000 / 64;
     const MOST_LOOKS: usize = 64;
     each_seed(|seed| {
         let kept = Scene::kept(seed, 1);
@@ -335,8 +336,10 @@ fn a_close_hears_its_link_fall_silent_while_its_group_waits() {
         |_| {},
     );
     let scene = Scene { sim, member, peers };
-    let (_, at) = &scene.peers[0];
+    let (peer, at) = &scene.peers[0];
     scene.fill_links();
+    // Its own KeepAlives would say that it lives.
+    peer.freeze();
     for _ in 0..kept {
         let (told, _) = scene.put(CongestionControl::Block);
         assert!(told.is_ok(), "CONTROL: {told:?}");
