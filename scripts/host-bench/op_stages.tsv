@@ -64,6 +64,8 @@
 *	W	@caller	*kept::Kept>::*
 *	W	@caller	*engine::CoreGuard<*> as core::ops::drop::Drop>::drop
 *	W	@caller	*engine::CoreGuard<*>::let_go_moved
+*	W	@caller	*engine::CoreGuard<*>::let_go
+*	W	@caller	<wz_session_core::key_arena::KeySpace>::walked
 *	W	@caller	*engine::Session<*>::lock
 *	W	@caller	*c_heap::CHeap as core::alloc::global::GlobalAlloc>::*
 *	W	@caller	wz_heap::*
@@ -457,6 +459,22 @@ get	W	@caller	*faces::FaceSite<*>::taken_called
 get	W	final	*EngineHold<*>::into_let_go::give_back
 get	W	@caller	<wz_own::owed::Owed<*> as core::clone::Clone>::clone
 get	W	@caller	*faces::FaceSite<*>::let_go_called
+get	*	probe	comes_to_rest
+get	W	request	<wz_capi_coop::engine::GetSend>::note_leg
+get	W	wait	*engine::Session<*>::pump_wait::<*
+get	*	wait	ppoll
+get	W	executor	*engine::Session<*>::row_step
+get	W	executor	*engine::Session<*>::step_ends
+get	*	read	recvfrom
+get	W	read	*engine::Session<*>::end_left
+get	W	read	<wz_capi_coop::engine::direct::DirectSink<*> as wz_session_core::driver_loop::EventSink>::end_records
+get	W	decode	<sce_forge_runtime::chain::ChainAdmit>::rank_counted
+get	W	reply	*engine::Session<*>::hand_left
+get	W	reply	<wz_capi_coop::engine::direct::DirectSink<*> as wz_session_core::driver_loop::EventSink>::hand_asked
+get	W	reply	<wz_capi_coop::engine::direct::DirectSink<*>::hand_answer_at
+get	W	reply	*SessionTables<*>::admit_reply_placed
+get	W	reply	<wz_session_core::reply_hold::HeldFor<*> as wz_session_core::reply_hold::ReplyHold>::offer
+get	W	@caller	*engine::Session<*>::hand_get
 # The peer of a get, the queryable it asks (op_stages.py read --role peer): its window per query answered,
 # read, decoded, handed to the queryable (trigger), its reply laid out (reply-encode) and sent. The send
 # rules come ahead of the read rules, as the op's request rules do, so a link's write is not read as its read.
@@ -710,3 +728,20 @@ get-peer	W	trigger	core::ptr::drop_glue::<*QueryProjection*
 get-peer	W	trigger	*engine::Session<*>::entity_call_ended
 get-peer	W	reply-encode	*WireWriter*::new::call*response_final*
 get-peer	W	reply-encode	*FinalDue*::new::call*send_reply*
+get-peer	*	probe	comes_to_rest
+get-peer	W	send	*SessionLinkActions<*>::deadline_at
+get-peer	W	wait	*engine::Session<*>::pump_wait::<*
+get-peer	*	wait	ppoll
+get-peer	W	executor	*engine::Session<*>::row_step
+get-peer	W	executor	*engine::Session<*>::step_ends
+get-peer	*	read	recvfrom
+get-peer	W	read	*engine::Session<*>::end_left
+get-peer	W	read	<wz_session_core::driver_loop::AskPlace>::leave_request
+get-peer	W	trigger	*engine::Session<*>::hand_left
+get-peer	W	trigger	*SessionTables<*>::pin::<*
+get-peer	W	trigger	<wz_capi_coop::engine::queries::PeerQuery as wz_session_core::query_sink::ShownQuery>::shown
+get-peer	W	trigger	<wz_capi_pico::process_pool::Reserved>::region
+get-peer	W	trigger	*engine::Session<*>::send_reply::{closure#0}
+get-peer	W	reply-encode	*SessionLinkActions<*>::send_final
+get-peer	W	@caller	wz_session_core::bounded::take_row_erased
+get-peer	W	@caller	<wz_own::owed::Owed<*> as core::ops::drop::Drop>::drop

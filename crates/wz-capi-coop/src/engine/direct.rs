@@ -88,6 +88,8 @@ use crate::form::{lock_ranked, RankedGuard, StateGuard};
 
 #[cfg(wz_plans)]
 use super::plan::{self, Draft, PlanSlot};
+#[cfg(all(feature = "group", feature = "liveliness"))]
+use wz_session_core::multicast_dispatch::TokenAct;
 #[cfg(feature = "group")]
 use wz_session_core::multicast_dispatch::TokensTold;
 #[cfg(any(
@@ -2856,8 +2858,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         answered: wz_session_core::network_message::Answered,
         news: AnswerNews,
     ) {
+        #[cfg(feature = "group")]
         use wz_session_core::network_message::Answered;
-        use wz_session_core::session_tables::GetKind;
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let sender = self.sender();
@@ -2865,30 +2867,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let names = self.request_names();
         self.under_hold(|core| {
             let tables = tables_mut(&mut core.app);
-            let (get, answers) = match answered {
-                Answered::Request(rid) => {
-                    #[cfg(feature = "group")]
-                    let rid = names.turned(rid);
-                    (
-                        wz_session_core::session_tables::get_of_request(rid),
-                        GetKind::Query,
-                    )
-                }
-                #[cfg(feature = "liveliness-get")]
-                Answered::Interest(id) => (
-                    registry::snapshot_asked_of(tables, id, at),
-                    GetKind::Snapshot,
-                ),
-                #[cfg(not(feature = "liveliness-get"))]
-                Answered::Interest(_) => return,
+            #[cfg(feature = "group")]
+            let answered = match answered {
+                Answered::Request(rid) => Answered::Request(names.turned(rid)),
+                interest => interest,
+            };
+            let Some((get, answers)) = registry::get_answered(tables, answered, at) else {
+                return;
             };
             #[cfg(wz_group_senders)]
             let member = sender.as_ref().map(|zid| zid.as_slice());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            let Some(get) = get else {
-                return;
-            };
             match news {
                 AnswerNews::Lost => tables.lose_reply(get, answers, at, member),
                 #[cfg(feature = "advanced")]
@@ -3335,7 +3325,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Tell again the tokens a loss told gone of each member that goes on in the life it said them in
-    /// past what this node did not hear (`GroupNotes::next_held_back`): a token stands until its life takes
+    /// past what this node did not hear (`TokenAct::TellAgain`): a token stands until its life takes
     /// it back or ends, and the answer to an ask of it may be lost however often. Behind the words kept for
     /// its JOIN, one of which may take a token back. One taken back unheard so stands on until that life
     /// ends, or until the member's whole answer to the ask made next: said in the log, as the count of what was lost says it
@@ -3345,18 +3335,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     #[inline(never)]
     fn tell_held_back(&mut self) {
-        #[cfg(feature = "threads")]
-        self.let_go();
         let at = self.records.face.at();
         let mut after = 0;
-        loop {
-            let held = self.engine.live();
-            let group = self.group.as_ref().filter(|_| held.is_some());
-            let next = group.and_then(|group| group.notes.next_held_back(after));
-            drop(held);
-            let Some(member) = next else {
-                return;
-            };
+        while let Some(member) = self.next_due(after, TokenAct::TellAgain) {
             if self.engine.hand_let_go_tokens(at, member) {
                 wz_session_core::diag_warn!(
                     "group: a member is back in the life it was in, and frames it sent meanwhile are \
@@ -3410,9 +3391,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn forget_asked_of(&mut self, addr: core::net::SocketAddr) {
         let at = self.records.face.at();
-        let Some(member) = (self.group.as_ref())
-            .and_then(|group| group.notes.tag_at(addr))
-            .filter(|member| (self.group.as_ref()).is_some_and(|g| !g.notes.is_doubted(*member)))
+        let notes = self.group.as_ref().map(|group| &group.notes);
+        let Some(member) = notes
+            .and_then(|notes| (notes.tag_at(addr)).filter(|member| !notes.is_doubted(*member)))
         else {
             return;
         };
@@ -3513,7 +3494,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Hand out, of each node that did not answer by the end of the time it had
     /// (`MulticastDispatcher::takes_overdue`), the retraction of each token it said in a life or at an
     /// address that is over, and of each it took back at an address by a word that might have been late, as
-    /// it went on there since (`MulticastDispatcher::next_settled`). Whether there was anything to act on,
+    /// it went on there since (`TokenAct::TakeBack`). Whether there was anything to act on,
     /// and then whether the group is to be asked now too.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     #[cold]
@@ -3525,34 +3506,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let group = self.group.as_ref().filter(|_| held.is_some());
         let asks = group?.notes.takes_overdue()?;
         drop(held);
-        let mut after = 0;
-        loop {
-            let held = self.engine.live();
-            let group = self.group.as_ref().filter(|_| held.is_some());
-            let next = group.and_then(|group| group.notes.next_settled(after));
-            drop(held);
-            let Some(member) = next else {
-                break;
-            };
-            self.retract_rows(
-                wz_session_core::multicast_member_scope::MemberRows::in_doubt_of(member),
-            );
-            #[cfg(feature = "threads")]
-            self.let_go();
-            after = member;
+        for act in [TokenAct::TakeBack, TokenAct::EndFormer] {
+            let mut after = 0;
+            while let Some(member) = self.next_due(after, act) {
+                if act == TokenAct::TakeBack {
+                    self.retract_rows(
+                        wz_session_core::multicast_member_scope::MemberRows::in_doubt_of(member),
+                    );
+                } else {
+                    self.end_former_tokens(member);
+                }
+                after = member;
+            }
         }
-        let mut after = 0;
-        loop {
-            let held = self.engine.live();
-            let group = self.group.as_ref().filter(|_| held.is_some());
-            let next = group.and_then(|group| group.notes.next_overdue(after));
-            drop(held);
-            let Some(member) = next else {
-                return Some(asks);
-            };
-            self.end_former_tokens(member);
-            after = member;
-        }
+        Some(asks)
+    }
+
+    /// The tag of the first member past the one tagged `after` whose tokens `act` is due of
+    /// (`GroupNotes::next_due`), read under a take of the session's lock of its own: what is done with each
+    /// takes it anew.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn next_due(&mut self, after: u64, act: TokenAct) -> Option<u64> {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let _held = self.engine.live()?;
+        self.group.as_ref()?.notes.next_due(after, act)
     }
 
     /// Hand out the retraction of each token the member tagged `member` said in a life that is
@@ -5090,8 +5070,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let by_key = wz_session_core::declare::remote::said_by_key(kind, id);
         // A retraction that may be late ends nothing, the row it names at its own address neither.
-        let late =
-            || taken_back && group.notes.stands_beside(sender) && !group.notes.is_met_last(sender);
+        let late = || taken_back && !group.notes.is_met_last(sender);
         if !by_key && names(id) && !late() {
             return false;
         }
@@ -25585,8 +25564,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// line that goes on makes (`Self::line_next`). So
     /// no Request is refused for want of room among those kept, and a link's read keeps one
     /// refused Final at a time (`owed::REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
-    /// Requests are let go of; two sessions that stop each other's read so are left to the expiry
-    /// of their wait for room (`DirectFace::owed_spent`). A session of datagram links alone keeps
+    /// Requests are let go of; two sessions that stop each other's read so are left to the policy of an
+    /// expiry that closes (`DirectFace::owed_spent`), and else to their link's lease. A session of datagram links alone keeps
     /// no Request, so its read stops as soon as the link owes answers, and at the first Request it
     /// leaves where the link owes the end of the declarations.
     #[cfg(wz_owes_answers)]
@@ -25604,7 +25583,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owes_answers)]
     #[inline(never)]
     fn keeps_past_a_batch(&self, debts: owed::Debts) -> bool {
-        if !debts.owes_now() && self.records_kept.keeps_none() {
+        if !debts.owes_now() && !debts.waits_late() && self.records_kept.keeps_none() {
             return false;
         }
         !self
@@ -25884,8 +25863,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`DirectFace::owed_spent`) has each sent past its wait, which the session's expiry policy
     /// settles (`RoomAsk::Spent`), counted. A Final left in its row, and the Err before it, is not let
     /// go of then: it is all that tells the requester its get is over, so once the policy settled
-    /// its wait it waits on for as long as the link lives, holding nothing else back
-    /// (`owed::OwedAnswers::mark_late`). So does one the face's mark keeps for want of a row, which
+    /// its wait it waits on for as long as the link lives, holding nothing back but the Requests of its
+    /// link (`owed::OwedAnswers::mark_late`, `owed::Debts::requests_wait`). So does one the face's mark keeps for want of a row, which
     /// holds the link's read back alone (`owed::Debts::waits_for_row`). Nor is a reply held, which its maker was told went, on a
     /// session that such an expiry keeps; one whose link went first is that link's loss. What its place holds another session than its query
     /// came on for, or no link, is let go of and counted as dropped (`QueryPlane::note_stale`).

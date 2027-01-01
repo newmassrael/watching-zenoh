@@ -1642,6 +1642,14 @@ _VALUE_READERS = {
     "z_timestamp_t": ('{p}_size({k}, "{f}.time", (size_t)z_timestamp_ntp64_time({v}));',
                       '{{ z_id_t {p}_z = z_timestamp_id({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
 }
+#: The functions that answer the id of an entity the cell declared. Its number is the library's to
+#: give: where a config states the session's id, as the cells' does, wz counts a session's entities from
+#: a place its opening draws (`wz_session_core::wire_id::RequestNames::entities_from`), so that a peer
+#: tells them from those of the session before it, and zenoh-pico from one. What a program leans on is
+#: that the entity has a number and which session it is of, and those are what is read.
+_IDENTIFIED = re.compile(r"z_(?:publisher|querier|queryable|subscriber)_id|ze_advanced_(?:publisher|subscriber)_id")
+_ENTITY_ID_READERS = ('{p}_int({k}, "{f}.numbered", z_entity_global_id_eid({v}) != 0);',
+                      _VALUE_READERS["z_entity_global_id_t"][1])
 #: A text or a buffer of each class, and its length; NULL is given the typical length, so the
 #: cell asks what a NULL where the buffer was does.
 _TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typical": ('"demo/example/a"', 14),
@@ -2144,8 +2152,9 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
                 f"int {_P}_ok = {_P}_r == 0;"]
     elif ret in _VALUE_READERS:
+        readers = _ENTITY_ID_READERS if _IDENTIFIED.fullmatch(fn) else _VALUE_READERS[ret]
         out += [f"{ret} {_P}_r = {fn}({args});", f'{_P}_say({key}, "ret", "value");',
-                *(r.format(p=_P, k=key, f="ret", v=f"&{_P}_r") for r in _VALUE_READERS[ret]), f"int {_P}_ok = 1;"]
+                *(r.format(p=_P, k=key, f="ret", v=f"&{_P}_r") for r in readers), f"int {_P}_ok = 1;"]
     elif ret in ("_Bool", "bool", *_SIGNED) or ("enum" in families and families["enum"][0].fullmatch(ret)):
         out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret in _UNSIGNED_MAX:
@@ -3669,7 +3678,7 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_condvar_loan", "z_condvar_wait", "z_condvar_wait_until", "z_task_init", "z_mutex_lock", "_z_sync_group_notifier_drop", "_z_ring_mt_push",
                      "_z_rc_decrease_strong", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
-                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators",
+                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_session_id", "z_hello_locators",
                      "z_keyexpr_canonize", "z_keyexpr_canonize_null_terminated", "z_encoding_clone",
                      "z_timestamp_new", "z_whatami_to_view_string",
                      "z_clock_now", "z_time_elapsed_s", "zp_clock_elapsed_ms_since", "z_clock_advance_us",
@@ -3870,7 +3879,9 @@ def _runner_selftest() -> list[str]:
         ("z_whatami_to_view_string(Z_FOUR, &a2)", "a call is made of each enumerator"),
         ("z_whatami_to_view_string((z_whatami_t)(a1_least - 1), &a2)", "a value below every enumerator is asked"),
         ("z_whatami_to_view_string((z_whatami_t)(a1_greatest + 1), &a2)", "a value past every enumerator is asked"),
-        ('"z_publisher_id 1 typical", "ret.eid"', "a returned id is read by its two parts"),
+        ('"z_publisher_id 1 typical", "ret.numbered", z_entity_global_id_eid(', "an entity's id is read for having a number"),
+        ('"z_publisher_id 1 typical", "ret.zid"', "and for the session it is of"),
+        ('"z_session_id 1 typical", "ret.eid"', "an id that is no entity's is read by its two parts"),
         ('_strings("z_hello_locators 2 junk", "a2"', "an array of strings is read whole"),
         ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
         ('"z_reply_err_loan 1 gravestone", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
@@ -3929,6 +3940,7 @@ def _runner_selftest() -> list[str]:
         if needle not in text:
             failures.append(f"--program: {what}: {needle!r} is not in the program")
     for needle, what in (
+        ('"z_publisher_id 1 typical", "ret.eid"', "the number of an entity's id is read, which each library gives its own way"),
         ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
         ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
         ('"z_bytes_from_buf 3 max", "a1.data"', "the bytes of a length past its buffer are read"),
