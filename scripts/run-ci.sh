@@ -14221,13 +14221,13 @@ layer_c1p32_pico_i686() {
         --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission,config-policy,reconnect-pace,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The one build that holds the program's transport, the answering capability and the config
-    # door that turns its policy on, which the living test of `it` needs together; no leg above
-    # builds them in one form.
+    # door that turns its policy on, which the living test of `it` needs together, in the
+    # simulation the whole file runs in (`model`); no leg above builds them in one form.
     wz_test_args wz-capi-pico app_transport_doors \
         living::a_peers_liveliness_interest_is_answered_with_the_listeners_token
     _runci_leg coop-living -- _runci_guarded_test "C1p32 a peer's liveliness interest answered" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "$coop,interest-answer,config-policy,object-pool" "${WZ_TEST_ARGS[@]}"
+        --features "$coop,interest-answer,config-policy,object-pool,model" "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
