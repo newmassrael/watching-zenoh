@@ -2927,9 +2927,11 @@ fn first_plan() -> Option<&'static Plan> {
     #[cfg(feature = "memory-provider")]
     if crate::memory_provider::OBJECT_POOLS.is_provided() {
         const LEAST: &Result<Plan, Unplanned> = &LEAST_PLAN;
-        return LEAST.as_ref().ok();
+        return LEAST.as_ref().ok().map(core::hint::black_box);
     }
-    BUILT.as_ref().ok()
+    // Which plan it is the optimizer is not told, so the region is laid out by its counts as they
+    // are read, in one body whatever they are.
+    BUILT.as_ref().ok().map(core::hint::black_box)
 }
 
 /// The plan this crate's unit-test binary reserves its region from ([`test_counts`]).

@@ -15,8 +15,9 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
+use core::mem::MaybeUninit;
 
-use wz_session_core::bounded::{rows_of, ZeroEmpty};
+use wz_session_core::bounded::{room, rows_of, ZeroEmpty};
 use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 use wz_session_core::row_callback::CDrop;
 
@@ -127,12 +128,41 @@ struct Row {
     callback: MissCallback,
 }
 
-/// The callbacks a retraction of every listener took out of the table, kept where its caller lets
-/// go of them once it left the column's turn.
-pub(crate) type Taken = [MissCallback; MAX_SAMPLE_MISS_LISTENERS];
+/// The place of the callbacks a retraction of every listener takes out of the table
+/// ([`MissListeners::retract_all`]), kept where its caller lets go of them once it left the
+/// column's turn.
+pub(crate) struct Taken(MaybeUninit<[MissCallback; MAX_SAMPLE_MISS_LISTENERS]>);
 
-/// What [`MissListeners::retract_all`] is handed to take the callbacks into.
-pub(crate) const NONE_TAKEN: Taken = [const { MissCallback::NONE }; MAX_SAMPLE_MISS_LISTENERS];
+impl Taken {
+    /// Room for every listener's callback, for [`Self::none`] to make.
+    pub(crate) const fn room() -> Self {
+        Self(MaybeUninit::uninit())
+    }
+
+    /// The rows, each of no callback.
+    pub(crate) fn none(&mut self) -> TakenRows<'_> {
+        let first = self.0.as_mut_ptr().cast::<MissCallback>();
+        // SAFETY: the room's rows, as many as the slice is given, written here before it is made; a
+        // callback of zeroes is none (`MissListeners`' `ZeroEmpty`).
+        unsafe {
+            first.write_bytes(0, room::<MAX_SAMPLE_MISS_LISTENERS>());
+            TakenRows(core::slice::from_raw_parts_mut(
+                first,
+                room::<MAX_SAMPLE_MISS_LISTENERS>(),
+            ))
+        }
+    }
+}
+
+/// The callbacks of a [`Taken`], let go of as this is dropped.
+pub(crate) struct TakenRows<'t>(&'t mut [MissCallback]);
+
+impl Drop for TakenRows<'_> {
+    fn drop(&mut self) {
+        // SAFETY: each row holds a callback, and the room drops none of them after this.
+        unsafe { core::ptr::drop_in_place(&raw mut *self.0) };
+    }
+}
 
 /// The listeners of one subscriber; see the module doc.
 pub(crate) struct MissListeners {
@@ -208,8 +238,8 @@ impl MissListeners {
     ///
     /// # Safety
     /// As [`Self::insert`]'s.
-    pub(crate) unsafe fn retract_all(&self, taken: &mut Taken) {
-        for (row, out) in rows_of(&self.rows).iter().zip(taken.iter_mut()) {
+    pub(crate) unsafe fn retract_all(&self, taken: &mut TakenRows<'_>) {
+        for (row, out) in rows_of(&self.rows).iter().zip(taken.0.iter_mut()) {
             // SAFETY: the caller's.
             unsafe {
                 let row = &mut *row.get();
@@ -420,7 +450,8 @@ mod tests {
         unsafe { table.tell(core::ptr::null()) };
         assert_eq!(first.calls.load(SeqCst), 1, "told nothing after");
         assert_eq!(second.calls.load(SeqCst), 2);
-        let mut taken = NONE_TAKEN;
+        let mut room = Taken::room();
+        let mut taken = room.none();
         // SAFETY: as above.
         unsafe { table.retract_all(&mut taken) };
         drop(taken);

@@ -8473,7 +8473,10 @@ unsafe fn place_in<'a>(
     } = places.lent();
     // SAFETY: the room is places, none of which promises a value.
     let room = room.assume_init_mut();
-    let limits: &mut SessionLimits = limits_at.write(opening_limits());
+    // Copied from where the build's values lie, which the optimizer is not told, rather than
+    // stored value by value: the copy is then one body whatever they are.
+    const OPENING: &SessionLimits = &opening_limits();
+    let limits: &mut SessionLimits = limits_at.write(*core::hint::black_box(OPENING));
     #[cfg(feature = "config-limits")]
     let mut held = crate::process_pool::Held::LEAST;
     // No config of a build without `config-limits` states a held value.
