@@ -4555,6 +4555,74 @@ mod tests {
         assert_eq!(advertised(&place), (9, 10));
     }
 
+    /// What is laid ahead leaves in one datagram with the next message of its lane, which takes the
+    /// number it would have; where that is of another lane, the two do not fit one batch, or its codec
+    /// refuses it, what was laid is let go of and the message goes as with nothing laid. The CONTROL is
+    /// the message after each. Turned red by a message sent apart from what lies ahead of it, by one laid
+    /// that leaves with another lane's, or by a number taken by what did not leave
+    /// (`PlaceState::push_behind`).
+    #[test]
+    #[cfg(wz_lays_ahead)]
+    fn what_is_laid_ahead_leaves_with_the_next_message_of_its_lane_or_not_at_all() {
+        const AHEAD: &[u8] = b"ahead";
+        let long: &'static [u8] = &[b'l'; 60];
+        let joined = [AHEAD, &frame(true, 0, &[b"a"])].concat();
+        for (reliable, bytes, first) in [
+            (true, b"a".as_slice(), joined),
+            (false, b"a", frame(false, 0, &[b"a"])),
+            (true, long, frame(true, 0, &[long])),
+        ] {
+            let socket = Socket::with_room(8);
+            let mut place = place(64, false);
+            assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, AHEAD));
+            assert!(!place.is_empty() && socket.seen().is_empty());
+            assert_eq!(advertised(&place), (0, 0), "nothing laid takes a number");
+            let pushed = push(&mut place, &socket, message(reliable, true), bytes);
+            assert_eq!(pushed, PushOutcome::Pushed);
+            assert!(place.is_empty());
+            let pushed = push(&mut place, &socket, message(reliable, true), b"b");
+            assert_eq!(pushed, PushOutcome::Pushed);
+            let next = frame(reliable, 1, &[b"b"]);
+            assert_eq!(socket.seen(), [first, next], "{reliable}, {}", bytes.len());
+        }
+
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, AHEAD));
+        let refuses = |_: &mut Layout<'_>| Err(CodecError::InvalidUtf8);
+        let refused = place.push(
+            &socket,
+            message(true, false),
+            WireWriter::new(&refuses),
+            &waits(0),
+        );
+        assert_eq!(refused, Ok(PushOutcome::Refused(CodecError::InvalidUtf8)));
+        assert!(place.is_empty() && socket.seen().is_empty());
+        let pushed = push(&mut place, &socket, message(true, false), b"a");
+        assert_eq!(pushed, PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+    }
+
+    /// What no message came behind is taken back, and the next goes alone; nothing is laid twice, nor
+    /// more than a batch holds. Turned red by one that stays for a later message
+    /// (`SendPlace::take_back_ahead`), or by one laid behind another (`PlaceState::lay_ahead`).
+    #[test]
+    #[cfg(wz_lays_ahead)]
+    fn what_is_laid_ahead_is_taken_back_where_nothing_follows_it() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        place.take_back_ahead(&socket);
+        assert!(!place.lay_ahead(&socket, Priority::DEFAULT, true, &[0; 65]));
+        assert!(place.is_empty());
+        assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, b"ahead"));
+        assert!(!place.lay_ahead(&socket, Priority::DEFAULT, true, b"again"));
+        place.take_back_ahead(&socket);
+        assert!(place.is_empty() && socket.seen().is_empty());
+        let pushed = push(&mut place, &socket, message(true, false), b"a");
+        assert_eq!(pushed, PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+    }
+
     /// A body its codec refuses is answered so, nothing of it leaves and it takes no number: the
     /// next message takes the number it would have. Turned red by a refusal that spends a number
     /// or sends a header.
