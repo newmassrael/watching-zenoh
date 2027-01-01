@@ -955,6 +955,33 @@ mod made {
         }
     }
 
+    /// A link's own row and a text within a path's own rows are looked over as a key's value is. Turned
+    /// red by one written without it.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_secret_within_a_row_makes_no_table() {
+        use wz_session_core::link_settings::{LinkSettings, PathTasks};
+        let lease = LinkSettings::default().with_lease_ms(Some(7_000));
+        for of_path in [false, true] {
+            let made = |value: &str| {
+                let locator = format!("tcp/192.0.2.1:7447#connect_private_key_base64={value}");
+                let mut config = Config::new();
+                let links = &mut config.state_mut().beside_mut().link_settings;
+                if of_path {
+                    links
+                        .state_path("cell", &[&locator], lease, PathTasks::NONE)
+                        .expect("a path");
+                } else {
+                    links.state(&locator, lease).expect("a link's own");
+                }
+                table_from(config.state())
+            };
+            assert_eq!(made("QUJD"), Err(Z_ERR_CONFIG_INVALID_VALUE), "{of_path}");
+            let table = made("${device:key}").expect("a value the device brings");
+            assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
+        }
+    }
+
     /// A config an open refuses makes no table and is refused with the open's code, but for what the
     /// device brings. Turned red by a table every open of which is refused.
     #[test]
