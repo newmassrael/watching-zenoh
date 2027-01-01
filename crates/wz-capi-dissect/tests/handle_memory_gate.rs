@@ -71,6 +71,7 @@ use wz_capture::segment_profile::synthetic;
 
 /// The question the values door is asked: the whole payload, of every message.
 const WHOLE_PAYLOAD: WzDissectValueQuestion = WzDissectValueQuestion {
+    struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
     path: c"$".as_ptr(),
     keyexpr: core::ptr::null(),
 };
@@ -226,6 +227,8 @@ struct Measured {
 
 fn blank() -> WzDissectRecord {
     WzDissectRecord {
+        struct_size: core::mem::size_of::<WzDissectRecord>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         ts_ns: 0,
         flow_id: 0,
         list_id: 0,

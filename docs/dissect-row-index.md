@@ -119,7 +119,7 @@ to (`push`, the copying replay and follow doors) still owns the payload stream.
 
 ### D2. A row is a fixed-size index entry
 
-A row is the record drain already hands out (`WzDissectRecord`, 56 B in the
+A row is the record drain already hands out (`WzDissectRecord`, 64 B in the
 ABI) plus its row sequence number: the packet coordinate, the stream anchor,
 the unit length and the message's place in it, the timestamp, the list and
 flow ids, direction, kind and flags. Drain answers from the index alone and

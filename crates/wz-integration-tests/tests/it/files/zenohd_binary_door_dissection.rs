@@ -285,6 +285,8 @@ fn drain_into(handle: *mut wz_capi_dissect::live::LiveDissection, out: &mut Vec<
     const CAP: usize = 16;
     loop {
         let mut buf = [WzDissectRecord {
+            struct_size: core::mem::size_of::<WzDissectRecord>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             ts_ns: 0,
             flow_id: 0,
             list_id: 0,

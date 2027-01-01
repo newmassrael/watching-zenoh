@@ -39,6 +39,7 @@ fn asked(
     let entries: Vec<WzDissectValueQuestion> = texts
         .iter()
         .map(|(path, key)| WzDissectValueQuestion {
+            struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
             path: path.as_ptr(),
             keyexpr: key.as_ref().map_or(core::ptr::null(), |key| key.as_ptr()),
         })
@@ -124,10 +125,17 @@ pub(super) fn row_facts_document() -> String {
 #[test]
 fn the_value_question_layout_is_pinned() {
     let word = core::mem::size_of::<*const c_char>();
-    assert_eq!(core::mem::size_of::<WzDissectValueQuestion>(), 2 * word);
+    assert_eq!(core::mem::size_of::<WzDissectValueQuestion>(), 3 * word);
     assert_eq!(core::mem::align_of::<WzDissectValueQuestion>(), word);
-    assert_eq!(core::mem::offset_of!(WzDissectValueQuestion, path), 0);
-    assert_eq!(core::mem::offset_of!(WzDissectValueQuestion, keyexpr), word);
+    assert_eq!(
+        core::mem::offset_of!(WzDissectValueQuestion, struct_size),
+        0
+    );
+    assert_eq!(core::mem::offset_of!(WzDissectValueQuestion, path), word);
+    assert_eq!(
+        core::mem::offset_of!(WzDissectValueQuestion, keyexpr),
+        2 * word
+    );
 }
 
 #[test]
@@ -192,6 +200,7 @@ fn a_question_list_that_is_the_callers_bug_is_refused() {
     assert_eq!(call(core::ptr::null(), 1), WZ_DISSECT_ERR_INVALID_ARG);
     // The count is judged before the list is read: one entry stands behind it.
     let no_path = WzDissectValueQuestion {
+        struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
         path: core::ptr::null(),
         keyexpr: core::ptr::null(),
     };
@@ -201,7 +210,11 @@ fn a_question_list_that_is_the_callers_bug_is_refused() {
         (c"\xff".as_ptr(), core::ptr::null()),
         (c"1".as_ptr(), c"\xff".as_ptr()),
     ] {
-        let not_utf8 = WzDissectValueQuestion { path, keyexpr };
+        let not_utf8 = WzDissectValueQuestion {
+            struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
+            path,
+            keyexpr,
+        };
         assert_eq!(call(&not_utf8, 1), WZ_DISSECT_ERR_INVALID_ARG);
     }
     unsafe { wz_dissect_live_close(handle) };
