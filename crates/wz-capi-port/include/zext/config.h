@@ -196,9 +196,13 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * header says how long a reply made outside its query's callback waits, and how
  * long a wait a peer that reads slowly needs.
  * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
- * one that may be dropped waits, for all of its peers together, and how much
- * longer its fragments may have it wait. A peer waited for in vain loses that
- * message alone, and the messages after it are dropped there at once while it
+ * one that may be dropped waits, and how much longer its fragments may have it
+ * wait. One put waits that long once over all of its links and groups, however
+ * many of them have no room for it or are held by another thread's put: what it
+ * waited at one is gone from its wait at the next. Only one that a link took a
+ * part of already, or that goes to all of its links or to none, waits on for
+ * another thread to let go of a link that keeps no place for it. A peer waited
+ * for in vain loses that message alone, and the messages after it are dropped there at once while it
  * has no room, until it took one message more: from then on one is waited for
  * again, so a peer slower than its sender holds it for one wait at most for
  * each message it takes. One wait in vain is that of every such message until
