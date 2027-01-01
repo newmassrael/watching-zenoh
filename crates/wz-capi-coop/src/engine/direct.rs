@@ -3268,7 +3268,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut joined = false;
         let lent = (group.notes).read_row(
             key,
-            super::group::LendTx::new(&mut |tx| joined = tx.join_or_owe()),
+            super::group::LendTx::new(&mut |tx| joined = tx.join_beside()),
         );
         #[cfg(wz_read_leaves)]
         if !lent {

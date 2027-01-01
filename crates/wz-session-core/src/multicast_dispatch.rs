@@ -1574,6 +1574,12 @@ pub const JOINS_BEGUN: u8 = 5;
 /// a row for each of a lease's.
 const ADDRESSES_OF_A_NODE: usize = 8;
 
+/// How many of them follow a JOIN that answers a member met, 200, 600 and 1,400 ms behind it: one that lost
+/// the answer hears nothing of this session until another, and its own JOINs, said again, name no life that
+/// is not known here. One count however many members are met, and begun anew by each; the JOIN of a
+/// member that is known begins none, so two that hear each other end.
+pub const JOINS_ANSWERED: u8 = 3;
+
 /// How many JOINs in a row answer members never met before at once. A node that starts anew with
 /// each open has another id, and mostly another port, each time, which nothing tells from a new
 /// node: past this many with no rest between them, one more is answered as one met again.
