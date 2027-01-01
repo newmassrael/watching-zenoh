@@ -2251,6 +2251,47 @@ fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() 
     }
 }
 
+/// The histories of several publishers of one key that number nothing, over a group that loses some of
+/// every member's datagrams: what comes whole counts none, and what does not counts one. A loss of one
+/// publisher's answer says nothing of another's. Turned red by a loss taken for every member's, after
+/// which the next value of each is never known to be its neighbour's.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_loss_of_one_publishers_history_is_not_counted_of_anothers() {
+    let mut wrong = Vec::new();
+    for publishers in [&[1u8, 3][..], &[1, 3, 4, 5]] {
+        for of_a_thousand in [5u64, 10] {
+            for seed in 0..8u64 {
+                let mut state = seed ^ 0x5eed;
+                let loses = move |_: &[u8]| {
+                    wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand
+                };
+                let (heard, lost, asked) =
+                    histories_over_a_lossy_group(seed, loses, false, publishers, Puts::None);
+                let whole = heard.len() == 400 * publishers.len();
+                if lost != u64::from(!whole) {
+                    wrong.push(format!(
+                        "{} publishers, {of_a_thousand} of 1000, seed {seed}: {} heard, {lost} counted, asked {asked}",
+                        publishers.len(),
+                        heard.len()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// As many publishers of one key as a get names samples of, and more: each value that comes is handed on,
 /// and none that does not come is silent, whether a group loses some of their answers or a full socket all
 /// that is past its room. A loss names no node, so what came first of one behind another's loss may have
