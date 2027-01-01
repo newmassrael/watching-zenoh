@@ -534,6 +534,14 @@ const SYNC_QUIET: u8 = 4;
 /// client), whose initial declarations are not a peer's to sync.
 #[cfg(feature = "alloc")]
 const SYNC_NOT_PEER: u8 = 8;
+/// `SessionLinkActions::peer_sync_bits`: one of the frames that carried what the session says of its
+/// own, which the bits above the others count, up to [`OWN_FRAMES`].
+#[cfg(wz_counts_own_frames)]
+const OWN_FRAME: u8 = 16;
+/// `SessionLinkActions::peer_sync_bits`: the count of the session's own frames, as many as it holds
+/// where there were more, so that a link of more is one that carried the program's messages.
+#[cfg(wz_counts_own_frames)]
+const OWN_FRAMES: u8 = 0xf0;
 
 /// The longest establishment answer a `session-slot` session holds for
 /// `handshake-stray-message = ignore-and-replay`: an InitAck with the widest cookie this node
@@ -1116,7 +1124,8 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// dialled one sent it), [`SYNC_BEGUN`] the peer sent a declaration of its initial interest,
     /// [`SYNC_QUIET`] a quiet window passed on an accepted link whose peer began none, which
     /// settles the sync as one with nothing in it, [`SYNC_NOT_PEER`] the peer's Init said it is no
-    /// peer. Read under no lock, so the lease's wake reads the watch with the stamps alone. Reset
+    /// peer. Above them, how many frames carried what the session says of its own
+    /// ([`SessionLinkActions::carried_for_the_program`]). Read under no lock, so the lease's wake reads the watch with the stamps alone. Reset
     /// with `peer_declarations_final`.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
@@ -4679,9 +4688,22 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         if self.answer_refused(crate::judged::DeclareArm::Final, None) {
             return Ok(());
         }
-        self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::FinalReply {
-            interest_id,
-        })
+        let end = crate::lent_control::LentDeclaration::FinalReply { interest_id };
+        #[cfg(wz_counts_own_frames)]
+        {
+            // The session's own word, and none of the program's. The one that ends what a peer is told
+            // as its link comes up leaves at once, so that no message of the program's joins it.
+            let before = self.numbered_since_open();
+            let sent = self.dispatch_declare_lent(&end);
+            #[cfg(feature = "transport-batching")]
+            if before.is_some() && interest_id == crate::extbound::INITIAL_INTEREST_ID {
+                self.flush_open_batch();
+            }
+            self.count_own_since(before);
+            sent
+        }
+        #[cfg(not(wz_counts_own_frames))]
+        self.dispatch_declare_lent(&end)
     }
     // With no allocator the reply is written from the caller's own text through the
     // borrowed writer of `lent_control`; a keyexpr longer than the session's
@@ -8067,6 +8089,55 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn frames_numbered(&self) -> u32 {
         // By way of the wire's word, one width in every build, as the count is of the build's.
         crate::sn::to_wire(self.tx.conduits.numbered()) as u32
+    }
+
+    /// How many frames the link numbered since its Open: `None` while a send place holds a frame, which
+    /// takes its number as it leaves.
+    #[cfg(wz_counts_own_frames)]
+    #[inline(never)]
+    fn numbered_since_open(&self) -> Option<crate::sn::Sn> {
+        let origin = self
+            .with_facts(|facts| self.derive_open_initial_sn(facts))
+            .unwrap_or(crate::sn::from_wire(self.params.initial_sn));
+        self.tx.conduits.numbered_since(origin)
+    }
+
+    /// Count the frame that left since the link had numbered `before` as one that carried what the
+    /// session says of its own accord ([`Self::carried_for_the_program`]): one that left alone, behind no
+    /// frame a send place held. For a caller that holds the link's send place.
+    #[cfg(all(
+        wz_counts_own_frames,
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    #[inline(never)]
+    fn count_own_since(&self, before: Option<crate::sn::Sn>) {
+        use core::sync::atomic::Ordering;
+        let (Some(before), Some(after)) = (before, self.numbered_since_open()) else {
+            return;
+        };
+        let counted = self.peer_sync_bits.load(Ordering::Relaxed) & OWN_FRAMES;
+        if after == before.wrapping_add(1) && counted != OWN_FRAMES {
+            self.peer_sync_bits.fetch_add(OWN_FRAME, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the link carried a message of the program's (a value, a declaration, an answer or what
+    /// takes one back), or may have: whether there is something its peer may not have read that the
+    /// program would miss. What the session says of its own, the end of the declarations a peer is
+    /// told, is none. A lean link numbers no message, so it always may have. For a caller that holds
+    /// the link's send place.
+    #[cfg(wz_counts_own_frames)]
+    #[inline(never)]
+    fn carried_for_the_program(&self) -> bool {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lowlatency() {
+            return true;
+        }
+        let bits = self
+            .peer_sync_bits
+            .load(core::sync::atomic::Ordering::Relaxed);
+        let own = crate::sn::Sn::from((bits & OWN_FRAMES) / OWN_FRAME);
+        bits & OWN_FRAMES == OWN_FRAMES || self.numbered_since_open() != Some(own)
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -22116,9 +22187,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// or was lost: it is told nothing again.
     ///
     /// A peer that may keep its socket is asked ahead of the Close what it read
-    /// ([`Self::end_question`]), and whoever drains the link reads its answer.
+    /// ([`Self::end_question`]), and whoever drains the link reads its answer. One that was sent
+    /// nothing of the program's is asked nothing, and waited for no more than its stack is
+    /// (`Self::listens_at_end`).
     pub fn tell_link_end(&self, reason: CloseReason) {
         self.tell_end(reason, true);
+    }
+
+    /// Whether the link's close listens to its peer once the peer's stack has every byte, or asks it what
+    /// it read: not of a link that carried none of the program's messages, whose peer has nothing of
+    /// theirs to read. Such a link is let go of as soon as its stack is through.
+    #[cfg(wz_counts_own_frames)]
+    fn listens_at_end(&self) -> bool {
+        let listens = self.carried_for_the_program();
+        if !listens {
+            if let Some(link) = self.link.tx.hold() {
+                link.listen_no_more();
+            }
+        }
+        listens
     }
 
     /// [`Self::tell_link_end`], the peer asked what it read where `asks`.
@@ -22128,6 +22215,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.link.tx.transport_available.is_open() {
             return;
         }
+        // Read before what a send place holds leaves for the end.
+        #[cfg(wz_counts_own_frames)]
+        let listens = self.listens_at_end();
+        #[cfg(wz_counts_own_frames)]
+        let asks = asks && listens;
         #[cfg(not(wz_close_asks))]
         let _ = asks;
         #[cfg(feature = "codec-close")]

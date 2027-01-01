@@ -438,6 +438,18 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
             .fold(0, |sum: Sn, count| sum.wrapping_add(*count))
     }
 
+    /// How far every channel's count is on in all from `origin`, where each began ([`Self::start_at`]).
+    #[cfg(wz_counts_own_frames)]
+    pub(crate) fn numbered_since(&self, origin: Sn) -> Sn {
+        self.counts
+            .as_ref()
+            .iter()
+            .flatten()
+            .fold(0, |sum: Sn, count| {
+                sum.wrapping_add(count.wrapping_sub(origin))
+            })
+    }
+
     /// The number the next frame of `(priority, reliable)` takes, read and not taken.
     #[inline(always)]
     pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
