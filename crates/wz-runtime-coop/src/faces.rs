@@ -6670,7 +6670,7 @@ impl<
                     // A node the session has not been told is none, which no order of nodes' ids
                     // need place: by number it is below every zid, so the link it dialled is kept.
                     let (local, order) = match &tie {
-                        Some((zid, order)) => (zid.as_slice(), *order),
+                        Some((zid, order)) => (zid.as_slice_apart(), *order),
                         None => (&[][..], LinkTieOrder::ZidNumber),
                     };
                     // With the admission, whose books settled every link still in its handshake
