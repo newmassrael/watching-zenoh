@@ -163,7 +163,7 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
             node.joins();
             // By a number of a list, as a node that holds one names its keys, behind what was lost.
             node.next += 1;
-            node.says(fx::declare(fx::decl_subscriber(1, NUMBER.into(), None)));
+            node.says(fx::declare(fx::decl_subscriber(1, NUMBER, None)));
             let (mut asks, mut wrong, mut numbered) = (0, Vec::new(), 0);
             for _ in 0..3 * LEASE_MS / 1_000 {
                 node.joins();
