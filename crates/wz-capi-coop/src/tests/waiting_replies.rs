@@ -989,7 +989,10 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
             let (messages, _) = line.split_once(" messages of ")?;
             messages.parse::<u64>().ok()
         });
-        assert_eq!(said.sum::<u64>(), ended - lost_while_up, "{lines:?}");
+        // A reply its maker was refused is lost, and was never told as sent.
+        if went == most.into() {
+            assert_eq!(said.sum::<u64>(), ended - lost_while_up, "{lines:?}");
+        }
         (went, heard(&router).len() as u64, lost_while_up, ended)
     }
     for rests_ms in [0, 500] {

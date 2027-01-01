@@ -4452,9 +4452,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 break;
             }
             let named = (self.actions).set_chain_sender(super::room_wait::KEPT_PUTS);
-            let sent = (put.written).with_message(hand.bytes(), |message| {
-                self.leaving_open(|| self.write(message, ask))
-            });
+            let write = || {
+                (put.written).with_message(hand.bytes(), |message| {
+                    self.leaving_open(|| self.write(message, ask))
+                })
+            };
+            #[cfg(feature = "link-facts")]
+            let sent = self.actions.link.tx.sends_told(write);
+            #[cfg(not(feature = "link-facts"))]
+            let sent = write();
             self.actions.set_chain_sender(named);
             match sent {
                 // The link counts what it lost.
@@ -4466,8 +4472,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     hand.note_offered();
                     continue;
                 }
-                // The link went under the write.
-                _ if !self.is_live() => self.count_laid_gone(hand.bytes()),
                 _ => self.cells().count_told_drop(),
             }
             hand.sent();

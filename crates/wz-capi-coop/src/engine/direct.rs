@@ -6861,7 +6861,7 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     let reserve = actions.set_link_reserve(true);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    let sent = actions.send_final(rid, qos);
+    let sent = send_told(actions, || actions.send_final(rid, qos).map_err(|_| ()));
     let took = !still_owed(actions, ask);
     actions.set_link_reserve(reserve);
     actions.set_room_ask(before);
@@ -7061,13 +7061,31 @@ fn sent_asking<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let before = actions.set_room_ask(ask);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    let sent = send();
+    let sent = send_told(actions, send);
     let took = !still_owed(actions, ask);
     actions.set_room_ask(before);
     match sent {
         Err(_) if took => super::owed::Sent::Lost,
         _ => sent_of(took),
     }
+}
+
+/// What `send` over `actions` of a message its maker was told went answers, a link that went an error:
+/// the message is counted among those that never left (`LinkTx::sends_told`).
+#[cfg(wz_owes_answers)]
+#[inline(always)]
+fn send_told<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    send: impl FnOnce() -> Result<(), ()>,
+) -> Result<(), ()> {
+    #[cfg(feature = "link-facts")]
+    {
+        let tx = &actions.link.tx;
+        let sent = tx.sends_told(send);
+        sent.and(tx.transport_available.is_open().then_some(()).ok_or(()))
+    }
+    #[cfg(not(feature = "link-facts"))]
+    send()
 }
 
 /// What a send of an owed answer came to, by whether its link `took` it.
