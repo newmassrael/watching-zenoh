@@ -5,7 +5,7 @@
 
 A red form is told by one line, its first error. Cargo's own `error: could not compile` and rustc's
 `error: aborting due to` say that there was one and not which, so neither is taken where another is
-said, nor cargo's word that a test program failed. bx carries only the last lines of a unit in its results, where those two are and the error may not
+said, nor cargo's word that a test program failed. What a gate that ended red says fails, `why_shown` picks out. bx carries only the last lines of a unit in its results, where those two are and the error may not
 be: a program that runs cargo for a unit says the error again as it ends (`told`), as
 `shape_runner.py` does for a form that is one cargo command. Where a report keeps more than one, `first_errors` gives them.
 
@@ -86,6 +86,30 @@ C_ERROR = re.compile(r"^(?:.*/)?([^/:]*\.[ch]):\d+:\d+: (?:fatal )?error: (.*)$"
 GENERATOR_ERROR = re.compile(r"^[^ :]*(?::\d+)*: (.*[Ee]rror: .*)$")
 
 
+#: A line in which a gate says what fails, and one that says a case passed, whatever the case is named.
+SAYS_FAIL = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
+SAYS_PASS = re.compile(r"\s*\[?(?:selftest )?(?:ok|pass)\b|.*: ok$", re.IGNORECASE)
+
+
+def why_shown(words: str, most: int) -> list[str]:
+    """At most `most` lines of what a gate that ended red printed: all of them where they are no more, else first
+    each line that says what fails with the indented lines under it, each given an even share, and then the last
+    of the others. A gate says other things after its finding, and its last lines alone do not say why it is red."""
+    lines = [line.rstrip() for line in words.splitlines() if line.strip()]
+    if len(lines) <= most:
+        return lines
+    heads = [n for n, line in enumerate(lines) if SAYS_FAIL.search(line) and not SAYS_PASS.match(line)][:most]
+    picked: list[int] = []
+    for head in heads:
+        under = head + 1
+        while under < len(lines) and under not in heads and lines[under][:1].isspace() \
+                and under - head < most // len(heads):
+            under += 1
+        picked += range(head, under)
+    others = [n for n in range(len(lines)) if n not in picked]
+    return [lines[n] for n in picked + others[len(others) - (most - len(picked)):]]
+
+
 def _first(form: re.Pattern[str], log: str) -> str:
     return next(("\t".join(m.groups()) for m in map(form.match, log.splitlines()) if m), "")
 
@@ -141,6 +165,19 @@ def selftest() -> int:
         "... and a line that is no error's place is none": (c_error("cc1: error: x\nld: error: y\n"), ""),
         "the generator's error is its words": (generator_error(f"note: x\nd/a.scxml{at}Type error: no\nb.scxml: parse Error: q\n"), "Type error: no"),
         "... with no position too, and none where there is none": ((generator_error("b.scxml: parse error: q\n"), generator_error("said: x\n")), ("parse error: q", "")),
+    }
+    after = [f"counted anew {n}" for n in range(30)]
+    finding = ["held-counts: FAIL -- two holders", "  - a: 3, main has 2", "  - b: new"]
+    many = [line for n in range(3) for line in (f"gate {n}: FAIL", *(f"  - {n}.{m}" for m in range(9)))]
+    cases |= {
+        # Red while a gate's finding is lost behind what it says after it.
+        "a gate is told first by the lines that say what fails, and then by its last": (
+            why_shown("\n".join(["reads 4 files", *finding, *after]), 5), [*finding, *after[-2:]]),
+        "... and each of several findings has a share": (
+            why_shown("\n".join(many + after), 6), [line for n in range(3) for line in (f"gate {n}: FAIL", f"  - {n}.0")]),
+        "... and a case that passes names none, and what is short is shown as it was said": (
+            (why_shown("\n".join(["  [ok] a FAIL is told", "a FAIL is told: ok", *after]), 2), why_shown("a\nb: FAIL\n", 2)),
+            (after[-2:], ["a", "b: FAIL"])),
     }
     out = io.StringIO()
     cases["what is heard is the first error"] = (heard((cause + summary).splitlines(keepends=True), out), want)
