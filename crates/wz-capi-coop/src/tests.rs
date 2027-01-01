@@ -9039,6 +9039,9 @@ mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod listener_heap;
+// The turns a listener's faces take at a pool of fewer receive buffers than it has faces.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
+mod buffer_turns;
 // What a listening peer allocates as it becomes a node after its open.
 #[cfg(all(feature = "router", feature = "host-pages"))]
 mod node_heap;

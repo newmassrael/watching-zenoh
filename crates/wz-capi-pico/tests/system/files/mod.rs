@@ -70,6 +70,15 @@ mod scout_device_down;
     feature = "transport-link-serial"
 ))]
 mod serial_link_roundtrip;
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "entropy-source",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "multi-thread"
+))]
+mod storage_of_the_programs;
 #[cfg(feature = "link-tcp")]
 mod teardown_after_the_peer;
 #[cfg(all(

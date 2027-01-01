@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Whether a transport spoke since its keep-alive tick began: zenoh-pico's one
-//! `_z_transport_common_t::_transmitted`, which every send of a transport marks
+//! `_z_transport_common_t::_transmitted`, which every send of a transport its link took marks
 //! (`src/transport/common/tx.c` @ `ztc->_transmitted = true;  // Tell session we transmitted data`)
 //! and its keep-alive task reads and clears, a unicast link's and a multicast group's alike
 //! (`src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`,
@@ -24,7 +24,7 @@ impl<F: FlagCell> Default for Transmitted<F> {
 }
 
 impl<F: FlagCell> Transmitted<F> {
-    /// The transport handed a frame to its link: it spoke in this tick.
+    /// The transport's link took a frame: it spoke in this tick.
     #[inline]
     pub fn mark(&self) {
         self.0.store(true, Ordering::Relaxed);

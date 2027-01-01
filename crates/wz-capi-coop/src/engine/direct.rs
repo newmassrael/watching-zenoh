@@ -4129,7 +4129,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
-                        let from = super::replies::ReplyFrom {
+                        let from = super::replies::ReplySender {
                             #[cfg(wz_group_senders)]
                             sender,
                             #[cfg(all(feature = "group", feature = "advanced"))]
@@ -6710,21 +6710,27 @@ struct Planning<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
 {
     engine: &'a Session<L, C, Abi>,
     slot: PlanSlot<'a>,
-    held: PlanHeld<'a, L, C, Abi>,
+    /// `None` once the decision is done and the session let go of (`Session::finish_plan`).
+    held: Option<PlanHeld<'a, L, C, Abi>>,
 }
+
+/// What a decision is made over while a plan holds the session (`Planning::parts`): the session's
+/// state, and the legs the faces are told through.
+#[cfg(wz_plans)]
+type DecidedOver<'p, L, C, Abi> = (&'p mut EngineState<L, C, Abi>, Legs<'p, C, L, Abi>);
 
 #[cfg(wz_plans)]
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Planning<'a, L, C, Abi>
 {
-    /// The session's state and the legs the decision tells the faces through.
-    fn parts(&mut self) -> (&mut EngineState<L, C, Abi>, Legs<'_, C, L, Abi>) {
+    /// What the decision is made over, while the session is held.
+    fn parts(&mut self) -> Option<DecidedOver<'_, L, C, Abi>> {
         let Self { engine, slot, held } = self;
-        let (core, tx) = held.parts();
-        (
+        let (core, tx) = held.as_mut()?.parts();
+        Some((
             core,
             Legs::planned(tx, Draft::new(slot, legs_of(&engine.direct))),
-        )
+        ))
     }
 }
 
@@ -24008,7 +24014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     RowRx::of(
                         rx,
                         unsafe { face.common.place().as_ref() },
-                        pass.walked_by(),
+                        self.reader_of(face, pass),
                         #[cfg(wz_transmit_hold)]
                         &self.transmit_holder,
                     )
@@ -24041,7 +24047,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }) = stop
                 {
                     walk.go_on(left.at, |rx| {
-                        rx.rest = TakeRest::of(left.unit, left.unread, pass.walked_by());
+                        rx.rest = TakeRest::of(left.unit, left.unread, self.reader_of(face, pass));
                     });
                 }
                 *stop = None;
@@ -24091,6 +24097,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walked
     }
 
+    /// What a walk of `face`'s link in `pass` tells the link of its reader: what the pass says, and
+    /// whether another face waits for a receive buffer of the pool the links share, which the walk
+    /// then leaves to it once its link gives one back (`WalkedBy::awaited`).
+    #[inline(always)]
+    fn reader_of(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> WalkedBy {
+        let by = pass.walked_by();
+        #[cfg(all(feature = "listen", wz_links_lent))]
+        if self.buffer_awaited.load(Ordering::Relaxed) {
+            return by.awaited(self.another_awaits_buffer(face));
+        }
+        #[cfg(not(all(feature = "listen", wz_links_lent)))]
+        let _ = face;
+        by
+    }
+
+    /// Whether a face other than `face` waits for a receive buffer: one whose read is stopped for
+    /// something else takes none when it comes. One that waits for a chain's room says the same, and
+    /// costs a walk no more than its turn. The mark stands for as long as any face waits; it is
+    /// lowered once none was found, and the faces are asked again behind that, so a wait told
+    /// meanwhile by another thread's step raises it again or is found here.
+    #[cfg(all(feature = "listen", wz_links_lent))]
+    #[cold]
+    #[inline(never)]
+    fn another_awaits_buffer(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        let waits = |one: &DirectFace<L, C, Abi>| {
+            let read = one.site.facts().read();
+            read.waits_for_buffer && !read.reads_stopped
+        };
+        let another = || {
+            let mut faces = self.direct.walked();
+            faces.any(|one| one.at() != face.at() && waits(one))
+        };
+        if another() {
+            return true;
+        }
+        if waits(face) || !self.buffer_awaited.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        if another() {
+            self.buffer_awaited.swap(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
     /// Hand the record a walk of `face`'s link ended at (`Self::walk_read`), which lies in the row's
     /// room, by a hand of its own over none of the walk's frame. `left` is told whether the walk is
     /// over with it, as most are: a link's input ends in what it asks or answers. Whether the step ends
@@ -24133,7 +24184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // SAFETY: the hand was made of the link's records the row holds.
-        unsafe { Self::end_left(read, left, pass.walked_by()) };
+        unsafe { Self::end_left(read, left, self.reader_of(face, pass)) };
         ends
     }
 
@@ -24503,6 +24554,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "udp-listen")]
         if told.is_change() && told.begins_buffer_wait() {
             self.waits_moved.store(true, Ordering::Release);
+        }
+        // Raised behind the word that tells the wait, by a swap as each other raise and the lowering
+        // are, so a walk that lowers it finds every face that raised it (`Self::another_awaits_buffer`).
+        #[cfg(all(feature = "listen", wz_links_lent))]
+        if told.is_change() && told.begins_buffer_wait() {
+            self.buffer_awaited.swap(true, Ordering::Release);
         }
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
@@ -26552,8 +26609,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_lays_on_groups)]
             wait.wait_for_groups(self.groups_laid_for());
             let next = match self.look_at_owed(&mut wait) {
-                // No link's word tells when another thread is done laying one.
+                // No link's word, and no room, tells when another thread is done laying one.
                 NextLook::Never if laying => wait.a_look_more(self.read_out_clock_us()),
+                NextLook::Room(us) if laying => {
+                    NextLook::After(us.min(wz_runtime_coop::session_drive::LOOK_US))
+                }
                 next => next,
             };
             match next {
@@ -26562,6 +26622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.rest_a_look(us);
                     wait.rested(us);
                 }
+                NextLook::Room(us) => self.rest_for_room(&mut wait, us),
                 NextLook::Never => break,
             }
             laying = self.answers_owed.laying();
@@ -29827,10 +29888,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<U> {
         let mut planning = self.begin_plan()?;
         let decided = {
-            let (core, mut legs) = planning.parts();
+            let (core, mut legs) = planning.parts()?;
             decide(core, &mut legs)
         };
-        self.finish_plan(planning, None, "", own, None);
+        self.finish_plan(&mut planning, None, "", own, None);
         Some(decided)
     }
 
@@ -29847,26 +29908,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
         mut takes_back: super::TakesBack<'_, U, L, C, Abi>,
     ) -> Option<(U, super::AtWrite)> {
-        let mut planning = self.begin_plan()?;
-        let decided = {
-            let (core, legs) = planning.parts();
-            let mut legs = legs.about(key);
-            legs.make_in(made);
-            decide(core, &mut legs)
-        };
+        let mut decided = None;
+        let mut planning = self.plan_decided(key, made, decide, &mut decided)?;
         let takes = takes_back.is_some();
         let mut take_back =
             |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
-                if let Some(take_back) = takes_back.as_mut() {
-                    take_back(&decided, core, legs);
+                if let (Some(take_back), Some(decided)) = (takes_back.as_mut(), &decided) {
+                    take_back(decided, core, legs);
                 }
             };
         let take_back: super::TakesBack<'_, (), L, C, Abi> = match takes {
             true => Some(&mut take_back),
             false => None,
         };
-        let written = self.finish_plan(planning, Some(made), key, None, take_back);
-        Some((decided, written))
+        let written = self.finish_plan(&mut planning, Some(made), key, None, take_back);
+        Some((decided?, written))
+    }
+
+    /// The plan of an operation on `key`, what it `decide`d written to `decided` and the rows it declares to
+    /// `made`. `None` once the session is closed.
+    // A frame of its own, which has returned before any face is told what was decided: the telling, the
+    // deepest of a declaration's calls, stands on no leg and on nothing the decision read. What was decided
+    // has one place, its caller's.
+    #[cfg(wz_plans)]
+    #[inline(never)]
+    fn plan_decided<U>(
+        &self,
+        key: &str,
+        made: &mut super::replay::Made,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+        decided: &mut Option<U>,
+    ) -> Option<Planning<'_, L, C, Abi>> {
+        let mut planning = self.begin_plan()?;
+        {
+            let (core, legs) = planning.parts()?;
+            let mut legs = legs.about(key);
+            legs.make_in(made);
+            *decided = Some(decide(core, &mut legs));
+        }
+        Some(planning)
     }
 
     /// A slot of the session's room, taken first (`plan::PlanRoom::take`, which waits for one
@@ -29884,7 +29964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let slot = self.plans.take()?;
-        let held = PlanHeld(self.live()?);
+        let held = Some(PlanHeld(self.live()?));
         Some(Planning {
             engine: self,
             slot,
@@ -29893,25 +29973,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The decision `planning` made is done: the rows it declares on `key`, `made`, told to the faces, then
-    /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
-    /// given back: what those writes came to, a refusal being that of the change whose refusal is the
+    /// the session's lock let go of, then its legs written (`Self::write_plan`), its slot given back
+    /// as `planning` goes: what those writes came to, a refusal being that of the change whose refusal is the
     /// operation's answer (`Made::whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
     fn finish_plan(
         &self,
-        planning: Planning<'_, L, C, Abi>,
+        planning: &mut Planning<'_, L, C, Abi>,
         made: Option<&mut super::replay::Made>,
         key: &str,
         own: Option<&OwnMsg<'_, L, C, Abi>>,
         mut takes_back: super::TakesBack<'_, (), L, C, Abi>,
     ) -> super::AtWrite {
-        let Planning { slot, mut held, .. } = planning;
+        let Planning { slot, held, .. } = planning;
+        let Some(PlanHeld(live)) = held.as_mut() else {
+            return super::AtWrite::Closed;
+        };
         // What the decision declares and what it left the faces owed is written before its legs,
         // so no message of the plan overtakes a declaration it may name: the free faces first,
         // under the decision's own take, so none waits behind a face whose place another send
         // holds.
-        let core = &mut held.0 .0;
+        let core = &mut live.0;
         let mut waits = super::ToldFaces::NONE;
         let mut owing = super::ToldFaces::NONE;
         let whole = made.as_ref().and_then(|made| made.whole);
@@ -29930,7 +30013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused retraction.
         if let Some(take_back) = takes_back.as_mut().filter(|_| refused) {
             cold_path();
-            take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
+            self.take_back_untold(core, &mut **take_back);
             (waits, _) = self.write_told_decided(core, None);
             owes = true;
         }
@@ -29938,7 +30021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owes {
             owing = self.note_owing(core);
         }
-        drop(held);
+        drop(held.take());
         #[cfg(feature = "gossip")]
         if !waits.is_empty() {
             let _ = self.tell_older_lists(None, StateTurn::default());
@@ -29961,7 +30044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A declaration is told a face by what the tables say it is owed, above, and by no leg.
         if !slot.plan().is_empty() {
-            self.write_plan(PlanWrite::Plan(&slot), own);
+            self.write_plan(PlanWrite::Plan(slot), own);
         }
         written
     }

@@ -20,7 +20,17 @@ use wz_test_panics as _;
 use wz_capi_pico::{call_cause, link_cause};
 
 mod files;
+
 mod programs;
+// What `files/storage_of_the_programs` and its system twin open their sessions with.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "entropy-source",
+    feature = "peer",
+    feature = "link-tcp"
+))]
+mod storage;
 
 // The storage of a door as short by a byte, for the files of the doors that lay an object in one.
 #[path = "../support/short_storage.rs"]

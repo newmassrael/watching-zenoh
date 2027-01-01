@@ -479,8 +479,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     }
 
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
-    /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
-    /// went closed to the sends behind. What the sender's place makes of it: sent, lost to the
+    /// outcome puts it, a frame it took marked as the line's speech for the keepalive's tick, and a
+    /// link whose writer went closed to the sends behind. What the sender's place makes of it: sent, lost to the
     /// link, or, let go for a cause its route reads as want of room
     /// ([`RouteGroup::gives_up`]), given up as one the place found no room for, which is charged
     /// message by message, by the sender its push answers congested and by the place for the rest,
@@ -495,11 +495,6 @@ impl<R: SessionRuntime> TransportTx<R> {
         priority: crate::qos::Priority,
         group: RouteGroup,
     ) -> Took {
-        // The keepalive asks whether the LINE spoke in its tick ([`LinkTx::speaks`]).
-        #[cfg(feature = "transport-keepalive")]
-        if link.speaks(reliability, priority) {
-            link.transmitted.mark();
-        }
         #[cfg(not(feature = "transport-keepalive"))]
         let _ = (reliability, priority);
         let given_up = matches!(
@@ -550,6 +545,12 @@ impl<R: SessionRuntime> TransportTx<R> {
         // proof that either arm fires).
         {
             let crate::link::LinkSendOutcome::Dropped(cause) = outcome else {
+                // The keepalive asks whether the LINE spoke in its tick ([`LinkTx::speaks`]): a
+                // frame the link did not take is heard by no peer, whose lease runs on beside it.
+                #[cfg(feature = "transport-keepalive")]
+                if link.speaks(reliability, priority) {
+                    link.transmitted.mark();
+                }
                 return Took::Sent;
             };
             match cause {
@@ -765,9 +766,9 @@ pub struct LinkTx<R: SessionRuntime> {
     pub(crate) limits: TxLimits,
     /// When the line last spoke, on the session's clock, where the session may pace its
     /// keep-alives after the last send (`keep-alive-pace`): stamped by every frame that marks
-    /// [`Self::transmitted`] when a route that keeps its clock hands it over (`TxRoute::emit`), the
-    /// KeepAlive among them. A word of the
-    /// stamp form (`crate::session_actions::stamp_word`), no stamp before the first.
+    /// [`Self::transmitted`] where its route keeps a clock (`TxRoute::stamp_taken`), the KeepAlive
+    /// among them. A word of the stamp form (`crate::session_actions::stamp_word`), no stamp before
+    /// the first.
     #[cfg(feature = "carries-keep-alive-after-send")]
     sent_at: R::Word,
     /// F2 — is the transport currently accepting data sends? `false` at
@@ -795,8 +796,8 @@ pub struct LinkTx<R: SessionRuntime> {
     /// (`SessionLinkActions::take_refused_send`).
     #[cfg(feature = "session-multicast")]
     pub(crate) refused: R::Flag,
-    /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
-    /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
+    /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link's
+    /// driver took that is the line's speech (`TransportTx::told`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
     /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
@@ -1150,11 +1151,11 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
-    /// Whether a frame of `reliability` and `priority` handed to this link is its line speaking,
-    /// which the keepalive reads (`TransportTx::emit_on_link` marks it, a route that paces after
-    /// the last send stamps it). A driver that writes inline spoke at the hand-over, so every
-    /// frame is. A driver with a queue speaks later, when its writer gets to the frame, and says
-    /// so itself ([`BoxedLinkDriver::ms_since_wire_write`], which `keepalive_wake_deadline`
+    /// Whether a frame of `reliability` and `priority` this link took is its line speaking,
+    /// which the keepalive reads (`TransportTx::told` marks it, a route that paces after
+    /// the last send stamps it). A driver that writes inline spoke as it took the frame, so every
+    /// frame it took is. A driver with a queue speaks later, when its writer gets to the frame, and
+    /// says so itself ([`BoxedLinkDriver::ms_since_wire_write`], which `keepalive_wake_deadline`
     /// reads): only a control frame is, and a data frame waiting in the queue is not activity the
     /// peer can hear. A frame of a class the link carries apart
     /// ([`BoxedLinkDriver::carries_apart`]) is not: the peer leases that carriage on its own, the
@@ -2062,9 +2063,8 @@ impl<R: SessionRuntime> Clone for RoutePacing<'_, R> {
 impl<R: SessionRuntime> Copy for RoutePacing<'_, R> {}
 
 impl<R: SessionRuntime> TxRoute<'_, R> {
-    /// Hand a frame to `link` by this route ([`TransportTx::emit_on_link`]), stamping the link's
-    /// last send first where the route keeps its clock (`keep-alive-pace`'s `after-last-send`)
-    /// and the frame is the line speaking ([`LinkTx::speaks`]).
+    /// Hand a frame to `link` by this route ([`TransportTx::emit_on_link`]), and stamp the link's
+    /// last send with one it took ([`Self::stamp_taken`]).
     #[cfg(wz_emits_bytes)]
     #[inline]
     pub(crate) fn emit(
@@ -2076,14 +2076,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         hand: Handover,
     ) -> Option<Took> {
+        let took =
+            (self.tx).emit_on_link(link, bytes, lent, reliability, priority, hand, self.group);
         #[cfg(feature = "carries-keep-alive-after-send")]
-        if let Some(clock) = self.clock {
+        self.stamp_taken(link, took, reliability, priority);
+        took
+    }
+
+    /// Stamp `link`'s last send now where the route keeps its clock (`keep-alive-pace`'s
+    /// `after-last-send`), the link `took` a frame and the frame is the line speaking
+    /// ([`LinkTx::speaks`]): upstream starts its keep-alive anew behind a write that ended well
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
+    #[cfg(all(
+        feature = "carries-keep-alive-after-send",
+        any(wz_emits_bytes, wz_ring_place)
+    ))]
+    #[inline]
+    fn stamp_taken(
+        &self,
+        link: &LinkTx<R>,
+        took: Option<Took>,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) {
+        if let (Some(clock), Some(Took::Sent)) = (self.clock, took) {
             if link.speaks(reliability, priority) {
                 link.stamp_sent(clock.call());
             }
         }
-        self.tx
-            .emit_on_link(link, bytes, lent, reliability, priority, hand, self.group)
     }
 
     /// Tell `driver`, the held driver of `link`, the time, where the route paces and the link
@@ -2306,8 +2326,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         selected.cloned()
     }
 
-    /// R311kw — the one wire-emit seam: mark the link's line as spoken in its
-    /// keepalive tick and forward to the link driver. Every production TX path routes
+    /// R311kw — the one wire-emit seam: forward to the link driver and mark the link's line as
+    /// spoken in its keepalive tick by a frame it took. Every production TX path routes
     /// here (handshake t_msg senders, CLOSE, Frame / Fragment emits, the
     /// batch flush) so the keepalive emitter's idle window sees EVERY
     /// send — zenoh-pico parity: `_z_transport_tx_send_t_msg` /
@@ -2986,8 +3006,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// What the place makes of what the link made of it ([`TransportTx::told`]), or none where the link
     /// has no room for an offered one, which the claim holds still; a claim that holds
     /// none commits nothing, and its frame is lost.
+    // Inlined in its one caller, which is out of line.
     #[cfg(wz_ring_place)]
-    #[inline(never)]
+    #[inline(always)]
     fn commit_record(
         &self,
         driver: &R::Driver,
@@ -3010,19 +3031,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Some(Took::Lost);
         }
-        // Ahead of the take, whose record this frame would keep across the clock's call.
-        #[cfg(feature = "carries-keep-alive-after-send")]
-        if let Some(clock) = self.clock {
-            if claim.is_some() && link.speaks(reliability, priority) {
-                link.stamp_sent(clock.call());
-            }
-        }
         #[cfg(wz_ring_offers)]
         let (outcome, carried) = {
             let Some(record) = claim.as_ref() else {
                 return Some(Took::Lost);
             };
-            let carried = record.carried();
             let outcome = crate::link::BoxedLinkDriver::ring_offer(
                 driver,
                 record,
@@ -3032,8 +3045,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 hand.parks,
                 hand.keeps,
             )?;
-            // The link's now: nothing is given back by it.
-            *claim = None;
+            // The link's now: nothing is given back by it. What it carried is read here and not kept
+            // across the offer, under which this frame lies.
+            let carried = claim
+                .take()
+                .map_or(crate::link::Carried::NONE, |record| record.carried());
             (outcome, carried)
         };
         #[cfg(not(wz_ring_offers))]
@@ -3053,7 +3069,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             (outcome, carried)
         };
         let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
-        Some(link.lost_unless(took, carried))
+        let took = Some(link.lost_unless(took, carried));
+        #[cfg(feature = "carries-keep-alive-after-send")]
+        self.stamp_taken(link, took, reliability, priority);
+        took
     }
 
     /// Whether the link a frame of this route leaves by waits for its room in place: as the
@@ -3805,7 +3824,12 @@ impl<'a> OutboundMessage<'a> {
         )
     }
 
-    /// An interest: on the Control band, as zenoh's interests ride.
+    /// An interest: on the Control band, as zenoh's interests ride, and waiting for room whatever
+    /// its own QoS says. zenoh-pico sends its interests so, and writes no `ext_qos` on most of them
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+    /// A message with none reads as droppable, which would leave a liveliness get's ask to the
+    /// short wait of a put that may be lost.
     pub fn interest(
         qos: crate::sample::QosLevel,
         reliable: bool,
@@ -3813,7 +3837,11 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::made(
-            Outbound::control(qos, reliable, size),
+            Outbound::control(
+                qos.with_congestion(crate::qos::CongestionControl::Block),
+                reliable,
+                size,
+            ),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
             LossAnswer::ToClient,
             body,
@@ -6531,12 +6559,19 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
-            MessageLabel::Interest,
-        );
-        control(
             OutboundMessage::oam(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Oam,
+        );
+        // An interest waits for room, though the QoS it is handed says it may be dropped.
+        let interest =
+            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body));
+        assert_eq!(
+            interest.outbound,
+            Outbound::control(qos.with_congestion(CongestionControl::Block), true, none)
+        );
+        assert_eq!(
+            *interest.count.class(),
+            NetworkStatsClass::control(MessageLabel::Interest)
         );
         for message in [
             OutboundMessage::query(qos, true, none, data, crate::tx_buf::WireWriter::new(&body)),

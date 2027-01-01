@@ -41,13 +41,32 @@ use super::port::{
     catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, warn,
     watch_closed, z_closure_sample, z_loaned_sample_t, z_loaned_session_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t,
-    Clock, ClosedWatch, PutLinks, TimeBaseLoan, ToldOnce, HEARS_OTHERS_ALONE, POLICY_OFF,
+    Clock, ClosedWatch, PutLinks, TimeBaseLoan, Told, HEARS_OTHERS_ALONE, POLICY_OFF, TELLS,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
     write_refusal, z_owned_string_t, zid_of, Binding, State,
 };
 use crate::option_defaults::{defaults, Defaults};
+
+/// Of what a binding says once, whether this is the first, which the log is to be told of.
+pub(super) trait Once {
+    /// Whether this is the one the log is to be told of.
+    fn is_first(&mut self) -> bool;
+}
+
+impl Once for bool {
+    fn is_first(&mut self) -> bool {
+        !core::mem::replace(self, true)
+    }
+}
+
+/// A library that tells its log to nobody keeps nothing and has no first.
+impl Once for () {
+    fn is_first(&mut self) -> bool {
+        false
+    }
+}
 
 /// How an endpoint is bound to its session, sized by the program: 16 bytes on every target, with
 /// no padding.
@@ -241,7 +260,7 @@ pub(super) struct Bound {
     /// The watch of the session's transports, which stops as it is let go of.
     closed: Option<ClosedWatch>,
     /// Of the samples that came over a group, the log is told the first.
-    passed_over: ToldOnce,
+    passed_over: Told,
 }
 
 // SAFETY: the owned declarations are handles the session's doors undo from any thread.
@@ -300,7 +319,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
     let channel = &*context.cast_const().cast::<Channel>();
     let _ = catch(|| {
         let Some(peer) = link_peer(sample) else {
-            if ToldOnce::TELLS && HEARS_OTHERS_ALONE {
+            if TELLS && HEARS_OTHERS_ALONE {
                 channel.shared.passed_over(channel.at);
             }
             return;
@@ -494,7 +513,7 @@ pub(super) unsafe fn bind(
             shared: shared.clone(),
             subscribers,
             closed: None,
-            passed_over: ToldOnce::new(),
+            passed_over: Default::default(),
         };
         for (at, key) in shared.keys.iter().enumerate() {
             let Ok(context) = heap_box(|| Channel {
