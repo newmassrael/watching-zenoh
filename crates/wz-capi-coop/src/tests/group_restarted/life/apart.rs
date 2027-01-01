@@ -162,8 +162,8 @@ fn a_node_that_holds_a_token_apart_alone_is_known_to_answer() {
 }
 
 /// A session whose rules refuse it the ask on one of the keys apart waits for the answers to the others
-/// alone: what the node took back unheard of the other one is told gone by the end of its answer. Turned red
-/// by an ask that was not made taken for one made (`AskedApart::made`).
+/// alone: what the node took back unheard is told gone by the end of its answer. Turned red by an ask that
+/// was not made taken for one made (`AskedApart::made`).
 #[cfg(feature = "access-acl-multicast")]
 #[test]
 fn a_key_apart_the_rules_refuse_is_waited_for_by_none() {
@@ -185,10 +185,10 @@ fn a_key_apart_the_rules_refuse_is_waited_for_by_none() {
             .expect("a build carrying access-acl-multicast admits it on");
         let world = Hears::joins_under(config, LEASE_MS, policy);
         let (mut world, mut node) = settled_in(world, &[(1, held), (2, OLD)]);
-        node.takes_back(&world, 1, false);
+        node.takes_back(&world, 2, false);
         let asked = goes_on_as_pico(&mut world, &mut node, LEASE_MS, &mut 0);
         assert_eq!(asked, 1, "CONTROL: {denied} is not asked for");
-        assert_eq!(kinds(&world.takes_told()), [(Delete, held)], "{denied}");
+        assert_eq!(kinds(&world.takes_told()), [(Delete, OLD)], "{denied}");
         SessionDrive::close(&*world.session);
     }
 }
