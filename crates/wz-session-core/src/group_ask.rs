@@ -303,6 +303,7 @@ mod tests {
     mod written {
         use super::super::*;
         use crate::declare_form::GroupKey;
+        use crate::interest_build::InterestKinds;
         use crate::policy::DeclareQosExt;
         use alloc::vec::Vec;
 

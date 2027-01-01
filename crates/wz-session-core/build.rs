@@ -440,6 +440,7 @@ fn main() {
         && on("CARGO_FEATURE_GROUP_KEY_FORM")
         && on("CARGO_FEATURE_CODEC_JOIN")
         && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
         && on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
         && on("CARGO_FEATURE_ALLOC")
     {
