@@ -457,15 +457,6 @@ impl<'a> GroupsBehind<'a> {
 #[cfg(all(wz_face_places, feature = "push"))]
 type LentLeg<'s, C, L> = dyn FaceLeg<C, SinkOf<L>, ()> + 's;
 
-/// What becomes of a leg that did not get its face's place within its wait (`FaceLeg::kept_out`).
-#[cfg(wz_lays_puts)]
-pub(super) enum KeptOut {
-    Dropped,
-    Laid,
-    /// The face's link keeps a chain of it, which no one else sends on or cuts: it waits for the place.
-    Waits,
-}
-
 /// Why a leg that may be dropped holds no place of its row (`Session::leg_place_of`).
 #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
 #[derive(Clone, Copy)]
@@ -498,13 +489,20 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     #[inline(always)]
     fn no_link(&mut self, _at: usize) {}
 
-    /// What becomes of the leg on the face at place `at`, whose place it did not get within its wait:
-    /// where `held` by another thread it may be laid for whoever has the place, or takes it next, to
-    /// send. Dropped there by default.
+    /// Lay the leg for whoever holds the place of the face at place `at` past its wait, or takes it next,
+    /// to send, or say why not. By default it is laid nowhere, and dropped there.
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn kept_out(&mut self, _at: usize, _held: bool) -> KeptOut {
-        KeptOut::Dropped
+    fn lays_at(&mut self, _at: usize) -> Result<(), NoPlace> {
+        Err(NoPlace::Held)
+    }
+
+    /// Whether a face's link keeps a chain of the publish from a pass before: what one that could not be
+    /// laid waits for the place with, as no one else sends the chain on or cuts it.
+    #[cfg(wz_lays_puts)]
+    #[inline(always)]
+    fn has_begun(&self) -> bool {
+        false
     }
 
     /// The publish is dropped on the face at place `at`, behind another send there. Nothing by
@@ -24651,6 +24649,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = (face, pass);
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer")))]
         let _ = read;
+        #[cfg(all(
+            wz_runtime_link_owes,
+            wz_told_at_once,
+            not(any(wz_owes_answers, feature = "interest-answer"))
+        ))]
+        let _ = debts;
         // What stands behind the end of the link's declarations, the Requests kept, the puts kept
         // (`owed::Debts::owes_now`) and a long put held back for an answer, waits for no room: that end wakes the read as it leaves
         // (`Self::note_owing`).
@@ -31141,9 +31145,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its send place (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with
     /// `leg` not run, while the place holds no parts, or holds a link the take that read `reached`
     /// did not find up. One whose place another thread holds past its wait is laid for the next to take
-    /// it (`FaceLeg::kept_out`), and `Err` where it is not, with why. A leg of a publish `judged` already,
-    /// which goes to every face, is laid so too or has the place in its turn. One that comes `back` from a
-    /// wait for the face's room tries the place as it did first.
+    /// it (`FaceLeg::lays_at`), and `Err` where it is not, with why. A leg of a publish `judged` already,
+    /// which goes to every face, or that a link keeps a chain of, is laid so too or has the place in its
+    /// turn, where the close takes more. One that comes `back` from a wait for the face's room tries the
+    /// place as it did first.
     // The place is what is asked twice, and the leg sent from one point: a second would inline the
     // whole of the send again.
     #[cfg(wz_face_writes)]
@@ -31170,11 +31175,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
         let place = match place {
-            Err(why) => match leg.kept_out(at, matches!(why, NoPlace::Held)) {
-                KeptOut::Laid => return Ok(Some(None)),
-                KeptOut::Dropped if !judged || drops.is_none() => Err(why),
-                _ => self.leg_place_of(face, at, None),
+            Err(NoPlace::Held) => match leg.lays_at(at) {
+                Ok(()) => return Ok(Some(None)),
+                Err(why) => Err(why),
             },
+            place => place,
+        };
+        #[cfg(wz_lays_puts)]
+        let place = match place {
+            Err(why)
+                if drops.is_some()
+                    && !matches!(why, NoPlace::Closing)
+                    && (judged || leg.has_begun()) =>
+            {
+                self.leg_place_of(face, at, None)
+            }
             place => place,
         };
         let mut send = match place {

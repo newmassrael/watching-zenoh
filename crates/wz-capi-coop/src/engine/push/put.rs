@@ -723,12 +723,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn kept_out(&mut self, at: usize, held: bool) -> direct::KeptOut {
-        if held && self.session.lay_put(self.legs, at).is_ok() {
-            direct::KeptOut::Laid
-        } else {
-            direct::KeptOut::Dropped
-        }
+    fn lays_at(&mut self, at: usize) -> Result<(), direct::NoPlace> {
+        self.session.lay_put(self.legs, at)
     }
 
     #[cfg(wz_write_reports)]
@@ -775,11 +771,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(wz_lays_puts)]
-    fn kept_out(&mut self, at: usize, held: bool) -> direct::KeptOut {
-        match self.on.kept_out(at, held) {
-            direct::KeptOut::Dropped if self.on.legs.wait.has_begun() => direct::KeptOut::Waits,
-            kept_out => kept_out,
-        }
+    fn lays_at(&mut self, at: usize) -> Result<(), direct::NoPlace> {
+        self.on.lays_at(at)
+    }
+
+    #[cfg(wz_lays_puts)]
+    fn has_begun(&self) -> bool {
+        self.on.legs.wait.has_begun()
     }
 
     #[cfg(wz_write_reports)]
