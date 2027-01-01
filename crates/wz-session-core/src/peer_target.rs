@@ -435,6 +435,7 @@ impl Target<'_> {
     }
 
     /// Whether the write has a leg on a link: none for a set that names the session `own` alone.
+    #[inline(always)]
     pub fn takes_links(self, own: &[u8]) -> bool {
         match self {
             Self::Nodes(nodes) => nodes.names_another(own),
@@ -445,6 +446,7 @@ impl Target<'_> {
     /// Whether the target names the session `own`, whose subscribers are then handed the write:
     /// every node does, a node addressed alone is that node's alone, and a set does where it
     /// names the session.
+    #[inline(always)]
     pub fn takes_own(self, own: &[u8]) -> bool {
         match self {
             Self::Every => true,

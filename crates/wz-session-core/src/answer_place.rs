@@ -225,8 +225,8 @@ impl crate::response_sink::ResponseSink for StayingFinals<'_> {
         !self.run.comes && self.sink.begin_burst()
     }
 
-    fn end_burst(&self, opened: bool) {
-        self.sink.end_burst(opened);
+    fn end_burst(&self, opened: bool) -> bool {
+        self.sink.end_burst(opened)
     }
 }
 
