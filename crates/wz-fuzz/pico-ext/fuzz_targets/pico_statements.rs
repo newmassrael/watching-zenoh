@@ -253,7 +253,10 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
             } else {
                 assert!(!why.is_empty(), "a stopped split left no refusal");
             }
-            assert!(counted, "a sender with no number left split a message");
+            assert_eq!(
+                counted, Z_OK,
+                "a sender with no number left split a message"
+            );
             assert_eq!(
                 result.transfer, next,
                 "the split's number is not the one next() named"
