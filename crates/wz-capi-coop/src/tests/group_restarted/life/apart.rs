@@ -14,6 +14,9 @@ use super::*;
 const APART: &str = "demo/@one/held";
 const FRESH: &str = "demo/@one/fresh";
 
+/// What a node declared: its kind, its id and its key.
+type Held = (Kind, (u64, &'static str));
+
 /// An Interest of the session's on a key.
 struct On {
     id: u64,
@@ -82,7 +85,7 @@ fn is_apart(on: Option<&On>) -> bool {
 fn goes_on_losing(
     world: &mut Hears,
     node: &mut Living,
-    (ms, more): (u64, &[(Kind, (u64, &'static str))]),
+    (ms, more): (u64, &[Held]),
     mut loses: impl FnMut(Ask, Option<&On>) -> bool,
 ) -> usize {
     let mut apart = 0;
