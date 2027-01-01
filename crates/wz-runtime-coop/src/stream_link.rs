@@ -5969,7 +5969,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// [`Self::tx_offer`] where its sender `keeps` a frame the link has no room for, and
     /// [`Self::tx_slot_send_carrying`] otherwise, which answers every frame.
     // A datagram socket takes each datagram whole at its send, or none of it: only a stream has a
-    // frame to finish before it begins another.
+    // frame to finish before it begins another, and what it does not take of a frame its sender keeps
+    // it keeps itself, in the record the frame lies in.
     #[inline(always)]
     pub(crate) fn hand_frame(
         &self,
@@ -5989,8 +5990,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 keeps,
             );
         }
-        let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
-        Some(self.hand_over(slot, at, reliability, priority, last, carried))
+        let (at, left) = (
+            start..start.wrapping_add(len),
+            is_close(priority, len) || keeps,
+        );
+        Some(self.hand_over(slot, at, reliability, priority, left, carried))
     }
 
     /// Let the datagrams handed over next wait `wait_us` at most between them for the socket's room
@@ -6146,13 +6150,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // The frame is its sender's to count until it is answered sent.
         #[cfg(feature = "link-loss-count")]
         ring.carries(slot, Carried::ANSWERED);
-        let wrote = self.write_owed(&tx);
+        self.write_owed(&tx);
         if parked.is_none() {
             LinkSendOutcome::Dropped(LinkDropCause::Oversize)
         } else if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
-        } else if WRITES_IN_CALL && wrote.done && !wrote.took {
-            self.took_nothing()
         } else {
             #[cfg(feature = "link-loss-count")]
             ring.carries(slot, carried);
@@ -6240,8 +6242,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Publish the frame `at` of the reservation lent as `slot`, sealed where it lies by the framing,
-    /// and write what the ring has published as far as the stream takes it. One of the link's `last`,
-    /// and one that may be dropped, waits for no room (`Self::write_frame`).
+    /// and write what the ring has published as far as the stream takes it. One `left` to the ring, the
+    /// link's last or one its sender keeps, and one that may be dropped, waits for no room
+    /// (`Self::write_frame`).
     /// A KeepAlive behind a frame lent or published before it is answered sent and not written:
     /// that frame speaks the line once written, as upstream's tracker is reset by every batch its
     /// tx task writes (`keep_alive_tracker.reset();`) and zenoh-pico sends none in a period it
@@ -6255,7 +6258,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         at: core::ops::Range<usize>,
         reliability: Reliability,
         priority: Priority,
-        last: bool,
+        left: bool,
         carried: Carried,
     ) -> LinkSendOutcome {
         let (start, len) = (at.start, at.end.wrapping_sub(at.start));
@@ -6290,7 +6293,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.seal(bytes, at, end)
             },
             |frame| {
-                self.write_frame(&tx, frame, lane_mark(priority), last || droppable)
+                self.write_frame(&tx, frame, lane_mark(priority), left || droppable)
                     .unwrap_or_else(|e| {
                         failed = Some(e);
                         0
@@ -6343,8 +6346,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
         if published {
-            // What was published behind it would wait on the stream again.
-            self.discard(tx);
+            // It alone goes: what was published behind it was answered sent.
+            if wz_session_core::tx_ring::RING_RECORDS > 1 {
+                let _ = tx.ring_moves().write_first(<[u8]>::len);
+                self.write_owed(tx);
+            } else {
+                self.discard(tx);
+            }
             return self.took_nothing();
         }
         // What was parked speaks the line in the KeepAlive's place, so it may not wait longer. A

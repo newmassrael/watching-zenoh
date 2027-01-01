@@ -22,7 +22,9 @@
 //! other sends wait behind, so the session's other peers would miss its KeepAlives. A stream that
 //! took nothing for a whole wait is asked once for each frame behind and waited for by none, for the
 //! same reason. A frame that may be dropped waits for nothing in its write: its message waited what
-//! it may, once in all, as it asked for the link's room. The wait never holds what the link's reader
+//! it may, once in all, as it asked for the link's room. Nor does a send wait in the write of what
+//! was answered sent before it, a batch in front of its message or a record of the ring: it is offered
+//! once, and the message waits for the room behind it as its own policy says. The wait never holds what the link's reader
 //! steps under. The Close of a link waits
 //! for nothing in its call: who closes a session tells every link its end first, holding the
 //! session, and waits for all of them side by side after it ([`StreamFlow::close_turn`]).
@@ -222,8 +224,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Hand the stream `bytes`, of a frame published under `mark` and begun already where `begun`,
     /// until it took them all, waiting for its room where it has none: how many it took. What it did
     /// not take of a frame it began is told as left (`RoomFound::rest_left`), and of a frame it did not
-    /// begin it took none. With `offered` the bytes are such a rest: they are handed over as far as
-    /// the stream takes them now, and waited for by whoever asks for the room they hold. The failure
+    /// begin it took none. With `offered` the bytes are handed over as far as the stream takes them
+    /// now, and waited for by whoever asks for the room they hold. The failure
     /// the link ends with is the stream's, or its peer's leaving.
     fn write_whole(
         &self,
@@ -307,7 +309,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// room here: what the stream does not take of it stays first in the ring, for the turns of the
     /// link's close to write. A link that writes nothing more waits with it, as none of its turns
     /// writes. Nor does a frame that may be dropped, whose sender waited what it may as it asked for
-    /// the frame's room: what the stream does not take stays there too, answered sent, as a batch
+    /// the frame's room, or a batch its sender keeps (`Self::hand_frame`), whose own message waits as
+    /// it asks for the room behind it: what the stream does not take stays there too, answered sent, as a batch
     /// pushed to upstream's queue is
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `self.s_out.move_batch(batch);`), for
     /// whoever writes the link's rest next. Either is `left`.
@@ -336,10 +339,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// Write every record the ring has published up to the first the session still writes, the rest
-    /// of a frame first as far as the stream takes it now, and each behind it whole: not done where
-    /// a rest is left. What was published is dropped on a link that has ended, and behind a frame
-    /// the stream took nothing of where no rest led it. A ring of one record owes nothing past a call but a rest.
+    /// Write every record the ring has published up to the first the session still writes, as far as
+    /// the stream takes them now: not done where it leaves some, which stands as a rest does. Each was
+    /// answered sent, so none is let go for want of room, and none is waited for by a send of another:
+    /// whoever asks for the room they hold waits for it ([`Self::write_rest_within`]). What was
+    /// published is dropped on a link that has ended. A ring of one record owes nothing past a call but
+    /// a rest.
     // Out of line: every step of the link that writes what it owes shares it.
     #[inline(never)]
     pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
@@ -353,8 +358,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.discard(tx);
             return Wrote { done: true, took };
         }
-        // What stands behind a rest was answered sent, so it stands until the stream takes it.
-        let behind = self.found().rest_left();
         let mut any = false;
         while MANY || self.found().rest_left() {
             let Some(mark) = region.first_mark() else {
@@ -371,7 +374,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             took = written != Ok(0);
             any |= took;
-            if !took && behind {
+            if !took {
                 self.found().note_rest(true);
             }
             if self.found().rest_left() {
@@ -379,10 +382,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     done: false,
                     took: any,
                 };
-            }
-            if !took {
-                self.discard(tx);
-                break;
             }
         }
         Wrote { done: true, took }
@@ -400,7 +399,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
         let rest = self.found().rest_left();
-        region.write_first(|record| match self.write_whole(record, rest, rest, mark) {
+        region.write_first(|record| match self.write_whole(record, rest, true, mark) {
             Ok(taken) => taken,
             Err(e) => {
                 *failed = Some(e);
@@ -421,7 +420,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         mark: u8,
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
-        let mut offered = self.found().rest_left();
+        let mut rest_leads = self.found().rest_left();
         region.write_published(|records| {
             let mut passed = match self.stream_socket().writes_now() {
                 true => match self.stream_socket().write_gather(records) {
@@ -439,8 +438,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let mut written = 0usize;
             for record in records {
                 if let Some(rest) = record.get(passed..).filter(|rest| !rest.is_empty()) {
-                    let begun = offered || rest.len() < record.len();
-                    match self.write_whole(rest, begun, offered, mark) {
+                    let begun = rest_leads || rest.len() < record.len();
+                    match self.write_whole(rest, begun, true, mark) {
                         // None of one it did not begin, which the walk leads with next.
                         Ok(taken) if taken < rest.len() => {
                             return written
@@ -455,7 +454,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         }
                     }
                 }
-                offered = false;
+                rest_leads = false;
                 passed = passed.saturating_sub(record.len());
                 written = written.saturating_add(record.len());
             }
@@ -562,66 +561,82 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         lane: TxLane,
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
-        let mut answer = match self.found().rest_left() {
-            true => self.write_rest_within(wait),
-            false => RoomAnswer::at_once(LinkRoom::Free),
+        let mut answer = RoomAnswer::at_once(LinkRoom::Free);
+        // What may be dropped waits once in all, and what may not again with each byte taken.
+        let wait_left = |answer: &RoomAnswer| match wait {
+            RoomWait::Drop { wait_us } => RoomWait::Drop {
+                wait_us: wait_us.saturating_sub(answer.waited_us),
+            },
+            RoomWait::Block { .. } => wait,
         };
-        if answer.room == LinkRoom::Congested {
-            return (answer, None);
-        }
-        // Read of a stream found full alone, which few frames meet.
-        let waits_in_write = || lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
-        let asks = !lend && wait.wait_us() == 0;
-        if (asks || self.found().met_full() || !self.stream_socket().writes_now())
-            && !waits_in_write()
-            && !self.unwritable()
-        {
-            let mut left_us = match wait {
-                RoomWait::Drop { wait_us } => wait_us.saturating_sub(answer.waited_us),
-                RoomWait::Block { wait_us } => wait_us,
-            };
-            let (room, waited_us) = self.wait_room(&mut left_us);
-            answer.waited_us = answer.waited_us.saturating_add(waited_us);
-            match room {
-                Ok(true) => self.found().note_full(false),
-                Ok(false) => {
-                    answer.room = LinkRoom::Congested;
+        // A turn more only where other frames the ring holds take the room, which it waits for.
+        loop {
+            if self.found().rest_left() {
+                let rest = self.write_rest_within(wait_left(&answer));
+                answer.room = rest.room;
+                answer.waited_us = answer.waited_us.saturating_add(rest.waited_us);
+                if rest.room == LinkRoom::Congested {
                     return (answer, None);
                 }
-                Err(fault) => self.fail_waiting(fault),
             }
+            // Read of a stream found full alone, which few frames meet.
+            let waits_in_write =
+                || lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
+            let asks = !lend && wait.wait_us() == 0;
+            if (asks || self.found().met_full() || !self.stream_socket().writes_now())
+                && !waits_in_write()
+                && !self.unwritable()
+            {
+                let mut left_us = wait_left(&answer).wait_us();
+                let (room, waited_us) = self.wait_room(&mut left_us);
+                answer.waited_us = answer.waited_us.saturating_add(waited_us);
+                match room {
+                    Ok(true) => self.found().note_full(false),
+                    Ok(false) => {
+                        answer.room = LinkRoom::Congested;
+                        return (answer, None);
+                    }
+                    Err(fault) => self.fail_waiting(fault),
+                }
+            }
+            if self.unwritable() {
+                answer.room = LinkRoom::Gone;
+                return (answer, None);
+            }
+            if !lend && !cfg!(wz_room_promises) {
+                return (answer, None);
+            }
+            let tx = self.tx.hold();
+            #[cfg(wz_room_promises)]
+            if !self.room_past_promises(&tx, lane) {
+                if MANY && self.leaves_rest() {
+                    continue;
+                }
+                answer.room = LinkRoom::Congested;
+                return (answer, None);
+            }
+            if !lend {
+                return (answer, None);
+            }
+            let mut lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
+            // Records left for a later write leave now, for their room.
+            if MANY && lent.is_none() && tx.region().owes() {
+                self.write_owed(&tx);
+                lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
+                if lent.is_none() && self.leaves_rest() {
+                    continue;
+                }
+            }
+            if lent.is_none() {
+                answer.room = match self.unwritable() {
+                    true => LinkRoom::Gone,
+                    false => LinkRoom::Congested,
+                };
+            }
+            if let (Some(lent), RoomWait::Drop { .. }) = (&mut lent, wait) {
+                lent.grant.slot.0 |= DROPPABLE;
+            }
+            return (answer, lent);
         }
-        if self.unwritable() {
-            answer.room = LinkRoom::Gone;
-            return (answer, None);
-        }
-        if !lend && !cfg!(wz_room_promises) {
-            return (answer, None);
-        }
-        let tx = self.tx.hold();
-        #[cfg(wz_room_promises)]
-        if !self.room_past_promises(&tx, lane) {
-            answer.room = LinkRoom::Congested;
-            return (answer, None);
-        }
-        if !lend {
-            return (answer, None);
-        }
-        let mut lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
-        // Records left for a later write leave now, for their room.
-        if MANY && lent.is_none() && tx.region().owes() {
-            self.write_owed(&tx);
-            lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
-        }
-        if lent.is_none() {
-            answer.room = match self.unwritable() {
-                true => LinkRoom::Gone,
-                false => LinkRoom::Congested,
-            };
-        }
-        if let (Some(lent), RoomWait::Drop { .. }) = (&mut lent, wait) {
-            lent.grant.slot.0 |= DROPPABLE;
-        }
-        (answer, lent)
     }
 }
