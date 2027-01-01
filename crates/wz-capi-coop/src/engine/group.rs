@@ -4971,17 +4971,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.ask_join_ahead();
         }
         let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
-        let sent = if !self.cells().awaits(near_a_join) {
-            self.actions.send_message(message, ask)
+        let settled = if !self.cells().awaits(near_a_join) {
+            Ok((ask, false))
         } else {
-            match self.settle_join(message, ask) {
-                Ok((ask, laid)) => {
-                    let sent = self.actions.send_message(message, ask);
-                    self.end_settled_join(message, laid);
-                    sent
-                }
-                Err(refused) => refused,
+            self.settle_join(message, ask)
+        };
+        // One send for both: a second would keep a body of it beside the one that lies here.
+        let sent = match settled {
+            Ok((ask, laid)) => {
+                let sent = self.actions.send_message(message, ask);
+                self.end_settled_join(message, laid);
+                sent
             }
+            Err(refused) => refused,
         };
         // What was written holds its number, or takes it as the next JOIN sends the open frame
         // ahead of itself: no JOIN says of a change that its members may still be about to hear.
