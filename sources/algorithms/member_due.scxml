@@ -5,9 +5,9 @@
 -->
 <!--
   Which event of its time a member of a group waits for next (../session/proposed/group_member.scxml):
-  none, the next ask of its beat (ask), the end of the time the ask that is out has to be answered in
-  (window), or the end of the lease the beat began in (beat). The engine counts the time from the last
-  ask it made and how many the beat had.
+  none, the next ask of its beat or behind it (ask), the end of the time the ask that is out has to be
+  answered in (window), or the end of the lease the beat began in (beat). The engine counts the time from
+  the last ask it made and how many it made since the beat began.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

@@ -28,6 +28,7 @@ others of `docs/formal` are.
 | `GroupMemberNumbers.cfg`, `_any_start`, `_counts_apart`, `_counts_near` | A node of one count, its lives beginning at 0 or at any number, and one of zenoh with two links to the group, which counts apart at each, from numbers far from one another or near. |
 | `GroupMemberNumbers_by_chance.cfg`, `_counts_near_quiet` | Violates: a life that begins near a number that is held, and a node of two counts near one another that says nothing at one (section 3). |
 | `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
+| `GroupMemberKnowledge_live_named_full.cfg` | Such a member with no row for the asker, which answers none of its asks till it gets one, if it does. |
 | `GroupMemberKnowledge_live_strays*.cfg`, `_live_ghosts.cfg` | A word heard by another address than its member was met at last: one of this life, and one of the life before. |
 | `GroupMemberKnowledge_live_turns.cfg`, `_live_turns_deaf.cfg` | A member that counts apart at each of two addresses, as one of zenoh with two links to the group: the numbers each of its JOINs goes on from are those of its own address; `_deaf` where no subscriber hears tokens till one begins. |
 | `GroupMemberKnowledge_live_unkeyed.cfg`, `_live_beside.cfg` | A token on a key whose number was not heard, and a number missing of a channel no token goes by. |
@@ -41,7 +42,9 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge_named_alike.cfg` | The first of those, of a member that says the number of its life: kept. The second has no such run: a JOIN that says a life is not judged by how far its numbers are, and a word whose numbers are too far to read is one lost, which the count of the next JOIN tells. |
 | `GroupMemberKnowledge_at_once.cfg`, `_live_at_once.cfg` | The other value of the setting `token-end-on-link-loss`: what it gives up, and that all else holds. |
 | `GroupAskBeat.tla` | When the asks of one member are made, in ticks, and how soon its copy is right. |
-| `GroupAskBeat_last_*.cfg`, `_sooner.cfg`, `_short_beat.cfg` | Violate: the times are the least that do. |
+| `GroupAskBeat_known.cfg`, `_full.cfg`, `_answers_again.cfg` | A member known to answer whole, which is asked on behind a beat with no answer: through a cut, with no row for the asker, and as its answers are heard again. |
+| `GroupAskBeat_last_*.cfg`, `_sooner.cfg`, `_short_beat.cfg`, `_answers_again_sooner.cfg` | Violate: the times are the least that do. |
+| `GroupAskBeat_full_beat_anew.cfg` | Violates: a beat begun anew for each that had no answer, four asks a lease for as long as the member has no row. |
 | `GroupAskHarm.tla` | The asks, beside a node of zenoh-pico and two that share a list of key numbers, one of which answers nothing. |
 | `GroupAskHarm_number_in_a_list.cfg` | Violates: the promise of the deployment the form of the ask stands on. |
 | `GroupAskAlike.tla` | What an ask costs three nodes of zenoh-pico, two of which number a token alike. |
@@ -83,6 +86,7 @@ Of one member (`GroupMemberKnowledge`):
 | `BeginsUnproved` | and what those before it said, where the one held is known by a JOIN alone | a token of a life that is over held after that JOIN, till its lease ends (`BeganAfresh`) |
 | `EndedAsked` | and the one held is asked if it goes on, the JOIN having come behind a word of its own life | its token told gone and never again (`Returns`) |
 | `BeatEnds` | a member that gives no whole answer is asked no more | asks without end (`Rests`) |
+| `BacksOff` | and one known to is asked on behind its beat, each time further off, and has no other for want of an answer | a beat behind each that had no answer, without end (`Rests`) |
 | `HoleKeepsBeat` | a hole does not set the beat back | more asks than a beat has within its lease (`RestsApart`) |
 | `LeaseRestarts` | the end of its lease does | a member never asked again, its beat used up before the token was declared (`Returns`) |
 | `LifeBeats` | and another life has a beat of its own | a new life left with the one ask the dead one did not use, and that lost (`Returns`) |
@@ -153,6 +157,14 @@ window of the first ask, an eighth of the lease; so a last ask at 7 or at 8 eigh
 same cut before the member is doubted, and at 9 cannot. After five eighths of a lease with nothing
 lost the copy is right.
 
+A member known to answer whole that answered none of a beat is asked on, one, two, four and eight leases
+behind the last ask each time and every eight from there on: a wait that doubles to a bound, as a sender
+on a shared wire backs off (Metcalfe and Boggs, Ethernet, CACM 19(7), 1976). One whose table has no row
+for the asker answers nothing for as long as it stands so, and no message tells the asker that, so the
+asks neither end nor come four to a lease (`Thins`). One that answers again is right within eight
+leases with nothing lost, and no sooner (`_answers_again_sooner`): a hole, its return or another life
+begins a beat of its own before that.
+
 Of the asks (`GroupAskHarm`):
 
 | Part | What it keeps | Without it TLC is to find |
@@ -212,6 +224,10 @@ Of the store (`GroupRowStore`):
   and the asks of the first must end. So a member that never answered with tokens, and of which each
   ask of a beat came to nothing, stays as it is until a number of it is missing again
   (`_asks_all_lost`). One loss may spoil two asks: the answer it took, and the next, which shows it.
+- **A member with no row for the asker.** It hears no ask, and nothing it says tells the asker so. A word
+  of its that was lost is known once it has a row and is asked next, eight leases later at the most, or
+  says more by which a hole is found. Where it starts anew and still has none, a token the life before
+  said behind its last JOIN is held on, as an answer alone tells whose it was (`OtherEnds`).
 - **A lost end of a member without the mark.** Its Final is the one a node that hides its tokens gives.
   A member that knows the second part is told apart by it. One of zenoh-pico may end its last token,
   that word lost, before any ask found it with one. What is heard then is what a `final` node with a

@@ -59,9 +59,10 @@ const LEASE_MS: u64 = 1_000_000;
 const WINDOW_MS: u64 = LEASE_MS / 8 + 5;
 /// How many of those are past the last ask of a beat and its time, and past a lease.
 const WINDOWS_OF_A_BEAT: usize = 10;
-/// How long what is lost may be owed once nothing is lost any more: the beat it was lost in ends, and
-/// an ask of the next is answered.
-const TOLD_IN_WINDOWS: usize = 2 * WINDOWS_OF_A_BEAT;
+/// How long what is lost may be owed once nothing is lost any more. An ask behind a beat that had no
+/// answer waits no longer than the asks have gone on without one, and they do so for the events of a way
+/// at the most; the beat it was lost in may end ahead of them.
+const TOLD_IN_WINDOWS: usize = (DEPTH + 1) * WINDOWS_OF_A_BEAT;
 /// How long an event that brings no time takes at the least.
 const EVENT_MS: u64 = 1_400;
 

@@ -18,7 +18,7 @@ use crate::group_member::{
 };
 use crate::member_duty::{Duty, NodeDuties};
 use crate::member_life::{judge_frame, judge_join, Held, Judged, MemberLife, Numbers, SaidLife};
-use crate::member_node::{MemberNode, NodeEvent};
+use crate::member_node::{MemberNode, NodeEvent, WAIT_MOST_MS};
 use core::cell::Cell;
 
 /// Whether a member stands at the address of a row.
@@ -363,10 +363,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         Some((seat, times))
     }
 
-    /// The lease of the node: the one its last JOIN stated.
+    /// The lease of the node: the one its last JOIN stated, as far as an hour of its is read.
     fn lease_of(&self, seat: &NodeSeat) -> u64 {
         let slot = self.peers.get(usize::from(seat.last.get()));
-        slot.and_then(|slot| slot.rx.lease_ms()).unwrap_or_default()
+        let lease_ms = slot.and_then(|slot| slot.rx.lease_ms());
+        lease_ms.unwrap_or_default().min(WAIT_MOST_MS)
     }
 
     /// Whether the node is to be asked by `now_ms`.

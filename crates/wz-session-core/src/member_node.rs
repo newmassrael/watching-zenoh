@@ -113,6 +113,13 @@ const PARTS: u64 = 8;
 /// How many parts after the first ask of a beat each of its asks goes, as the node's document says.
 const ASKS_AT: [u64; 4] = [0, 1, 3, 9];
 
+/// How many parts behind the last ask of a beat that had no answer the next goes, and each one behind the
+/// one before it, as the document says: the last of these from there on.
+const PAST_BEAT: [u64; 4] = [8, 16, 32, 64];
+
+/// The longest wait, half of how far from the present an [`Instant`] is read: a node may state any lease.
+pub(crate) const WAIT_MOST_MS: u64 = 1 << 30;
+
 /// An instant of the session's clock cut to a word, read as the one nearest the instant it is read at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Instant(u32);
@@ -145,7 +152,7 @@ impl Hours {
         }
     }
 
-    /// When the event that is `due` next comes, `asks` of the beat's asks made and the node's lease
+    /// When the event that is `due` next comes, `asks` made since the beat began and the node's lease
     /// `lease_ms`: 0 at once, `None` for never.
     fn due_ms(&self, due: Due, asks: u8, lease_ms: u64, now_ms: u64) -> Option<u64> {
         if due == Due::None {
@@ -157,12 +164,19 @@ impl Hours {
         };
         let parts = match due {
             Due::None => return None,
-            Due::Ask => ASKS_AT.get(made)?.saturating_sub(*last),
+            Due::Ask => match ASKS_AT.get(made) {
+                Some(next) => next.saturating_sub(*last),
+                None => {
+                    let past = usize::from(asks).saturating_sub(made);
+                    *PAST_BEAT.get(past).or(PAST_BEAT.last())?
+                }
+            },
             Due::Window => 1,
             // Counted back to the ask the beat began with, and past the time the last one has.
             Due::Beat => PARTS.saturating_sub(*last).max(1),
         };
         let after_ms = lease_ms.saturating_mul(parts).div_ceil(PARTS);
+        let after_ms = after_ms.min(WAIT_MOST_MS);
         Some(self.asked.get().at_ms(now_ms).saturating_add(after_ms))
     }
 }
@@ -345,7 +359,11 @@ mod tests {
             );
         }
         assert_eq!(at, [50_000, 51_000, 53_000, 59_000]);
-        assert_eq!(due(Due::Ask, 4, now_ms), None, "a beat has four");
+        assert_eq!(
+            due(Due::Ask, 4, now_ms),
+            Some(now_ms + LEASE_MS),
+            "a beat has four, and the next ask is a lease behind it"
+        );
     }
 
     #[test]

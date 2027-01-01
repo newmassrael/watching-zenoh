@@ -26,7 +26,8 @@
     proved  - a frame went on from the JOIN the life held is of. Till one does, a frame whose number
               is the next one is given as any other is
     due     - which event of the node's time comes next (../../algorithms/member_due.scxml)
-    asks    - the asks of the beat that were made, which that time is reckoned by
+    asks    - the asks made since the beat began, 7 for that many and more, which that time is
+              reckoned by
     tokens  - the next ask of the node is for its tokens too
 
   Words go one way. Life raises what Knowledge is to know, in these thirteen:
@@ -71,7 +72,7 @@
     answer.end   - it ends an answer (member_answer_schema.scxml)
     tokens.heard - a subscriber of the session's hears the tokens of the group from here on
                    (member_heard_schema.scxml)
-    ask.due      - the time of the beat's next ask has come
+    ask.due      - the time of the next ask has come
     window.over  - the time to answer the ask that is out is over
     beat.over    - the lease the beat began in is over, and its last ask was made and waited for, or
                    it has none to make
@@ -104,9 +105,17 @@
 
   A beat is four asks, at 0, 1, 3 and 9 eighths of the lease: the last outlasts any silence no
   suspicion was made of, which would swallow four within a lease. A hole in a beat begins no new
-  one: an answer that makes the copy right does, another life, and the end of a lease since it began
-  with no ask of it left. The ids of the asks are the session's and go on over rows given up, so an
-  answer to an ask of another node's is never read as this one's.
+  one: an answer that makes the copy right does, another life, and where something is missing anew,
+  the end of a lease since it began with no ask of it left. The ids of the asks are the session's and
+  go on over rows given up, so an answer to an ask of another node's is never read as this one's.
+
+  A node known to answer whole is asked on behind a beat that had no answer: a lease past its last
+  ask, two past that one, then four, and every eight from there on. It may have no row for this
+  session, as one whose table is full, and answers nothing for as long as it stands so; or it did not
+  hear the beat. The one is to cost the group little and the other is to come right with nothing said
+  of it, which a wait that doubles up to a bound gives both (Metcalfe and Boggs, Ethernet, CACM 19(7),
+  1976). A word of its that went unheard begins a beat again as it does behind one that is over, and so
+  does a subscriber's ask.
 
   A node of this design says once in a life, ahead of its first JOIN and in one datagram with it, that what
   was heard before is over (`begins`). Such a JOIN ends the lines of the life held at once, and no lease is
@@ -1148,10 +1157,10 @@
                     cond="_event.data.ours">
           <assign location="last" expr="true"/>
         </transition>
-        <!-- One known to answer whole will answer again; so may one whose answer was not heard to its
-             end. -->
+        <!-- One known to answer whole is asked on; so is one whose answer was not heard to its end,
+             while the beat has an ask left. -->
         <transition event="window.over"
-                    cond="here &amp;&amp; asks &lt; 4 &amp;&amp; (answers || !last)"
+                    cond="here &amp;&amp; (answers || (asks &lt; 4 &amp;&amp; !last))"
                     target="NoWay">
           <assign location="last" expr="false"/>
           <assign location="due" expr="Due.ask"/>
@@ -1164,8 +1173,9 @@
         </transition>
       </state>
 
-      <!-- The node did not answer in its time, and is asked again as long as it may. Of one that answers
-           no ask whole, what is unsure stands as long as its life. -->
+      <!-- The node did not answer in its time, and is asked again as long as it may: further apart each
+           time once the beat is over. Of one that answers no ask whole, what is unsure stands as long as
+           its life. -->
       <state id="NoWay">
         <onentry>
           <if cond="missing || owed">
@@ -1179,7 +1189,9 @@
                     cond="here &amp;&amp; due === Due.ask"
                     target="Waiting">
           <sce:action name="say_ask" effect="duty"/>
-          <assign location="asks" expr="wrappingAdd(asks, 1)"/>
+          <if cond="asks &lt; 7">
+            <assign location="asks" expr="wrappingAdd(asks, 1)"/>
+          </if>
           <assign location="last" expr="false"/>
         </transition>
         <transition event="word.token"
@@ -1235,8 +1247,8 @@
                     cond="_event.data.ours &amp;&amp; due === Due.ask">
           <assign location="due" expr="Due.beat"/>
         </transition>
+        <!-- That it answers was heard behind the time of the ask it was said in answer to. -->
         <transition event="beat.over" cond="answers">
-          <assign location="asks" expr="0"/>
           <assign location="due" expr="Due.ask"/>
         </transition>
         <transition event="beat.over">
@@ -1246,8 +1258,9 @@
         <transition event="tokens.heard"
                     cond="said &amp;&amp; missing"
                     target="ToAsk"/>
+        <!-- The next ask is the beat's and soon, or there is none, or it is as far off as leases are. -->
         <transition event="tokens.heard"
-                    cond="_event.data.stand &amp;&amp; !owed &amp;&amp; due !== Due.ask"
+                    cond="_event.data.stand &amp;&amp; !owed &amp;&amp; (due !== Due.ask || asks &gt;= 4)"
                     target="Awaited">
           <assign location="owed" expr="true"/>
         </transition>

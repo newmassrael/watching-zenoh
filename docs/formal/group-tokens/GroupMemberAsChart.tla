@@ -89,6 +89,10 @@ Chart == INSTANCE MemberChartFlat WITH
 Full == 4
 ASSUME Beat \in {2, 4}
 
+\* The asks past the beat the chart counts, as the time between them is reckoned by them. The row has one
+\* count for all of them.
+Extra(r) == IF BacksOff /\ r.answers /\ r.used = Beat THEN 0..3 ELSE {0}
+
 \* Which event of its time the row waits for.
 DueOf(r) == CASE r.at # "in" \/ r.state = "right" -> "none"
               [] r.state = "to ask" -> IF r.used < Beat THEN "ask" ELSE "beat"
@@ -96,19 +100,19 @@ DueOf(r) == CASE r.at # "in" \/ r.state = "right" -> "none"
               [] OTHER -> IF r.again THEN "ask" ELSE IF r.used = 0 THEN "none" ELSE "beat"
 
 \* stale stands for what the chart keeps of a row that holds no node, which nothing reads.
-Values(r, stale) ==
+Values(r, stale, extra) ==
     LET kept(value) == IF r.at = "none" THEN stale ELSE value
     IN [reads |-> stale, adrift |-> kept(r.adrift), named |-> kept(r.named),
         before |-> kept(r.before), proved |-> kept(r.proved), here |-> (r.at = "in"),
-        answers |-> r.answers, asks |-> r.used + Full - Beat,
+        answers |-> r.answers, asks |-> r.used + Full - Beat + extra,
         last |-> r.last, recent |-> r.talked, said |-> r.said, partial |-> r.partial,
         missing |-> r.missing, tokens |-> r.tokens, owed |-> r.owed, apart |-> r.apart,
         doubted |-> r.doubted,
         due |-> DueOf(r)]
 
 \* What the chart may hold with the row.
-Starts == {[row |-> row, data |-> Values(row, stale)] :
-              stale \in (IF row.at = "none" THEN BOOLEAN ELSE {FALSE})}
+Starts == {[row |-> row, data |-> Values(row, stale, extra)] :
+              stale \in (IF row.at = "none" THEN BOOLEAN ELSE {FALSE}), extra \in Extra(row)}
 
 At(k) == [Chart!Unstarted EXCEPT
              !.phase = "loop",
@@ -131,7 +135,7 @@ Given(k, event) == Rest(Chart!TakeEvent([At(k) EXCEPT !.event = event]).m)
 
 \* It begins as a row that holds no node does.
 ASSUME LET begun == Chart!StartFrom(Chart!Unstarted).m
-           none == Values(NoRow, FALSE)
+           none == Values(NoRow, FALSE, 0)
        IN /\ begun.conf = At([row |-> NoRow, data |-> none]).conf
           /\ begun.data = [none EXCEPT !.asks = 0]
 
@@ -205,7 +209,9 @@ After(k, event, what) ==
                     !.missing = m.data.missing, !.tokens = m.data.tokens, !.owed = m.data.owed,
                     !.doubted = m.data.doubted, !.apart = m.data.apart,
                     !.again = (state = "no way" /\ m.data.due = "ask"),
-                    !.used = IF m.data.asks < 2 THEN m.data.asks ELSE m.data.asks - (Full - Beat)]
+                    !.used = IF m.data.asks < 2 THEN m.data.asks
+                             ELSE IF m.data.asks > Full THEN Beat
+                             ELSE m.data.asks - (Full - Beat)]
     IN [data |-> m.data,
         row |-> IF at = "none" THEN done
                 ELSE [done EXCEPT !.named = m.data.named, !.before = m.data.before,
@@ -305,7 +311,7 @@ CountsAs ==
        ELSE Joined("same", First)
 
 JoinsAs ==
-    IF class = "named" THEN CountsAs
+    IF Numbered(class) THEN CountsAs
     ELSE IF ~row.named /\ (same \/ (Alike /\ row.at # "none")) /\ spent'.fars = spent.fars
     THEN \A k \in Starts, reading \in GoesOn(gap /\ chan = <<>>) :
              Comes(Level(After(k, JoinOf(reading, First), 0)), row')
@@ -313,7 +319,7 @@ JoinsAs ==
 
 \* The JOIN a life begins with. How late it came is the model's to say, as below.
 OpensAs ==
-    LET life == IF class # "named" THEN "unknown"
+    LET life == IF ~Numbered(class) THEN "unknown"
                 ELSE IF row.named THEN "other" ELSE "unknown_named"
     IN \A k \in Starts, reading \in (IF row.at # "none" /\ StatesNext THEN GoesOn(FALSE)
                                      ELSE {Reading(life, "unknown")}) :

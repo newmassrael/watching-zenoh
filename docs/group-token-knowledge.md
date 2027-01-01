@@ -27,7 +27,7 @@ What happens, and what is done with the rows of the member it is of.
 | 7 | An answer to the last ask ends, known to be whole | What it was asked for and did not say is told gone |
 | 8 | An answer to the last ask ends, not known to be whole | Nothing is told gone; the ask is over |
 | 9 | An answer to another ask ends | Nothing |
-| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole; a member known to answer whole is asked on, as each such time begins anew |
+| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole; a member known to answer whole is asked on, one, two and four leases past the last ask each time and every eight from there on |
 | 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
 | 12 | The member names a key by a number of this session's list, and nothing shows that it holds the list | That word is dropped and counted, and the ask rows 1 to 3 have made of the member is for its keys too. By something declared or taken back so none is confirmed any more, as in row 1; by a value no row changes |
 
@@ -131,6 +131,10 @@ what it declared alive again as the member is heard (row 2).
 A member that names its keys by a list, says none, and ends no answer at all stays unread past the loss
 of its first word, for its life: what it says is counted, and it is asked four times a lease. The
 deployment says that it holds the list (`zext/key-ids/holders`), or this session never knows.
+
+A member whose table has no row for this session hears no ask of it. What it declared and was lost on the
+way, or took back unheard, is known once it has one, or says more that shows the loss and is asked anew,
+and may be as late as row 10's longest wait.
 
 A subscriber that asks for the history in the moment between the loss of a token's end and the next
 number or JOIN of its member, which shows the loss, is told that token. No node knows better by then.

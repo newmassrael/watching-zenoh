@@ -27,6 +27,7 @@
         "HeardAsks": "TRUE",
         "LateCancels": "TRUE",
         "BeatEnds": "TRUE",
+        "BacksOff": "TRUE",
         "HoleKeepsBeat": "TRUE",
         "LeaseRestarts": "TRUE",
         "LifeBeats": "TRUE",
@@ -203,6 +204,10 @@
           "config": "GroupMemberKnowledge_live_subscriber_named.cfg",
           "expect": "holds",
           "states": 32171
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_full.cfg",
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_subscriber_lost.cfg",
@@ -518,6 +523,14 @@
           "why": "the promise says nothing of asks: the part spares the group the asks of a member that answers none"
         },
         {
+          "config": "GroupMemberKnowledge_without_backs_off.cfg",
+          "expect": "violates",
+          "property": "Rests",
+          "without": "BacksOff",
+          "promise": "kept",
+          "why": "the promise says nothing of asks: the part spares the group the beats of a member that has no row for the asker"
+        },
+        {
           "config": "GroupMemberKnowledge_without_hole_keeps_beat.cfg",
           "expect": "violates",
           "invariant": "RestsApart",
@@ -745,6 +758,7 @@
         "BeginsUnproved": "TRUE",
         "EndedAsked": "TRUE",
         "BeatEnds": "TRUE",
+        "BacksOff": "TRUE",
         "HoleKeepsBeat": "TRUE",
         "LifeBeats": "TRUE",
         "AddressHoles": "TRUE",
@@ -909,6 +923,10 @@
           "states": 33615
         },
         {
+          "config": "GroupMemberAsChart_named_full.cfg",
+          "expect": "holds"
+        },
+        {
           "config": "GroupMemberAsChart_subscribers.cfg",
           "expect": "holds",
           "states": 69320
@@ -1054,6 +1072,12 @@
           "expect": "violates",
           "property": "AsTheChart",
           "without": "BeatEnds"
+        },
+        {
+          "config": "GroupMemberAsChart_without_backs_off.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BacksOff"
         },
         {
           "config": "GroupMemberAsChart_without_hole_keeps_beat.cfg",
@@ -1403,6 +1427,18 @@
           "states": 2496
         },
         {
+          "config": "GroupAskBeat_known.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupAskBeat_full.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupAskBeat_answers_again.cfg",
+          "expect": "holds"
+        },
+        {
           "config": "GroupAskBeat_last_within_lease.cfg",
           "expect": "violates",
           "invariant": "NoneSwallowed",
@@ -1425,6 +1461,18 @@
           "expect": "violates",
           "invariant": "FewAsks",
           "against": "a beat is no shorter than the lease"
+        },
+        {
+          "config": "GroupAskBeat_full_beat_anew.cfg",
+          "expect": "violates",
+          "property": "Thins",
+          "against": "a beat with no answer is followed by single asks, each twice as far from the one before: here another beat begins"
+        },
+        {
+          "config": "GroupAskBeat_answers_again_sooner.cfg",
+          "expect": "violates",
+          "invariant": "InTime",
+          "against": "the longest time between two asks, eight leases, is enough: a window less is not"
         }
       ]
     },
