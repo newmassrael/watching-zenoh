@@ -1500,6 +1500,61 @@ mod searches {
         });
     }
 
+    /// A wait for what was sent beside a reader whose pass writes it, which `pass` is handed the word of,
+    /// wakes as the pass ends and sleeps past no more: nothing tells it but the pass.
+    #[cfg(feature = "send-wait")]
+    fn watched_beside(pass: fn(&LinkRooms<Belled>, &AtomicBool)) {
+        check(move || {
+            let rooms = &*rooms(&belled());
+            let written = &AtomicBool::new(false);
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(move || {
+                    let watched = rooms.watch_passes();
+                    let mut sleeps = 0;
+                    loop {
+                        let seen = watched.rings();
+                        if written.load(Ordering::Acquire) {
+                            break;
+                        }
+                        sleeps += 1;
+                        assert!(
+                            sleeps <= MOST_SLEEPS,
+                            "a wait for what was sent does not sleep"
+                        );
+                        watched.rest(seen, HOUR_US);
+                    }
+                });
+                pass(rooms, written);
+            });
+            assert_eq!(now_ns() - began, 0, "asleep past what was written");
+        });
+    }
+
+    /// A wait for what was sent misses the end of no pass that wrote it, whether the pass began before
+    /// the wait or beside one of its looks. Turned red by a pass that ends and rings no one, by one that
+    /// does not order its write ahead of the count it reads (`LinkRooms::pass_ended`), and by a wait
+    /// that reads the rings after its look.
+    #[cfg(feature = "send-wait")]
+    #[test]
+    fn a_wait_for_what_was_sent_wakes_as_the_pass_that_wrote_it_ends() {
+        watched_beside(|rooms, written| {
+            written.store(true, Ordering::Release);
+            rooms.pass_ended();
+        });
+    }
+
+    /// CONTROL of the one above: a pass told of before it wrote leaves the wait asleep.
+    #[cfg(feature = "send-wait")]
+    #[test]
+    #[should_panic(expected = "asleep past what was written")]
+    fn a_wait_told_of_a_pass_before_it_wrote_sleeps_to_its_bound() {
+        watched_beside(|rooms, written| {
+            rooms.pass_ended();
+            written.store(true, Ordering::Release);
+        });
+    }
+
     /// One ring wakes every send that sleeps, those in the stack's waits by the one bell, which the
     /// first of them to wake takes from the other, and one on the lock's own wait beside them. Turned
     /// red by a send that wakes and rings on no other.

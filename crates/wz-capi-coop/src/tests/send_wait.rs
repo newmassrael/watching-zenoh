@@ -9,6 +9,8 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(wz_behind_waiters)]
+use wz_capi_port::StepRefused;
 use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
@@ -163,6 +165,73 @@ fn a_wait_makes_no_look_between_its_beginning_and_the_room() {
     });
 }
 
+/// A wait beside another thread that reads the session ends as that thread's pass wrote what it waits for,
+/// and no later than one that steps the session itself: nothing else tells it. The CONTROL is the put,
+/// heard. Turned red by a reader's pass that rings no wait as it ends (`LinkRooms::pass_ended`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_wait_beside_a_reader_ends_with_the_pass_that_wrote_what_it_waits_for() {
+    each_seed(|seed| {
+        let itself = took_us(seed, |engine| waited(engine, GIVEN_MS));
+        let beside = took_us(seed, |engine| {
+            engine.send_wait(GIVEN_MS, &|_| {
+                // The pass the other thread makes while this one sleeps.
+                engine.read_as_its_own(GIVEN_MS)?;
+                Err(StepRefused::ReadTaskRuns)
+            })
+        });
+        assert!(
+            beside <= itself,
+            "seed {seed:#x}: {beside} past {itself} us"
+        );
+    });
+}
+
+/// A wait whose steps a read task refused steps the session itself once the task's run is over, with no
+/// pass to tell it. The CONTROL is the put, heard. Turned red by a run that ends and rings no wait
+/// (`Session::run_ended`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_wait_steps_the_session_as_the_run_of_its_read_task_ends() {
+    each_seed(|seed| {
+        let itself = took_us(seed, |engine| waited(engine, GIVEN_MS));
+        let beside = took_us(seed, |engine| {
+            engine.arm_program_reader().expect("no task runs");
+            engine.send_wait(GIVEN_MS, &|most_ms| {
+                let stepped = SessionDrive::step_once(engine, most_ms);
+                if stepped == Err(StepRefused::ReadTaskRuns) {
+                    engine.cancel_program_reader().expect("it was armed");
+                }
+                stepped
+            })
+        });
+        assert!(
+            beside <= itself,
+            "seed {seed:#x}: {beside} past {itself} us"
+        );
+    });
+}
+
+/// How long `waits` took, of the world's clock, to find a put written whose peer reads again after
+/// [`READS_AGAIN_US`]: nothing in a build whose links keep none of it.
+#[cfg(wz_behind_waiters)]
+fn took_us(seed: u64, waits: impl Fn(&IpEngine) -> Option<usize>) -> u64 {
+    let sim = Sim::new(seed);
+    let (router, engine) = opened(&sim);
+    if KEEPS_REST {
+        sim.withhold_room(STAND_IN_AT);
+    }
+    put(&engine);
+    let began_us = sim.clock().now_us();
+    sim.room_again_at(STAND_IN_AT, began_us + READS_AGAIN_US);
+    assert_eq!(waits(&engine), Some(0), "seed {seed:#x}");
+    let took_us = sim.clock().now_us() - began_us;
+    sim.turns_to_rest();
+    assert_eq!(heard(&router), 1, "CONTROL seed {seed:#x}");
+    SessionDrive::close(&*engine);
+    took_us
+}
+
 /// A wait for a link whose stream never has room ends at the time it was given and says one link
 /// holds some of it still. Turned red by a wait that ends early, or that counts none.
 #[test]
@@ -299,4 +368,54 @@ fn a_wait_writes_the_open_batch_and_leaves_it_open() {
         assert_eq!(heard(&router), 2, "seed {seed:#x}");
         SessionDrive::close(&*engine);
     });
+}
+
+/// The waits beside a read task of the program's that another thread stops.
+#[cfg(all(
+    wz_behind_waiters,
+    wz_runtime_link_owes,
+    feature = "lease-beside-read",
+    feature = "model"
+))]
+mod searches {
+    use super::*;
+    use crate::tests::sim::every_schedule;
+    use wz_host_sync::model::{now_ns, scope};
+
+    /// Past every wait of the scene but the one told of nothing.
+    const MINUTE_NS: u64 = 60_000_000_000;
+
+    /// A wait whose steps the session's read task refuses steps the session itself once another thread
+    /// stopped the task, wherever the stop found the task: the wait is given the longest there is, and
+    /// sleeps none of it. Turned red by a stop that ends the run of a task between two reads and rings
+    /// no wait (`Session::stop_told`).
+    #[test]
+    fn a_wait_steps_the_session_as_another_thread_stops_its_read_task() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            engine.arm_program_reader().expect("no task runs");
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| {
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        if SessionDrive::read_task_is_running(&*engine) {
+                            return Err(StepRefused::ReadTaskRuns);
+                        }
+                        // The wait ends with the session.
+                        SessionDrive::close(&*engine);
+                        Ok(())
+                    });
+                    assert_eq!(waited, Some(0));
+                });
+                threads.spawn(|| {
+                    let _ = SessionDrive::stop_read_task(&*engine);
+                });
+                let _ = engine.run_program_reader();
+            });
+            assert!(now_ns() - began < MINUTE_NS, "asleep past the task's stop");
+        });
+    }
 }

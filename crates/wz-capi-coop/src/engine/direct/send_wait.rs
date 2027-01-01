@@ -24,6 +24,8 @@
 //! waits, as its links move in its own steps: it is stepped look by look.
 
 use super::*;
+#[cfg(wz_behind_waiters)]
+use crate::engine::PassesWatched;
 use wz_runtime_coop::session_drive::{RestClock, LOOK_US};
 
 /// How much of what a link's stack was handed before a look is to be drained.
@@ -110,14 +112,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room_came: false,
         };
         #[cfg(wz_behind_waiters)]
-        let _watched = (given_us != 0).then(|| self.rooms.watch_passes());
+        let watched = self.rooms.watch_passes();
         let mut rows = self.direct.slots().flatten();
         let mut row = rows.next();
         let mut handed = None;
         while let Some(face) = row {
             // Ahead of the look: a pass that ends after it rings.
             #[cfg(wz_behind_waiters)]
-            let seen = self.rooms.rings_now();
+            let seen = watched.rings();
             #[cfg(test)]
             self.takes.sent_looks.fetch_add(1, Ordering::Relaxed);
             let holds = self.look_at_sent(face, &mut handed);
@@ -144,7 +146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 holds,
                 step,
                 #[cfg(wz_behind_waiters)]
-                seen,
+                (&watched, seen),
                 left_us,
                 &mut wait,
             );
@@ -153,14 +155,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Pass the time until more of what `face` was found to hold (`holds`) may be written, `left_us` at
-    /// most, by `step` where the session takes it: once, the caller looks again.
+    /// most, by `step` where the session takes it: once, the caller looks again. `watched` is its watch of
+    /// the readers' passes and the rings it read ahead of the look.
     #[inline(never)]
     fn until_more_may_be_written(
         &self,
         face: &DirectFace<L, C, Abi>,
         holds: Holds,
         step: &dyn Fn(u32) -> Result<(), StepRefused>,
-        #[cfg(wz_behind_waiters)] seen: u32,
+        #[cfg(wz_behind_waiters)] (watched, seen): (&PassesWatched<'_, L::Waits>, u32),
         left_us: u64,
         wait: &mut Between,
     ) {
@@ -210,12 +213,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of a window that was of no use to it is told by nobody.
         #[cfg(wz_behind_waiters)]
         if !alone && !window {
-            let slept = self.rooms.sleep(
-                Some(seen),
-                &mut super::super::NamedWaits::new_static(),
-                left_us,
-            );
-            wait.clock.rested(left_us, slept.moved);
+            let came = watched.rest(seen, left_us);
+            wait.clock.rested(left_us, came);
             return;
         }
         let look_us = LOOK_US.min(left_us);

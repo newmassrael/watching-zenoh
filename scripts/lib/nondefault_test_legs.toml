@@ -1885,6 +1885,7 @@
 "wz-capi-coop:searches:::ef0eca03 query" = ""
 "wz-capi-coop:searches:::ef0eca03 queryable" = ""
 "wz-capi-coop:searches:::ef0eca03 replay-cache" = ""
+"wz-capi-coop:searches:::ef0eca03 send-wait" = ""
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
 
 # A listener whose links are the program's and tell what they hold, with no QUIC: the one form in

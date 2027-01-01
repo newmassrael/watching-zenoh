@@ -6656,6 +6656,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 pub(crate) struct PassesWatched<'r, W: LinkWaits>(&'r LinkRooms<W>);
 
 #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+impl<W: LinkWaits> PassesWatched<'_, W> {
+    /// The count of rings now, read ahead of a look at what the passes write.
+    pub(crate) fn rings(&self) -> u32 {
+        self.0.rings_now()
+    }
+
+    /// Sleep until a pass ended since the caller read `seen` (`Self::rings`), `most_us` at most: whether
+    /// one did.
+    pub(crate) fn rest(&self, seen: u32, most_us: u64) -> bool {
+        self.0
+            .sleep(Some(seen), &mut NamedWaits::new_static(), most_us)
+            .moved
+    }
+}
+
+#[cfg(all(wz_behind_waiters, feature = "send-wait"))]
 impl<W: LinkWaits> Drop for PassesWatched<'_, W> {
     fn drop(&mut self) {
         self.0.watched.fetch_sub(1, Ordering::Relaxed);
@@ -32403,6 +32419,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn stop_told(&self) {
         self.reader_run.fetch_and(!STOPS, Ordering::AcqRel);
         self.reader_ended.notify_all();
+        // A task stopped between two reads stands up no more.
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
     }
 
     /// Whether a stop of the read task is under way, or one gave up at its deadline and no stop
