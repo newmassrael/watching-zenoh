@@ -271,8 +271,8 @@ fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
 /// say the JOIN a member opens with and one for each that opens after it at the most, so eight at one
-/// time say sixty-four at the very most, and never one for each ask; at rest the beats alone, however many
-/// the members. One member asks again at the next beat of one that opened after it asked, which heard
+/// time say sixty-four at the very most, and never one for each ask but the one that leaves with it in
+/// its datagram (`super::is_beacon`); at rest the beats alone, however many the members. One member asks again at the next beat of one that opened after it asked, which heard
 /// nothing of that ask, and those that hear it ask take the ask as their own, where each answers its own
 /// ask too (`GroupFace::asks_for_all`); in any other build each asks again for itself. The CONTROL is every member's token told to
 /// each member. Turned red by a JOIN ahead of every answer (`DirectSink::answer_member`), for every
@@ -347,10 +347,11 @@ fn members_that_open_together_say_no_join_for_each_ask() {
     });
 }
 
-/// A session says one JOIN for the first of a node, none for the next, and none for each ask of a node
-/// that answers none, which it asks on and on; and members that open together say what they do as they
+/// A session says one JOIN for the first of a node, none for the next, and none apart for each ask of a
+/// node that answers none, which it asks on and on, each with the one in its datagram
+/// (`super::is_beacon`); and members that open together say what they do as they
 /// open and none for asking one another again. The groups' own beats lie past what the test reads. The
-/// CONTROLs are the asks. Turned red by a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
+/// CONTROLs are the asks. Turned red by a datagram of a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
 /// `MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
 #[test]
 fn an_ask_made_again_takes_no_join_ahead() {
