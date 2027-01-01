@@ -2539,9 +2539,17 @@ impl SiteFacts {
         let plain = plain && told & 1 == 0 && !self.keeps_timer();
         RowLook {
             established: word & READ_ESTABLISHED != 0,
-            holds: !plain && self.read().holds_input && self.placed_wait() != PlacedWait::None,
+            holds: !plain && self.holds_unread(),
             told: plain.then_some(told),
         }
+    }
+
+    /// Whether the row's link holds input its next step reads at once: none waited on for its input
+    /// alone does, and none with no link named.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn holds_unread(&self) -> bool {
+        self.read().holds_input && self.placed_wait() != PlacedWait::None
     }
 
     /// Whether the row, turned by the holder of the face's read with no look at its link's life,
@@ -14071,6 +14079,7 @@ mod tests {
             facts.tell(more);
             let look = facts.look_row();
             assert_eq!((look.told, look.holds), (None, more.holds_input));
+            assert_eq!(facts.holds_unread(), more.holds_input, "{more:?}");
             assert_eq!(walked(&facts), None, "{more:?}");
         }
         facts.tell(ReadFacts::default());
@@ -14088,6 +14097,7 @@ mod tests {
             ..ReadFacts::default()
         });
         assert!(!facts.look_row().holds, "nothing reads that input");
+        assert!(!facts.holds_unread(), "nor does a walk of the dues");
         facts.tell(ReadFacts::default());
         assert!(facts.look_row().told.is_some_and(|told| told > placed));
     }
