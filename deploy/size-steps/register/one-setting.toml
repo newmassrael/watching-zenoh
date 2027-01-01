@@ -1,0 +1,10 @@
+title = "one statement of a setting: the document's member is the table's row"
+design = "docs/size/steps/size-030-structural.md"
+section = "R7"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "size-030"
+# Library .text of the delivered form: net 0 to 5,000 in both builds, estimated. Void if the
+# document's refusal texts do not survive one writer.
+deletes = ["write_document", "DocumentKeys::listen_set"]

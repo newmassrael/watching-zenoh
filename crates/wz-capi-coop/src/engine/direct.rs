@@ -4846,9 +4846,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let left = match self.long_key(&mut held, record) {
             Some(key) => {
                 let mut owed = false;
-                let left = engine.hand_under_key(held, key, record, &mut |held, named| {
-                    owed = self.request_in(held, named, AskedAt::Lent(None));
-                });
+                let left = engine.hand_under_key(
+                    held,
+                    key,
+                    record,
+                    super::KeyedHand::new(&mut |held, named| {
+                        owed = self.request_in(held, named, AskedAt::Lent(None));
+                    }),
+                );
                 let Some(left) = left else {
                     return owed;
                 };
@@ -10675,6 +10680,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
+        all(wz_holds_sends, not(wz_told_at_once)),
         all(feature = "gossip", not(wz_told_at_once)),
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
         wz_counts_refused,
@@ -11134,6 +11140,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         wz_face_joins,
         feature = "link-admission",
         wz_holds_chains,
+        all(wz_holds_sends, not(wz_told_at_once)),
         all(feature = "gossip", not(wz_told_at_once)),
         all(feature = "link-settings", wz_send_waits, not(wz_one_link)),
         wz_counts_refused,
@@ -12329,7 +12336,12 @@ impl<'e, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     wz_runtime_coop::session_drive::InputStore for RowInput<'_, L, C, Abi>
 {
-    fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
+    fn keep(
+        &self,
+        least: usize,
+        apart: bool,
+        read: wz_runtime_coop::session_drive::OnRoom<'_>,
+    ) -> bool {
         let engine = self.engine;
         let stores = &engine.records_kept;
         // A datagram is no longer than the batch the session said it takes, which its links' buffers
@@ -30359,11 +30371,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut take_back =
             |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
                 if let (Some(take_back), Some(decided)) = (takes_back.as_mut(), &decided) {
-                    take_back(decided, core, legs);
+                    take_back.call(decided, core, legs);
                 }
             };
         let take_back: super::TakesBack<'_, (), L, C, Abi> = match takes {
-            true => Some(&mut take_back),
+            true => Some(super::TakeBack::new(&mut take_back)),
             false => None,
         };
         let written = self.finish_plan(planning, Some(made), key, None, take_back);
@@ -30458,7 +30470,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused retraction.
         if let Some(take_back) = takes_back.as_mut().filter(|_| refused) {
             cold_path();
-            self.take_back_untold(core, &mut **take_back);
+            self.take_back_untold(core, take_back.reborrow());
             (waits, _) = self.write_told_decided(core, None);
             owes = true;
         }
@@ -30474,10 +30486,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in waits.places() {
             // One taken back is the answer of no write after it.
             let whole = whole.filter(|_| !refused);
-            let take_back: super::TakesBack<'_, (), L, C, Abi> = match &mut takes_back {
-                Some(take_back) => Some(&mut **take_back),
-                None => None,
-            };
+            let take_back: super::TakesBack<'_, (), L, C, Abi> =
+                takes_back.as_mut().map(super::TakeBack::reborrow);
             refused |= self.write_told_of(at, true, whole, take_back, StateTurn::default());
         }
         let written = if refused {

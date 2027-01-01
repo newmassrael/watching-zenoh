@@ -588,6 +588,12 @@ pub struct PeerCounts {
     pub held: u32,
 }
 
+#[cfg(wz_link_owes)]
+wz_session_core::thin_fn_mut! {
+    /// What an [`InputStore`] lends its room to, which answers how many bytes of it it wrote.
+    pub struct OnRoom: FnMut(room: &mut [u8]) -> usize;
+}
+
 /// Where the input of a link waits that its own buffer has no room for, while the thread that reads
 /// the link waits for something else and reads it on meanwhile ([`ReadBy::Reader`]): one link's part of
 /// a store its session keeps. What is kept comes back in the order it was read
@@ -598,7 +604,7 @@ pub trait InputStore {
     /// many as it answers it wrote: a unit of its own where `apart`, one with the bytes before them
     /// where not. A store that knows the longest unit the peer sends lends no less than that where it
     /// is under `least`. Whether there was so much room, `read` left uncalled where there was none.
-    fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool;
+    fn keep(&self, least: usize, apart: bool, read: OnRoom<'_>) -> bool;
 
     /// Move the first bytes kept of the link into `room`, of one unit kept apart or of one read
     /// alone: how many, and whether more of the link's are kept.
@@ -649,7 +655,7 @@ impl KeptInput {
 
 #[cfg(all(test, wz_link_owes))]
 impl InputStore for KeptInput {
-    fn keep(&self, least: usize, _apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
+    fn keep(&self, least: usize, _apart: bool, mut read: OnRoom<'_>) -> bool {
         let mut kept = self.kept.borrow_mut();
         let KeptUnits {
             bytes,
@@ -661,7 +667,7 @@ impl InputStore for KeptInput {
         if room.len() < least {
             return false;
         }
-        let got = read(room);
+        let got = read.call(room);
         if got != 0 {
             lengths[*units] = got;
             *units += 1;
