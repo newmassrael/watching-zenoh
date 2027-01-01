@@ -187,6 +187,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
         all(wz_leaders, any(feature = "listen", feature = "group"))
     ))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
+    #[cfg(all(feature = "listen", wz_links_lent))]
+    engine.push(("buffer_awaited", offset_of!(Engine, buffer_awaited)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));
     #[cfg(wz_leaders)]
