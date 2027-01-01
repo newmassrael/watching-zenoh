@@ -79,6 +79,11 @@ what it declared alive again as the member is heard (row 2).
 7. **An answer is known to be whole** where it is one to rule 5, where the member's JOINs say which life
    it is in (rule 10), or where it said a token in answer to rule 3 in that life. A node that names its keys by a list ends its answer to rule 3
    with no token though it holds some, in the same bytes as one that holds none.
+   None is whole some word of which was dropped while it was asked for. A late frame of the life before
+   takes the numbers up to its own from a node that says no life, so the words the node says by those are
+   dropped, and the end of an answer may be read with nothing ahead of it. A word that came twice is
+   dropped alike, so a dropped one counts only where numbers were passed over and no end was read since.
+   The turn is then made again, as row 10 has it.
 8. **A number said again shows another life.** A JOIN that states what the one before it did is the first
    word of a life begun again, or came late. The frame behind it says which: a node says no number twice
    in one life. Until one comes the member is held to go on, and nothing of row 11 ends.
@@ -135,6 +140,12 @@ what it declared alive again as the member is heard (row 2).
     over. The end of the ask on `**` is the end of a part of them only where the member ended its answer to
     each of those on a key apart too, as it is for the tokens. Each of the two parts ends by its own asks
     alone: one of the tokens' that was missed holds back what is told of tokens, and nothing of the rest.
+    - The two asks on `**` are one message, that for the rest ahead of that for the tokens: the group loses
+      both or neither. Apart, a member that missed the first alone would end the second, and with it the turn,
+      and what it declared or took back unheard of the rest would be asked for no more.
+    - A member that ends its answer to the rest and did not to one on a key apart missed that one. No end
+      of its answer for the tokens is read in that turn either, so the turn is made again, as row 10 has it.
+      A node that names its keys by a list ends no ask for the rest, so one it missed shows by nothing.
 14. **The asks of one turn leave behind a JOIN in its datagram.** A zenoh-pico that opened anew lost the
     JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
 15. **The id of each of them says whose it is.** The group hears every answer under the id of its ask

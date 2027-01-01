@@ -6923,27 +6923,35 @@ mod alive {
     fn all_asked_of(network: &Network, member: u8) -> Vec<Asked> {
         use wz_session_core::multicast_dispatch::group_asker;
         use wz_session_core::network_message::NetworkMessage;
-        let mut all = Vec::new();
-        let (mut stand, mut again) = (None, None);
+        let mut all = Vec::<Asked>::new();
         for (from, datagram) in &*network.datagrams.lock().unwrap() {
             if *from != member {
                 continue;
             }
+            // The asks for the tokens stand behind the one for the rest, in its message: up to the key's end.
+            let mut beside = false;
             walk_datagram(datagram, |message| {
                 let Some(NetworkMessage::Interest(asked)) = message else {
+                    beside = false;
                     return;
                 };
                 let id = asked.interest_id;
                 if asks_what_stands(&asked) {
+                    beside = true;
                     all.push(Asked {
-                        stand: stand.take(),
-                        again: again.take(),
+                        stand: None,
+                        again: None,
                         rest: id,
                     });
-                } else if Ask::of(&asked).is_some_and(|ask| ask.again) {
-                    again = Some(id);
+                    return;
+                }
+                let Some(last) = all.last_mut().filter(|_| beside) else {
+                    return;
+                };
+                if Ask::of(&asked).is_some_and(|ask| ask.again) {
+                    last.again = Some(id);
                 } else if asked.c() && group_asker(id).is_some() {
-                    stand = Some(id);
+                    last.stand = Some(id);
                 }
             });
         }
@@ -6961,7 +6969,7 @@ mod alive {
         next: u64,
         tokens: &[(u64, &str)],
     ) -> u64 {
-        let mut next = next;
+        let mut next = answer(network, member, asked.rest, next, &[]);
         if let Some(id) = asked.stand {
             next = answer(network, member, id, next, tokens);
         }
@@ -6974,7 +6982,7 @@ mod alive {
             }
             next = answer(network, member, id, next, &[]);
         }
-        answer(network, member, asked.rest, next, &[])
+        next
     }
 
     /// Longer than a session waits for the answer to the first ask of a beat before it makes the next

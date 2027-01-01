@@ -617,6 +617,8 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
     let mut of: std::collections::HashMap<u8, (u32, Vec<String>)> =
         std::collections::HashMap::new();
     for (member, datagram) in datagrams {
+        // An ask was heard on the key declared last.
+        let mut on_it = false;
         let (said, since) = of.entry(*member).or_default();
         if let Some((join, _)) = wz_session_core::join_decode::read_join(datagram) {
             let life = wz_session_core::multicast_join::join_life(&join).expect("its life");
@@ -631,6 +633,7 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
         }
         walk_datagram(datagram, |message| match message {
             Some(NetworkMessage::Declare(declare)) => {
+                on_it = false;
                 if declare.interest_id.as_option().is_none() {
                     *said = said.wrapping_add(1);
                     since.push(format!("{:.60}", format!("{:?}", declare.body)));
@@ -639,8 +642,10 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
             Some(NetworkMessage::Interest(asked))
                 if super::group_wire::asks_by_a_number(&asked) =>
             {
-                // Its number, said just ahead of it and taken back just behind.
-                *said = said.wrapping_sub(2);
+                // Its number, said just ahead of the first on it and taken back just behind the last.
+                if !core::mem::replace(&mut on_it, true) {
+                    *said = said.wrapping_sub(2);
+                }
                 since.push("asks".to_owned());
             }
             _ => {}
