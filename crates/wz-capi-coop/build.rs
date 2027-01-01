@@ -1368,6 +1368,20 @@ fn main() {
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
     }
+    // A new link's sends stand behind the tokens its peer is to be told (`Replay::tokens_first`): one
+    // that hears a put before the token of its publisher holds that publisher for one it knows
+    // nothing of, and asks it for no history. Where a put comes back for what it found no room for.
+    println!("cargo:rustc-check-cfg=cfg(wz_tokens_first)");
+    let tokens_first = set("CARGO_FEATURE_LIVELINESS") && send_waits && !one_link && !told_at_once;
+    if tokens_first {
+        println!("cargo:rustc-cfg=wz_tokens_first");
+    }
+    // A face's sends stand behind something its peer is told first (`Replays::sends_first_at`): the
+    // tokens, or the topology list of a session that gossips.
+    println!("cargo:rustc-check-cfg=cfg(wz_holds_sends)");
+    if tokens_first || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {
+        println!("cargo:rustc-cfg=wz_holds_sends");
+    }
     // A link that owes its peer the end of the declarations it was told as it came up
     // (`wz_initial_final`) begins no chain of fragments before it: a send of one waits with nothing
     // held, as for its link's room. None where a send waits in its call, whose wait would hold

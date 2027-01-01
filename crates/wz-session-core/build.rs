@@ -391,6 +391,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
+    // Whether a session's owner may hold its data sends back behind a first message it owes the
+    // peer (`SessionLinkActions::hold_sends`): the topology list, by which the peer judges what the
+    // session forwards, and the tokens the session holds, by which the peer knows whose values it
+    // reads, in a build that keeps what a peer was told.
+    println!("cargo:rustc-check-cfg=cfg(wz_send_hold)");
+    if data_send
+        && (on("CARGO_FEATURE_CODEC_LINKSTATE")
+            || (on("CARGO_FEATURE_LIVELINESS_TOKEN") && on("CARGO_FEATURE_TOLD_ROWS")))
+    {
+        println!("cargo:rustc-cfg=wz_send_hold");
+    }
+
     // Whether a unicast session's send place gives up a frame its link let go for want of room, whose
     // message is then offered again within its wait or answered congested, rather than lose it
     // (`RouteGroup::gives_up`): over a host's sockets, whose datagram links answer so. Whether a send

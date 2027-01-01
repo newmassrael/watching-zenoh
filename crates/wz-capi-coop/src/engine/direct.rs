@@ -9962,7 +9962,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(all(wz_owes_answers, wz_send_legs, wz_send_lock))]
     fn owes_answers(&self) -> bool;
 
-    #[cfg(all(not(wz_told_at_once), any(wz_plans, feature = "gossip", test)))]
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_holds_sends, test)))]
     fn owes_told(&self) -> bool;
 
     #[cfg(feature = "router")]
@@ -10183,9 +10183,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// (`owed::OwesMark::owes_told`), read with no lock.
     ///
     /// Its readers: a plan's write (`told_owes`) and the tests that hold the face's word to the
-    /// session's marks, and a send that found no room on a face (`Session::tell_lists`). A build
+    /// session's marks, and a send that found no room on a face (`Session::tell_first`). A build
     /// of one lock has no other: its sends read what each face is owed under the session's lock.
-    #[cfg(all(not(wz_told_at_once), any(wz_plans, feature = "gossip", test)))]
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_holds_sends, test)))]
     #[inline(always)]
     fn owes_told(&self) -> bool {
         self.words.owes.owes_told()
@@ -24987,8 +24987,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// writer of that bit (`owed::OwesMark::tell_told`), under the session's lock, after the
     /// tables were written. A face found owing anew has its read due, which writes what it owes
     /// once its link has room; one whose write ended with nothing owed is noted so here. The sends
-    /// of a face owed a topology list are held at its link (`SessionLinkActions::hold_sends`), so
-    /// a message no take of the session decides behind the list, as a put, does not overtake it.
+    /// of a face owed a topology list, or a new link's tokens, are held at its link
+    /// (`Replays::sends_first_at`), so a message no take of the session decides behind them, as a
+    /// put, does not overtake them.
     /// The faces left owing.
     #[cfg(not(wz_told_at_once))]
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
@@ -25004,7 +25005,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let now_us = *now_us.get_or_insert_with(|| core.now_us());
                 self.arm_pump_earlier(face, now_us);
             }
-            #[cfg(feature = "gossip")]
+            #[cfg(wz_holds_sends)]
             if core
                 .faces
                 .face(at)
@@ -25013,7 +25014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // SAFETY: the session's record of the face holds its link's wire, which the record
                 // lets go of under the session's lock, held here, before the row's link is dropped
                 // (`DirectFace::drop_recorded_link`).
-                unsafe { face.placed_actions() }.hold_sends(super::gossip::owes_list_at(core, at));
+                unsafe { face.placed_actions() }.hold_sends(core.sends_first_at(at));
             }
             // What was held for the end goes as it leaves: nothing else tells the read of it.
             #[cfg(wz_holds_chains)]
@@ -25077,7 +25078,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             generation,
         );
         state.bring_up_with(at, now_us);
-        // No send picks the link before this hold ends, so no query under a wider id goes to it.
+        // No send picks the link before this hold ends, so none goes before what its peer is told
+        // first.
+        #[cfg(wz_tokens_first)]
+        if state.sends_first_at(at) {
+            actions.hold_sends(true);
+            // A send that finds it held writes it (`Self::tell_first`), and the look at hand does
+            // otherwise, so no read is made due.
+            let _ = face.words.owes.tell_told(true);
+        }
+        // Nor does a query under a wider id go to it.
         #[cfg(feature = "query")]
         super::tables_mut(&mut state.app).keep_requests_to(actions.request_id_bits());
         // Named by now, under the lock a take keeps a put for the link under.
@@ -25315,10 +25325,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut refused = false;
         let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-            // Every send that waits for the face's room waits behind the topology list it is owed.
-            #[cfg(feature = "gossip")]
+            // Every send that waits for the face's room waits behind what its peer is told first.
+            #[cfg(wz_holds_sends)]
             let first = actions.sends_held();
-            #[cfg(not(feature = "gossip"))]
+            #[cfg(not(wz_holds_sends))]
             let first = false;
             if first || !self.passes_over(at, None, false, || false) {
                 refused = self.tell_owed_on(at, actions, whole).whole_refused;
@@ -25402,7 +25412,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             let write = |actions: &LinkHandle<C, SinkOf<L>>| {
-                if self.passes_over(at, None, false, || false) {
+                // As `Self::write_told_of` writes what the sends that wait for the room stand behind.
+                #[cfg(wz_holds_sends)]
+                let first = actions.sends_held();
+                #[cfg(not(wz_holds_sends))]
+                let first = false;
+                if !first && self.passes_over(at, None, false, || false) {
                     return;
                 }
                 let reach = super::replay::Reach::Lent(actions);
@@ -25446,7 +25461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Write the face at place `at` alone what it is owed of the declarations, as
     /// `Self::write_told` writes every face.
     #[cfg(all(
-        any(feature = "gossip", feature = "interest-answer", wz_holds_chains),
+        any(wz_holds_sends, feature = "interest-answer", wz_holds_chains),
         not(wz_plans),
         not(wz_told_at_once)
     ))]

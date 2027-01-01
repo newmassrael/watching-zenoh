@@ -1418,14 +1418,8 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
 /// room as it comes up, neither the token nor the put overtakes the other once it has some. The
 /// CONTROLs are that the put was made in that window, and that a session with no token sends it
 /// ahead of every declaration. Turned red by a link shown to the session's sends before the tokens
-/// were told on it (`Session::sends_first_at`).
-#[cfg(all(
-    feature = "push",
-    feature = "liveliness",
-    wz_send_waits,
-    not(wz_one_link),
-    not(wz_told_at_once)
-))]
+/// were told on it (`Replays::owe_tokens_first`).
+#[cfg(all(feature = "push", wz_tokens_first))]
 #[test]
 fn a_put_made_as_a_link_returns_goes_behind_the_tokens_the_session_holds() {
     use core::sync::atomic::Ordering;

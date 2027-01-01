@@ -19222,7 +19222,7 @@ mod room_ask {
     /// link has no room for, though it has: refused to a sender that tries, and settled as any
     /// spent wait to one whose wait is spent. The CONTROL is the same put once the sends are let
     /// go. Turned red by a put that passes the hold, or one refused as on a link that went.
-    #[cfg(all(feature = "codec-linkstate", feature = "pubsub-qos"))]
+    #[cfg(all(wz_send_hold, feature = "pubsub-qos"))]
     #[test]
     fn a_put_on_a_session_that_holds_its_sends_finds_no_room() {
         let block = crate::sample::QosLevel::from_parts(
@@ -19265,6 +19265,35 @@ mod room_ask {
         actions.hold_sends(false);
         assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A hold of the sends and a close ordered for congestion, which one flag tells a send of, keep
+    /// apart: letting the one go leaves the other, each is asked by its own name, and a send goes
+    /// only where neither stands. Turned red by a hold that orders a close or lets go of one
+    /// ordered, by an order that lets a hold go, or by a let-go that leaves the sends stopped.
+    #[cfg(wz_send_hold)]
+    #[test]
+    fn a_hold_of_the_sends_and_a_close_ordered_keep_apart() {
+        let actions = session_expiring(&RoomLink::new(true), true);
+        let says = || {
+            let (held, closed) = (actions.sends_held(), actions.congestion_close_ordered());
+            assert_eq!(
+                actions.core.out_of_band.sends_stopped.is_raised(),
+                held || closed
+            );
+            (held, closed)
+        };
+        assert_eq!(says(), (false, false), "new");
+        for held in [true, true, false, false, true] {
+            actions.hold_sends(held);
+            assert_eq!(says(), (held, false), "held {held}");
+        }
+        actions.request_congestion_close();
+        assert_eq!(says(), (true, true), "ordered while held");
+        actions.hold_sends(false);
+        assert_eq!(says(), (false, true), "ordered for good");
+        actions.hold_sends(true);
+        assert_eq!(says(), (true, true), "held once ordered");
     }
 
     /// A session that holds its chains back answers a put past one frame, and a promise of room for
@@ -19540,7 +19569,7 @@ mod room_ask {
     /// other, and what the hand-off pushes meets the hold itself: nothing leaves. Turned red by a
     /// hold that answers a block-first put as one that may not wait, or that lets its push pass.
     #[cfg(all(
-        feature = "codec-linkstate",
+        wz_send_hold,
         feature = "pubsub-qos",
         feature = "transport-fragmentation",
         not(feature = "tx-lend-only")
@@ -19574,7 +19603,7 @@ mod room_ask {
     /// nothing else on its lane until it did. Turned red by a hold that stops it, behind which no
     /// list could leave either.
     #[cfg(all(
-        feature = "codec-linkstate",
+        wz_send_hold,
         feature = "tx-kept-chain",
         feature = "transport-fragmentation",
         feature = "pubsub-qos"
@@ -24081,11 +24110,7 @@ mod retraction_naming {
     /// A pair sent on a session that holds its sends, whose wait closes the session, is two messages
     /// lost, as one its link had no room for is. The CONTROL is the entity's message alone. Turned
     /// red by a held pair counted as one message (`SessionLinkActions::answer_held_back`).
-    #[cfg(all(
-        wz_key_beside,
-        feature = "link-loss-count",
-        feature = "codec-linkstate"
-    ))]
+    #[cfg(all(wz_key_beside, feature = "link-loss-count", wz_send_hold))]
     #[test]
     fn a_pair_a_session_holds_back_is_two_messages_lost() {
         let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
