@@ -14482,6 +14482,42 @@ zenoh = "off"
 [policy.basis]
 on = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 
+# When a subscriber of the tokens a group's nodes declared is told that they went, where it is the
+# session's own link to the group that ended (docs/group-token-knowledge.md, row 6): the event of a
+# node that is silent is given its node then, or as the latest lease of the node's addresses is over.
+# The table of a group's nodes is the code it is of, so it is a policy of the builds that hold one.
+[[policy]]
+id = "token-end-on-link-loss"
+kind = "choice"
+kconfig = "WZ_POLICY_TOKEN_END_ON_LINK_LOSS"
+choices = ["at-once", "at-lease-end"]
+default = "at-lease-end"
+owner_default = "2026-12-31: The owner approved this structure and its default on 2026-12-31. A session whose link comes back within its nodes' leases then tells of no node that it went and came back, as none did."
+capability = "multicast-transport"
+upstream = "zenoh-pico tells each subscriber of tokens that every token it holds went as its own link to the group fails (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `_z_liveliness_subscription_undeclare_all(session);`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides when a program is told of what others declared, not what is sent.
+wire = "none"
+on_node = "session"
+since = 2
+help = '''
+When a liveliness subscriber is told that a group's nodes went, where the
+session lost its own link to the group. `at-lease-end`, the default, tells it of
+each node as that node's lease is over, unless the session has joined the group
+again and heard the node by then: the end of the session's own link says nothing
+of a node that goes on. `at-once` is zenoh-pico's: it is told that every token of
+the group's nodes went as the link ends, and again of each that is still there
+once the session has joined the group again. The end of the link itself is told
+by the session's connectivity events either way. Of a unicast link, whose peer
+goes with it, tokens go as the link ends whatever this says. A build without
+the multicast-transport capability joins no group and has only at-once.
+'''
+
+[policy.original_default]
+zenoh-pico = "at-once"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -14587,6 +14623,7 @@ peer-close-is-final = "off"
 loss-close = "client-sessions"
 keep-alive-pace = "after-last-send"
 lease-beside-read = "on"
+token-end-on-link-loss = "at-lease-end"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -14719,6 +14756,7 @@ peer-close-is-final = "off"
 loss-close = "client-sessions"
 keep-alive-pace = "after-last-send"
 lease-beside-read = "on"
+token-end-on-link-loss = "at-lease-end"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"

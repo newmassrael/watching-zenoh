@@ -5,7 +5,7 @@ Status: in progress, 2026-12-17.
 This note sketches the peer and client session state machines over the zenoh-pico-parity transport
 set (TCP, UDP unicast, UDP multicast, Serial, WebSocket) in prose and ASCII: the unicast machine
 (`sources/session/session_fsm_unicast.scxml`), the multicast machine
-(`sources/session/session_fsm_multicast.scxml`, `multicast_peer.scxml`), and the scouting that drives
+(`sources/session/session_fsm_multicast.scxml`, `proposed/group_member.scxml`), and the scouting that drives
 session entry, which `docs/scouting-fsm.md` owns. Where a machine and this note differ, the machine
 is right.
 
@@ -525,8 +525,8 @@ This is **structurally different** from the unicast FSM. We model it
 as a separate statechart with two levels:
 
 - **Session-level** (one per multicast link): `Idle → Running → Stopped`
-- **Peer-level** (one per discovered peer, stored in a
-  bounded-collection): `Discovered → Active → Expired`
+- **Peer-level** (one per node of the group, stored in a
+  bounded-collection): `None → Here → Doubt`
 
 ### 3.1 Session-level states
 
@@ -562,25 +562,20 @@ Stopped
 
 ### 3.2 Per-peer states
 
-Each entry in the `multicast_peer_table` (a `bounded-collection`
-keyed by `zid`, RFC §5.L, capacity from deploy) carries a small FSM:
+Each node of the group's table (keyed by `zid`, capacity from deploy) runs one instance of
+`sources/session/proposed/group_member.scxml`, whose two regions answer two questions:
 
 ```
-Discovered
-  |-- entry: first Join received; validated params (version, resolution,
-  |          batch_size, qos-enabled match); initialize RX seq-num table
-  |-- event: first NetworkMessage received --> Active
-  |-- event: <no follow-up within discovery_grace> --> Expired
-
-Active
-  |-- event: Join/KeepAlive/any msg -------> stays Active, refresh last_seen
-  |-- event: Close{zid} -------------------> Expired
-  |-- event: last_seen + lease expired ----> Expired
-
-Expired
-  |-- entry action: emit peer-lost event to network-layer FSMs
-  |-- terminal; PeerTable removes entry at next sweep
+Life                                      Knowledge
+  None   not there                          Right    the copy of what it declared is what it holds
+  Here   heard, its lease running           ToAsk    a word of it was missed: it is to be asked
+  Doubt  its lease ran out: suspected,      Waiting  it was asked, and its answer is awaited
+         its row held for its return        Awaited  a subscriber's own ask of the group is awaited
+                                            NoWay    it did not answer in its time: asked again while it may
 ```
+
+The document says which event moves which; what the session does of it by row is
+[`docs/group-token-knowledge.md`](group-token-knowledge.md).
 
 **Rejection rules (upstream `rx.rs:72–133`).** A `Join` that:
 - fails version check → ignored + `multicast/peer-version-mismatch` diag
@@ -591,7 +586,7 @@ Expired
 - carries `is_qos=true` when we don't support QoS → ignored + diag
 
 These are **not transitions** on the peer FSM (the peer never
-reaches `Discovered`); they are diagnostic events on the session's
+reaches `Here`); they are diagnostic events on the session's
 `RxDispatch`.
 
 ### 3.3 No close handshake

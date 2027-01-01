@@ -2687,7 +2687,8 @@ fn a_history_over_a_heavily_lossy_group_counts_none_that_came() {
 /// Two publishers of one key, neither numbering its values: what a full socket lost of either's history is
 /// asked for again until both came whole, and counts none. Where nothing of one's ever comes, one is
 /// counted. Turned red by a history asked again from a sample of one publisher that another's cache leaves
-/// its own out by, and by one publisher's whole history taken for the other's.
+/// its own out by, by one publisher's whole history taken for the other's, and by a publisher told gone as
+/// its answer on every key ends ahead of the one on its own (`Groups::ask_returned`).
 #[cfg(all(
     feature = "std",
     feature = "push",

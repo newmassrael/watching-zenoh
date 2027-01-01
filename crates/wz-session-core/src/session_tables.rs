@@ -9852,7 +9852,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Some(LegEnded::Owed);
         }
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        row.joins_losses(None);
+        row.joins_losses();
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -10216,10 +10216,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_none_or(|row| row.owed.set_member(at, node, false) != Some(false))
     }
 
-    /// The node tagged `node` of the group at place `at` began again, or, where it `may_go_on`, as one met at
-    /// one more address may, may have: a snapshot asked of it before is asked of it once more
-    /// ([`Self::next_asked_again`]) and goes on owed, whether one does. A query is not, as a queryable would
-    /// answer it twice: the node owes it nothing but where it may go on.
+    /// The node of the group at place `at` whose records are handed under the tag `sender` began again, or,
+    /// where it `may_go_on`, may have, or opened its transport anew at another address: a snapshot asked
+    /// of it before is asked of it once more ([`Self::next_asked_again`]) and goes on owed, whether one
+    /// does. A query is not, as a queryable would answer it twice: the node owes it nothing but where it
+    /// may go on ([`Self::member_left`]).
     #[cfg(feature = "session-multicast")]
     #[cold]
     pub fn member_began_anew(&mut self, at: usize, node: u64, may_go_on: bool) -> bool {
@@ -10262,11 +10263,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// A node is met in the group at place `at` that stood at no address of it, tagged `node`: it owes none
-    /// of the gets asked before, whatever the one that had its tag left owed. What the group owes them
-    /// without that one is [`Self::end_left`]'s.
+    /// The node tagged `node` of the group at place `at` left it, and says no Final there, or is in a life
+    /// that was asked nothing: whoever has its tag from here on owes none of the gets asked before. What the
+    /// group owes them without it is [`Self::end_left`]'s.
     #[cfg(feature = "session-multicast")]
-    pub fn member_met(&mut self, at: usize, node: u64) {
+    pub fn member_left(&mut self, at: usize, node: u64) {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             let _ = self.end_member(handle, at, node);
@@ -10395,7 +10396,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        row.joins_losses(None);
+        row.joins_losses();
         row.give_fate(over(row));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -12358,6 +12359,9 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
+        /// Which of the rows it reaches are told ([`PinnedFanOut::told_to`]).
+        #[cfg(feature = "session-multicast")]
+        to: crate::declare::remote::Audience,
         /// The last entity id handed out as the token came ([`PinnedFanOut::came_after`]).
         #[cfg(wz_keeps_unmet)]
         given: EntityId,
@@ -12415,6 +12419,8 @@ impl FanReach {
             }
             Self::Tokens {
                 historical,
+                #[cfg(feature = "session-multicast")]
+                to,
                 #[cfg(wz_keeps_unmet)]
                 given,
                 #[cfg(feature = "link-sets")]
@@ -12436,6 +12442,8 @@ impl FanReach {
                 let live = !historical;
                 #[cfg(wz_keeps_unmet)]
                 let live = live && row.id <= given;
+                #[cfg(feature = "session-multicast")]
+                let through = through && to.hears(row.id, row.stated.history);
                 handed(row, KindRecord::Token) && through && (row.stated.history || live)
             }
         }
@@ -12598,6 +12606,8 @@ impl<'k> PinnedFanOut<'k> {
             planned: None,
             reach: FanReach::Tokens {
                 historical,
+                #[cfg(feature = "session-multicast")]
+                to: crate::declare::remote::Audience::EVERY,
                 #[cfg(wz_keeps_unmet)]
                 given: EntityId::MAX,
                 #[cfg(feature = "link-sets")]
@@ -12620,6 +12630,16 @@ impl<'k> PinnedFanOut<'k> {
     pub fn came_after(mut self, given: EntityId) -> Self {
         if let FanReach::Tokens { given: held, .. } = &mut self.reach {
             *held = given;
+        }
+        self
+    }
+
+    /// This walk, of a word of a peer's token told to `to` of the rows it reaches: those it is news to
+    /// ([`crate::declare::liveliness_subscriber::TokenNews::audience`]).
+    #[cfg(feature = "session-multicast")]
+    pub fn told_to(mut self, to: crate::declare::remote::Audience) -> Self {
+        if let FanReach::Tokens { to: held, .. } = &mut self.reach {
+            *held = to;
         }
         self
     }

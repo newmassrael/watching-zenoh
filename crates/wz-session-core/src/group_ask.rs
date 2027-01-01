@@ -11,8 +11,7 @@
 //! group by numbers of its list, at each of which a zenoh-pico opens its transport anew
 //! (`vendor/zenoh-pico/src/session/interest.c` @
 //! `if (_z_get_keyexpr_from_wireexpr(zn, &key, decl_key, peer, true) != _Z_RES_OK) {`). So what stands is asked for in
-//! that form alone ([`KeyedAsk`]), and the one other form of [`GroupAsk`] that names tokens asks for none
-//! that stand ([`GroupAsk::TokensAgain`]).
+//! that form alone ([`KeyedAsk`]), but for the keys its members number, which are asked for on no key.
 
 use crate::wire_id::ExprId;
 use core::num::NonZero;
@@ -20,7 +19,7 @@ use core::num::NonZero;
 /// The number a session declares the key of a [`KeyedAsk`] under: the largest that neither the list
 /// of keys it shares (`reserves`) nor the table the build is made with holds. A key it declares for
 /// itself takes none of it (`SessionTables::declare_keyexpr`). `None` where every number is held: the
-/// group is asked for no token then, in no other form either.
+/// group is asked for nothing that stands then, in no other form either.
 pub fn ask_number(reserves: impl Fn(ExprId) -> bool) -> Option<NonZero<ExprId>> {
     let free = |id: &ExprId| {
         #[cfg(feature = "static-key-ids")]
@@ -107,12 +106,6 @@ mod written {
         },
         /// For what its members hold now on a key.
         Keyed(KeyedAsk<'a>),
-        /// For each member to say its own tokens again ([`TOKENS_AGAIN`]), beside no ask for those that
-        /// stand: a node of zenoh-pico answers it nothing.
-        TokensAgain {
-            /// The Interest's id.
-            id: u64,
-        },
     }
 
     /// An ask for what a group's members hold on a key: the key declared under a number, the
@@ -123,8 +116,7 @@ mod written {
     pub struct KeyedAsk<'a> {
         /// The Interest's id.
         pub id: u64,
-        /// What it asks for. Beside the tokens, the keys those are on, where the members are asked for each
-        /// they number: a node that names its keys by a list may end this ask alone, and not one for the keys.
+        /// What it asks for.
         pub kinds: InterestKinds,
         /// The key, literal.
         pub key: &'a str,
@@ -133,6 +125,11 @@ mod written {
         /// The id of the ask for the members to say their tokens again
         /// ([`TOKENS_AGAIN`]) beside it, where one is made.
         pub again: Option<u64>,
+        /// The id of the ask ahead of it for each key its members number, those no wildcard matches among
+        /// them, where they are asked for those. A node that numbers its keys has said each by the end of
+        /// either answer, as it answers in the order it is asked and hears both or neither, and one that
+        /// names them by a list may end one of the two alone.
+        pub keys: Option<u64>,
         /// The form the session writes its declarations in.
         pub form: crate::policy::DeclareQosExt,
         /// The namespace of the session, which the key is written under.
@@ -149,6 +146,9 @@ mod written {
     impl KeyedAsk<'_> {
         /// Write it whole.
         fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+            if let Some(id) = self.keys {
+                GroupAsk::Keyexprs { id }.write_wire(out)?;
+            }
             let number = self.number.get();
             let ask = interest_exact(self.id, self.kinds, true, false, Some((number, None)))?;
             let again = self.again.map(tokens_again).transpose()?;
@@ -178,7 +178,6 @@ mod written {
             let (id, kinds, key) = match *self {
                 Self::Keyed(ask) => return ask.write_wire(out),
                 Self::End { id } => return InterestOf(&interest_final(id)).write_wire(out),
-                Self::TokensAgain { id } => return InterestOf(&tokens_again(id)?).write_wire(out),
                 Self::Keyexprs { id } => (id, InterestKinds::KEYEXPRS, None),
                 Self::Filter {
                     id,
@@ -200,10 +199,13 @@ mod written {
         #[cfg(feature = "link-loss-count")]
         const fn rides(&self) -> crate::send_place::Rides {
             use crate::send_place::Rides;
-            match self {
-                Self::Keyed(KeyedAsk { again: None, .. }) => Rides::Three,
-                Self::Keyed(_) => Rides::Four,
-                _ => Rides::Alone,
+            let Self::Keyed(KeyedAsk { again, keys, .. }) = self else {
+                return Rides::Alone;
+            };
+            match (again, keys) {
+                (None, None) => Rides::Three,
+                (Some(_), Some(_)) => Rides::Five,
+                _ => Rides::Four,
             }
         }
     }
@@ -335,6 +337,7 @@ mod tests {
                 key,
                 number: ask_number(|_| false).expect("a number"),
                 again,
+                keys: None,
                 form: DeclareQosExt::Implied,
                 #[cfg(feature = "routing-namespace")]
                 namespace: None,
@@ -375,11 +378,10 @@ mod tests {
             );
         }
 
-        /// Every subscriber and queryable is asked for on `**` by the number it is declared under, and the
-        /// tokens with the keys they are on the same way: a node that names its keys by a list declares
-        /// nothing to the group at either, where at the same ask on no key it does, by numbers no
-        /// zenoh-pico of the group knows. Turned red by a kind more or less, or by the key left out
-        /// (`KeyedAsk::kinds`, `KeyedAsk::write_wire`).
+        /// Every subscriber and queryable is asked for on `**` by the number it is declared under: a node
+        /// that names its keys by a list declares nothing to the group at it, where at the same ask on no key
+        /// it does, by numbers no zenoh-pico of the group knows. Turned red by a kind more or less, or by the
+        /// key left out (`KeyedAsk::kinds`, `KeyedAsk::write_wire`).
         #[test]
         fn what_stands_is_asked_for_by_a_number_whatever_its_kinds() {
             let named = [0x1e, 0x20, 0xff, 0xff, 0x03, 0x00, 0x02, 0x2a, 0x2a];
@@ -387,7 +389,8 @@ mod tests {
             let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
             for (kinds, head) in [
                 (entities, 0x56),
-                (InterestKinds::TOKENS | InterestKinds::KEYEXPRS, 0x59),
+                (InterestKinds::SUBSCRIBERS, 0x52),
+                (InterestKinds::QUERYABLES, 0x54),
             ] {
                 let ask = KeyedAsk {
                     kinds,
@@ -397,6 +400,27 @@ mod tests {
                 let asks = [0x39, 0x05, head, 0xff, 0xff, 0x03];
                 assert_eq!(bytes, [&named[..], &asks, &over].concat());
                 assert_eq!(rides, u32::from(cfg!(feature = "link-loss-count")) * 3);
+            }
+        }
+
+        /// An ask for the keys the members number is laid ahead of the one on the key, in the frame that
+        /// one rides and with that one's form as it is without it: a zenoh-pico says every key it numbers in
+        /// answer to the first, and a node that names keys by a list may end one of the two alone. Turned red
+        /// by either left out, by the two the other way round, or by what the first asks for beside the keys,
+        /// which a node that holds a list declares to the whole group (`KeyedAsk::write_wire`).
+        #[test]
+        fn the_keys_members_number_are_asked_for_ahead_in_the_same_frame() {
+            let keys = [0x39, 0x04, 0x01];
+            for again in [None, Some(6)] {
+                let without = tokens("**", again);
+                let with = KeyedAsk {
+                    keys: Some(4),
+                    ..without
+                };
+                let (rest, alone) = laid(&GroupAsk::Keyed(without));
+                let (bytes, rides) = laid(&GroupAsk::Keyed(with));
+                assert_eq!(bytes, [&keys[..], &rest].concat(), "{again:?}");
+                assert_eq!(rides, alone + u32::from(cfg!(feature = "link-loss-count")));
             }
         }
 
@@ -426,10 +450,6 @@ mod tests {
             for (ask, wire) in [
                 (GroupAsk::Keyexprs { id: 7 }, Vec::from([0x39, 0x07, 0x01])),
                 (GroupAsk::End { id: 7 }, Vec::from([0x19, 0x07])),
-                (
-                    GroupAsk::TokensAgain { id: 7 },
-                    Vec::from([0x59, 0x07, 0x08]),
-                ),
                 (
                     GroupAsk::Filter {
                         id: 7,
@@ -469,6 +489,7 @@ mod tests {
             let ask = KeyedAsk {
                 id: u64::MAX,
                 again: Some(u64::MAX),
+                keys: Some(u64::MAX),
                 form: DeclareQosExt::Stamped,
                 ..tokens(&key, None)
             };

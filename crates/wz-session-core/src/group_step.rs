@@ -27,8 +27,8 @@ use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
 use crate::member_row::MemberRow;
 use crate::multicast_dispatch::{
-    LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth, TableRef,
-    MISMATCH_ENDS_TRANSPORT,
+    tell_duties, tell_lapsed, LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth,
+    TableRef, MISMATCH_ENDS_TRANSPORT,
 };
 use crate::multicast_params::{MulticastOutcome, MulticastParams};
 use crate::multicast_rx::{dispatch_multicast_inbound_held, GroupDatagram, MulticastRxNext};
@@ -130,11 +130,8 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     /// last drops all else. Under a holder that does not, the JOIN leaves at the next step.
     const JOINS_AHEAD: bool = false;
     /// A member met in the step's reads drops all the holder sends until a JOIN leaves: one the
-    /// holder's next send takes ahead where `soon`, or keeps apart from the last
-    /// ([`MulticastDispatcher::tells_owed_join`]).
-    fn join_awaited(&mut self, soon: bool) {
-        let _ = soon;
-    }
+    /// holder's next send takes ahead ([`MulticastDispatcher::tells_owed_join`]).
+    fn join_awaited(&mut self) {}
     /// Whether a JOIN left between two steps, ahead of a send of the holder's: whether to every
     /// member met by now, or one was met since. Asked once for each, before the step's own sends.
     fn joined_beside(&mut self) -> Option<bool> {
@@ -145,10 +142,11 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn beacon_behind(&mut self, next_join_ms: &mut u64) {
         let _ = next_join_ms;
     }
-    /// How many liveliness subscribers asked the group for the tokens that stand since the last step
-    /// ([`MulticastDispatcher::note_history_asked`]), told once.
-    fn asked_beside(&mut self) -> u8 {
-        0
+    /// The holder heeds the tokens of the group's members since this was asked last, or those of more keys,
+    /// and whether it asked the group for those that stand there
+    /// ([`MulticastDispatcher::tokens_heard`]). Asked before each datagram read and at the step's end.
+    fn heeds_tokens(&mut self) -> Option<bool> {
+        None
     }
     /// Whether the group is named keys by the numbers of the session's list from here on
     /// (`crate::peer_list`), told at each step of a session that names any so, ahead of its sends.
@@ -300,12 +298,9 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
             dispatch_multicast_inbound_held(table, params, bytes, src, now_ms, events, stats);
         if let MulticastRxNext::Close = next {
             let mut events = Held::of(events);
-            let mut closed = None;
-            table
-                .exclusive(events.hold())
-                .close_by_src_with(src, |lost| closed = Some(lost));
-            if let Some(lost) = closed {
-                events.event(IterationEvent::MulticastPeerLost(lost));
+            let closed = table.exclusive(events.hold()).close_by_src(src, now_ms);
+            if let Some(closed) = closed {
+                tell_lapsed(&mut events, closed);
             }
         }
         None
@@ -318,14 +313,12 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
         events: &mut Held<'_, F>,
     ) {
         let mut walk = LapseWalk::new();
-        while let Some(departed) =
+        while let Some(lapsed) =
             table
                 .exclusive(events.hold())
                 .sweep_one(now_ms, &mut walk, &mut |_, _| {})
         {
-            if let Some(lost) = departed {
-                events.event(IterationEvent::MulticastPeerLost(lost));
-            }
+            tell_lapsed(events, lapsed);
         }
     }
 
@@ -1142,14 +1135,6 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             }
             host.beacon_behind(&mut self.beacon_due_ms);
         }
-        match host.asked_beside() {
-            0 => {}
-            asks => {
-                let dispatcher = table.exclusive(held);
-                dispatcher.note_history_asked(now, asks);
-                self.answer_due_ms = dispatcher.join_due_ms();
-            }
-        }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
         // a wait made meanwhile ends at no due already past. Before it nothing is read.
         let due_came = self.due.held().is_none_or(|due_ms| now >= due_ms);
@@ -1160,15 +1145,13 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // What the socket refused goes first, and the beacon and the keep-alive wait behind it.
         let full = host.offer_held(link, stats);
         if due_came && !full {
-            // The JOIN owed the members met is a beacon that leaves ahead of its time. An ask of a
-            // node that did not answer the last takes none ahead: each heard one as it was met, or
-            // hears the beacon next.
+            // The JOIN owed the members met is a beacon that leaves ahead of its time. Where none is, an
+            // ask is due, which the step's end tells.
             if now >= self.answer_due_ms {
                 let dispatcher = table.exclusive(held);
                 if dispatcher.owes_join() {
                     self.beacon_due_ms = 0;
                 } else {
-                    dispatcher.note_ask_due(now);
                     self.answer_due_ms = u64::MAX;
                 }
             }
@@ -1250,6 +1233,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     ) -> ReadOne
     where
         L: GroupLink + ?Sized,
+        H: GroupHost<L>,
         Q: GroupChains<MAX_PEERS, G, W2, Resume = P>,
         R: MulticastStatsRecorder + ?Sized,
         E: EventSink + ?Sized,
@@ -1258,6 +1242,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     {
         let table = &mut *parts.table;
         let link = &mut *parts.link;
+        let host = &mut *parts.host;
         let chains = &mut *parts.chains;
         let resume = &mut self.resume;
         let (mut now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
@@ -1272,6 +1257,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
                 }
                 events.goes_on(Some(now_ms));
             }
+            // Ahead of what the datagram says, which may answer the ask the holder made.
+            tell_heeds::<L, H, E, MAX_PEERS, G, W2>(table, host, now_ms, events);
             let walked_from = resume.take();
             // A kept datagram walked on from where it stopped was counted at its first walk.
             if walked_from.is_none() {
@@ -1343,21 +1330,18 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.read_to_bound = read_to_bound;
         let table = &mut *parts.table;
         let chains = &mut *parts.chains;
+        let now_ms = self.walk.now_ms;
+        ask_due::<L, H, E, MAX_PEERS, G, W2>(table, parts.host, (now_ms, own), events);
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
-        let mut events = Held::of(events);
-        // The group is to be asked, behind the JOIN of this step where one left.
-        let now_ms = self.walk.now_ms;
-        if table.exclusive(events.hold()).takes_ask(now_ms, own) {
-            events.event(IterationEvent::MulticastPeerReturned);
-        }
+        let events = Held::of(events);
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
         // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`), or
         // one met again once the last is old enough, under a holder whose own sends do not lose
         // what they say by it.
         let members = table.get(events.hold());
-        if let Some(soon) = members.tells_owed_join() {
-            parts.host.join_awaited(soon);
+        if members.tells_owed_join() {
+            parts.host.join_awaited();
         }
         self.answer_due_ms = answer_due_ms::<L, H>(members.join_due_ms(), || members.owes_join());
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
@@ -1440,6 +1424,55 @@ pub enum ReadOne {
     Kept,
     /// None: the socket held no datagram.
     Empty,
+}
+
+/// Tell `table` at `now_ms` that the holder heeds the tokens of the group's members, where it does so
+/// since this was asked last ([`GroupHost::heeds_tokens`]), and `events` what is done with it.
+#[inline(always)]
+fn tell_heeds<L, H, E, const MAX_PEERS: usize, G, W2>(
+    table: &mut TableRef<'_, MAX_PEERS, G, W2>,
+    host: &mut H,
+    now_ms: u64,
+    events: &mut E,
+) where
+    L: GroupLink + ?Sized,
+    H: GroupHost<L>,
+    E: EventSink + ?Sized,
+    G: TableGrowth,
+    W2: MemberRow,
+{
+    let Some(stand) = host.heeds_tokens() else {
+        return;
+    };
+    let mut events = Held::of(events);
+    let mut from = 0;
+    while let Some((next, duties)) = table.get(events.hold()).tokens_heard(from, stand, now_ms) {
+        tell_duties(&mut events, duties);
+        from = next;
+    }
+}
+
+/// Tell `events` that the group is to be asked at `now_ms`, behind the JOIN of the step where one left,
+/// for the tokens too where the holder heeds them from here on. `own` is the session's id
+/// ([`MulticastDispatcher::takes_ask`]).
+#[inline(never)]
+fn ask_due<L, H, E, const MAX_PEERS: usize, G, W2>(
+    table: &mut TableRef<'_, MAX_PEERS, G, W2>,
+    host: &mut H,
+    (now_ms, own): (u64, &crate::session_zid::SessionZid),
+    events: &mut E,
+) where
+    L: GroupLink + ?Sized,
+    H: GroupHost<L>,
+    E: EventSink + ?Sized,
+    G: TableGrowth,
+    W2: MemberRow,
+{
+    tell_heeds::<L, H, E, MAX_PEERS, G, W2>(table, host, now_ms, events);
+    let mut events = Held::of(events);
+    if table.exclusive(events.hold()).takes_ask(now_ms, own) {
+        events.event(IterationEvent::MulticastAskDue);
+    }
 }
 
 /// What a step's reads ask of their clock ([`StepClock`]).
@@ -1579,12 +1612,20 @@ where
         let walk = &mut self.step.walk;
         walk.now_us = now_us;
         walk.now_ms = clock.call(ClockAsk::MsAt(now_us));
-        now_us >= walk.deadline_us
-            || walk.now_ms
-                >= answer_due_ms::<L, H>(self.parts.table.join_due_ms(), || {
-                    self.parts.table.owes_join()
-                })
-            || sink.owes_turn(now_us)
+        let (now_ms, over) = (walk.now_ms, now_us >= walk.deadline_us);
+        over || now_ms >= self.owed_due_ms(sink) || sink.owes_turn(now_us)
+    }
+
+    /// When the next step is to send what the members are owed: a JOIN, or the group's ask, which is made
+    /// here, or its time drawn, where the reads or the members' times came to owe one. Left to the step's
+    /// end it would end the run at once.
+    fn owed_due_ms<F: EventSink>(&mut self, sink: &mut F) -> u64 {
+        let asks = (self.step.walk.now_ms, &self.params.zid);
+        let StepParts { table, host, .. } = &mut *self.parts;
+        if table.join_due_ms() == 0 {
+            ask_due::<L, H, F, MAX_PEERS, G, W2>(table, host, asks, sink);
+        }
+        answer_due_ms::<L, H>(table.join_due_ms(), || table.owes_join())
     }
 
     /// The next datagram the run's reads take into `sink` after a wait, waited for where the
@@ -1596,10 +1637,7 @@ where
                     if self.step.holds_whole_unit() && sink.takes_another() && self.read(sink) {
                         return true;
                     }
-                    let answer_due_ms =
-                        answer_due_ms::<L, H>(self.parts.table.join_due_ms(), || {
-                            self.parts.table.owes_join()
-                        });
+                    let answer_due_ms = self.owed_due_ms(sink);
                     let walk = &mut self.step.walk;
                     if walk.run == StepRun::Held {
                         return false;
@@ -1639,10 +1677,7 @@ where
                     sink.waits();
                     // A JOIN the reads of the run came to owe later is sent by the next step, so no
                     // wait lasts past its time.
-                    let answer_due_ms =
-                        answer_due_ms::<L, H>(self.parts.table.join_due_ms(), || {
-                            self.parts.table.owes_join()
-                        });
+                    let answer_due_ms = self.owed_due_ms(sink);
                     let walk = &self.step.walk;
                     let answer_us =
                         (answer_due_ms.saturating_sub(walk.now_ms)).saturating_mul(1000);
@@ -2976,6 +3011,94 @@ mod tests {
         }
     }
 
+    /// An ask of the group that a run's reads come to owe leaves at its time: it is drawn ahead of the wait
+    /// behind the datagram that owed it, which lasts until then and is no wait of nothing. The CONTROL is
+    /// the wait before it, for the whole of the run's time. Turned red by a time left to be drawn at the end
+    /// of the run (`StepReads::owed_due_ms`).
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_waits_until_the_ask_it_came_to_owe() {
+        let config = MulticastConfig::new(5_000).scoping_members();
+        let mut dispatcher = MulticastDispatcher::<4>::new(config);
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        wire.waiting.push_back((spoke_unheard(), at(7447)));
+        let read = run_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            NonZeroUsize::MIN,
+            1_000_000,
+            1_100_000,
+            &Readings::of(&[1_001_000, 1_010_000]),
+            &mut RunHand::default(),
+        );
+        assert_eq!(read, 1);
+        assert_eq!(
+            wire.waits,
+            [(100_000, 1_000_000), (9_000, 1_001_000)],
+            "those that stood are met by 10 ms after the open"
+        );
+    }
+
+    /// The JOIN of a member that sent five frames no one here heard.
+    #[cfg(feature = "session-unicast")]
+    fn spoke_unheard() -> Vec<u8> {
+        let spoke = params([0x11, 0x22, 0x33, 0x44]);
+        let mut sent = MulticastTxConduits::new(mask_from_res(spoke.seq_num_res));
+        for _ in 0..5 {
+            let _ = sent.mint(crate::qos::Priority::DEFAULT, true);
+        }
+        encode_join(&spoke, &sent)
+    }
+
+    /// The time at which a member that did not answer its ask is asked again is drawn ahead of the wait of
+    /// the run that finds so, which lasts to its deadline. The CONTROL is the first ask, drawn at the end
+    /// of a step. Turned red as the test above is, or by an ask drawn ahead of the members' judgement.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_draws_the_time_of_its_next_ask_ahead_of_its_wait() {
+        let config = MulticastConfig::new(5_000).scoping_members();
+        let mut dispatcher = MulticastDispatcher::<4>::new(config);
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        wire.inbound.push_back((spoke_unheard(), at(7447)));
+        let asks_at = |dispatcher: &mut _, wire: &mut _, step: &mut _, now_ms: u64| {
+            let mut asks = false;
+            let mut told = |event: IterationEvent<'_, '_>| {
+                asks |= matches!(event, IterationEvent::MulticastAskDue);
+            };
+            assert!(step_at(dispatcher, wire, step, now_ms, 1, &mut told).is_none());
+            asks
+        };
+        let asked_ms =
+            (0..1_000).find(|now_ms| asks_at(&mut dispatcher, &mut wire, &mut step, *now_ms));
+        let asked_ms = asked_ms.expect("CONTROL: it spoke unheard, and is asked");
+        assert!(dispatcher.asks_node(0, asked_ms).is_some(), "CONTROL");
+        dispatcher.note_asked(asked_ms);
+        let over_us = (asked_ms + 5_000 / 8) * 1_000;
+        let mut hand = RunHand::default();
+        let read = run_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            NonZeroUsize::MIN,
+            over_us,
+            over_us + 100_000,
+            &Readings::of(&[over_us + 100_000]),
+            &mut hand,
+        );
+        assert_eq!(read, 0);
+        assert_eq!(wire.waits, [(100_000, over_us)]);
+        let from_ms = over_us / 1_000;
+        let again = (from_ms..from_ms + 3_000)
+            .any(|now_ms| asks_at(&mut dispatcher, &mut wire, &mut step, now_ms));
+        assert!(again, "at the time drawn ahead of the wait");
+        assert_eq!(dispatcher.active_peers(), 1, "CONTROL: it stands");
+    }
+
     /// Chains whose walk of a datagram stops inside it the first time where `stops`, and reads its
     /// rest the second.
     #[cfg(feature = "session-unicast")]
@@ -3293,7 +3416,7 @@ mod tests {
         let mut takes = |now_ms, port: Option<u16>| {
             if let Some(port) = port {
                 // The port before the last is let go, so the table has room and the last one stands.
-                dispatcher.close_by_src(at(port - 2));
+                let _ = dispatcher.close_by_src(at(port - 2), now_ms);
                 wire.inbound.push_back((join_of([0x11; 4]), at(port)));
             }
             let mut quiet = |_: IterationEvent<'_, '_>| {};

@@ -841,6 +841,12 @@ mod tests {
         carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, Package);
         carried_choice!(GroupKeyForm, "carries-group-key-form", Whole, Shared);
         carried_choice!(
+            TokenEndOnLinkLoss,
+            "carries-multicast-transport",
+            AtOnce,
+            AtLeaseEnd
+        );
+        carried_choice!(
             MulticastLoopback,
             "carries-multicast-loopback",
             OsDefault,

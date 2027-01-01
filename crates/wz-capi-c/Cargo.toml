@@ -631,6 +631,7 @@ multicast-transport = [
     "wz-capi-coop?/group-host",
     "wz-capi-coop?/group-interface-auto",
     "wz-capi-coop?/multicast-beside-unicast",
+    "wz-session-core/carries-multicast-transport",
 ]
 # The traffic policy held to a session's multicast groups too (`govern-multicast`), beyond
 # upstream, which installs no interceptor on a multicast transport. Off, the policy has only `off`.

@@ -489,10 +489,10 @@ fn what_is_lost_of_each_member_is_kept_apart_in_the_first_half_of_the_rows() {
     assert!(owed.lose_of(AT, tag(0)));
     assert_eq!(owed.set_member(AT, tag(23), true), Some(false));
     assert_eq!(owed.member_owes(AT, tag(23)), Some(false), "CONTROL");
-    assert_eq!(owed.end_marks(AT), Some(true), "something was lost");
-    assert_eq!(owed.end_marks(AT), None, "none is kept");
+    assert!(owed.end_marks(AT));
+    assert!(!owed.end_marks(AT), "none is kept");
     assert!(!owed.lost_some());
-    assert_eq!(asked(&[0]).end_marks(AT), Some(false));
+    assert!(asked(&[0]).end_marks(AT), "with nothing lost");
     assert_eq!(owed.set_member(AT, tag(23), true), Some(false));
     assert_eq!(owed.member_owes(AT, tag(23)), Some(true));
     assert!(!owed.lose_of(AT, tag(0)));

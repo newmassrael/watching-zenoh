@@ -14750,7 +14750,7 @@ layer_c1l_reassembly() {
 # Round A: session-multicast is off by default (a transport-tier
 # capability), so Layer C1's `cargo test --workspace` never builds the
 # wz-session-core multicast FSM modules (session_fsm_multicast +
-# multicast_peer) or the MulticastDispatcher Router. This lane runs the
+# group_member) or the MulticastDispatcher Router. This lane runs the
 # Router + per-peer-FSM unit tests under `--features session-multicast`
 # (std sce-rust-runtime — the AP profile). Multicast is handshake-free
 # (§3.3), a different shape from the unicast session FSM, so it is its own
@@ -21005,7 +21005,7 @@ _layer_g_target() {
     fi
     # G.12 (Round A) multicast session FSM + per-peer FSM + dispatcher
     # on the MCU profile. Proves the handshake-free multicast cluster
-    # (session_fsm_multicast.scxml + multicast_peer.scxml + the
+    # (session_fsm_multicast.scxml + group_member.scxml + the
     # multicast_dispatch Router) cross-compiles no_std + no-alloc on
     # every Phase W target via the `no_std` profile feature
     # (`sce-rust-runtime?/no_std` + portable-atomic, same as G.8

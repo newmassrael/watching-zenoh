@@ -20,7 +20,8 @@ VARIABLES ever,   \* the tokens it declared, in whichever life
 
 vars == <<ever, live, held, doubt>>
 
-Init == /\ ever = {}
+\* It may have declared some before the subscriber was there.
+Init == /\ ever \subseteq Tokens
         /\ live = {}
         /\ held = {}
         /\ doubt = FALSE
