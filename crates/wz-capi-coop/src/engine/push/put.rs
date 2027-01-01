@@ -4518,15 +4518,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             all(feature = "admission-retry", feature = "listen")
         ))]
         if Self::asks_more(put, faces) {
-            return self.put_asking_more(
-                put,
-                droppable,
-                (record, faces),
-                leg,
-                wait,
-                #[cfg(wz_write_reports)]
-                report,
-            );
+            return self.put_asking_more(put, droppable, (record, faces), leg, wait);
         }
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`).
@@ -4617,7 +4609,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (record, faces): (&Publication<'p>, &FacesToSend<'p, '_>),
         leg: &LinkLeg<'_>,
         wait: &SendWait,
-        #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         let keyexpr = record.keyexpr;
         // Its options are read below where the build has one that asks more of a leg.
@@ -4690,7 +4681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             record,
             record.body.send,
             #[cfg(wz_write_reports)]
-            report,
+            leg.report,
         );
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut refused = DroppedOn::none(0);
