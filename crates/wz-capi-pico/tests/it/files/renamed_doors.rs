@@ -35,9 +35,15 @@ fn pico_headers(include: &Path) {
             let mut out = String::new();
             let mut rest = line;
             while let Some((before, tail)) = rest.split_once('@') {
-                let (_, after) = tail.split_once('@').expect("a name ends with its sign");
+                let (name, after) = tail.split_once('@').expect("a name ends with its sign");
                 out.push_str(before);
-                out.push('1');
+                // A link's headers reach for its platform's libraries, which a door's
+                // declaration needs none of.
+                out.push(if name.starts_with("Z_FEATURE_LINK_") {
+                    '0'
+                } else {
+                    '1'
+                });
                 rest = after;
             }
             out + rest + "\n"
