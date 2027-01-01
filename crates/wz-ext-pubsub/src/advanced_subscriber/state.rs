@@ -6839,13 +6839,15 @@ impl State {
     /// history of the source `of` names, or of every one they brought a sample of: `Some(true)` where one
     /// answer or another lost nothing right before each sample, nor after the last, so nothing lies
     /// between two that came. `None` where that says nothing: none of it is held, or some went on or was
-    /// let go of. And whether the last answer said it of a place none had before.
+    /// let go of. What went on whole ([`SourceState::WENT_WHOLE`]) leaves the others' to say so, and
+    /// `Some(false)` where they say nothing: no end was heard that tells of a node all of whose answer was
+    /// lost. And whether the last answer said it of a place none had before.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn history_told(&mut self, of: Option<SourceTag>) -> (Option<bool>, bool) {
         let Some(held) = self.held else {
             return (None, false);
         };
-        let (mut told, mut mended, mut slot) = (None, false, 0);
+        let (mut told, mut went, mut mended, mut slot) = (None, None, false, 0);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
             if !came || of.is_some_and(|of| of != tag) {
@@ -6854,7 +6856,7 @@ impl State {
             mended |= state.links.take(SourceState::MENDED);
             let timed = matches!(source, SourceKey::Timestamped(_));
             if timed && state.marks.has(SourceState::WENT_WHOLE) {
-                told = told.or(Some(true));
+                went = Some(false);
                 continue;
             }
             let left = timed && state.went.has(SourceState::LEFT_ANSWER);
@@ -6870,7 +6872,7 @@ impl State {
             };
             told = Some(whole && told.unwrap_or(true));
         }
-        (told, mended)
+        (told.or(went), mended)
     }
 
     /// What a history's get is asked from. Of the source `of` names whose rest is asked for
