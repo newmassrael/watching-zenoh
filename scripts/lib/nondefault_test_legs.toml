@@ -2688,7 +2688,22 @@
 "wz-capi-coop:tests::close_quiet:::61df3548 queryable" = ""
 
 # What the close of a session waits for and says of what never left, in the two builds of
-# `tests::close_drain` above.
+# `tests::close_drain` above, and in two of `liveliness` whose links keep a part of what they are
+# sent, one of them of threads: what such a link is owed at the close, which the close sleeps for.
+"wz-capi-coop:tests::close_rest:::0b5ee86b" = "wz-capi-coop|hook|tests::close_rest::|"
+"wz-capi-coop:tests::close_rest:::0b5ee86b -default" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b app-transport" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b face-send-places" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b group" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b link-facts" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b listen" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b liveliness" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b multicast-beside-unicast" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b push" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b query" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b queryable" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b std" = ""
+"wz-capi-coop:tests::close_rest:::0b5ee86b tx-held-wait" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5" = "wz-capi-coop|hook|tests::close_rest::|"
 "wz-capi-coop:tests::close_rest:::6a163cc5 -default" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5 connectivity" = ""
@@ -2699,6 +2714,21 @@
 "wz-capi-coop:tests::close_rest:::6a163cc5 queryable" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5 std" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5 threads" = ""
+"wz-capi-coop:tests::close_rest:::915368d5" = "wz-capi-coop|hook|tests::close_rest::|"
+"wz-capi-coop:tests::close_rest:::915368d5 -default" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 app-transport" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 face-send-places" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 group" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 link-facts" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 listen" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 liveliness" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 push" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 query" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 queryable" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 std" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 threads" = ""
+"wz-capi-coop:tests::close_rest:::915368d5 tx-held-wait" = ""
 "wz-capi-coop:tests::close_rest:::d6b26028" = "wz-capi-coop|hook|tests::close_rest::|"
 "wz-capi-coop:tests::close_rest:::d6b26028 -default" = ""
 "wz-capi-coop:tests::close_rest:::d6b26028 connectivity" = ""
@@ -2880,6 +2910,24 @@
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
 "wz-capi-coop:tests::congestion:::21519900 local-subscriber" = ""
+
+# The rest of a close on the rooms of its links, where its sends sleep on a bell beside the reader and
+# a group's room is named with a link's.
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5" = "wz-capi-coop|hook|tests::congestion::a_rest_rung_for|"
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 -default" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 app-transport" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 face-send-places" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 group" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 link-facts" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 listen" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 liveliness" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 push" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 query" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 queryable" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 std" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 threads" = ""
+"wz-capi-coop:tests::congestion::a_rest_rung_for:915368d5 tx-held-wait" = ""
 
 # The waits of a stalled link where every face shares the session's send lock (`wz_send_lock`:
 # `listen` and `threads` without `face-send-places`), with `tx-held-wait`, which the send-lock leg
@@ -3895,6 +3943,24 @@
 "wz-capi-coop:tests::group_congested::laid:::2e0a9127 queryable" = ""
 "wz-capi-coop:tests::group_congested::laid:::2e0a9127 send-wait" = ""
 "wz-capi-coop:tests::group_congested::laid:::2e0a9127 threads" = ""
+
+# A put and a close beside a full group and full links (`tests::group_congested::one_limit::`), where the
+# sends name the room they wait for and a link is told of the tokens it is owed.
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5" = "wz-capi-coop|hook|tests::group_congested::one_limit::|"
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 -default" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 app-transport" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 group" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 link-facts" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 listen" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 liveliness" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 push" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 query" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 queryable" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 std" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 threads" = ""
+"wz-capi-coop:tests::group_congested::one_limit:::915368d5 tx-held-wait" = ""
 
 # A member's answer the group's socket refused part of, without `group-answer-resume` (a default
 # of the crate) and with the send socket's hold, as the zenoh-pico preset builds it: the answer stops
