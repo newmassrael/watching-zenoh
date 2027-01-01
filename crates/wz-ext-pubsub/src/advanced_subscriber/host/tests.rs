@@ -12174,11 +12174,11 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
 }
 
 /// A live sample that waits for a history of samples in the order of their times waits ten gets' times from
-/// each answer that brought some of what lies before it, so a history that comes in parts is heard whole
-/// first, with none counted. Where what an answer brings is newer than the
+/// each time that is asked for again after an answer that brought some of what lies before it, so a history
+/// that comes in parts is heard whole first, with none counted. Where what an answer brings is newer than the
 /// live one it waits no longer, and the place each answer lost is counted. Turned red by a wait counted from
 /// the live sample however the history goes on, or begun anew by what comes past it
-/// (`SourceState::MET_LIVE`), or by a history given up that counts none of a place its answers lost
+/// (`SourceState::BRINGS_OLDER`), or by a history given up that counts none of a place its answers lost
 /// (`SourceState::waited_out`).
 #[test]
 fn a_live_sample_waits_on_while_each_answer_brings_some_of_what_is_before_it() {
@@ -12273,18 +12273,35 @@ fn a_numbered_history_is_heard_whole_however_long_it_takes() {
     });
 }
 
-/// So is one whose publisher numbers nothing, as what is older than the live sample that waits has an end
-/// too. Once the answer comes to that one, it is waited for no longer than any other with no end, though
-/// each sample past it is a new one. Turned red by a wait counted from the live sample however the history
-/// goes on (`State::admit`), or by one that what comes past a live sample starts anew
-/// (`SourceState::MET_LIVE`).
+/// One whose publisher numbers nothing is heard whole where an answer brings it within ten gets' times, and
+/// where it takes longer what is live is handed on then, after what came by then, and something is counted:
+/// no time tells how many more are older than a live sample. So is it where the answer goes on past the
+/// live one. Turned red by a wait that an older sample begins anew (`State::admit`), or by one that what
+/// comes past a live sample does (`SourceState::waits_anew`).
 #[test]
-fn a_history_ordered_by_time_is_heard_whole_up_to_what_is_live() {
+fn a_history_ordered_by_time_is_waited_for_ten_gets_times_of_an_answer() {
     const ROOM: usize = 1 << 20;
     const FROM: u64 = 1_000;
-    const LAST: u8 = 100;
+    const LAST: u8 = 40;
+    const LONGER: u8 = 100;
     let every_ms = get_timeout() / 4;
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+
+    counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+        script.time_comes(FROM);
+        script.callback(0)(&stamped_live(LONGER).record());
+        for v in 1..LONGER {
+            script.time_comes(FROM + u64::from(v) * every_ms);
+            script.reply(0, 0, &stamped(v));
+        }
+        script.answer_leg(0, 0);
+        let handed = delivered.lock().unwrap().clone();
+        let came = handed.len() as u8 - 1;
+        assert!((LAST..=LAST + 2).contains(&came), "{handed:?}");
+        let order: Vec<u8> = (1..=came).chain([LONGER]).collect();
+        assert_eq!(handed, order, "what came by then, and what is live");
+        assert_ne!(losses.load(Ordering::SeqCst), 0, "told of");
+    });
 
     counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
         script.time_comes(FROM);
@@ -12310,7 +12327,7 @@ fn a_history_ordered_by_time_is_heard_whole_up_to_what_is_live() {
             script.time_comes(FROM + u64::from(v) * every_ms);
             script.reply(0, 0, &stamped(v));
         }
-        let limit = 10 * get_timeout() + u64::from(MET - 1) * every_ms;
+        let limit = 10 * get_timeout();
         let most = limit + get_timeout() / 4 + every_ms;
         assert!(
             (limit..=most).contains(&(u64::from(v) * every_ms)),
