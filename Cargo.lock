@@ -4508,6 +4508,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-conformance-suite",
  "wz-ext-pubsub",
+ "wz-heap",
  "wz-host-file",
  "wz-host-sync",
  "wz-host-test-support",
