@@ -878,6 +878,28 @@ impl Attempt {
         }
     }
 
+    /// The answer of the need fell silent with `out` of its gets counted: asked once more, and those
+    /// asked for more than one need given up for it (`true`, none of them to be counted).
+    fn fell_silent(&mut self, out: usize) -> bool {
+        let given_up = out > 1 && self.step() == 0;
+        if given_up {
+            self.over();
+        }
+        self.again();
+        given_up
+    }
+
+    /// [`Self::ended`], but where the end left something that another get out may not fill (`left`):
+    /// the need is then asked anew, with the one get counted.
+    fn settled(&mut self, out: usize, end: GetOutcome, left: bool) -> Option<usize> {
+        if left {
+            self.left_by_the_others();
+            Some(1)
+        } else {
+            self.ended(out, end)
+        }
+    }
+
     /// A get of the need ended as `end` says with `out` of it counted, itself among them: how many
     /// are to be counted as the machine takes the end, `None` where the others out still answer for
     /// it. An answer that may have a hole ([`GetOutcome::HOLED`]) leaves the need to them, but where it
@@ -6604,12 +6626,7 @@ impl State {
             let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
             let out = self.global_pending_queries.saturating_sub(debt);
             let left = holed && self.every_attempt.step() != 0;
-            let takes = if left {
-                self.every_attempt.left_by_the_others();
-                Some(1)
-            } else {
-                self.every_attempt.ended(out, end)
-            };
+            let takes = self.every_attempt.settled(out, end, left);
             #[cfg(feature = "link-history-gate")]
             if self.every_attempt.need() != need {
                 self.links_asked = 0;
@@ -6644,12 +6661,7 @@ impl State {
         let left = holed
             && state.attempt.step() != 0
             && (!is_numbered || !state.delivers() || state.went.has(SourceState::BRINGS));
-        let takes = if left {
-            state.attempt.left_by_the_others();
-            Some(1)
-        } else {
-            state.attempt.ended(out, end)
-        };
+        let takes = state.attempt.settled(out, end, left);
         if takes.is_some_and(|counted| counted != out) {
             state.owed = Owes::Nothing;
         }
@@ -6698,11 +6710,9 @@ impl State {
             self.global_pending_queries = debt + 1;
             return Some(EverySilent::Over);
         }
-        if out > 1 && self.every_attempt.step() == 0 {
-            self.every_attempt.over();
+        if self.every_attempt.fell_silent(out) {
             self.global_pending_queries = debt;
         }
-        self.every_attempt.again();
         self.unheard.set(Self::BRINGS, false);
         self.global_pending_queries += 2;
         Some(EverySilent::Ask)
@@ -6717,11 +6727,12 @@ impl State {
         if matches!(source, SourceKey::Sequenced(_)) {
             state.went.set(SourceState::BRINGS, false);
         }
-        if state.pending_queries > 1 && state.attempt.step() == 0 {
-            state.attempt.over();
+        if state
+            .attempt
+            .fell_silent(usize::from(state.pending_queries))
+        {
             state.pending_queries = 0;
         }
-        state.attempt.again();
         state.pending_queries += 1;
         let asked = self.asked_more(tag, bounded);
         if let (Some(AskedMore::Nothing), Some((_, state))) = (&asked, self.sources.tagged_mut(tag))

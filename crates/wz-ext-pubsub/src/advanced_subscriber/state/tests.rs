@@ -4285,3 +4285,27 @@ fn a_need_asked_again_as_often_as_is_counted_is_over_whatever_its_number() {
         assert_eq!((attempt.need(), attempt.step()), (next, 0), "need {need}");
     }
 }
+
+/// The two transitions a source's need and every publisher's history share. Turned red by a silence
+/// that gives up the gets of a need already asked again, or by a left answer that ends the need.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_need_is_asked_again_and_settled_by_one_rule() {
+    let mut need = Attempt::NEW;
+    assert!(
+        need.fell_silent(2),
+        "two gets of the first asking are given up"
+    );
+    assert_eq!(need.step(), 1);
+    assert!(!need.fell_silent(3), "a need asked again keeps its gets");
+    assert_eq!(need.step(), 2);
+
+    let mut left = Attempt::NEW;
+    let of = left.need();
+    assert_eq!(left.settled(2, GetOutcome::Answered, true), Some(1));
+    assert_ne!(left.need(), of, "what was left is asked of anew");
+
+    let mut plain = Attempt::NEW;
+    assert_eq!(plain.settled(2, GetOutcome::Answered, false), Some(2));
+    assert_eq!(plain.need(), Attempt::NEW.need());
+}
