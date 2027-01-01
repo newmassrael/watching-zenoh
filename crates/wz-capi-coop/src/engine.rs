@@ -26841,7 +26841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.undeclare_row(row);
                 return Err(not_taken(Declined::Closed));
             }
-            self.row_taken_back(row, refused.into_inner());
+            self.row_taken_back(row, &mut refused.borrow_mut());
             let why = self.refused_by_links(Declined::ExceedsCapacity);
             return Err(if key_first {
                 DeclareRefusal::Key(why)
@@ -27214,7 +27214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let retraction =
             match found {
                 Some(Ok(Ok(()))) => {
-                    self.row_taken(row, going);
+                    self.row_taken(row, &mut going);
                     ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
@@ -27306,7 +27306,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// may have counted it as it was declared, lets go of it too.
     #[cold]
     #[inline(never)]
-    fn row_taken_back(&self, row: DeclaredRow, going: RowGoing<'_, Abi>) {
+    fn row_taken_back(&self, row: DeclaredRow, going: &mut RowGoing<'_, Abi>) {
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
         self.row_taken(row, going);
@@ -27314,20 +27314,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of `row`, taken out of the tables, and tell what its going moved, as `going` says, with
     /// nothing of the session held: its callback dropped, or waited for where a call of it runs.
-    fn row_taken(&self, row: DeclaredRow, going: RowGoing<'_, Abi>) {
+    fn row_taken(&self, row: DeclaredRow, going: &mut RowGoing<'_, Abi>) {
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
         // it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        for aggregate in going.retired {
+        for aggregate in going.retired.drain(..) {
             self.unhost_in_router(aggregate);
         }
         if going.taken.is_some() {
-            self.drop_by(LetGoBy::Undeclaration, going.taken);
+            self.drop_by(LetGoBy::Undeclaration, going.taken.take());
         } else if row.table.listener().is_some() {
             // A write filter's row and a key's hold have no call to wait for.
-            self.release_joined(row, going.joined, LetGoBy::Undeclaration);
+            self.release_joined(row, going.joined.take(), LetGoBy::Undeclaration);
         }
-        if let Some(under_way) = going.under_way {
+        if let Some(under_way) = going.under_way.take() {
             self.over(under_way);
         }
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
@@ -31764,7 +31764,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A client's one link refused the ask: the declaration fails whole, as one that hands no
             // history does, taken back in the take that read the refusal.
             Some(_) => {
-                self.row_taken_back(row, refused.into_inner());
+                self.row_taken_back(row, &mut refused.borrow_mut());
                 let why = self.refused_by_links(Declined::ExceedsCapacity);
                 Err(DeclareRefusal::Entity(why))
             }
