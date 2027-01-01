@@ -1565,6 +1565,10 @@ fn answer_awaited<
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx);
     }
+    #[cfg(feature = "liveliness-get")]
+    if notes.takes_gets_due() {
+        ask_tokens_again(session, notes, tx);
+    }
     #[cfg(feature = "interest-answer")]
     {
         if awaited & super::group::AWAITS_ASKS != 0 {
@@ -1611,6 +1615,45 @@ fn answer_awaited<
     // Such a build keeps no rest of an answer.
     #[cfg(not(feature = "interest-answer"))]
     let _ = reads;
+}
+
+/// Ask the group `notes` note once more, through `tx`, for the tokens of each liveliness get that a member
+/// owed its answer to as it came again (`SessionTables::next_asked_again`), by the Interest and on the key
+/// it was asked by: the member, which began again or opened its transport anew, dropped the first ask or
+/// its answer went with what it was, and hears this one behind the JOIN that left. The members that
+/// answered the first answer this one too, and nothing of that is handed (`Session::hand_token`).
+///
+/// A get of a member told apart from no other is not asked again: its second Final would be taken for
+/// another's. One the group has no room for is asked behind the next JOIN.
+#[cfg(all(feature = "group", feature = "liveliness-get"))]
+#[cold]
+#[inline(never)]
+fn ask_tokens_again<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    session: &EngineState<L, C, Abi>,
+    notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
+    tx: &super::group::GroupTx<SinkOf<L>, C>,
+) {
+    use wz_session_core::get_legs::LegColumn;
+    let at = notes.at();
+    let Some(group) = super::group_at(&session.faces, at) else {
+        return;
+    };
+    let mut cursor = 0;
+    while let Some(get) = super::tables(&session.app).next_asked_again(at, &mut cursor) {
+        let mut tags = (group.members()).filter_map(|(row, _)| super::group::member_tag(row));
+        let apart = tags.all(|tag| get.owed().member_owes(at, tag).is_some());
+        let Some(key) = get.asked_key().filter(|_| apart) else {
+            continue;
+        };
+        let asked = group.ask_tokens((tx, RoomAsk::Tries), get.interest(), key);
+        if asked == super::group::GroupAsked::NoRoom {
+            notes.keep_gets_again();
+        }
+    }
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -3060,12 +3103,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             match &event {
                 IterationEvent::MulticastPeerArrived(arrived) => {
                     if let Some((to, from)) = group.notes.beside(arrived.addr) {
-                        tables.member_goes_on(at, from, to);
+                        let _asks = tables.member_goes_on(at, from, to);
+                        #[cfg(feature = "liveliness-get")]
+                        if _asks {
+                            group.notes.ask_gets_again();
+                        }
                     }
                 }
                 IterationEvent::MulticastPeerLost(lost) => {
                     if let Some(heir) = group.notes.heir_of(&lost.peer) {
-                        tables.member_goes_on(at, lost.sender, heir);
+                        // Met at both since, it was asked again as it was met there.
+                        let _ = tables.member_goes_on(at, lost.sender, heir);
                     }
                     tables.member_left(at, lost.sender);
                 }
@@ -3388,27 +3436,37 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The gets asked of the member at `addr` before it began again there are owed nothing by it, but
     /// where it may have gone on instead: its life before heard them, and the one that says this JOIN
-    /// takes nothing of this session ahead of the JOIN it is answered with. Under the hold the JOIN was
+    /// takes nothing of this session ahead of the JOIN it is answered with. A liveliness get is asked once
+    /// more behind that one instead (`SessionTables::member_began_anew`). Under the hold the JOIN was
     /// met under, as a get asked past it is asked of that life.
     #[cfg(all(feature = "group", feature = "query"))]
     #[cold]
     #[inline(never)]
     fn forget_asked_of(&mut self, addr: core::net::SocketAddr) {
         let at = self.records.face.at();
-        let notes = self.group.as_ref().map(|group| &group.notes);
-        let Some(member) = notes
-            .and_then(|notes| (notes.tag_at(addr)).filter(|member| !notes.is_doubted(*member)))
+        let Some((member, may_go_on)) = (self.group.as_ref())
+            .and_then(|group| Some((group, group.notes.tag_at(addr)?)))
+            .map(|(group, member)| (member, group.notes.is_doubted(member)))
         else {
             return;
         };
+        let mut asks = false;
         let mut next = Some((member, 0));
         while let Some((sender, after)) = next {
-            self.under_hold(|core| tables_mut(&mut core.app).member_left(at, sender));
+            self.under_hold(|core| {
+                asks |= tables_mut(&mut core.app).member_began_anew(at, sender, may_go_on);
+            });
             let notes = self.group.as_ref().map(|group| &group.notes);
             next = notes
                 .and_then(|notes| notes.next_beside(member, after))
                 .map(|other| (other, other));
         }
+        #[cfg(feature = "liveliness-get")]
+        if let Some(group) = self.group.as_ref().filter(|_| asks) {
+            group.notes.ask_gets_again();
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        let _ = asks;
     }
 
     /// Note `declare` where it is the end of the answer a member gives to the ask of a liveliness
