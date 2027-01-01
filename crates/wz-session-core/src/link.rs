@@ -2365,8 +2365,11 @@ pub struct CloseLeft {
     pub never_left: u64,
     /// Which of the two they are, by the word for them.
     pub of: &'static str,
-    /// Their bytes.
+    /// Their bytes, those that were counted: none of a declaration no one could write.
     pub bytes: u64,
+    /// Whether they stayed behind in the close of their session, whatever ended its wait for them, and not
+    /// at the end of a link under a session that stands.
+    pub session_closed: bool,
     /// What did leave.
     pub unacknowledged: Unacknowledged,
     /// The close's limit, in microseconds, which the peer's host did not acknowledge it within.
@@ -2387,15 +2390,25 @@ impl core::fmt::Display for CloseLeft {
             never_left,
             of,
             bytes,
+            session_closed,
             unacknowledged,
             limit_us,
         } = *self;
         let limit_ms = limit_us / 1_000;
         if never_left != 0 {
+            write!(f, "{never_left} {of}")?;
+            // No message is of no byte, so none counted says that none could be.
+            if bytes != 0 {
+                write!(f, " of {bytes} bytes")?;
+            }
             write!(
                 f,
-                "{never_left} {of} of {bytes} bytes, taken to be sent, never left: \
-                 their link ended first"
+                ", taken to be sent, never left: {} ended first",
+                if session_closed {
+                    "the close of their session"
+                } else {
+                    "their link"
+                }
             )?;
         }
         if unacknowledged == Unacknowledged::NONE {
@@ -4568,6 +4581,7 @@ mod tests {
             never_left,
             of: "messages",
             bytes: 40,
+            session_closed: false,
             unacknowledged: Unacknowledged { bytes, untold },
             limit_us: 10_000_000,
         };
@@ -4586,6 +4600,39 @@ mod tests {
         ] {
             assert!(!left.is_none(), "{left:?}");
             assert_eq!(alloc::format!("{left}"), parts.join("; "));
+        }
+    }
+
+    /// What stayed behind in its session's close is not said to have lost its link, and messages whose
+    /// bytes nothing counted are not said to have none. Turned red by a line that names one reason for
+    /// both ends, or that says a number no one counted.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_line_of_a_close_names_its_own_reason_and_no_byte_it_did_not_count() {
+        let left = |bytes, session_closed| CloseLeft {
+            never_left: 1,
+            of: "messages",
+            bytes,
+            session_closed,
+            unacknowledged: Unacknowledged::NONE,
+            limit_us: 10_000_000,
+        };
+        for (left, line) in [
+            (
+                left(7, true),
+                "1 messages of 7 bytes, taken to be sent, never left: \
+                 the close of their session ended first",
+            ),
+            (
+                left(0, true),
+                "1 messages, taken to be sent, never left: the close of their session ended first",
+            ),
+            (
+                left(7, false),
+                "1 messages of 7 bytes, taken to be sent, never left: their link ended first",
+            ),
+        ] {
+            assert_eq!(alloc::format!("{left}"), line);
         }
     }
 

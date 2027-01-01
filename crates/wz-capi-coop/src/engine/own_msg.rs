@@ -476,7 +476,7 @@ where
                 of.is_of(self.generation).then_some(true)
             };
             // Another link's is passed over, so none is found gone here.
-            let gone = Cell::new(0);
+            let gone = Cell::default();
             self.took.set(self.session.write_owed(
                 at,
                 Some(on),

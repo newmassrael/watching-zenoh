@@ -264,6 +264,39 @@ pub(super) enum Sent {
     Lost,
 }
 
+/// What was held for a link that went before it, as a walk of what a place owes finds it.
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Gone {
+    /// The messages whose callers were answered that they were sent, and their bytes.
+    pub(super) messages: u32,
+    pub(super) bytes: u64,
+    /// The replies their makers were refused for want of room, and make no more.
+    pub(super) refused: u32,
+}
+
+#[cfg(wz_owes_answers)]
+impl Gone {
+    /// A message of `bytes` bytes more.
+    pub(super) fn and_message(mut self, bytes: usize) -> Self {
+        self.messages = self.messages.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes as u64);
+        self
+    }
+
+    /// So many `refused` replies more.
+    pub(super) fn and_refused(mut self, refused: u32) -> Self {
+        self.refused = self.refused.saturating_add(refused);
+        self
+    }
+
+    /// Whether nothing was held.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The answers held, behind their lock: the replies, and how many answers found no place or were
 /// sent past their wait.
 #[cfg(wz_owes_answers)]
@@ -1597,13 +1630,13 @@ impl OwedAnswers {
         left == 0 || left > u32::MAX / 2
     }
 
-    /// Let go of the puts laid for place `at`, whose link takes no more of them: how many.
+    /// Let go of the puts laid for place `at`, whose link takes no more of them: what they were.
     #[cfg(wz_put_rings)]
-    pub(super) fn let_go_laid_at(&self, at: usize, mark: &OwesMark) -> u32 {
-        let mut gone = 0u32;
+    pub(super) fn let_go_laid_at(&self, at: usize, mark: &OwesMark) -> Gone {
+        let mut gone = Gone::default();
         while let Some(put) = self.first_laid(at, mark, Priorities::NONE) {
+            gone = gone.and_message(put.bytes().len());
             put.sent();
-            gone = gone.saturating_add(1);
         }
         gone
     }
@@ -1613,7 +1646,7 @@ impl OwedAnswers {
     #[cfg(not(feature = "link-facts"))]
     pub(super) fn let_go_at(&self, at: usize, mark: &OwesMark) -> u32 {
         #[cfg(wz_put_rings)]
-        let mut gone = self.let_go_laid_at(at, mark);
+        let mut gone = self.let_go_laid_at(at, mark).messages;
         #[cfg(not(wz_put_rings))]
         let mut gone = 0u32;
         let mut held = self.held.lock();
@@ -1998,7 +2031,11 @@ mod tests {
             Some(Sent::Took)
         );
         assert!(goes(), "the one held after it does not");
-        assert_eq!(owed.let_go_laid_at(3, &mark), 1);
+        assert_eq!(
+            owed.let_go_laid_at(3, &mark),
+            Gone::default().and_message(4),
+            "as it was written"
+        );
         assert!(!mark.holds_laid() && mark.holds_replies());
         assert_eq!(
             owed.send_first_at(3, &mark, &of, |_, _| Sent::Took),
@@ -2026,7 +2063,11 @@ mod tests {
         assert!(owed.end_lays(), "one lies laid");
         assert!(owed.lays_over() && !owed.laying() && owed.owing_any());
         assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb2)).is_none());
-        assert_eq!(owed.let_go_laid_at(3, &mark), 1);
+        assert_eq!(
+            owed.let_go_laid_at(3, &mark),
+            Gone::default().and_message(4),
+            "as it was written"
+        );
         assert!(!mark.owes() && !owed.owing_any() && !owed.laying());
         let of = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, of);
@@ -2820,7 +2861,7 @@ mod tests {
                     while owed.laying() {
                         Parker::new().park_timeout_ns(1);
                     }
-                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]));
+                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]).messages);
                     (found, [other.join(), one.join()])
                 });
                 assert_eq!(

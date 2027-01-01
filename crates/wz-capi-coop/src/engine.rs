@@ -18793,6 +18793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             never_left: left.messages,
             of: "messages",
             bytes: left.bytes,
+            session_closed: self.engine.released,
             unacknowledged: left.unacknowledged,
             limit_us: match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
                 0 => self.engine.config.tx_queue.wait_before_close_us,

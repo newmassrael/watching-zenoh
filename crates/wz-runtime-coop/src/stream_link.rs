@@ -2424,6 +2424,7 @@ fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, limit_u
         never_left: unwritten.frames as u64,
         of: "frames",
         bytes: unwritten.bytes as u64,
+        session_closed: false,
         unacknowledged,
         limit_us,
     };

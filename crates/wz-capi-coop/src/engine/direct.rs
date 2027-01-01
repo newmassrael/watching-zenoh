@@ -6848,21 +6848,31 @@ fn still_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.take_room_refused() && !(cfg!(wz_links_wait) && ask == RoomAsk::Spent)
 }
 
-/// Count lost the `replies` made for the link of place `at`, which went before them: of the session's
-/// totals, and of the lives of the face where it stands with no link.
+/// Count lost what was held for the link of place `at`, which went before it: of the session's
+/// totals, and of the lives of the face where it stands with no link, and what was answered as sent among
+/// what the log says never left.
 #[cfg(all(wz_owes_answers, feature = "link-facts"))]
 #[cold]
 #[inline(never)]
 fn count_gone<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &mut EngineState<L, C, Abi>,
     at: usize,
-    replies: u32,
+    gone: owed::Gone,
 ) {
+    if gone.is_none() {
+        return;
+    }
+    let lost = u64::from(gone.messages).saturating_add(gone.refused.into());
     let links = &mut core.engine.transport.links;
-    links.retire_lost(replies.into());
+    links.retire_lost(lost);
+    links.retire_never_left(wz_session_core::link::NeverLeft {
+        messages: gone.messages.into(),
+        bytes: gone.bytes,
+        ..Default::default()
+    });
     let face = links.face_mut(&mut core.faces, at);
     if let Some(face) = face.filter(|face| face.facts.standing().is_none()) {
-        face.lost = face.lost.saturating_add(replies.into());
+        face.lost = face.lost.saturating_add(lost);
     }
 }
 
@@ -13369,15 +13379,7 @@ fn let_go_laid<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
     crate::atomic::fence(Ordering::SeqCst);
     let laid = answers_owed.let_go_laid_at(face.at(), &face.words.owes);
     #[cfg(feature = "link-facts")]
-    if laid != 0 {
-        use wz_session_core::link::NeverLeft;
-        let links = &mut state.engine.transport.links;
-        links.retire_lost(laid.into());
-        links.retire_never_left(NeverLeft {
-            messages: laid.into(),
-            ..NeverLeft::default()
-        });
-    }
+    count_gone(state, face.at(), laid);
     #[cfg(not(feature = "link-facts"))]
     let _ = (state, laid);
 }
@@ -14947,9 +14949,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mark = &self.face.words.owes;
                 let laid = self.engine.answers_owed.let_go_laid_at(at, mark);
                 #[cfg(feature = "link-facts")]
-                if laid != 0 {
-                    count_gone(state, at, laid);
-                }
+                count_gone(state, at, laid);
                 #[cfg(not(feature = "link-facts"))]
                 let _ = laid;
             }
@@ -14975,9 +14975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 let plane = &self.engine.plane;
                 let refused = plane.with_holds(|holds| holds.refused_lost_with(generation));
-                if refused != 0 {
-                    count_gone(state, at, refused);
-                }
+                count_gone(state, at, owed::Gone::default().and_refused(refused));
             }
             // A close that began says it with the rest of what it left.
             #[cfg(feature = "link-facts")]
@@ -26274,29 +26272,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `FaceSite::tell_reader_or_next`).
     #[cfg(wz_owes_answers)]
     pub(super) fn send_owed_at(&self, at: usize) {
-        let gone = core::cell::Cell::new(0);
+        let gone = core::cell::Cell::default();
         self.send_owed_under(at, &gone);
         // Counted once the places are let go of: the session's lock goes before them.
         #[cfg(feature = "link-facts")]
-        if gone.get() != 0 {
-            self.replies_gone(at, gone.get());
+        if !gone.get().is_none() {
+            self.held_gone(at, gone.get());
         }
     }
 
-    /// Count lost the `replies` held for the link of place `at` that went before them
-    /// ([`count_gone`]).
+    /// Count lost what was held for the link of place `at` that went before it ([`count_gone`]), and say
+    /// what of it never left, where the session's close is not to say it with what its links leave still.
     #[cfg(all(wz_owes_answers, feature = "link-facts"))]
     #[cold]
     #[inline(never)]
-    fn replies_gone(&self, at: usize, replies: u32) {
+    fn held_gone(&self, at: usize, gone: owed::Gone) {
         let mut held = self.lock_called();
-        count_gone(&mut held.0, at, replies);
+        let core = &mut held.0;
+        count_gone(core, at, gone);
+        if !self.is_closing() || (core.engine.released && !core.holds_a_link()) {
+            core.say_never_left();
+        }
     }
 
     /// `Self::send_owed_at`, with the replies whose link went before them counted in `gone`.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    fn send_owed_under(&self, at: usize, gone: &core::cell::Cell<u32>) {
+    fn send_owed_under(&self, at: usize, gone: &core::cell::Cell<owed::Gone>) {
         let none = |_: &wz_session_core::query_plane::UnsentFinal| Some(false);
         let Some(face) = self.direct.get(at) else {
             return;
@@ -26475,7 +26477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut past = wz_session_core::laid_puts::Priorities::NONE;
         // Those of a link that went are this link's to count, so none is found gone here.
-        let gone = core::cell::Cell::new(0);
+        let gone = core::cell::Cell::default();
         let behind = self.send_laid(at, face, Some(actions), RoomAsk::Tries, &gone, &mut past);
         // The replies it waits behind leave after the sends that wait for room where those go first.
         past.has(priority) || (behind == Some(priority) && !self.line_goes_before_owed(at))
@@ -26509,7 +26511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         on: Option<&LinkActions<C, SinkOf<L>>>,
         ask: RoomAsk,
-        gone: &core::cell::Cell<u32>,
+        gone: &core::cell::Cell<owed::Gone>,
         past: &mut wz_session_core::laid_puts::Priorities,
     ) -> Option<wz_session_core::qos::Priority> {
         let mark = &face.words.owes;
@@ -26554,7 +26556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     continue;
                 }
-                (owed::Sent::Gone, _) => gone.set(gone.get().saturating_add(1)),
+                (owed::Sent::Gone, _) => gone.set(gone.get().and_message(hand.bytes().len())),
                 (owed::Sent::Lost, _) => {}
                 (owed::Sent::Took, _) =>
                 {
@@ -26843,7 +26845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (ask, final_ask): (RoomAsk, RoomAsk),
         walk: owed::WalkBy,
         answers: &dyn Fn(&wz_session_core::query_plane::UnsentFinal) -> Option<bool>,
-        gone: &core::cell::Cell<u32>,
+        gone: &core::cell::Cell<owed::Gone>,
     ) -> bool {
         use wz_session_core::tx_deadline::TxExpiry;
         let face = self.direct.get(at);
@@ -26933,7 +26935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 match on {
                     Some(OwedOn::Link(actions)) => actions.count_refused_lost(owed.unsaid),
                     // One refused as its link ended, past the count that end makes.
-                    None => gone.set(gone.get().saturating_add(owed.unsaid)),
+                    None => gone.set(gone.get().and_refused(owed.unsaid)),
                     #[cfg(feature = "group")]
                     Some(OwedOn::Group(_)) => {}
                 }
@@ -26958,10 +26960,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // What the wait of the one sent came to, whichever way it asks the link.
             let waited = if reply.is_some() { ask } else { asked };
+            let reply_bytes = core::cell::Cell::new(0);
             let sent = if let Some((mark, _)) = reply {
                 let sent = self
                     .answers_owed
                     .send_first_at(at, mark, &of, |written, bytes| {
+                        reply_bytes.set(bytes.len());
                         match on {
                             Some(OwedOn::Link(actions)) => {
                                 // A link that kept no chain of it would take its first fragments anew at
@@ -27067,7 +27071,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 owed::Sent::NoRoom => return false,
                 owed::Sent::Gone => {
                     self.plane.note_stale();
-                    gone.set(gone.get().saturating_add(u32::from(reply.is_some())));
+                    if reply.is_some() {
+                        gone.set(gone.get().and_message(reply_bytes.get()));
+                    }
                 }
                 owed::Sent::Lost => {
                     self.plane.with_holds(|holds| holds.fall_short(&of));
@@ -27220,7 +27226,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let of_link =
                 |of: &wz_session_core::query_plane::UnsentFinal| of.same_link(&to).then_some(true);
             // Another link's is passed over, so none is found gone here.
-            let gone = core::cell::Cell::new(0);
+            let gone = core::cell::Cell::default();
             let _ = self.write_owed(
                 to.place(),
                 Some(on),
