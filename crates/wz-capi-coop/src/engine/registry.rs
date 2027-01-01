@@ -118,11 +118,7 @@ use wz_session_core::session_tables::{GetKind, PendingGetHandle};
     all(feature = "liveliness", wz_counts_others),
     feature = "group"
 ))]
-#[cfg(any(
-    all(feature = "liveliness", wz_counts_others),
-    wz_group_senders,
-    wz_two_ways
-))]
+#[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
@@ -639,7 +635,9 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         };
         // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
-        let member = sender.as_ref().map(SessionZid::as_slice);
+        let member = sender
+            .as_ref()
+            .map(wz_session_core::session_zid::SessionZid::as_slice);
         #[cfg(not(wz_group_senders))]
         let member = None;
         admit_to(
@@ -2399,7 +2397,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             let left = self.app.tables.answer_leg_from(
                 get,
                 face.at(),
-                sender.as_ref().map(SessionZid::as_slice),
+                sender
+                    .as_ref()
+                    .map(wz_session_core::session_zid::SessionZid::as_slice),
             );
             #[cfg(not(wz_group_senders))]
             let left = self.app.tables.answer_leg(get, face.at());
