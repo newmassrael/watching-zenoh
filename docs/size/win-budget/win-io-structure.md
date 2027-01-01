@@ -269,13 +269,15 @@ poll before the read.
   send of a socket ever stands. Room is told by one manual-reset event a port, made as the session
   opens in a build whose links may owe their stack (`windows/posted/rooms.rs`): each wait gives the
   event to its link's socket (`WSAEventSelect`, `FD_WRITE`), which the system signals at once where
-  there is room and else once there is some. A send sleeps on that event and on a timer of its own,
-  which another thread makes due to ring it, and takes nothing off the port: what arrives wakes the
-  port's reader and passes through no other thread's hands. The reader, where it owes a link the rest
+  there is room and else once there is some. A send sleeps on that event and on an alarm of its own,
+  a timer and an event another thread rings, and takes nothing off the port: what arrives wakes the
+  port's reader and passes through no other thread's hands. The signal is a hint: a stream filled by a
+  send that was taken whole is told of room it has not, so a link told of falsely is looked at each
+  millisecond for the rest of that wait and given the event no more. The reader, where it owes a link the rest
   of a frame, has the event queue a packet to the port and sleeps in its dequeue. A wait that clears
   the event rings every other named on the port, which looks again. The model of the steps, and what
   each part keeps, is `docs/formal/port-waits/`. No look rounded to the host's tick, and none at all
-  but for a socket no port holds, one a wait names past eight, and one whose peer ended its half.
+  but for a link told of falsely, a socket no port holds, one a wait names past eight, and one whose peer ended its half.
   Decision changed: W8 first left the rest standing as an overlapped send whose packet was the room,
   so a send that waited had to dequeue the session's port and took the reader's packets with it.
 - **A group.** Its datagram is written on the putting thread through the group's own send place
@@ -663,6 +665,8 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
   with a clear that rings no other, or an event given to its socket once.
   `the_readers_wait_is_told_of_the_room_of_a_stream_it_owes`, `a_peers_end_is_no_room`,
   `a_move_rings_the_sends_of_the_port_left_and_they_wait_on_the_new_one`.
+  `a_full_stream_that_refused_no_write_is_looked_at_and_given_the_event_no_more`; red, as a hang, with a
+  wait that takes the event for the truth.
 
 - **W10c** (`crates/wz-capi-coop`, the `read-team` leg, Linux now and Windows after W10b):
   `a_link_comes_up_while_every_owners_callback_is_blocked`: two peers' puts park both owners in the
