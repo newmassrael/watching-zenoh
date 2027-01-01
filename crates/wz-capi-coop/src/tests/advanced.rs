@@ -2333,7 +2333,7 @@ fn a_history_put_on_to_while_it_is_asked_for_counts_none_that_came_live() {
                 sent.len() >= 100 && sent.get(sent_id_at(sent)).is_some_and(|id| id & 31 == 27);
             place += usize::from(reply);
             // Of the first four hundred each burst loses its last in one answer and not in the next.
-            let spared = place <= 400 && (answer + place / BURST) % 2 == 0;
+            let spared = place <= 400 && (answer + place / BURST).is_multiple_of(2);
             reply && place % BURST == 0 && !spared
         };
         let (heard, lost, asked) =
