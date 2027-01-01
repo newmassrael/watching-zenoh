@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{FanoutError, SessionDrive, WireKey};
 use wz_runtime_coop::session_drive::LOOK_US;
+use wz_runtime_coop::session_runtime::LinksEntropy;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
@@ -38,15 +39,37 @@ use super::{CLOSE_WAIT, DROP_WAIT};
 ))]
 mod held;
 
+// The same over the system's sockets and the program's stack at once.
+#[cfg(all(
+    feature = "link-settings",
+    feature = "listen",
+    feature = "liveliness",
+    wz_held_waits
+))]
+mod two_stacks;
+
 use crate::tests::group_stack::{member_config, GROUP};
 #[cfg(wz_held_waits)]
 use crate::tests::sim::beside_the_next_withheld_room;
 use crate::tests::sim::{each_seed, SeededEntropy, SetClock, Sim};
 use crate::tests::{app_links, client_config, AppLinks, Stated};
-use crate::EngineHold;
+use crate::{CoopLinks, EngineHold};
 
 type Links = AppLinks<SeededEntropy>;
-type Engine = crate::Session<Links, SetClock>;
+type EngineOver<L> = crate::Session<L, SetClock>;
+type Engine = EngineOver<Links>;
+
+/// The stacks a member's session runs over, the program's among them.
+trait Stacks: CoopLinks + LinksEntropy<Source = SeededEntropy> + Sized + 'static {
+    /// The stacks of a session in the world `sim` whose program's is `program`.
+    fn over(sim: &Sim, program: SessionTransport) -> Self;
+}
+
+impl Stacks for Links {
+    fn over(_sim: &Sim, program: SessionTransport) -> Self {
+        app_links(program)
+    }
+}
 
 /// What a put of each class waits for room at most, and what its caller is told once that is spent.
 const CLASSES: [(CongestionControl, u64, FanoutError); 2] = [
@@ -92,11 +115,11 @@ impl AppPort for Port {
 }
 
 /// A member of the world whose group the program's stack carries.
-struct Member {
+struct Member<L: Stacks = Links> {
     sim: Sim,
     stack: Arc<Stack>,
     transport: TransportHold,
-    engine: EngineHold<Engine>,
+    engine: EngineHold<EngineOver<L>>,
 }
 
 /// Have `stack` take every datagram again and say so on `transport`.
@@ -107,8 +130,8 @@ fn opens(stack: &Stack, transport: &TransportHold) {
 }
 
 /// What a put of `bytes` of `engine` answers.
-fn put_by(
-    engine: &Engine,
+fn put_by<L: Stacks>(
+    engine: &EngineOver<L>,
     bytes: &[u8],
     congestion: CongestionControl,
 ) -> Result<usize, FanoutError> {
@@ -139,14 +162,24 @@ impl Member {
         thread: Option<fn() -> usize>,
         select: impl FnOnce(&mut SessionLimits, &mut SessionPolicy),
     ) -> Self {
-        let quiet = |config: &mut Stated| {
-            config.groups[0].profile.lease_ms = 180_000;
-            config.groups[0].profile.join_interval_ms = 60_000;
-        };
-        Self::stating(seed, thread, quiet, select)
+        Self::stating(seed, thread, quiets, select)
+    }
+}
+
+/// Have the group of `config` say little in the time of a scene.
+fn quiets(config: &mut Stated) {
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+}
+
+impl<L: Stacks> Member<L> {
+    /// [`Member::of`] over the stacks of `L`.
+    #[cfg(wz_held_waits)]
+    fn quiet(seed: u64) -> Self {
+        Self::stating(seed, None, quiets, |_, _| {})
     }
 
-    /// [`Self::under`], its config changed by `tune`.
+    /// A member over the stacks of `L`, as [`Member::under`]'s, its config changed by `tune`.
     fn stating(
         seed: u64,
         thread: Option<fn() -> usize>,
@@ -176,12 +209,14 @@ impl Member {
         let mut policy = crate::engine::resolve_policy(&config);
         select(&mut config.limits, &mut policy);
         let session = SessionTransport::new(transport.clone(), &config.limits);
-        let links: Links = app_links(match thread {
+        let program = match thread {
             Some(word) => session.driven_on(word()),
             None => session,
-        });
-        let engine = Engine::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
-            .expect("the member joins");
+        };
+        let links = L::over(&sim, program);
+        let engine =
+            EngineOver::<L>::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
+                .expect("the member joins");
         if thread.is_some() {
             engine.driven_by_program();
         }
@@ -313,7 +348,7 @@ fn what_the_session_says_lengthens_no_wait_for_the_programs_full_group() {
     const ASKS: u8 = 7;
     const JOIN_MS: u64 = 2_500;
     for limit_us in [500_000, 1_000_000, 2_000_000, 4_000_000, 5_000_000] {
-        let member = Member::stating(
+        let member = Member::<Links>::stating(
             0x5eed_0002,
             None,
             |config| {
@@ -436,8 +471,14 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
 #[cfg(wz_held_waits)]
 #[test]
 fn a_put_never_looks_at_the_programs_full_stack_by_the_clock() {
+    puts_never_look::<Links>();
+}
+
+/// [`a_put_never_looks_at_the_programs_full_stack_by_the_clock`], of a session over `L`.
+#[cfg(wz_held_waits)]
+fn puts_never_look<L: Stacks>() {
     let waits_of = |congestion, wait_us: u64| {
-        let member = Member::stating(
+        let member = Member::<L>::stating(
             3,
             None,
             |config| {
@@ -474,11 +515,17 @@ fn a_put_never_looks_at_the_programs_full_stack_by_the_clock() {
 #[cfg(wz_held_waits)]
 #[test]
 fn a_put_leaves_as_the_program_says_its_stack_has_room() {
+    puts_leave_as_told::<Links>();
+}
+
+/// [`a_put_leaves_as_the_program_says_its_stack_has_room`], of a session over `L`.
+#[cfg(wz_held_waits)]
+fn puts_leave_as_told<L: Stacks>() {
     /// When in the wait the program says so: less than either wait, and at no whole look of it.
     const SAID_US: u64 = 2 * LOOK_US + LOOK_US / 2;
     for (congestion, _, _) in CLASSES {
         each_seed(|seed| {
-            let member = Member::of(seed);
+            let member = Member::<L>::quiet(seed);
             *member.stack.room.lock().unwrap() = 0;
             let took = || member.stack.took.lock().unwrap().len();
             let before = took();
@@ -508,8 +555,8 @@ const HEARS: u8 = 7;
 /// A member, its config changed by `tune`, that met one more on its group, whose stack takes nothing from
 /// here on.
 #[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
-fn met_and_full(seed: u64, tune: impl FnOnce(&mut Stated)) -> Member {
-    let member = Member::stating(seed, None, tune, |_, _| {});
+fn met_and_full<L: Stacks>(seed: u64, tune: impl FnOnce(&mut Stated)) -> Member<L> {
+    let member = Member::<L>::stating(seed, None, tune, |_, _| {});
     let link = member.stack.link.lock().unwrap().expect("the group joined");
     member
         .transport
@@ -527,7 +574,10 @@ fn met_and_full(seed: u64, tune: impl FnOnce(&mut Stated)) -> Member {
 
 /// What a get of `engine` asked of its group alone answers.
 #[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
-fn get_by(engine: &Engine, congestion: CongestionControl) -> Result<usize, wz_capi_port::Refusal> {
+fn get_by<L: Stacks>(
+    engine: &EngineOver<L>,
+    congestion: CongestionControl,
+) -> Result<usize, wz_capi_port::Refusal> {
     use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
     let options = crate::tests::get::remote_get().with_congestion_control(congestion);
     engine.issue_get(
@@ -548,8 +598,14 @@ fn get_by(engine: &Engine, congestion: CongestionControl) -> Result<usize, wz_ca
 #[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 #[test]
 fn a_get_never_looks_at_the_programs_full_stack_by_the_clock() {
+    gets_never_look::<Links>();
+}
+
+/// [`a_get_never_looks_at_the_programs_full_stack_by_the_clock`], of a session over `L`.
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
+fn gets_never_look<L: Stacks>() {
     let offers_of = |congestion, wait_us: u64| {
-        let member = met_and_full(3, |config| {
+        let member = met_and_full::<L>(3, |config| {
             config.tx_queue.wait_before_drop_us = wait_us;
             config.tx_queue.wait_before_close_us = wait_us;
         });
@@ -588,11 +644,17 @@ fn a_get_never_looks_at_the_programs_full_stack_by_the_clock() {
 #[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 #[test]
 fn a_get_leaves_as_the_program_says_its_stack_has_room() {
+    gets_leave_as_told::<Links>();
+}
+
+/// [`a_get_leaves_as_the_program_says_its_stack_has_room`], of a session over `L`.
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
+fn gets_leave_as_told<L: Stacks>() {
     /// When in the wait the program says so: less than either wait, and at no whole look of it.
     const SAID_US: u64 = 2 * LOOK_US + LOOK_US / 2;
     for (congestion, _, _) in CLASSES {
         each_seed(|seed| {
-            let member = met_and_full(seed, |_| {});
+            let member = met_and_full::<L>(seed, |_| {});
             let took = || member.stack.took.lock().unwrap().len();
             let before = took();
             let said = Arc::new(AtomicBool::new(false));

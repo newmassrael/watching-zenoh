@@ -4006,6 +4006,41 @@
 "wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 queryable" = ""
 "wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 std" = ""
 
+# What waits for the program's full stack in a session that holds the system's sockets beside it
+# (`tests::group_congested::program_wait::two_stacks::`), in a build of threads and in one of one
+# thread. NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7" = "wz-capi-coop|hook|tests::group_congested::program_wait::two_stacks::|"
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 link-settings" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 std" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 threads" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::3e9a61d7 tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f" = "wz-capi-coop|hook|tests::group_congested::program_wait::two_stacks::|"
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f link-settings" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f std" = ""
+"wz-capi-coop:tests::group_congested::program_wait::two_stacks:::c4b7082f tx-held-wait" = ""
+
 # What a session with a lease task of its own says to its group while a put waits for the room of the
 # program's full stack: the module over the crate's defaults with the answers to a member's Interest,
 # which no other row of the module builds with such a task. NOT YET MEASURED.
