@@ -18918,7 +18918,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn judges_calls(&self) -> bool {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            self.direct.walked().nth(1).is_some()
+            self.direct.walks_several()
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
