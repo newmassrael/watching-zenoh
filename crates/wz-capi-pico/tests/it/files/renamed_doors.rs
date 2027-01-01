@@ -155,7 +155,7 @@ fn a_program_written_for_a_door_that_answered_a_bool_does_not_compile() {
     assert!(said.contains(old), "{said}");
 }
 
-/// The functions that make a table and tell one are a host's library's (`wz_open_table.h`), so the
+/// The functions that make a table and tell one are a host's library's (`zext_tablegen.h`), so the
 /// headers of the library a device runs declare neither, whatever a program switches on.
 #[test]
 fn the_headers_of_the_device_s_library_declare_no_function_that_makes_a_table() {

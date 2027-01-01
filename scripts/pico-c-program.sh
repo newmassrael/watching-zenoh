@@ -277,12 +277,12 @@ rm -f "$build_report"
 
 # A program that states `links-library: zext_tablegen` also calls the host's library of open
 # tables, which is built apart from the device's, in an invocation of its own so that neither takes
-# the other's features, and with the same capabilities so that the two state one digest.
+# the other's features: a host's library with its default capabilities and the program's.
 tool_inc=""
 tool_dir=""
 tool_link=()
 if grep -q '^[[:space:]]*\*[[:space:]]*links-library: zext_tablegen[[:space:]]*$' "$src"; then
-    if ! (cd crates && cargo build -p wz-capi-open-table --no-default-features \
+    if ! (cd crates && cargo build -p wz-capi-open-table \
         ${feature_args[@]+"${feature_args[@]}"}); then
         say "pico-program-probe on ${os}: the library of open tables did not build NOT-MEASURED"
         exit 1

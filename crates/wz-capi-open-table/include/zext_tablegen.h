@@ -23,8 +23,7 @@
  * digest of the library that made it. zext_open_from answers ZEXT_ERR_UNSUPPORTED for another
  * table_format than it reads, and for a part it does not have and may not pass over. A table
  * made with no flag is tied to no build: one of another digest opens all the same, each thing it
- * leaves unsaid taking the opener's default, and the opener says so in its log. Within one ABI
- * major a later library reads the table_format of an earlier one.
+ * leaves unsaid taking the opener's default, and the opener says so in its log.
  *
  * ZEXT_TABLEGEN_BOUND ties a table to one configuration: zext_open_from of a library of another
  * digest answers ZEXT_ERR_UNSUPPORTED. The digest is the configuration's, the threading arm, the
