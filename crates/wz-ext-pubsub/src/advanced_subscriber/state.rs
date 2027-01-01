@@ -4963,6 +4963,19 @@ impl State {
         let holds = state.held.len() != 0;
         let waits_its_turn =
             holds && !state.delivers() && !held_for_history && state.asking.out == 0;
+        // Its history had nothing as it was asked for, so what is before this one was put since: lost,
+        // where the publisher numbers from zero. It waits for the one get that asks ([`Self::recovery_after`]),
+        // and nothing tells of what was before until that is answered.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let begins_past = live
+            && retransmission
+            && matches!(source, SourceKey::Sequenced(_))
+            && !state.delivers()
+            && !holds
+            && sn_of(key) != 0
+            && state.links.take(SourceState::TELLS);
+        #[cfg(not(all(feature = "engine-host", feature = "advanced-history")))]
+        let begins_past = false;
         // Whether an answer brought the sample before, which is not held now.
         #[cfg_attr(not(feature = "advanced-history"), allow(unused_mut))]
         let mut known = false;
@@ -4979,7 +4992,7 @@ impl State {
             SourceKey::Sequenced(_) => match state.last_sn() {
                 None => {
                     let out = held_for_history || state.asking.out != 0;
-                    (out && !state.is_silent() || holds).then_some(max_history_depth)
+                    (out && !state.is_silent() || holds || begins_past).then_some(max_history_depth)
                 }
                 Some(last) => {
                     let sn = sn_of(key);
