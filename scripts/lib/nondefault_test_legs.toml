@@ -3930,6 +3930,43 @@
 "wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
 
+# A droppable put to a full group and a full link beside it, where every send holds one lock of the
+# session through its wait for room: here the session's one lock, of a target with no lock for the
+# faces (the environment builds every crate over the port again, so its scope is `lane`), and in the
+# leg with no environment the send lock of a library of `threads` with no `face-send-places`.
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9" = "wz-capi-coop|lane|tests::group_congested::a_droppable_put_has_one_wait|"
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 app-transport" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 group" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 listen" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 liveliness" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 local-queryable" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 local-subscriber" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 query" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 queryable" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:9391cfa9 udp-listen" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a" = "wz-capi-coop|hook|tests::group_congested::a_droppable_put_has_one_wait|"
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a -default" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a app-transport" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a connectivity" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a group" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a listen" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a liveliness" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a local-subscriber" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a push" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a query" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a query-replies-with-final" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a queryable" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a std" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a threads" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::a_droppable_put_has_one_wait:b0c2090a udp-listen" = ""
+
 # A long get on a full group in a session that carries no queryable, so nothing of it owes an answer,
 # each face's send place its own: what the get leaves on the group's link is its own to give up.
 "wz-capi-coop:tests::group_congested::a_long_get_that_ends_on_a_full_group:28eb9ebe" = "wz-capi-coop|hook|tests::group_congested::a_long_get_that_ends_on_a_full_group|"
@@ -5779,6 +5816,21 @@
 "wz-capi-coop:tests::place_turn:::ff708fc7 queryable" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 reader-never-waits" = ""
 
+# A droppable put behind a send that waits for room with the lock its turn is on held: the session's
+# one lock (by its environment, as above), and the send lock of a library of `threads` with no
+# `face-send-places`. Scope `lane`: each searches the orders of its threads by the model checker.
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e" = "wz-capi-coop|lane|tests::place_turn::searches::a_droppable_put|"
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e admission-retry" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e atomic-tx" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e listen" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e local-queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e model" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e publish-targets" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e push" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e query" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:552b5e0e queryable" = ""
+
 # A droppable put answered in its wait wherever the session is kept from it.
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68" = "wz-capi-coop|hook|tests::place_turn::searches::a_droppable_put|"
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 listen" = ""
@@ -5791,6 +5843,19 @@
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 send-wait" = ""
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 std" = ""
 "wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 threads" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414" = "wz-capi-coop|lane|tests::place_turn::searches::a_droppable_put|"
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 -default" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 connectivity" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 listen" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 local-queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 model" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 push" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 query" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 query-replies-with-final" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 std" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 threads" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:d8c4b414 tx-held-wait" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
@@ -5986,6 +6051,21 @@
 "wz-capi-coop:tests::put_targets:::4276d381 publish-targets" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 query" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
+
+# The same module where a place of the faces has a ring of laid puts (`host-pages`): a retried put's
+# later offer finds its place by a path of that form.
+"wz-capi-coop:tests::put_targets:::4c35a016" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::4c35a016 admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 face-send-places" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 host-pages" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 link-report" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 listen" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 publish-target" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 query" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 queryable" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 transport-stats" = ""
 
 # Puts to sets and to lists of nodes with their sends reported and retried where each face has a send
 # place of its own (`face-send-places`), whose retry passes the faces apart. `transport-stats` counts

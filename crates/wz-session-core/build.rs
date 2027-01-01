@@ -498,10 +498,12 @@ fn main() {
     }
 
     // Whether a link keeps a word its session's owner says of the sender of its messages: the name of
-    // one that comes back for a chain, or, in a session of several links whose sends end in their call,
-    // what a droppable message has left of its one wait (`SessionLinkActions::with_wait_left`).
+    // one that comes back for a chain, or, in a session of several links, what a droppable message has
+    // left of its one wait (`SessionLinkActions::with_wait_left`).
     println!("cargo:rustc-check-cfg=cfg(wz_sender_word)");
-    if on("CARGO_FEATURE_TX_KEPT_CHAIN") || (many_faces && on("CARGO_FEATURE_ALLOC")) {
+    if on("CARGO_FEATURE_SESSION_UNICAST")
+        && (on("CARGO_FEATURE_TX_KEPT_CHAIN") || (many_faces && on("CARGO_FEATURE_ALLOC")))
+    {
         println!("cargo:rustc-cfg=wz_sender_word");
     }
 

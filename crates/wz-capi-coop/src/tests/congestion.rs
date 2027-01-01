@@ -29,11 +29,9 @@ use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::RoomPlace;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
-use crate::engine::{LinkRooms, Room, RoomPlaces};
+use crate::engine::{LinkRooms, RoomPlaces};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::bounded::Arena;
-#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
-use wz_session_core::face_send::Holder;
 
 /// One face's handle in a test stack: the room it answers, as the test set it, and how long each
 /// ask of it was for.
@@ -65,6 +63,7 @@ impl Answers {
     }
 
     /// How long each ask of `handle` was for.
+    #[cfg(all(wz_behind_waiters, wz_held_waits))]
     fn asked(&self, handle: usize) -> Vec<u64> {
         self.0
             .lock()
@@ -75,7 +74,7 @@ impl Answers {
     }
 
     /// How long the first ask of `handle` was for.
-    #[cfg(wz_held_waits)]
+    #[cfg(all(wz_behind_waiters, wz_held_waits))]
     fn first_ask(&self, handle: usize) -> Option<u64> {
         self.asked(handle).first().copied()
     }
@@ -89,20 +88,9 @@ impl Answers {
     }
 }
 
-/// How long a wait of `wait_us` asks a link for first: nothing where another thread may end the link,
-/// as the wait then sleeps between its looks, and all of it in a build of one thread.
-#[cfg(wz_held_waits)]
-const fn look(wait_us: u64) -> u64 {
-    if cfg!(feature = "threads") {
-        0
-    } else {
-        wait_us
-    }
-}
-
 /// The links of a test's rooms as their session holds them for a wait: how many holds were given and
 /// let go of, and a clock that each reading moves on.
-#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[derive(Default)]
 struct Links {
     #[cfg(wz_waits_beside)]
@@ -111,7 +99,7 @@ struct Links {
     holds: core::cell::Cell<usize>,
     #[cfg(wz_waits_beside)]
     lets_go: core::cell::Cell<usize>,
-    #[cfg(all(wz_waits_beside, wz_behind_waiters))]
+    #[cfg(wz_waits_beside)]
     now_us: core::cell::Cell<u64>,
 }
 
@@ -131,7 +119,7 @@ impl Links {
     }
 }
 
-#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 impl crate::engine::LinkHolds for Links {
     #[cfg(wz_waits_beside)]
     fn hold_link(&self, _at: usize) -> bool {
@@ -146,7 +134,7 @@ impl crate::engine::LinkHolds for Links {
         self.lets_go.set(self.lets_go.get() + 1);
     }
 
-    #[cfg(all(wz_waits_beside, wz_behind_waiters))]
+    #[cfg(wz_waits_beside)]
     fn clock_us(&self) -> Option<u64> {
         self.now_us.set(self.now_us.get() + 250);
         Some(self.now_us.get())
@@ -198,7 +186,13 @@ fn places(count: usize) -> RoomPlaces {
 
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
 /// build that takes no face beside its dial role's, which holds no more.
-#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
+#[cfg(any(
+    all(wz_behind_waiters, wz_held_waits),
+    all(
+        any(wz_behind_waiters, wz_one_lock),
+        any(feature = "group", feature = "listen")
+    )
+))]
 fn rooms<W: LinkWaits + Clone>(answers: &W) -> Box<LinkRooms<W>> {
     let places = places(crate::arena::MAX_FACE_SETS.min(4));
     let mut place = Box::<LinkRooms<W>>::new_uninit();
@@ -254,78 +248,26 @@ fn an_open_writes_no_place_of_the_rooms() {
     assert!(unwritten_from(2), "the place before it was there to take");
 }
 
-/// The places of the faces `room` names congested, or `None` for another answer.
-#[cfg(wz_held_waits)]
-fn congested(room: Room) -> Option<Vec<usize>> {
-    match room {
-        Room::Congested(set) => Some((0..64).filter(|at| set.contains(*at)).collect()),
-        _ => None,
-    }
-}
-
-/// A session none of whose links gives a wait cannot be asked: the publish waits for the session.
-#[cfg(wz_held_waits)]
+/// A face that names no wait has room, and one that does is asked first with no wait, and no other
+/// face is. Turned red by a face asked that the send is not for, or by a full one answered as one with
+/// room.
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[test]
-fn a_session_whose_links_give_no_wait_is_not_asked() {
-    assert_eq!(
-        rooms(&Answers::default()).within(1_000, &Links::default()),
-        Room::Unasked
-    );
-}
-
-/// Each link that is up is asked, for the wait it is handed, and one that takes no bytes within it
-/// is the congestion; with room on every link, whoever holds the session is not waiting on one.
-#[cfg(wz_held_waits)]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn each_link_is_asked_and_one_without_room_is_congestion() {
+fn a_face_is_asked_for_its_own_room_alone() {
     let answers = Answers::default();
     let (rooms, links) = (rooms(&answers), Links::default());
+    assert!(rooms.takes_within(0, 1_000, &links), "it names no wait");
     rooms.hold(0, answers.face(10, true));
-    assert_eq!(
-        rooms.within(1_234, &links),
-        Room::Free,
-        "CONTROL: one link with room"
-    );
-    assert_eq!(answers.first_ask(10), Some(look(1_234)));
-
+    #[cfg(any(feature = "listen", feature = "group"))]
     rooms.hold(1, answers.face(20, false));
-    assert_eq!(
-        congested(rooms.within(1_234, &links)),
-        Some(vec![1]),
-        "the second face's place"
-    );
-    assert_eq!(
-        answers.first_ask(20),
-        Some(look(1_234)),
-        "the full link was asked"
-    );
-}
-
-/// The congestion is the faces without room and no other: a face with room beside a full one is
-/// not dropped on. The first face without room spends the wait, and the faces asked after it are
-/// asked without one, so the publish spends one deadline however many faces the session has.
-#[cfg(wz_held_waits)]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn only_the_faces_without_room_are_the_congestion() {
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(20, true));
-    rooms.hold(2, answers.face(30, false));
-    assert_eq!(congested(rooms.within(1_000, &links)), Some(vec![0, 2]));
-    assert_eq!(
-        answers.first_ask(10),
-        Some(look(1_000)),
-        "the first spends the wait"
-    );
-    assert_eq!(
-        answers.asked(20),
-        [0],
-        "a face asked after the wait was spent is asked without one"
-    );
-    assert_eq!(answers.asked(30), [0]);
+    assert!(rooms.takes_within(0, 1_234, &links), "it has room");
+    assert_eq!(answers.first_ask(10), Some(0));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    {
+        assert!(answers.asked(20).is_empty(), "the other face was asked");
+        assert!(!rooms.takes_within(1, 1_234, &links), "it has none");
+        assert_eq!(answers.first_ask(20), Some(0));
+    }
 }
 
 /// A close's rest for room makes no wait of the stack's where the table rang since the look it follows:
@@ -353,8 +295,9 @@ fn a_rest_rung_for_since_its_look_makes_no_wait() {
 
 /// A wait behind a full link holds it from its first look to its last, naming its socket in each sleep,
 /// and lets go of it once: the end of the link meanwhile closes the socket after the wait
-/// (`HeldLinks`). One that cannot be held is asked while its end cannot come, and no sleep names it.
-/// Turned red by a sleep that names a socket the wait does not hold, or by a hold kept or let go of twice.
+/// (`HeldLinks`). One that cannot be held is not asked, as its end may close the socket meanwhile, and no
+/// sleep names it. Turned red by a sleep or an ask that names a socket the wait does not hold, or by a
+/// hold kept or let go of twice.
 #[cfg(all(wz_held_waits, wz_waits_beside, wz_behind_waiters))]
 #[test]
 fn a_wait_names_a_links_socket_only_while_it_holds_the_link() {
@@ -362,12 +305,17 @@ fn a_wait_names_a_links_socket_only_while_it_holds_the_link() {
         let answers = Answers::default();
         let (rooms, links) = (rooms(&answers), Links::refusing(refuses));
         rooms.hold(0, answers.face(10, false));
-        assert_eq!(
-            congested(rooms.within_face(0, 1_000, &links)),
-            Some(vec![0])
-        );
+        assert!(!rooms.takes_within(0, 1_000, &links));
         assert_eq!(answers.slept_on(10) > 0, !refuses, "refused: {refuses}");
-        assert!(answers.asked(10).len() > 1, "CONTROL: looked at again");
+        assert_eq!(
+            answers.asked(10).len() > 1,
+            !refuses,
+            "CONTROL: looked at again, refused: {refuses}"
+        );
+        assert!(
+            !refuses || answers.asked(10).is_empty(),
+            "asked with no hold"
+        );
         assert!(
             answers.asked(10).iter().all(|&us| us == 0),
             "asked without a wait"
@@ -379,332 +327,59 @@ fn a_wait_names_a_links_socket_only_while_it_holds_the_link() {
 
 /// A group between two joins names nothing: the socket of the join it left is not asked, and the next
 /// join's is. Turned red by a place that keeps the name of a socket closed (`LinkRooms::unname`).
-#[cfg(all(feature = "group", feature = "threads", wz_held_waits))]
+#[cfg(all(feature = "group", wz_behind_waiters, wz_held_waits))]
 #[test]
 fn a_group_between_two_joins_is_asked_for_nothing() {
     let answers = Answers::default();
     let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     rooms.unname(0);
-    assert_eq!(rooms.within_face(0, 1_000, &links), Room::Unasked);
-    assert_eq!(rooms.within(1_000, &links), Room::Unasked);
+    assert!(rooms.takes_within(0, 1_000, &links), "it names no wait");
     assert!(answers.asked(10).is_empty(), "the socket it left was asked");
     rooms.hold(0, answers.face(11, true));
-    assert_eq!(rooms.within_face(0, 1_000, &links), Room::Free);
-}
-
-/// Under the pico profile a publish that finds the session held by another publish sending on a
-/// face is a congestion drop at once on that face, as pico's try-lock drops the message behind a
-/// transmit lock another send holds: no link is asked for room, though one has room to give, and
-/// the drop names the face the holder sends on and no other. A session held by a publish between
-/// its sends is tried again, and one held by what is not a publish (a read step, a timer) is waited
-/// for, blocked, with nothing asked either. Under zenoh's profile the same publish asks the link.
-#[cfg(wz_held_waits)]
-#[test]
-fn under_the_pico_profile_a_held_session_drops_without_asking() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, true));
-    assert_eq!(
-        rooms.for_held(
-            HeldDrop::DropAtOnce,
-            Holder::Sending(7),
-            1_000,
-            None,
-            &links
-        ),
-        Room::Held(7)
-    );
-    assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Publish, 1_000, None, &links),
-        Room::Free,
-        "a publish between its sends is tried again"
-    );
-    assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Step, 1_000, None, &links),
-        Room::Stepping,
-        "a holder that is not a publish is waited for"
-    );
-    assert!(answers.asked(10).is_empty(), "the link was asked for room");
-    assert_eq!(
-        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None, &links),
-        Room::Free,
-        "CONTROL: zenoh's profile asks the link"
-    );
-    assert_eq!(answers.first_ask(10), Some(look(1_000)));
-}
-
-/// A session held by a read working out its wait is tried again at once under either profile,
-/// with no link asked for room: the read holds no send and lets go within its take, so zenoh's
-/// profile has no room to ask after and pico's nothing to wait for blocked. CONTROL: zenoh's
-/// profile behind a read step asks the link.
-#[cfg(wz_held_waits)]
-#[test]
-fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, true));
-    for profile in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
-        assert_eq!(
-            rooms.for_held(profile, Holder::Waiting, 1_000, None, &links),
-            Room::Free,
-            "{profile:?} tries the session again"
-        );
-    }
-    assert!(answers.asked(10).is_empty(), "no link was asked for room");
-    assert_eq!(
-        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None, &links),
-        Room::Free
-    );
-    assert_eq!(
-        answers.first_ask(10),
-        Some(look(1_000)),
-        "CONTROL: behind a read step zenoh's profile asks the link"
-    );
-}
-
-/// A leg that holds the send place of its one face answers behind a held session for that face
-/// alone: under zenoh's profile it asks that face, and no other, for room, and is dropped on it
-/// when it took none; under pico's it is dropped at once only behind a send on that face, and
-/// tries the session again behind a send on another. CONTROL: a publish that holds no face asks
-/// every face. Turned red by a leg that asks every face's room, where a full face it is not sent
-/// on drops it, or by one dropped behind another face's send.
-#[cfg(wz_held_waits)]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(11, true));
-    assert_eq!(
-        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, Some(1), &links),
-        Room::Free,
-        "the leg's own face has room"
-    );
-    assert!(
-        answers.asked(10).is_empty(),
-        "the full face the leg is not sent on was asked"
-    );
-    assert_eq!(answers.first_ask(11), Some(look(1_000)));
-    assert_eq!(
-        congested(rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, Some(0), &links)),
-        Some(vec![0]),
-        "the leg's own face took no bytes"
-    );
-    assert_eq!(
-        congested(rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None, &links)),
-        Some(vec![0]),
-        "CONTROL: a publish that holds no face asks every face"
-    );
-    assert_eq!(
-        rooms.for_held(
-            HeldDrop::DropAtOnce,
-            Holder::Sending(0),
-            1_000,
-            Some(1),
-            &links
-        ),
-        Room::Free,
-        "behind a send on another face the leg tries the session again"
-    );
-    assert_eq!(
-        rooms.for_held(
-            HeldDrop::DropAtOnce,
-            Holder::Sending(1),
-            1_000,
-            Some(1),
-            &links
-        ),
-        Room::Held(1),
-        "behind a send on its own face the leg is dropped at once"
-    );
-}
-
-/// A droppable publish whose face's send place another holder has answers as a leg behind a send
-/// on that face: under zenoh's profile it asks that face alone for room and is dropped on it when
-/// it took none, a place no face holds naming no wait; under pico's it is dropped on the face at
-/// once, with no face asked. Turned red by `LinkRooms::for_held_place` reading the held place as
-/// a holder other than a send on its own face, or asking past the leg's face. A build whose sends
-/// wait for no room with a face's place held asks no held face place (`wz_put_marks`).
-#[cfg(all(wz_put_marks, wz_held_waits))]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn a_held_face_place_answers_as_a_send_on_that_face() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(11, true));
-    assert_eq!(
-        rooms.for_held_place(HeldDrop::DropAtOnce, 1, 1_000, &links),
-        Room::Held(1),
-        "pico's profile drops on the held face at once"
-    );
-    assert!(
-        answers.asked(11).is_empty(),
-        "pico's profile asked the held face for room"
-    );
-    assert_eq!(
-        rooms.for_held_place(HeldDrop::WaitForRoom, 1, 1_000, &links),
-        Room::Free,
-        "the held face has room"
-    );
-    assert_eq!(answers.first_ask(11), Some(look(1_000)));
-    assert!(
-        answers.asked(10).is_empty(),
-        "a full face the publish is not sent on was asked"
-    );
-    assert_eq!(
-        congested(rooms.for_held_place(HeldDrop::WaitForRoom, 0, 1_000, &links)),
-        Some(vec![0]),
-        "the held face took no bytes"
-    );
-    assert_eq!(
-        rooms.for_held_place(HeldDrop::WaitForRoom, 2, 1_000, &links),
-        Room::Unasked,
-        "a place no face holds names no wait"
-    );
-}
-
-/// Without the held-conduit wait (`tx-held-wait`) every profile answers a held session as
-/// zenoh-pico's: a publish behind another publish's send on its face is dropped at once, one
-/// behind a publish between its sends or behind a read working out its wait tries again, one
-/// behind a step waits for the session, a leg held alone is dropped only behind a send on its own
-/// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
-/// build, or answering zenoh's profile otherwise than pico's.
-#[cfg(not(wz_held_waits))]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn without_the_held_wait_every_profile_answers_as_pico() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(11, true));
-    for profile in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
-        assert_eq!(
-            rooms.for_held(profile, Holder::Sending(7), 1_000, None, &links),
-            Room::Held(7),
-            "{profile:?} behind a send"
-        );
-        assert_eq!(
-            rooms.for_held(profile, Holder::Publish, 1_000, None, &links),
-            Room::Free,
-            "{profile:?} behind a publish between its sends"
-        );
-        assert_eq!(
-            rooms.for_held(profile, Holder::Step, 1_000, None, &links),
-            Room::Stepping,
-            "{profile:?} behind a step"
-        );
-        assert_eq!(
-            rooms.for_held(profile, Holder::Waiting, 1_000, None, &links),
-            Room::Free,
-            "{profile:?} behind a read working out its wait"
-        );
-        assert_eq!(
-            rooms.for_held(profile, Holder::Sending(0), 1_000, Some(1), &links),
-            Room::Free,
-            "{profile:?} behind a send on another face"
-        );
-        assert_eq!(
-            rooms.for_held(profile, Holder::Sending(1), 1_000, Some(1), &links),
-            Room::Held(1),
-            "{profile:?} behind a send on its own face"
-        );
-    }
-    assert!(
-        answers.asked(10).is_empty(),
-        "the full face was asked for room"
-    );
-    assert!(
-        answers.asked(11).is_empty(),
-        "the face with room was asked for room"
-    );
-}
-
-/// Without the held-conduit wait a publish whose face's send place another holder has is dropped
-/// on that face at once under either profile, with no face asked for room, as zenoh-pico's try of
-/// a transport's transmit lock fails while another send holds it. Turned red by
-/// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
-/// a drop on the held face. A build whose sends wait for no room with a face's place held asks no
-/// held face place (`wz_put_marks`).
-#[cfg(all(wz_put_marks, not(wz_held_waits)))]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn without_the_held_wait_a_held_face_place_drops_at_once() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let rooms = rooms(&answers);
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(11, true));
-    for profile in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
-        for (at, face) in [(0, 0), (1, 1), (2, 2)] {
-            assert_eq!(
-                rooms.for_held_place(profile, at, 1_000),
-                Room::Held(face),
-                "{profile:?} at place {at}"
-            );
-        }
-    }
-    assert!(
-        answers.asked(10).is_empty(),
-        "the full face was asked for room"
-    );
-    assert!(
-        answers.asked(11).is_empty(),
-        "the face with room was asked for room"
-    );
+    assert!(rooms.takes_within(0, 1_000, &links), "the next has room");
 }
 
 /// A face whose link was lost is not asked: its handle is let go of with the link, and what is
 /// left is a session with no wait to ask; a face's link made again names its handle anew, in place
 /// of the one before. Turned red by a handle kept past its link, or held twice for one face.
-#[cfg(wz_held_waits)]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[test]
 fn a_link_that_has_gone_is_not_asked() {
     let answers = Answers::default();
     let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
-    assert_eq!(
-        congested(rooms.within(1_000, &links)),
-        Some(vec![0]),
+    assert!(
+        !rooms.takes_within(0, 1_000, &links),
         "CONTROL: while it is up"
     );
+    let asked = answers.asked(10).len();
     rooms.forget(0);
-    assert_eq!(rooms.within(1_000, &links), Room::Unasked);
+    assert!(rooms.takes_within(0, 1_000, &links), "it has gone");
+    assert_eq!(answers.asked(10).len(), asked, "and is asked nothing");
     rooms.hold(0, answers.face(11, false));
     rooms.hold(0, answers.face(12, true));
-    assert_eq!(
-        rooms.within(1_000, &links),
-        Room::Free,
+    assert!(
+        rooms.takes_within(0, 1_000, &links),
         "the face's last link alone"
     );
-    rooms.forget(0);
-    assert_eq!(rooms.within(1_000, &links), Room::Unasked);
+    assert!(answers.asked(11).is_empty(), "the one before it was asked");
 }
 
 /// A face's room lies at the face's own place, which its tables and its link keep, whatever
-/// places are free before it: a drop on it names that place. Turned red by a room put at the
+/// places are free before it, and one past the table holds none. Turned red by a room put at the
 /// first free place of the table.
-#[cfg(wz_held_waits)]
+#[cfg(all(wz_behind_waiters, wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_faces_room_lies_at_its_own_place() {
     let answers = Answers::default();
     let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(2, answers.face(20, false));
-    assert_eq!(congested(rooms.within(1_000, &links)), Some(vec![2]));
+    assert!(rooms.takes_within(0, 1_000, &links), "a free place");
+    assert!(!rooms.takes_within(2, 1_000, &links), "its own");
     rooms.hold(9, answers.face(90, false));
-    assert_eq!(
-        congested(rooms.within(1_000, &links)),
-        Some(vec![2]),
-        "a place past the table holds no room"
-    );
+    assert!(rooms.takes_within(9, 1_000, &links), "past the table");
     assert!(answers.asked(90).is_empty());
 }
 
@@ -714,16 +389,18 @@ fn a_faces_room_lies_at_its_own_place() {
 /// publish is not sent it. A face that holds no place is named as every face, which drops the
 /// publish on all. Turned red by a place reused without its mark, or a face with no place the set
 /// leaves out.
-#[cfg(all(wz_one_lock, wz_held_waits, any(feature = "listen", feature = "group")))]
+#[cfg(all(
+    wz_one_lock,
+    feature = "push",
+    any(feature = "listen", feature = "group")
+))]
 #[test]
 fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
+    let rooms = rooms(&answers);
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(20, true));
-    let Room::Congested(dropped) = rooms.within(1_000, &links) else {
-        panic!("the first face is congested");
-    };
+    let dropped = rooms.dropped_on(0);
     assert!(rooms.skips(&dropped, 0), "the face it was dropped on");
     assert!(!rooms.skips(&dropped, 1), "a face with room is sent it");
     rooms.forget(0);
@@ -1767,7 +1444,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 /// however long the hold, within its own wait before a drop
 /// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once` has none). The
 /// place is
-/// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
+/// held by the test's own thread, and the publish is made inside that
 /// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
 /// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
@@ -6197,7 +5874,7 @@ mod stalled_link {
     /// CONTROL is the same publish under `held-faces`, which waits within that bound and reaches
     /// the other face (`a_droppable_publish_is_dropped_on_the_full_face_alone`). Turned red by a
     /// judgement under `every-face` that asks a face for room as zenoh's profile does
-    /// (`LinkRooms::within_face`).
+    /// (`LinkRooms::takes_within`).
     #[cfg(feature = "listen")]
     #[test]
     fn under_every_face_zenohs_profile_drops_at_once_and_tells() {

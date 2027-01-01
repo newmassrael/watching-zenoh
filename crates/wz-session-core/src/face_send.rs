@@ -12,14 +12,17 @@
 //! comes to, does it, and reports back what the sends found; the decisions are here once,
 //! testable without a link, as a face's link life is ([`crate::link_life`]).
 //!
-//! What a droppable publish that finds the session held does, by what the rooms answered:
+//! What a droppable publish that finds the session held does where its queue profile drops it at
+//! once, by who holds the session ([`Holder::behind`]):
 //!
-//! | [`Room`] | [`Behind`] |
+//! | [`Holder`] | [`Behind`] |
 //! |---|---|
-//! | `Free` | `TryAgain`: the holder waits on no face |
-//! | `Stepping`, `Unasked` | `WaitForSession` |
-//! | `Congested(set)` | `Dropped` on the set, the caller told where its profile tells |
-//! | `Held(face)` | `Dropped` on that face, the caller told |
+//! | `Publish`, `Waiting` | `TryAgain`: it waits on no face |
+//! | `Step` | `WaitForSession` |
+//! | `Sending(face)` | `Dropped` on that face, the caller told |
+//!
+//! Under a profile that waits it takes its turn in the line of the lock it found held, for what is
+//! left of its one wait, and no holder is asked.
 //!
 //! A publish that may not be dropped sends each face by a send that waits for no room
 //! ([`FaceSend::Probe`]); a face that had none is waited for with nothing of the session held and
@@ -28,72 +31,18 @@
 
 use crate::session_tables::FaceId;
 
-/// What a droppable publish that found the session held is told of the faces it would be sent
-/// to, `S` naming a set of them. Each face is a transport of its own, as each of zenoh's is: the
-/// publish is dropped on the faces its holder waits on and still sent to the others.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Room<S> {
-    /// Every face asked takes bytes, or the holder is a publish between its sends or a read
-    /// working out its wait: whoever holds the session is not waiting on a face.
-    Free,
-    /// Nothing was asked: what holds the session is not a publish, and lets go of it once its step
-    /// is done.
-    Stepping,
-    /// These faces took no bytes within the wait.
-    Congested(S),
-    /// No face that is up gives a wait to ask.
-    Unasked,
-    /// Nothing was asked: this face is held by another publish sending on it.
-    Held(FaceId),
-}
-
-/// The faces a publish is dropped on: a set the rooms answered, or the one face another publish
-/// holds, whose set the executor reads off the rooms.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DropSet<S> {
-    /// These faces.
-    Faces(S),
-    /// The face another publish's send holds.
-    Face(FaceId),
-}
-
-/// What a droppable publish that found the session held does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Behind<S> {
+/// What a droppable publish that is dropped at once does behind the holder of the session it found
+/// held ([`Holder::behind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
     /// Try the session again: its holder waits on no face.
     TryAgain,
-    /// Wait for the session, blocked: its holder holds no send and lets go once its step is done,
-    /// or there is no face to ask.
+    /// Wait for the session, blocked: its holder holds no send and lets go once its step is done.
     WaitForSession,
-    /// The publish is dropped on `on`, and owed to the session's other faces; the caller is told
-    /// of the drop when `told` (pico's queue profile, as zenoh-pico's put fails when the transmit
-    /// lock it tries is held), and answered with success otherwise, as zenoh answers a congestion
-    /// drop.
-    Dropped {
-        /// The faces it is dropped on.
-        on: DropSet<S>,
-        /// Whether the caller is told.
-        told: bool,
-    },
-}
-
-impl<S> Room<S> {
-    /// What a droppable publish does behind a holder that answered this, `tells` being whether its
-    /// queue profile tells its caller of a drop (`HeldDrop::tells`).
-    pub fn behind(self, tells: bool) -> Behind<S> {
-        match self {
-            Room::Free => Behind::TryAgain,
-            Room::Stepping | Room::Unasked => Behind::WaitForSession,
-            Room::Congested(faces) => Behind::Dropped {
-                on: DropSet::Faces(faces),
-                told: tells,
-            },
-            Room::Held(face) => Behind::Dropped {
-                on: DropSet::Face(face),
-                told: true,
-            },
-        }
-    }
+    /// The publish is dropped on this face, which another publish's send holds, and owed to the
+    /// session's other faces; the caller is told, as zenoh-pico's put fails when the transmit lock
+    /// it tries is held.
+    Dropped(FaceId),
 }
 
 /// What a publish that asked for the session before it sends to the links finds: `Live` the session
@@ -110,7 +59,7 @@ pub enum ToPublish<Live, S> {
         /// The faces it is dropped on; `()` for a driver of one face alone, where the face that
         /// is held is the one the publish is dropped on and there is no other to owe it to.
         faces: S,
-        /// Whether the caller is told ([`Behind::Dropped`]).
+        /// Whether the caller is told.
         told: bool,
     },
 }
@@ -177,33 +126,29 @@ impl Holder {
         }
     }
 
-    /// Whether a droppable publish behind this holder asks the faces for room, under the queue
-    /// profile's `held_drop`: zenoh's asks them, within its `wait_before_drop`, behind any holder
-    /// but a read working out its wait, which waits on no face and lets go in a moment. Pico's asks
-    /// nothing.
-    #[cfg(feature = "storage-profile")]
-    pub fn asks_room(self, held_drop: crate::session_init_params::HeldDrop) -> bool {
-        held_drop.waits() && self != Holder::Waiting
+    /// Whether the holder is a publish, in a send or between two: what may wait for a link's room
+    /// with the session held, where a step's hold ends once the step is done.
+    pub const fn sends(self) -> bool {
+        matches!(self, Holder::Publish | Holder::Sending(_))
     }
 
-    /// What a droppable publish behind this holder is told where no face is asked for room
-    /// (`Self::asks_room` false): on the face a send holds it is dropped at once
-    /// ([`Room::Held`]), as pico's try of a held transmit lock fails; behind a publish between
-    /// its sends, or a read working out its wait, it tries the session again ([`Room::Free`]);
-    /// and behind what is not a publish it waits for the session ([`Room::Stepping`]).
+    /// What a droppable publish behind this holder does under a queue profile that drops it at once:
+    /// on the face a send holds it is dropped, as pico's try of a held transmit lock fails; behind a
+    /// publish between its sends, or a read working out its wait, it tries the session again; and
+    /// behind what is not a publish it waits for the session.
     ///
     /// A leg that holds the send place of its one face, at place `leg`, answers for that face
     /// alone, as each of zenoh's transports drops on its own queue: it is dropped only behind a
     /// send on that face, and a send on another face lets go of the session once it is done, so
     /// the session is tried again.
-    pub fn room<S>(self, leg: Option<usize>) -> Room<S> {
+    pub fn behind(self, leg: Option<usize>) -> Behind {
         match self {
-            Holder::Waiting | Holder::Publish => Room::Free,
+            Holder::Waiting | Holder::Publish => Behind::TryAgain,
             Holder::Sending(face) => match leg {
-                Some(at) if mark_of_place(at) != face => Room::Free,
-                _ => Room::Held(face),
+                Some(at) if mark_of_place(at) != face => Behind::TryAgain,
+                _ => Behind::Dropped(face),
             },
-            Holder::Step => Room::Stepping,
+            Holder::Step => Behind::WaitForSession,
         }
     }
 }
@@ -225,33 +170,6 @@ pub enum FaceSend {
 mod tests {
     use super::*;
 
-    /// Each answer of the rooms comes to its own step: tried again, waited for, or dropped on the
-    /// faces named, the caller told of a drop behind another publish's send, and of one for want of
-    /// room where its profile tells it. Turned red by a want of room that is told, or not told,
-    /// under both profiles alike.
-    #[test]
-    fn each_room_answer_comes_to_its_step() {
-        for tells in [true, false] {
-            assert_eq!(Room::<u8>::Free.behind(tells), Behind::TryAgain);
-            assert_eq!(Room::<u8>::Stepping.behind(tells), Behind::WaitForSession);
-            assert_eq!(Room::<u8>::Unasked.behind(tells), Behind::WaitForSession);
-            assert_eq!(
-                Room::Congested(0b101u8).behind(tells),
-                Behind::Dropped {
-                    on: DropSet::Faces(0b101),
-                    told: tells
-                }
-            );
-            assert_eq!(
-                Room::<u8>::Held(7).behind(tells),
-                Behind::Dropped {
-                    on: DropSet::Face(7),
-                    told: true
-                }
-            );
-        }
-    }
-
     /// Each holder's mark reads back as that holder, a send's as the place it was marked at: red if
     /// two holders share a mark, or a place's mark is read as a holder that sends on no face.
     #[test]
@@ -272,35 +190,32 @@ mod tests {
         assert_ne!(Holder::Publish.mark(), Holder::Waiting.mark());
     }
 
-    /// Behind each holder a droppable publish asked nothing is told its room: tried again behind a
-    /// publish or a read working out its wait, waited for behind a step, dropped on the face a send
-    /// holds, and, for a leg of one face, dropped only behind a send on that face. Red if a leg is
-    /// dropped behind a send on another face, or a step's holder is tried again.
+    /// Behind each holder a droppable publish dropped at once comes to its own step: tried again
+    /// behind a publish or a read working out its wait, waited for behind a step, dropped on the
+    /// face a send holds, and, for a leg of one face, dropped only behind a send on that face.
+    /// Turned red by a leg dropped behind a send on another face, or by a step's holder tried again.
     #[test]
-    fn behind_each_holder_a_publish_is_told_its_room() {
-        assert_eq!(Holder::Waiting.room::<u8>(None), Room::Free);
-        assert_eq!(Holder::Publish.room::<u8>(None), Room::Free);
-        assert_eq!(Holder::Step.room::<u8>(None), Room::Stepping);
-        assert_eq!(Holder::Step.room::<u8>(Some(1)), Room::Stepping);
-        assert_eq!(Holder::Sending(7).room::<u8>(None), Room::Held(7));
-        assert_eq!(Holder::Sending(1).room::<u8>(Some(1)), Room::Held(1));
-        assert_eq!(Holder::Sending(0).room::<u8>(Some(1)), Room::Free);
+    fn a_publish_dropped_at_once_comes_to_a_step_behind_each_holder() {
+        assert_eq!(Holder::Waiting.behind(None), Behind::TryAgain);
+        assert_eq!(Holder::Publish.behind(None), Behind::TryAgain);
+        assert_eq!(Holder::Step.behind(None), Behind::WaitForSession);
+        assert_eq!(Holder::Step.behind(Some(1)), Behind::WaitForSession);
+        assert_eq!(Holder::Sending(7).behind(None), Behind::Dropped(7));
+        assert_eq!(Holder::Sending(1).behind(Some(1)), Behind::Dropped(1));
+        assert_eq!(Holder::Sending(0).behind(Some(1)), Behind::TryAgain);
     }
 
-    /// A profile that waits for room asks the faces behind every holder but a read working out its
-    /// wait; the one that drops at once asks behind none. Red if a read's wait is asked about,
-    /// which would block a publish on the faces while the read lets go in a moment.
-    #[cfg(feature = "storage-profile")]
+    /// The holders that may wait for a link's room are the publishes. Turned red by a step read as one,
+    /// behind which a publish would be dropped though no send is ahead of it.
     #[test]
-    fn only_the_profile_that_waits_asks_and_never_behind_a_reads_wait() {
-        use crate::session_init_params::HeldDrop;
-        for holder in [Holder::Step, Holder::Publish, Holder::Sending(2)] {
-            assert!(holder.asks_room(HeldDrop::WaitForRoom));
-            assert!(holder.asks_room(HeldDrop::WaitThenTell));
-            assert!(!holder.asks_room(HeldDrop::DropAtOnce));
+    fn a_publish_alone_holds_the_session_to_send() {
+        for (holder, sends) in [
+            (Holder::Step, false),
+            (Holder::Waiting, false),
+            (Holder::Publish, true),
+            (Holder::Sending(0), true),
+        ] {
+            assert_eq!(holder.sends(), sends, "{holder:?}");
         }
-        assert!(!Holder::Waiting.asks_room(HeldDrop::WaitForRoom));
-        assert!(!Holder::Waiting.asks_room(HeldDrop::WaitThenTell));
-        assert!(!Holder::Waiting.asks_room(HeldDrop::DropAtOnce));
     }
 }
