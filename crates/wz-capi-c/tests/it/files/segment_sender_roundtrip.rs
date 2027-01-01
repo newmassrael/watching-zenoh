@@ -112,7 +112,7 @@ fn make(values: &str, first: u64) -> Result<wz_capi_c_owned_segment_sender_t, (Z
 fn next(sender: &wz_capi_c_owned_segment_sender_t) -> Option<u64> {
     let mut value = 77u64;
     let rc = unsafe {
-        wz_capi_c_segment_sender_get_next(wz_capi_c_segment_sender_loan(sender), &mut value)
+        wz_capi_c_segment_sender_get_next_number(wz_capi_c_segment_sender_loan(sender), &mut value)
     };
     if rc == Z_OK {
         return Some(value);

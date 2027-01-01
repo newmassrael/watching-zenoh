@@ -607,7 +607,7 @@ pub unsafe extern "C" fn zext_instance_keyer_index(
 /// # Safety
 /// `this_` is null or a loaned keyer; `out` is null or a struct of `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_instance_keyer_flush(
+pub unsafe extern "C" fn zext_instance_keyer_flush_report(
     this_: *const zext_loaned_instance_keyer_t,
     now_ms: u64,
     out: *mut zext_instance_key_t,
@@ -1054,7 +1054,7 @@ mod tests {
         a_short_struct_is_refused_untouched::<zext_instance_key_t, _>(
             |out| {
                 // SAFETY: as above.
-                unsafe { zext_instance_keyer_flush(core::ptr::null(), 0, out) }
+                unsafe { zext_instance_keyer_flush_report(core::ptr::null(), 0, out) }
             },
             Z_EINVAL,
         );

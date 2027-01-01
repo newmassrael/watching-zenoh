@@ -125,7 +125,7 @@ pub(super) unsafe fn release(sender: &mut zext_owned_segment_sender_t) {
 /// The number the door writes, or the code it answers for none, read over one no test sets.
 unsafe fn next_of(sender: &zext_owned_segment_sender_t) -> Result<u64, ZResult> {
     let mut out = u64::MAX;
-    let code = zext_segment_sender_get_next(zext_segment_sender_loan(sender), &mut out);
+    let code = zext_segment_sender_get_next_number(zext_segment_sender_loan(sender), &mut out);
     if code == Z_OK {
         return Ok(out);
     }

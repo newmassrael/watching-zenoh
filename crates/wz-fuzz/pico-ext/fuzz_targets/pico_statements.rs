@@ -188,7 +188,7 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
     let message = a.rest();
     let this = unsafe { zext_segment_sender_loan(sender) };
     let mut next = u64::MAX;
-    let counted = unsafe { zext_segment_sender_get_next(this, &mut next) };
+    let counted = unsafe { zext_segment_sender_get_next_number(this, &mut next) };
     let mut pieces = Pieces {
         left: if stop == 255 {
             usize::MAX
@@ -235,7 +235,7 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
                 "a split refused before any piece reports one sent"
             );
             let mut after = u64::MAX;
-            let still = unsafe { zext_segment_sender_get_next(this, &mut after) };
+            let still = unsafe { zext_segment_sender_get_next_number(this, &mut after) };
             assert_eq!(
                 (still, after),
                 (counted, next),

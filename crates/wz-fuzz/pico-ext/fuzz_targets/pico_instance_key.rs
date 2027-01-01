@@ -561,8 +561,9 @@ fn protect(
 fn flush(keyer: &zext_owned_instance_keyer_t, model: &mut Model, now_ms: u64) {
     let mut out = zext_instance_key_t::default();
     // SAFETY: `keyer` is a live owned keyer; `out` is writable.
-    let rc =
-        unsafe { zext_instance_keyer_flush(zext_instance_keyer_loan(keyer), now_ms, &mut out) };
+    let rc = unsafe {
+        zext_instance_keyer_flush_report(zext_instance_keyer_loan(keyer), now_ms, &mut out)
+    };
     stated("instance_keyer_flush", rc, &[Z_OK, ZEXT_ERR_NOT_FOUND]);
     if rc == ZEXT_ERR_NOT_FOUND {
         assert_eq!(
