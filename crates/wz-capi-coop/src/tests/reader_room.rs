@@ -967,10 +967,12 @@ fn a_callbacks_declaration_retracted_after_its_link_ended_reaches_no_peer() {
 
 /// A peer's Interest read while the link has no room for its answer is answered whole once the
 /// link has room: each declaration it asks for and its `DeclareFinal`, none dropped for room. The
-/// answer is past what the link keeps, so its sends find no room partway. CONTROL: the same
+/// answer is past what the link keeps, so its sends find no room partway; over datagrams
+/// one of few declarations, which one frame holds whole, is asked too. CONTROL: the same
 /// Interest asked with room is answered whole. Turned red by an answer whose sends found no room
 /// and were taken as sent (`DeclareReplySink` of the link's actions, which answered nothing), so
-/// the peer waits for a Final that never comes.
+/// the peer waits for a Final that never comes, and by a frame of the answer let go as its window
+/// closes (`SessionLinkActions::close_burst`), its sends taken as sent.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
@@ -979,14 +981,19 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
     const WITHOUT_ROOM: u64 = 42;
     /// Subscribers on long keys: their answer is past one batch of the build.
     const SUBSCRIBERS: usize = 24;
-    each_seed(|seed| {
+    /// As many as one batch holds.
+    const FEW: usize = 2;
+    let answers = |seed: u64, datagrams: bool, subscribers: usize| {
+        let case = format!("{subscribers} over datagrams: {datagrams}, seed {seed:#x}");
         let sim = Sim::new(seed);
-        let peer = sim.tcp_stand_in_announcing(
-            STAND_IN_AT,
-            ROUTER_ZID,
-            wz_session_core::WhatAmI::Client,
-            CatchAll::None,
-        );
+        let client = wz_session_core::WhatAmI::Client;
+        let (peer, scheme) = if datagrams {
+            let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, client, CatchAll::None);
+            (peer, "udp")
+        } else {
+            let peer = sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, client, CatchAll::None);
+            (peer, "tcp")
+        };
         let config = sim
             .config()
             .with(|config| CoopConfig {
@@ -998,7 +1005,7 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
                 zid: config_zid(0xc1),
                 ..asks
             })
-            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            .dial(vec![format!("{scheme}/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
@@ -1012,7 +1019,7 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
             )
             .expect("the session opens");
         let long = "k".repeat(200);
-        for n in 0..SUBSCRIBERS {
+        for n in 0..subscribers {
             let _ = silent_subscriber(&session, &format!("demo/answered/{n:02}/{long}"));
         }
         sim.rest(&session);
@@ -1033,26 +1040,41 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
         sim.rest(&session);
         assert_eq!(
             answered(WITH_ROOM),
-            (SUBSCRIBERS, true),
-            "CONTROL: the Interest asked with room is answered whole (seed {seed:#x})"
+            (subscribers, true),
+            "CONTROL: the Interest asked with room is answered whole ({case})"
         );
-        sim.withhold_room(STAND_IN_AT);
+        if datagrams {
+            sim.fill_datagrams_of(super::sim::SESSION_HOST);
+        } else {
+            sim.withhold_room(STAND_IN_AT);
+        }
         peer.send(Command::AskSubscribers(WITHOUT_ROOM, "demo/**"));
         let mut steps = 0;
         sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
             steps += 1;
             steps > 20
         });
-        sim.give_room(STAND_IN_AT);
+        assert_ne!(
+            answered(WITHOUT_ROOM),
+            (subscribers, true),
+            "CONTROL: the answer found no room ({case})"
+        );
+        if datagrams {
+            sim.drain_datagrams_of(super::sim::SESSION_HOST);
+        } else {
+            sim.give_room(STAND_IN_AT);
+        }
         sim.rest(&session);
         assert_eq!(
             answered(WITHOUT_ROOM),
-            (SUBSCRIBERS, true),
-            "the Interest read with no room is answered whole once the link has room \
-             (seed {seed:#x})"
+            (subscribers, true),
+            "the Interest read with no room is answered whole once the link has room ({case})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
-    });
+    };
+    for (datagrams, subscribers) in [(false, SUBSCRIBERS), (true, SUBSCRIBERS), (true, FEW)] {
+        each_seed(|seed| answers(seed, datagrams, subscribers));
+    }
 }
 
 /// A link whose replay is not paced, full while the session declares, gets room in the middle of
