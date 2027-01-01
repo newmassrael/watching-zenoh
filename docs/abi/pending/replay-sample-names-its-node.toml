@@ -1,0 +1,9 @@
+summary = '''
+`zext_replay_sample_t` names the node a reply came from as `z_id_t node`, all zero where it is not known, as for a
+live sample, in place of the members `zid` and `zid_len`, which are gone. The sample keeps its size, 56 bytes on a
+64-bit target and 36 on a 32-bit one; `from_replay` and `judged` moved. A program reads `sample->node` where it
+read `sample->zid` up to `zid_len`; one that does not does not compile.
+'''
+change = "break"
+reason = '''a node is named by the one type of a zenoh id, with no length beside it.'''
+approved_by = "the owner's delegate, 2027-01-01"

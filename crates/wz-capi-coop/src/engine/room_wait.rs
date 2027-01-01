@@ -1220,7 +1220,11 @@ impl SendWait {
     }
 
     /// Whether the message may not be dropped, as its sender said of it.
-    #[cfg(all(feature = "push", wz_send_lock, wz_peer_puts_go_on))]
+    #[cfg(all(
+        feature = "push",
+        any(wz_send_lock, wz_face_places),
+        wz_peer_puts_go_on
+    ))]
     pub(super) fn may_not_drop(&self) -> bool {
         self.owes
     }
@@ -2271,7 +2275,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     == 0;
                 #[cfg(not(wz_transmit_hold))]
                 let wait = true;
-                let _ = self.write_told_of(at, wait, None);
+                let _ = self.write_told_of(at, wait, None, None);
             }
             #[cfg(all(wz_tokens_first, not(wz_plans)))]
             self.write_told_at(at);

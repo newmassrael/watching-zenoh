@@ -1661,8 +1661,7 @@ fn ask_tokens_again<
     };
     let mut cursor = 0;
     while let Some(get) = super::tables(&session.app).next_asked_again(at, &mut cursor) {
-        let mut tags = (group.members()).filter_map(|(row, _)| super::group::member_tag(row));
-        let apart = tags.all(|tag| get.owed().member_owes(at, tag).is_some());
+        let apart = (group.nodes()).all(|node| get.owed().member_owes(at, node).is_some());
         let Some(key) = get.asked_key().filter(|_| apart) else {
             continue;
         };
@@ -2781,6 +2780,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
+    /// The tag of the node that sent the records handed under `sender`, which a get keeps what each node
+    /// of a group owes and lost by; 0 for a link's peer and for one of no tag, which may owe as any of its
+    /// group does.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_of(&self, sender: u64) -> u64 {
+        let group = self.group.as_ref();
+        group
+            .and_then(|group| group.notes.node_tag(sender))
+            .unwrap_or(0)
+    }
+
     /// How the answers to the session's requests name them where the record being handed came from:
     /// as the session drew their ids on a link, and in the session's own names on a group, whose
     /// members hear the answers to each other's too (`RequestNames`).
@@ -2977,16 +2987,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
+        #[cfg(feature = "group")]
+        let node = self.node_of(sender);
+        #[cfg(not(feature = "group"))]
+        let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            #[cfg(all(feature = "group", feature = "query"))]
-            let alone = core.faces.tag_beside(at, sender, None).is_none();
-            #[cfg(not(all(feature = "group", feature = "query")))]
-            let alone = true;
-            tables_mut(&mut core.app).miss_replies(at, member, sender, alone);
+            tables_mut(&mut core.app).miss_replies(at, member, node);
         });
     }
 
@@ -3115,30 +3125,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
             held.0.engine.node_came();
         }
-        // Under the hold the group's table changed under: whoever is met in the row of a member that
-        // left is met past it, and a get asked from here on asks who stands.
+        // Under the hold the group's table changed under: a get asked from here on asks who stands.
         #[cfg(all(feature = "group", feature = "query"))]
-        if let Some(group) = &self.group {
-            let at = self.records.face.at();
+        if let (Some(group), IterationEvent::MulticastPeerArrived(arrived)) = (&self.group, &event)
+        {
+            let (at, notes) = (self.records.face.at(), &group.notes);
             let tables = tables_mut(&mut held.0.app);
-            match &event {
-                IterationEvent::MulticastPeerArrived(arrived) => {
-                    if let Some((to, from)) = group.notes.beside(arrived.addr) {
-                        let _asks = tables.member_goes_on(at, from, to);
-                        #[cfg(feature = "liveliness-get")]
-                        if _asks {
-                            group.notes.ask_gets_again();
-                        }
-                    }
+            let member = notes.tag_at(arrived.addr);
+            if let Some((member, node)) = member.zip(member.and_then(|tag| notes.node_tag(tag))) {
+                if !notes.stands_beside(member) {
+                    tables.member_met(at, node);
+                } else if tables.member_began_anew(at, node, true) {
+                    #[cfg(feature = "liveliness-get")]
+                    notes.ask_gets_again();
                 }
-                IterationEvent::MulticastPeerLost(lost) => {
-                    if let Some(heir) = group.notes.heir_of(&lost.peer) {
-                        // Met at both since, it was asked again as it was met there.
-                        let _ = tables.member_goes_on(at, lost.sender, heir);
-                    }
-                    tables.member_left(at, lost.sender);
-                }
-                _ => {}
             }
         }
         self.engine
@@ -3465,23 +3465,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn forget_asked_of(&mut self, addr: core::net::SocketAddr) {
         let at = self.records.face.at();
-        let Some((member, may_go_on)) = (self.group.as_ref())
-            .and_then(|group| Some((group, group.notes.tag_at(addr)?)))
-            .map(|(group, member)| (member, group.notes.is_doubted(member)))
-        else {
+        let Some((node, may_go_on)) = self.group.as_ref().and_then(|group| {
+            let member = group.notes.tag_at(addr)?;
+            Some((
+                group.notes.node_tag(member)?,
+                group.notes.is_doubted(member),
+            ))
+        }) else {
             return;
         };
         let mut asks = false;
-        let mut next = Some((member, 0));
-        while let Some((sender, after)) = next {
-            self.under_hold(|core| {
-                asks |= tables_mut(&mut core.app).member_began_anew(at, sender, may_go_on);
-            });
-            let notes = self.group.as_ref().map(|group| &group.notes);
-            next = notes
-                .and_then(|notes| notes.next_beside(member, after))
-                .map(|other| (other, other));
-        }
+        self.under_hold(|core| {
+            asks = tables_mut(&mut core.app).member_began_anew(at, node, may_go_on);
+        });
         #[cfg(feature = "liveliness-get")]
         if let Some(group) = self.group.as_ref().filter(|_| asks) {
             group.notes.ask_gets_again();
@@ -4119,11 +4115,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
+                        #[cfg(all(feature = "group", feature = "advanced"))]
+                        let node = self.node_of(record.sender());
                         self.engine.hand_reply(
                             held,
                             face,
                             #[cfg(wz_group_senders)]
                             sender,
+                            #[cfg(all(feature = "group", feature = "advanced"))]
+                            node,
                             #[cfg(feature = "group")]
                             names,
                             #[cfg(wz_leaves_answers)]
@@ -4479,7 +4479,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
         if owes {
             #[cfg(wz_plans)]
-            let _ = engine.write_told_of(at, false, None);
+            let _ = engine.write_told_of(at, false, None, None);
             #[cfg(not(wz_plans))]
             engine.write_told_at(at);
         }
@@ -24662,7 +24662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(face.words.row, false, None);
+            let _ = self.write_told_of(face.words.row, false, None, None);
             #[cfg(not(wz_plans))]
             self.write_told();
         }
@@ -25439,7 +25439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = untold.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(at, false, None);
+            let _ = self.write_told_of(at, false, None, None);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }
@@ -25456,10 +25456,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
     /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
     /// for (`Self::waits_holder`). Whether the link refused `whole`, the change whose refusal is the
-    /// operation's answer.
+    /// operation's answer, which it `takes_back` in the same take.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<Owed>) -> bool {
+    pub(super) fn write_told_of(
+        &self,
+        at: usize,
+        wait: bool,
+        whole: Option<Owed>,
+        takes_back: super::TakesBack<'_, (), L, C, Abi>,
+    ) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -25471,7 +25477,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_holds_sends))]
             let first = false;
             if first || !self.passes_over(at, None, false, || false) {
-                refused = self.tell_owed_on(at, actions, whole).whole_refused;
+                refused = self
+                    .tell_owed_on(at, actions, whole, takes_back)
+                    .whole_refused;
             }
             if face.words.owes.owes_told() {
                 self.note_chain_ahead(face, actions);
@@ -26568,7 +26576,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_plans)]
         {
-            face.words.owes.owes_told() && self.tell_owed_on(at, actions, None).owes
+            face.words.owes.owes_told() && self.tell_owed_on(at, actions, None, None).owes
         }
         #[cfg(not(wz_plans))]
         {
@@ -29620,14 +29628,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (core, mut legs) = planning.parts();
             decide(core, &mut legs)
         };
-        self.finish_plan(planning, None, "", own);
+        self.finish_plan(planning, None, "", own, None);
         Some(decided)
     }
 
     /// [`Self::planned_with`] of an operation whose declaration fails whole where a link refuses it
-    /// (`Replays::announce`), and what its write after the lock came to: one refused there, or that the
-    /// session's close came before, is the operation's to take back, as it does one refused under the
-    /// lock.
+    /// (`Replays::announce`), and what its write came to: one refused there, which it `takes_back` in the
+    /// take that read the refusal, or that the session's close came before, which is the operation's to
+    /// undeclare.
     #[cfg(wz_plans)]
     #[inline(always)]
     pub(super) fn planned_in<U>(
@@ -29635,6 +29643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key: &str,
         made: &mut super::replay::Made,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+        mut takes_back: super::TakesBack<'_, U, L, C, Abi>,
     ) -> Option<(U, super::AtWrite)> {
         let mut planning = self.begin_plan()?;
         let decided = {
@@ -29643,7 +29652,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             legs.make_in(made);
             decide(core, &mut legs)
         };
-        let written = self.finish_plan(planning, Some(made), key, None);
+        let takes = takes_back.is_some();
+        let mut take_back =
+            |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
+                if let Some(take_back) = takes_back.as_mut() {
+                    take_back(&decided, core, legs);
+                }
+            };
+        let take_back: super::TakesBack<'_, (), L, C, Abi> = match takes {
+            true => Some(&mut take_back),
+            false => None,
+        };
+        let written = self.finish_plan(planning, Some(made), key, None, take_back);
         Some((decided, written))
     }
 
@@ -29682,6 +29702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         made: Option<&mut super::replay::Made>,
         key: &str,
         own: Option<&OwnMsg<'_, L, C, Abi>>,
+        mut takes_back: super::TakesBack<'_, (), L, C, Abi>,
     ) -> super::AtWrite {
         let Planning { slot, mut held, .. } = planning;
         // What the decision declares and what it left the faces owed is written before its legs,
@@ -29697,13 +29718,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_groups_ends(core);
         #[cfg(test)]
         core.assert_goings_handed();
-        if !self.owes_no_face(core) {
+        let mut owes = !self.owes_no_face(core);
+        if owes && !refused {
             cold_path();
-            // The operation takes back a declaration a link refused, so what it left owed is not
-            // written, and the reader writes what is left after a refused retraction.
-            if !refused {
-                (waits, refused) = self.write_told_decided(core, whole);
-            }
+            (waits, refused) = self.write_told_decided(core, whole);
+        }
+        // A declaration a link refused is taken back before the take is let go of, past which
+        // another thread writes what the faces are owed. The reader writes what is left after a
+        // refused retraction.
+        if let Some(take_back) = takes_back.as_mut().filter(|_| refused) {
+            cold_path();
+            take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
+            (waits, _) = self.write_told_decided(core, None);
+            owes = true;
+        }
+        // Each face's word says what it owes still, one whose last change was written among them.
+        if owes {
             owing = self.note_owing(core);
         }
         drop(held);
@@ -29712,7 +29742,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_older_lists(None);
         }
         for at in waits.places() {
-            refused |= self.write_told_of(at, true, whole);
+            // One taken back is the answer of no write after it.
+            let whole = whole.filter(|_| !refused);
+            let take_back: super::TakesBack<'_, (), L, C, Abi> = match &mut takes_back {
+                Some(take_back) => Some(&mut **take_back),
+                None => None,
+            };
+            refused |= self.write_told_of(at, true, whole, take_back);
         }
         let written = if refused {
             super::AtWrite::Refused
@@ -30050,7 +30086,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // them leaves.
                 || (self.told_owes(at)
                     && !wire.actions.keeps_chain_for(sender)
-                    && self.tell_owed_on(at, &wire.actions, None).owes
+                    && self.tell_owed_on(at, &wire.actions, None, None).owes
                     && !ahead)
             {
                 #[cfg(feature = "queryable")]
@@ -31337,7 +31373,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Err(why) => return Err(*why),
         };
         // Read with the place held: a link given the place since the take is not the one it found.
-        if !face.up_when_read(reached) {
+        // On one thread the walk read it already (`Self::send_on_place`), and nothing ran since: a
+        // change left to a held place is carried out by the hold it was left to, not by the next.
+        if <CoopForm as ThreadForm>::OTHER_THREADS && !face.up_when_read(reached) {
             return Ok(None);
         }
         // Let go of before the send, so the mark is cleared under the hold.
