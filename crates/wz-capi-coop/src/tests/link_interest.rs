@@ -3096,6 +3096,8 @@ fn a_put_amid_a_replay_goes_behind_its_tokens_and_behind_nothing_else() {
                 sim.refuse_datagrams_of(SESSION_HOST, PAST_ONE, (0, usize::MAX), NO_ROOM);
                 told.link_again();
             }
+            told.peer.send(Command::DeclareSubscriber(1, "car/speed"));
+            sim.rest(&told.engine);
             assert_eq!(
                 AskedKind::Token.told(&told.peer),
                 [],
