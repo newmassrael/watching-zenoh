@@ -6027,9 +6027,7 @@ fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
 /// nothing was heard of it or its token was told gone, or by one asked for each of its values.
 #[test]
 fn a_value_ahead_of_its_nodes_first_token_waits_for_its_history() {
-    for by in NamedBy::each()
-        .filter(|by| matches!(by, NamedBy::Time { direct: true } | NamedBy::AnothersTime))
-    {
+    for by in [NamedBy::Time { direct: true }, NamedBy::AnothersTime] {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         by.puts(&script, 1);
@@ -6060,7 +6058,7 @@ fn a_value_ahead_of_its_nodes_first_token_waits_for_its_history() {
 /// value that goes on with the end of a get that did not reach its node.
 #[test]
 fn a_node_that_came_after_the_startup_get_is_asked_beside_it() {
-    for by in NamedBy::each().filter(|by| *by != NamedBy::Time { direct: false }) {
+    for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
         let script = Script::new(1);
         script.tells_room.store(true, Ordering::SeqCst);
         let history = HistoryConfig::new().detect_late_publishers();

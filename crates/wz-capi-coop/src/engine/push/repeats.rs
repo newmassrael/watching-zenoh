@@ -255,9 +255,10 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
 
     /// What the link says of each sample: the node at its far end, and the link while that may still
     /// declare.
-    #[cfg(feature = "link-peer")]
-    fn link_told(&self) -> (Option<SessionZid>, u32) {
-        (SessionZid::of_padded(self.link_peer), self.untold_link)
+    #[cfg(wz_samples_say_peer)]
+    fn link_told(&self) -> Option<wz_session_core::sink::LinkPeer> {
+        let zid = SessionZid::of_padded(self.link_peer)?;
+        Some(wz_session_core::sink::LinkPeer::over(zid, self.untold_link))
     }
 
     /// Whether a Push is kept, which a record may repeat.

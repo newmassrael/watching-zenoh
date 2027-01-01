@@ -47,16 +47,31 @@ use crate::sample_kind::SampleKind;
 pub struct LinkPeer {
     /// The zid the link's handshake gave for the node.
     pub zid: crate::session_zid::SessionZid,
-    /// Whether that node did not say, as the message was read, that it told all it declared as the
-    /// link came up, so word of it may come behind the message. `false` where the engine does not
-    /// say, and for a router, whose word of a node comes before what it passes on.
-    pub untold: bool,
+    /// [`Self::untold_link`], in bytes that are aligned to none: as a word it takes each copy of the peer, and
+    /// what holds one, a word more.
+    untold: [u8; 4],
 }
 
 impl LinkPeer {
     /// The peer `zid`, with nothing of what it told.
     pub const fn told(zid: crate::session_zid::SessionZid) -> Self {
-        Self { zid, untold: false }
+        Self::over(zid, 0)
+    }
+
+    /// The peer `zid` over the link `link` ([`Self::untold_link`]).
+    pub const fn over(zid: crate::session_zid::SessionZid, link: u32) -> Self {
+        Self {
+            zid,
+            untold: link.to_ne_bytes(),
+        }
+    }
+
+    /// Which of the nodes the session came to reach that node is, by their count as the link came up, where it
+    /// did not say, as the message was read, that it told all it declared as the link came up, so word of
+    /// it may come behind the message. Zero where it did, where the engine does not say, and for a router,
+    /// whose word of a node comes before what it passes on.
+    pub const fn untold_link(&self) -> u32 {
+        u32::from_ne_bytes(self.untold)
     }
 }
 
@@ -381,7 +396,7 @@ impl<'a> SampleRef<'a> {
         }
         #[cfg(not(feature = "sample-link-peer"))]
         {
-            let _ = untold_link;
+            let _ = link;
             self
         }
     }
@@ -1285,14 +1300,15 @@ mod link_peer_tests {
             bare.stating_link_peer(Some(node(6))).stated_link_peer(),
             Some(node(6))
         );
-        assert!(!linked.is_link_untold());
-        assert!(linked.stating_link_untold().is_link_untold());
+        assert_eq!(linked.stated_untold_link(), 0);
+        assert_eq!(linked.stating_untold_link(7).stated_untold_link(), 7);
         assert_eq!(
-            linked.stating_link_untold().stated_link_peer(),
+            linked.stating_untold_link(7).stated_link_peer(),
             Some(node(6))
         );
-        assert!(
-            !bare.stating_link_untold().is_link_untold(),
+        assert_eq!(
+            bare.stating_untold_link(7).stated_untold_link(),
+            0,
             "no peer, nothing untold"
         );
         assert_eq!(linked.stating_link_peer(None).link_peer, None);
