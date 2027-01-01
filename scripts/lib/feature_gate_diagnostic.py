@@ -444,6 +444,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # (`SampleRef`, `QueryRef`, `ReplyRef`) and of a held reply's row: struct fields and
             # their initialisers, never an item with a path of its own.
             "link-peer",
+            # `sample-link-peer`, which `link-peer` turns on, gates that field of the sample record and
+            # of the samples kept and carried from one: fields and their initialisers again.
+            "sample-link-peer",
             # `transport-closed-whole` (0e1a934192, which added the feature and no row here) gates
             # the private `closed_whole` field of `SessionLinkActions` and the statements that set,
             # read and clear it (`session_actions.rs`), and a statement of the driver loop under
