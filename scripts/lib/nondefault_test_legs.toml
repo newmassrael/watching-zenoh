@@ -13722,8 +13722,8 @@
 "wz-session-core:link_peer:::59875b29 link-peer" = ""
 
 # The same of a sample alone, as an advanced subscriber's host reads it (`sample-link-peer`).
-"wz-session-core:link_peer:::a66b13ee" = "wz-session-core|hook|link_peer_tests::|"
-"wz-session-core:link_peer:::a66b13ee sample-link-peer" = ""
+"wz-session-core:link_peer_tests:::a66b13ee" = "wz-session-core|hook|link_peer_tests::|"
+"wz-session-core:link_peer_tests:::a66b13ee sample-link-peer" = ""
 
 # What became of each send of a get, link by link (`link-report`): the report's trait reached as
 # an engine holds it. Off by default, as upstream reports no link apart.
