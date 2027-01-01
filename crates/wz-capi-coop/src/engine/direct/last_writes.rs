@@ -660,8 +660,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// which it is about to let go of, as never left (`LinkTx::sends_nowhere`): the answers and the puts
     /// held for its room, and, where the session `closes` with it, the Finals left in their queries' rows
     /// and the declarations its peer was not told, which the next link of a session that stands is told.
-    /// Under the session's lock, with the link's send place free or held by this call, which `placed`
-    /// says: what is staged for the link is reached under the place alone.
+    /// Under the session's lock, and under the link's send place where the session closes: what is staged
+    /// for the link, and what a link that stands holds unwritten, is reached under that place alone.
     #[cfg(feature = "link-facts")]
     #[cold]
     #[inline(never)]
@@ -671,7 +671,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         actions: &LinkHandle<C, SinkOf<L>>,
         closes: bool,
-        placed: bool,
     ) {
         // A stream that ended under a declaration unmarked what its face is owed.
         if !closes && !Self::face_is_owed(face) {
@@ -682,10 +681,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
         let at = face.at();
         let tx = &actions.link.tx;
-        tx.sends_nowhere(|| {
-            // What was staged for the link was ahead of all it was not handed yet, and stays for the next
-            // link of a session that stands.
-            if closes && placed {
+        tx.sends_nowhere(closes, || {
+            // What was staged for the link was ahead of all it was not handed yet. That of a link lost over
+            // a session that stands was counted by the step that found it ended, whose write it failed.
+            if closes {
                 actions.lose_staged();
             }
             // Declarations first, as they would have left.

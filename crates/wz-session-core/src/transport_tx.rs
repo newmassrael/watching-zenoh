@@ -1424,17 +1424,17 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// Run `sends`, what its session holds still for this half's link, which ended or which the
     /// session gives up on: each message sent in it is answered as sent and counted as never left
     /// ([`Self::count_never_left`]), as it would have been written, and none reaches the link. What the
-    /// link was handed before and holds unwritten is counted so too. The link's send gate is closed from
-    /// here on. The caller holds the link's send place, so no other
-    /// thread sends in it.
+    /// link was handed before and holds unwritten is counted so too, that of a link which may stand where
+    /// its session has `given_up` on it: the caller holds the link's send place then, so no other thread
+    /// sends in it. The link's send gate is closed from here on.
     #[cfg(feature = "link-loss-count")]
-    pub fn sends_nowhere(&self, sends: impl FnOnce()) {
+    pub fn sends_nowhere(&self, given_up: bool, sends: impl FnOnce()) {
         use crate::runtime_cell::FlagCell;
         use core::sync::atomic::Ordering::Relaxed;
 
         self.transport_available.close();
         FlagCell::store(&self.nowhere, true, Relaxed);
-        self.count_held_unwritten(true);
+        self.count_held_unwritten(given_up);
         sends();
         FlagCell::store(&self.nowhere, false, Relaxed);
     }

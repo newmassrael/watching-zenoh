@@ -6342,8 +6342,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Count lost with this session's link the messages staged for it still, which no step of it writes as
-    /// its session closes: those the program's own thread was to write among them (`Self::left_to_step`).
+    /// Count lost with this session's link, which goes with the session, the messages staged for it still,
+    /// which no step of it writes: those the program's own thread was to write among them
+    /// (`Self::left_to_step`).
     /// Each was answered as sent, so it is told as never left. The caller holds the link's send place, and
     /// the link's send gate is closed (`LinkTx::sends_nowhere`).
     #[cfg(feature = "link-loss-count")]

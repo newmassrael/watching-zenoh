@@ -69,6 +69,17 @@ fn puts(world: &World, congestion: CongestionControl, payload: &[u8]) -> bool {
     elsewhere(|| engine.publish_on_wire_all(KEY, &WireKey::literal(), payload, &options)).is_ok()
 }
 
+/// The program says the link of the session reported on to its one peer is gone.
+fn link_goes(world: &World) {
+    let mut far = world.net.far.lock().unwrap();
+    let at = far.keys().find(|(of, _)| *of == SUBJECT).copied();
+    let at = at.expect("the peer's link");
+    let end = far.remove(&at).expect("its far end");
+    far.remove(&end);
+    drop(far);
+    let _ = (world.net.transport(SUBJECT)).event(at.1, ProgramEvent::Closed);
+}
+
 fn lost(world: &World) -> usize {
     let counts = world.subject.engine.session_link_counts();
     usize::try_from(counts.messages_lost_this_life).expect("a count of these puts")
@@ -129,6 +140,102 @@ fn puts_held_for_the_drive_thread_fill_a_batch_and_leave_in_their_order() {
             };
             assert_eq!(lost(&world) - before, refused, "{case}");
         }
+    }
+}
+
+/// Puts held for the drive thread whose link the program says is gone before its step are said in the
+/// log to have never left, each, by the step that finds it, over a session that stands. CONTROL: the peer
+/// hears none of them. Turned red by a batch dropped uncounted as the step's write of it fails
+/// (`LinkTx::count_lost_batch`).
+#[cfg(feature = "model")]
+#[test]
+fn puts_held_for_the_drive_thread_are_said_with_their_link() {
+    use super::super::warnings;
+
+    warnings::keep();
+    for (at, congestion) in EACH.iter().flat_map(|at| BOTH.map(|of| (at, of))) {
+        let (world, heard) = world(at, 1);
+        let case = format!("{at}, {congestion:?}");
+        for nth in 0..3_u8 {
+            assert!(puts(&world, congestion, &[nth; 100]), "{case}: put {nth}");
+        }
+        link_goes(&world);
+        for _ in 0..3 {
+            let _ = world.subject.step();
+        }
+        assert_eq!(world.subject.engine.faces_up(), 0, "CONTROL: {case}");
+        assert_eq!(warnings::never_left(100, true), 3, "{case}");
+        let _ = world.peers[0].step();
+        assert!(heard[1].lock().unwrap().is_empty(), "CONTROL: {case}");
+    }
+}
+
+/// Puts held for the drive thread whose link's end its step finds as the session closes beside it, the
+/// link's send place in the hands of a third thread, are said in the log to have never left: what is
+/// staged for a link is reached under that place alone. CONTROL: the step looks at the end with the place
+/// held and the session closing. Turned red by a look that lets go of the link with the place held
+/// (`Session::look_input`).
+#[cfg(all(
+    debug_assertions,
+    feature = "model",
+    wz_close_hands_on,
+    wz_face_places,
+    wz_place_waits
+))]
+#[test]
+fn puts_of_a_link_lost_under_a_held_place_as_its_session_closes_are_said() {
+    use super::super::warnings;
+    use wz_host_sync::Parker;
+
+    for congestion in BOTH {
+        let (world, _) = world(STREAM_AT, 1);
+        for nth in 0..3_u8 {
+            assert!(puts(&world, congestion, &[nth; 100]), "put {nth}");
+        }
+        let engine: &Engine = &world.subject.engine;
+        let at = (0..4).find(|&at| engine.holding_the_send_place_of(at, || ()).is_some());
+        let at = at.expect("the peer's link");
+        link_goes(&world);
+        let [looks, looked, closes] = [(); 3].map(|()| Arc::<Parker>::default());
+        let met = Arc::new(Mutex::new(None));
+        (engine.takes.before_ended_look).set(Box::new({
+            let (looks, closes, met) = (Arc::clone(&looks), Arc::clone(&closes), Arc::clone(&met));
+            move || {
+                looks.unpark();
+                closes.park();
+                *met.lock().unwrap() = Some(());
+            }
+        }));
+        warnings::keep();
+        let said = std::thread::scope(|threads| {
+            let holds = threads.spawn(|| {
+                warnings::keep();
+                looks.park();
+                let held = engine.holding_the_send_place_of(at, || {
+                    let closing = threads.spawn(|| {
+                        warnings::keep();
+                        wz_capi_port::SessionDrive::close(engine);
+                        warnings::never_left(100, false)
+                    });
+                    while !engine.is_closing() {
+                        std::thread::yield_now();
+                    }
+                    closes.unpark();
+                    looked.park();
+                    closing
+                });
+                (
+                    held.expect("the link's place"),
+                    warnings::never_left(100, false),
+                )
+            });
+            let _ = world.subject.step();
+            looked.unpark();
+            let (closing, said) = holds.join().expect("the holder ends");
+            said + closing.join().expect("the close ends")
+        });
+        assert!(met.lock().unwrap().is_some(), "CONTROL: {congestion:?}");
+        assert_eq!(said + warnings::never_left(100, false), 3, "{congestion:?}");
     }
 }
 

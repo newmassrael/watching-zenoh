@@ -14945,23 +14945,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 state.note_link_lost(at, cause);
             }
-            // Before the face forgets its link: what is held for it is the link's to the end.
             #[cfg(feature = "link-facts")]
             let closes = self.engine.is_closing();
+            // What is left for the link lies under its send place, which a close that began behind this look
+            // (`Session::look_input`) may find in another thread's hands: the link went ahead of that close
+            // then, as one of a session that stood.
+            #[cfg(all(feature = "link-facts", wz_place_waits))]
+            let tried = (closes && self.placing.is_none())
+                .then(|| self.face.site.try_hold_for_placing())
+                .flatten();
+            #[cfg(all(feature = "link-facts", wz_place_waits))]
+            let closes = closes && (self.placing.is_some() || tried.is_some());
+            // Before the face forgets its link: what is held for it is the link's to the end.
             #[cfg(feature = "link-facts")]
             if let Some(records) = records_of(self.slot) {
-                // What is staged for the link lies under its send place, which the loss a read finds as its
-                // session closes does not hold.
-                #[cfg(wz_place_waits)]
-                let tried = (closes && self.placing.is_none())
-                    .then(|| self.face.site.try_hold_for_placing())
-                    .flatten();
-                #[cfg(wz_place_waits)]
-                let placed = self.placing.is_some() || tried.is_some();
-                #[cfg(not(wz_place_waits))]
-                let placed = true;
-                (self.engine).count_what_stays(state, self.face, &records.actions, closes, placed);
+                (self.engine).count_what_stays(state, self.face, &records.actions, closes);
             }
+            #[cfg(all(feature = "link-facts", wz_place_waits))]
+            drop(tried);
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
             #[cfg(all(wz_owes_answers, feature = "link-facts"))]
@@ -28608,6 +28609,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_rows_wait)]
         if let Some(input) = self.dial_left(face, core) {
             return input;
+        }
+        // The end of a link whose session closes: what the session holds for it still is counted under its
+        // place, and no link follows that would wait for the count. Held by another thread, the link is left
+        // to that one's let go, or to the close, which waits for the place (`Self::close_row`).
+        #[cfg(all(wz_close_waits_place, feature = "link-facts"))]
+        if placing.is_none() && self.is_closing() && face.words.owes.word().link_over() {
+            *placing = face.site.try_hold_for_placing();
+            if placing.is_none() {
+                return self.leave_placing(face);
+            }
         }
         face.next_input(core, now_us)
     }
