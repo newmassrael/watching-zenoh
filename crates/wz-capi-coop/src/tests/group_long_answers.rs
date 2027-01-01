@@ -131,8 +131,8 @@ fn a_long_answer_goes_a_datagram_a_step() {
             for _ in 0..200 {
                 let since = network.datagrams.lock().unwrap().len();
                 turns.turn();
-                let sent = network.datagrams.lock().unwrap();
-                let told = tellings(&sent[since..]).get(&1).copied().unwrap_or(0);
+                let told = tellings(&network.datagrams.lock().unwrap()[since..]);
+                let told = told.get(&1).copied().unwrap_or(0);
                 assert!(told <= 1, "{told} at once of {batch} bytes, seed {seed:#x}");
                 parts += told;
             }

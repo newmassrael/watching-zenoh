@@ -13059,7 +13059,7 @@ fn a_members_interest_is_kept_beside_those_of_its_id_as_its_session_says() {
 #[cfg(wz_owes_interest)]
 fn owes_member(
     peer: &mut crate::table_view::TableViewMut<'_, crate::pubsub::SubscriberPeer>,
-    tables: &SessionTables<Sinks>,
+    tables: &SessionTables<Sinks, Built>,
     (id, key): (u64, Option<&str>),
     sender: u64,
     beside: crate::pubsub::OwedBeside,
@@ -13087,18 +13087,18 @@ fn owes_member(
     )
 }
 
-/// The Interests a round hands on, each answered whole but the one `stops` names, which stops at the place
-/// beside it: the id of each, whether it asks for the subscribers, where a later declaration begins
-/// and the place it goes on from.
+/// An Interest a round hands on: its id, whether it asks for the subscribers, where a later declaration
+/// begins and the place it goes on from.
 #[cfg(wz_owes_interest)]
-#[allow(clippy::type_complexity)]
+type Handed = (u64, bool, Option<crate::wire_id::EntityId>, u32);
+
+/// The Interests a round hands on, each answered whole but the one `stops` names, which stops at the place
+/// beside it.
+#[cfg(wz_owes_interest)]
 fn answered(
     peer: &mut crate::table_view::TableViewMut<'_, crate::pubsub::SubscriberPeer>,
     stops: Option<(u64, usize)>,
-) -> (
-    Vec<(u64, bool, Option<crate::wire_id::EntityId>, u32)>,
-    crate::pubsub::MembersTold,
-) {
+) -> (Vec<Handed>, crate::pubsub::MembersTold) {
     let mut handed = Vec::new();
     let told = peer.answer_members(&mut |owed| {
         let asked = owed.asked;
