@@ -11255,8 +11255,8 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     unsafe { write_defaults(options.cast(), SEND_KEEP_ALIVE_DEFAULTS) };
 }
 
-/// pico `zp_send_keep_alive`: send a KeepAlive now, on each link that is up. A session with no
-/// transport, one closed (its close let its links go) or a client's whose link is gone, answers
+/// pico `zp_send_keep_alive`: send a KeepAlive now, on each link that is up and in each group the
+/// session joined. A session with no transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
 /// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each

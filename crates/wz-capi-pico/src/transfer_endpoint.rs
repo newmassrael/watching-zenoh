@@ -1302,9 +1302,20 @@ mod tests {
             places: usize,
             options: &zext_transfer_endpoint_options_t,
         ) -> Self {
+            Self::speaking(protocol(), number, messages, places, options)
+        }
+
+        /// [`Self::with`], of the protocol at `text`.
+        unsafe fn speaking(
+            text: *const c_char,
+            number: u64,
+            messages: usize,
+            places: usize,
+            options: &zext_transfer_endpoint_options_t,
+        ) -> Self {
             let shape = shape(messages, places);
             let mut storage = vec![0u8; places * PLACE_BYTES];
-            let this = made(&mut storage, &shape, protocol(), options).expect("made");
+            let this = made(&mut storage, &shape, text, options).expect("made");
             Self {
                 number,
                 this,
@@ -1756,6 +1767,43 @@ mod tests {
             .find(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED);
         let answer = ended.map(|event| event.answer);
         assert_eq!(answer, Some(ZEXT_TRANSFER_ANSWER_INVALID_SIZE));
+    }
+
+    /// A receiver of no places answers an offer `unsupported`, and its sender ends on that answer
+    /// at once: refused, with no offer made again. The protocol names the result. Turned red by a
+    /// door that makes a receiver of no places answer `busy`, or nothing.
+    #[test]
+    fn a_receiver_of_no_places_answers_unsupported_through_the_doors() {
+        let text = PROTOCOL.replacen(r#""busy":2,"#, r#""busy":2,"unsupported":4,"#, 1);
+        assert_ne!(text, PROTOCOL, "CONTROL: the protocol names the result");
+        let text = text.as_ptr().cast();
+        let mut link = Link::new();
+        // SAFETY: each endpoint is the link's, dropped with it, and the text outlives the making.
+        unsafe {
+            link.peers = [
+                Peer::speaking(text, 1, 1, 0, &options(1)),
+                Peer::speaking(text, 2, 0, 0, &options(2)),
+            ];
+        }
+        let (code, number) = link.send(30);
+        assert_eq!(code, Z_OK);
+        link.settle();
+        let ends: Vec<_> = link.peers[0]
+            .events
+            .iter()
+            .filter(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+            .map(|event| (event.message, event.end, event.answer))
+            .collect();
+        let refused = (
+            number,
+            ZEXT_TRANSFER_END_REFUSED,
+            ZEXT_TRANSFER_ANSWER_UNSUPPORTED,
+        );
+        assert_eq!(
+            ends,
+            [refused],
+            "no time went by, so nothing was asked again"
+        );
     }
 
     /// A sample the program could not put is asked for again after the next poll, and a receiver

@@ -24550,14 +24550,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut live.0;
         let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
         if let Some(take_back) = takes_back.filter(|_| turn.whole_refused) {
-            cold_path();
-            self.take_back_untold(core, take_back);
-            let _ = core.tell_owed(at, None, &replay::Reach::Lent(actions), None);
+            self.take_back_told(core, at, actions, take_back);
         }
         OwedOn {
             owes: self.note_owing(core).has(at),
             whole_refused: turn.whole_refused,
         }
+    }
+
+    /// [`Self::take_back_untold`], and what it left the face at `at` owed written over `actions`.
+    // Out of line: the one telling of a face lies under the other's otherwise.
+    #[cfg(all(wz_send_waits, wz_plans))]
+    #[cold]
+    #[inline(never)]
+    fn take_back_told(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        at: usize,
+        actions: &LinkHandle<C, SinkOf<L>>,
+        take_back: TakeBack<'_, (), L, C, Abi>,
+    ) {
+        self.take_back_untold(core, take_back);
+        let _ = core.tell_owed(at, None, &replay::Reach::Lent(actions), None);
     }
 
     /// Take back by `take_back` what a link refused an operation, under the take that read the refusal,
@@ -34903,7 +34917,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = legs.own(at, &wire, &mut entry);
             }
         })
-        .ok_or(SessionClosed)
+        .ok_or(SessionClosed)?;
+        // A group whose link is not open has no member that holds this node to its lease.
+        #[cfg(feature = "group")]
+        let _ = self.on_group_rows(&|_| false, &mut |_, tx| tx.keep_alive_now());
+        Ok(())
     }
 
     /// The session's [`SessionDrive::spin_once`].

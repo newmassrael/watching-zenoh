@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_transfer_binding_options_t` takes a wake of the endpoint's program: `wake`, `wake_drop` and
+`wake_context`, after `time_base`, and the struct is whole at 40 bytes where a pointer has 64 bits and
+20 where it has 32. The wake, of type `wz_capi_c_transfer_wake_fn`, is called once until the next
+`wz_capi_c_transfer_endpoint_drive` when a sample or a closed transport leaves the endpoint something to
+put, an event to read or an earlier time to be driven at; `wake_drop` runs once when no wake is to come. A
+program that states none is bound as before, and is built again.
+'''
+change = "break"
+reason = '''a program driving a bound endpoint had to ask it on a short tick to learn that a sample it was handed left something to send.'''
+approved_by = "the owner's delegate, 2027-01-01"

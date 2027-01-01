@@ -968,6 +968,28 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         }
     }
 
+    /// Whether the program has something to do: a sample to put now, an event to be told, or a
+    /// time before `told_ms` to poll at. A caller that hands samples in from its own callbacks
+    /// asks it to know when to have its program drive the endpoint. It takes no turn and writes
+    /// nothing.
+    #[inline(never)]
+    pub fn awaits_program(&self, told_ms: u64) -> bool {
+        self.owes_now()
+            || self.places.iter().any(PlaceSlot::tells)
+            || self.tells_of_messages()
+            || self.next_due_ms().is_some_and(|due| due < told_ms)
+    }
+
+    /// Whether [`Self::pending`] would find something to put.
+    fn owes_now(&self) -> bool {
+        self.answers.first().is_some()
+            || self.places.iter().any(PlaceSlot::owes_now)
+            || (self.hears()
+                && (self.owed_last_word().is_some()
+                    || self.owed_to_receivers().is_some()
+                    || self.owes_pieces()))
+    }
+
     /// What came of a message since it was last asked.
     #[inline]
     pub fn next_event(&mut self) -> Option<Event> {

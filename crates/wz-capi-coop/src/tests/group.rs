@@ -440,6 +440,41 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
     });
 }
 
+/// A KeepAlive a program sends its session's links reaches the group it joined too, in the call and with
+/// no step of the session, as zenoh-pico's `zp_send_keep_alive` writes one on its multicast transport. A
+/// session that closed sends none, and says so. The CONTROLs are that none left ahead of the call and that
+/// no JOIN left for it. Turned red by a send that walks the links alone (`Session::send_keep_alive`), or by
+/// one left to a step. Run under each seed of `SEEDS`.
+#[test]
+fn a_keep_alive_a_program_sends_reaches_its_group_in_the_call() {
+    use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(OPENING_MS);
+        let kept = || {
+            let datagrams = network.datagrams.lock().unwrap();
+            (datagrams.iter())
+                .filter(|(_, datagram)| datagram.as_slice() == [T_MID_KEEP_ALIVE])
+                .count()
+        };
+        assert_eq!(kept(), 0, "CONTROL: none is due yet");
+        for sent in 1..=2 {
+            assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+            assert_eq!(kept(), sent, "one for each call");
+        }
+        assert_eq!(network.beacons_of(1), OPENING_JOINS, "CONTROL: no JOIN");
+
+        SessionDrive::close(&*member);
+        assert!(SessionDrive::send_keep_alive(&*member).is_err());
+        assert_eq!(kept(), 2, "none from a closed session");
+    });
+}
+
 /// The open returns once each group it joins has sent its first JOIN, as zenoh-pico's open of a
 /// group writes its JOIN before it returns: a group joined as it is asked, and one the stack
 /// refuses first and joins at the open's next try, have each sent it as the open returns, with no
