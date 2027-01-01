@@ -445,7 +445,8 @@ typedef struct zext_transfer_endpoint_counts_t {
 typedef void (ZEXT_CALL *zext_transfer_wake_callback_t)(void *context);
 
 /* How an endpoint is bound to its session (zext_transfer_endpoint_bind): 40
- * bytes on a 64-bit target, 20 on a 32-bit one, with no padding. Since
+ * bytes on a 64-bit target, 20 on a 32-bit one, with no padding; a
+ * struct_size of 16 (8), which ends before wake, names none. Since
  * revision @abi-revision(transfer-endpoint-binding); its wake, wake_drop and
  * wake_context since revision @abi-revision(transfer-endpoint-wake). */
 typedef struct zext_transfer_binding_options_t {

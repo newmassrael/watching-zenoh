@@ -315,7 +315,6 @@ struct BatchUntil {
     gives_up: bool,
 }
 
-#[cfg(wz_data_send)]
 impl BatchUntil {
     /// No wait: the batch leaves now or is given up.
     const fn now() -> Self {
