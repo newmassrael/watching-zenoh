@@ -180,6 +180,34 @@ impl Ask {
     }
 }
 
+/// Whether `sent`, what one member sent from some instant on, says the token on `key` of itself behind a
+/// JOIN: all a member that let it go then is told of it, where it asks for nothing and reads no node's life
+/// in its JOIN, as zenoh, zenoh-pico and a wz node of release 0.2.0 do neither.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+pub(super) fn says_behind_a_join<'a>(sent: impl IntoIterator<Item = &'a [u8]>, key: &str) -> bool {
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+
+    let (mut met, mut says) = (false, false);
+    for datagram in sent {
+        walk_datagram(datagram, |message| match message {
+            None => met = true,
+            Some(NetworkMessage::Declare(declare)) if met => {
+                if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                    let on_key = id_and_suffix(&token.keyexpr.body) == (0, Some(key));
+                    says |= on_key && declare.interest_id.as_option().is_none();
+                }
+            }
+            _ => {}
+        });
+    }
+    says
+}
+
 /// Hand `each` what `datagram` carries: `None` for a JOIN, and each network message of its
 /// frame.
 pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<NetworkMessage>)) {
