@@ -6,6 +6,8 @@
 //! drive thread's next step writes them, whether it read something of the link's or not.
 
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+use std::cell::Cell;
+
 use wz_capi_port::{EntityRow, GetOf, GetOrder, ReplyCallback};
 use wz_session_core::qos::CongestionControl;
 
