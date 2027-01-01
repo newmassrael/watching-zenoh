@@ -1356,6 +1356,10 @@ mod searches {
         fn bell(&self) -> Result<Option<ModelBell>, wz_session_core::link::HeapRefused> {
             self.0.bell()
         }
+
+        fn bell_owed(&self) -> Option<bool> {
+            Some(self.1 .0.lock().owes_a_ring())
+        }
     }
 
     fn belled() -> Belled {

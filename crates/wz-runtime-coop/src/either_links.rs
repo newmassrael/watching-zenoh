@@ -301,6 +301,12 @@ impl<K: SessionWake> Beside<K> {
         self.sends.lock().asleep.sleeps()
     }
 
+    /// Whether a send the bell was rung for is still to wake (`LinkWaits::bell_owed`).
+    #[cfg(any(unix, windows))]
+    fn owes_a_ring(&self) -> bool {
+        self.sends.lock().asleep.owes_a_ring()
+    }
+
     /// The wait of a send that named the bell ended, asleep for a link of the program's since `rings`
     /// where it waited for one: the bell, which it may have taken, is rung again for those left.
     #[cfg(any(unix, windows))]
@@ -888,6 +894,14 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             }
         };
         bell.transpose()
+    }
+
+    #[cfg(all(feature = "link-settings", any(unix, windows)))]
+    fn bell_owed(&self) -> Option<bool> {
+        let Sides::Both(_, program) = &self.0 else {
+            return None;
+        };
+        program.beside().map(|beside| beside.owes_a_ring())
     }
 
     // The wake is the system's over both stacks (`Self::wake`), and its mark is lowered as each wait

@@ -1476,6 +1476,14 @@ pub trait LinkWaits: Send + Sync {
         Ok(None)
     }
 
+    /// Of a stack that rings [`Self::bell`] itself, for the sends that sleep in its waits, whether one
+    /// of those the last ring was for is still to wake: the bell is that one's until it did, and a send
+    /// that waited beside it takes it from no wait of its own. `None`, the provided form's, where the
+    /// session alone rings it.
+    fn bell_owed(&self) -> Option<bool> {
+        None
+    }
+
     /// Wait for `wake`, one of this stack's own ([`Self::wake`]), for at most `within_us`
     /// microseconds of the host's time whatever the session's clock reads, so a wait whose program
     /// leaves that clock standing ends still: `false` once that time ran out, `true` where the wait

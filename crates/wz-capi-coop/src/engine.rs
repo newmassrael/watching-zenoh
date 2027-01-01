@@ -7392,9 +7392,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     ///
     /// Where `on` names nothing the send sleeps on the lock's own wait. One that names a link's room or
     /// input sleeps in the stack's, beside the bell; a stack that has none bounds it at a look. While
-    /// the last ring is still to wake another send there, the bell is that one's: this send, which the
-    /// ring told already, sleeps on the lock's own wait until none is left to wake, and its caller
-    /// looks again before it sleeps in the stack's.
+    /// the last ring is still to wake another send there, the bell is that one's
+    /// (`Self::bell_is_anothers`): this send, which the ring told already, sleeps on the lock's own
+    /// wait until none is left to wake, and its caller looks again before it sleeps in the stack's.
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> Slept {
@@ -7408,7 +7408,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         if bound_us == 0 || rooms.closed || seen.is_some_and(|seen| seen != rings) {
             return Slept { rings, moved: true };
         }
-        let others_bell = rooms.in_stack.owes_a_ring() && self.bell.is_some();
+        let others_bell = self.bell_is_anothers(&rooms);
         if on.is_empty() || others_bell {
             #[cfg(all(test, feature = "std"))]
             {
@@ -7421,7 +7421,7 @@ impl<W: LinkWaits> LinkRooms<W> {
                 rooms = lock(&self.rooms);
                 if rooms.closed
                     || rooms.in_stack.rings() != rings
-                    || (others_bell && !rooms.in_stack.owes_a_ring())
+                    || (others_bell && !self.bell_is_anothers(&rooms))
                 {
                     return slept(&rooms);
                 }
@@ -7433,6 +7433,15 @@ impl<W: LinkWaits> LinkRooms<W> {
             return slept(&rooms);
         }
         self.sleep_in_stack(rooms, on, bound_us)
+    }
+
+    /// Whether the bell is for a send the last ring is still to wake, the table's or the stack's own.
+    /// Asked of the stack with the table held: one that wakes for it asks the same way whether any send
+    /// sleeps on the lock's own wait, so neither misses the other.
+    #[cfg(wz_behind_waiters)]
+    fn bell_is_anothers(&self, rooms: &RoomTable) -> bool {
+        self.bell.is_some()
+            && (rooms.in_stack.owes_a_ring() || self.waits.bell_owed() == Some(true))
     }
 
     /// The sleep of [`Self::sleep`] on what `on` names, one at least, in the stack's waits beside the
@@ -7465,7 +7474,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         let mut rooms = lock(&self.rooms);
         let again = rooms.in_stack.wakes(rings);
         let now = rooms.in_stack.rings();
-        let freed = now != rings && !again && rooms.asleep != 0;
+        let told = self.waits.bell_owed().map_or(now != rings, |owed| !owed);
+        let freed = told && !again && rooms.asleep != 0;
         drop(rooms);
         // Taken by this wait, whether it was rung for it or not.
         if again {
