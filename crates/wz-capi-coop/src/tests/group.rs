@@ -8351,7 +8351,7 @@ mod alive {
     /// answer heard whole (row 7), and the one it declared is told alive then. The CONTROL is the ask at
     /// the return. Turned red by a Final read as the end of a whole answer though a number before it is
     /// missing (`MulticastDispatcher::answer_end`), or by one that names an ask before the last
-    /// (`GroupNotes::answers_ask`). Run under each seed of `SEEDS`.
+    /// (`GroupNotes::own_ask`). Run under each seed of `SEEDS`.
     #[test]
     fn a_returned_members_answer_with_a_declaration_lost_is_asked_for_again() {
         use LivelinessSampleKind::{Delete, Put};

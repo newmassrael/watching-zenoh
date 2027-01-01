@@ -85,9 +85,14 @@ fn goes_on_as_pico(world: &mut Hears, node: &mut Living, ms: u64, lost: &mut usi
 /// A session that hears the tokens of [`WATCHED`] and those of each of two keys apart, and a node that holds
 /// `held`, all of it told and asked for no more.
 fn settled_apart(held: &[(u64, &'static str)]) -> (Hears, Living) {
-    let mut world = Hears::opens(LEASE_MS)
-        .watches_on(APART, true)
-        .watches_on(FRESH, true);
+    settled_in(Hears::opens_deaf(LEASE_MS), held)
+}
+
+/// The same in `world`, whose session hears none yet.
+fn settled_in(world: Hears, held: &[(u64, &'static str)]) -> (Hears, Living) {
+    let mut world = [WATCHED, APART, FRESH]
+        .into_iter()
+        .fold(world, |world, key| world.watches_on(key, true));
     world.passes(1_500);
     let mut node = Living::begins(&world, NODE, OLD_AT, false);
     for _ in 0..10 {
@@ -154,4 +159,36 @@ fn a_node_that_holds_a_token_apart_alone_is_known_to_answer() {
     goes_on_as_pico(&mut world, &mut node, 3 * LEASE_MS, &mut 0);
     assert_eq!(kinds(&world.takes_told()), [(Delete, APART)]);
     SessionDrive::close(&*world.session);
+}
+
+/// A session whose rules refuse it the ask on one of the keys apart waits for the answers to the others
+/// alone: what the node took back unheard of the other one is told gone by the end of its answer. Turned red
+/// by an ask that was not made taken for one made (`AskedApart::made`).
+#[cfg(feature = "access-acl-multicast")]
+#[test]
+fn a_key_apart_the_rules_refuse_is_waited_for_by_none() {
+    use wz_router_core::interceptor::AclMessage;
+    use wz_session_core::policy::GovernMulticast;
+
+    for (denied, held) in [(APART, FRESH), (FRESH, APART)] {
+        let rules = crate::tests::group_rules::sending_none(
+            denied,
+            vec![AclMessage::LivelinessQuery, AclMessage::LivelinessToken],
+        );
+        let config = member_config(1, GROUP).with(|config| crate::CoopConfig {
+            traffic_policy: Some(rules),
+            ..config
+        });
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_govern_multicast(GovernMulticast::On)
+            .expect("a build carrying access-acl-multicast admits it on");
+        let world = Hears::joins_under(config, LEASE_MS, policy);
+        let (mut world, mut node) = settled_in(world, &[(1, held), (2, OLD)]);
+        node.takes_back(&world, 1, false);
+        let asked = goes_on_as_pico(&mut world, &mut node, LEASE_MS, &mut 0);
+        assert_eq!(asked, 1, "CONTROL: {denied} is not asked for");
+        assert_eq!(kinds(&world.takes_told()), [(Delete, held)], "{denied}");
+        SessionDrive::close(&*world.session);
+    }
 }
