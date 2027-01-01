@@ -1513,3 +1513,29 @@ fn a_bind_that_keeps_no_wake_runs_its_drop() {
         world.end(Some(session));
     }
 }
+
+/// A program built before the wake states the struct up to its time base, the base of this major:
+/// it is bound as before, and what lies past its size is not read, whatever it holds. Turned red by a
+/// base raised to the whole struct, or by a read past the program's `struct_size`.
+#[test]
+fn a_program_of_the_base_is_bound_and_no_wake_is_read_of_it() {
+    let world = World::new();
+    let woken = Woken::default();
+    // SAFETY: every endpoint and session is let go of before the world ends, and what the wake
+    // counts in outlives them.
+    unsafe {
+        let session = open(&world, true, c"on", 4);
+        let loan = z_session_loan(session.place());
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let mut this = endpoint(1, &mut storage);
+        let keys = [CONTROL.as_ptr(), PIECES.as_ptr()];
+        let options = zext_transfer_binding_options_t {
+            struct_size: core::mem::offset_of!(zext_transfer_binding_options_t, wake),
+            ..woken.options(&world)
+        };
+        assert_eq!(bind(&this, loan, &keys, &options).0, Z_OK);
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut this));
+        assert_eq!((woken.calls(), woken.drops()), (0, 0));
+        world.end(Some(session));
+    }
+}
