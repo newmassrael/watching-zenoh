@@ -1413,7 +1413,7 @@ fn a_token_lost_of_a_node_that_comes_to_a_session_long_alone_is_told() {
 /// (`docs/group-token-knowledge.md`, row 2). Beside it stands a node that puts nothing, holds no token
 /// and names its keys by a list, which hears each of those asks and goes on
 /// (`super::group_wire::harms`). The CONTROLs are the token held before, told and told gone, and an ask
-/// for the tokens. Turned red by an ask to say them again alone (`GroupFace::asks_tokens`), which neither
+/// for the tokens. Turned red by an ask to say them again alone (`GroupFace::ask_every_token`), which neither
 /// reads, or by one in a form the second node leaves the group for (`group_ask::KeyedAsk`).
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]

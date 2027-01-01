@@ -717,6 +717,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             JoinEnds::Ended(left) => (left, None),
             JoinEnds::Oldest(leaves) => (Lapsed::NONE, Some(leaves)),
         };
+        let took_anothers = left.lost.is_some();
         let sent = next_reliable(&baseline, qos_next_sns.as_ref());
         let ring = sn::mask_from_res(baseline.sn_res);
         let found = here.filter(|row| self.standing_at(*row).is_some());
@@ -868,9 +869,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         if met.outcome == JoinOutcome::Admitted {
             if !self.owes_join.answered_by(next, now_ms) {
-                // One that comes back past its lease is no such: a lease lies between two.
-                let again = self.stands_beside(home, row) || met.left.is_some();
-                self.owes_join.owe(now_ms, again);
+                // At an address another node had just before, as one that opens again and again under
+                // another id. One known by its id is met at a new address of it as one never met: each of
+                // its sockets is another that heard none of the JOINs before.
+                self.owes_join.owe(now_ms, took_anothers);
             }
         } else if doubted {
             // One that may have opened its transport anew takes nothing of this session before its JOIN.
@@ -1248,7 +1250,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether that ask is to have the one for tokens with it, which every node ends an answer to
-    /// (`crate::group_ask::TokenAsk`), though no subscriber hears them: something one of them said so was
+    /// (`crate::group_ask::KeyedAsk`), though no subscriber hears them: something one of them said so was
     /// dropped since it was asked, or since something of it was missed. Not of one met late that was asked
     /// nothing yet: two nodes of zenoh-pico that answer with a token by one id have a third open its
     /// transport anew.
@@ -1295,11 +1297,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// Whether the node of the tag `sender` ended its answer to each of those, `many` of them: the end of its
-    /// answer to the ask made behind them is the end of theirs only then.
+    /// Whether the node of the tag `sender` ended its answer to each of the first `many` of those: the end of
+    /// its answer to an ask made behind them is the end of theirs only then.
     pub fn apart_answered(&self, sender: u64, many: u16) -> bool {
         let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
-        seat.is_some_and(|seat| seat.apart.get() == many)
+        seat.is_some_and(|seat| seat.apart.get() >= many)
     }
 
     /// The node of the tag `sender` ended an answer.

@@ -7099,7 +7099,7 @@ mod alive {
     /// chosen by no knowledge of them (`docs/group-token-knowledge.md`, rules 1 and 2). It is so beside
     /// one that began at 0 or counts from another number, and holds a token or none. The CONTROLs are the
     /// ask to say them again, and none for those that stand before the loss. Turned red by an ask that
-    /// waits for what a member shows (`GroupFace::asks_tokens`). Run under each seed of `SEEDS`.
+    /// waits for what a member shows (`GroupFace::may_ask_tokens`). Run under each seed of `SEEDS`.
     #[test]
     fn a_lost_token_is_asked_for_of_the_group_whoever_else_is_there() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7328,7 +7328,7 @@ mod alive {
     /// one begun again says its tokens itself: neither is asked. The token is told there again once: with
     /// the JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest beside that for the tokens.
-    /// Turned red by an ask for tokens in another form (`GroupAsk::Tokens`), or by one made of a node of
+    /// Turned red by an ask for tokens in another form (`GroupAsk::Keyed`), or by one made of a node of
     /// which nothing is missing (`group_member.scxml`, `known.back`). Run under each seed of `SEEDS`.
     #[test]
     fn a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it() {
@@ -7553,7 +7553,7 @@ mod alive {
     /// told alive again, once, however long the node has been gone, whether the session's own link ended
     /// behind the member's lease or not. The group is asked in the one form such a node stays for, and so
     /// it is for a member that declared nothing it heard. The CONTROL is the token told alive and gone.
-    /// Turned red by an ask held back beside such a node, or by one in another form (`GroupAsk::Tokens`).
+    /// Turned red by an ask held back beside such a node, or by one in another form (`GroupAsk::Keyed`).
     /// Run under each seed of `SEEDS`.
     #[test]
     fn a_node_gone_for_good_holds_back_no_lost_members_token() {

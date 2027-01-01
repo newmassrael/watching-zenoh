@@ -80,7 +80,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Mark the lines of the node tagged `member` in the row of the group's face as `duty` has it
-    /// (`TableViewMut::mark_member`), by which tokens an ask of the group is for.
+    /// (`TableViewMut::mark_member`), by what the asks of the group are for.
     fn mark_lines(&mut self, member: u64, duty: Duty) {
         #[cfg(feature = "threads")]
         self.let_go();
@@ -90,19 +90,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let core = &mut held.0;
         let tables = tables(&core.app);
-        #[cfg(feature = "liveliness")]
         let nth = super::group_at(&core.faces, at).map(|group| group.nth());
-        #[cfg(feature = "liveliness")]
-        let asks = |key: &str| super::asks_tokens_on(tables, nth, key);
-        #[cfg(not(feature = "liveliness"))]
-        let asks = |_: &str| false;
         if let Some(place) = core.faces.get_mut(at) {
             let mut remote = place.row.peer.remote_mut();
             remote.mark_member(
                 member,
                 duty,
                 tables.last_entity_id(),
-                wz_session_core::thin_call::Consult::new(&asks),
+                wz_session_core::declare::remote::AsksKey::new(&mut |kind, key| {
+                    key.is_some_and(|key| {
+                        super::asks_on(tables, nth, (Some(true), true), (kind, key))
+                    })
+                }),
             );
         }
     }

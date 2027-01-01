@@ -3416,7 +3416,7 @@ mod tests {
         let mut takes = |now_ms, port: Option<u16>| {
             if let Some(port) = port {
                 // The port before the last is let go, so the table has room and the last one stands.
-                dispatcher.close_by_src(at(port - 2));
+                let _ = dispatcher.close_by_src(at(port - 2), now_ms);
                 wire.inbound.push_back((join_of([0x11; 4]), at(port)));
             }
             let mut quiet = |_: IterationEvent<'_, '_>| {};

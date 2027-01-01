@@ -896,7 +896,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Mark what the member `sender` declared as `duty` of its node's machine has it: `given` is the
-    /// last entity id handed out, and `asked` whether an ask is for the tokens on a key.
+    /// last entity id handed out, and `asked` whether an ask is for what is of a kind on a key.
     ///
     /// Of a life in doubt or over it is held under no name of its own, as the node may number what it
     /// declares anew; of one that goes on, under the names it said it by.
@@ -910,7 +910,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &P::Keys,
         (sender, duty): (u64, Duty),
         given: EntityId,
-        asked: Consult<'_, str>,
+        mut asked: AsksKey<'_>,
     ) {
         if duty == Duty::KeepFormer {
             self.renames(keys, sender, true);
@@ -923,7 +923,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             Duty::SettleLines => marks.settled(),
             Duty::EndLife => {
                 let recent = marks.life == Life::SinceJoin && !marks.untold;
-                if recent && (kind != DeclKind::Token || asked.call(key)) {
+                if recent && asked.call(kind, Some(key)) {
                     marks.settled().unsure()
                 } else {
                     marks.doubted(false)
@@ -1965,8 +1965,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
 
     /// Mark what the node tagged `sender` of a group declared as `duty` of its machine has it, and nothing
     /// for one that marks none. `given` is the last entity id handed out, by which who holds a token that
-    /// is sure no more is told from who comes later, and `asked` whether an ask is for the tokens on a
-    /// key. What a life that is over leaves is to be told gone (`MemberRows::former_of`), but for what was
+    /// is sure no more is told from who comes later, and `asked` whether an ask is for what is of a kind on
+    /// a key. What a life that is over leaves is to be told gone (`MemberRows::former_of`), but for what was
     /// said since its last JOIN, which may be of either life, where an ask is for it.
     #[cfg(all(
         feature = "session-multicast",
@@ -1975,19 +1975,13 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     ))]
     #[cold]
     #[inline(never)]
-    pub fn mark_member(
-        &mut self,
-        sender: u64,
-        duty: Duty,
-        given: EntityId,
-        asked: Consult<'_, str>,
-    ) {
+    pub fn mark_member(&mut self, sender: u64, duty: Duty, given: EntityId, asked: AsksKey<'_>) {
         let (peer, keys) = self.parts();
         peer.mark_member(keys, (sender, duty), given, asked);
     }
 
-    /// The node tagged `sender` is asked for what it declares, its tokens on the keys `asked` answers
-    /// `true` of among that: a whole answer that leaves one of them out ends it, sure or not.
+    /// The node tagged `sender` is asked for what it declares that `asked` names, by its kind and its key: a
+    /// whole answer that leaves one of them out ends it, sure or not.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
@@ -1995,10 +1989,10 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     ))]
     #[cold]
     #[inline(never)]
-    pub fn asked_lines(&mut self, sender: u64, asked: Consult<'_, str>) {
+    pub fn asked_lines(&mut self, sender: u64, mut asked: AsksKey<'_>) {
         let (peer, keys) = self.parts();
         peer.change_member(keys, sender, 0, &mut |kind, key, marks| {
-            marks.asked(kind != DeclKind::Token || asked.call(key))
+            marks.asked(asked.call(kind, Some(key)))
         });
     }
 
@@ -3840,7 +3834,7 @@ mod tests {
                 keys,
                 (1, Duty::DoubtLife),
                 7,
-                Consult::new(&|_: &str| false),
+                AsksKey::new(&mut |_, _| false),
             );
             let second = says(&mut peer, "second");
             let (reads, ()) = crate::slot_map::finds::of(|| {
@@ -3848,7 +3842,7 @@ mod tests {
                     keys,
                     (1, Duty::DoubtLife),
                     7,
-                    Consult::new(&|_: &str| false),
+                    AsksKey::new(&mut |_, _| false),
                 )
             });
             let held: Vec<_> = peer.iter_declared(keys, kind).collect();
@@ -3925,7 +3919,7 @@ mod tests {
             keys,
             (1, Duty::DoubtLife),
             7,
-            Consult::new(&|_: &str| false),
+            AsksKey::new(&mut |_, _| false),
         );
         let sure = peer.least_row(keys, kind, member_ids(1), &mut |said| said.known(kind));
         assert_eq!(sure, None);
@@ -3982,7 +3976,7 @@ mod tests {
                 keys,
                 (1, Duty::DoubtLife),
                 8,
-                Consult::new(&|_: &str| false),
+                AsksKey::new(&mut |_, _| false),
             );
             assert!(held(&peer).iter().all(|(id, _)| id & NAMELESS != 0));
             assert_eq!(
@@ -3993,7 +3987,7 @@ mod tests {
                 keys,
                 (1, Duty::KeepFormer),
                 8,
-                Consult::new(&|_: &str| false),
+                AsksKey::new(&mut |_, _| false),
             );
             assert_eq!(held(&peer), before);
         }
@@ -4027,7 +4021,7 @@ mod tests {
                 keys,
                 (1, Duty::DoubtLife),
                 8,
-                Consult::new(&|_: &str| false),
+                AsksKey::new(&mut |_, _| false),
             );
             assert!(peer.bind(keys, kind, of(4), "other", said).is_some());
             peer
@@ -4049,7 +4043,7 @@ mod tests {
             keys,
             (1, Duty::KeepFormer),
             8,
-            Consult::new(&|_: &str| false),
+            AsksKey::new(&mut |_, _| false),
         );
         assert_eq!(
             rows(&kept, &|marks| !marks.former()),
@@ -4062,7 +4056,7 @@ mod tests {
         for asked in [true, false] {
             let mut over = doubted();
             let mut view = crate::table_view::TableViewMut::new(&mut over, keys);
-            view.mark_member(1, Duty::EndLife, 9, Consult::new(&|_: &str| asked));
+            view.mark_member(1, Duty::EndLife, 9, AsksKey::new(&mut |_, _| asked));
             let of_the_life = rows(&over, &|marks| marks.former());
             assert_eq!(of_the_life.len(), if asked { 2 } else { 3 }, "{asked}");
             // The one that may be of either life is said by no number the next may give another.

@@ -973,9 +973,12 @@ pub enum Rides {
     /// A body that lays out three: a group's ask for what stands on a key (`group_ask::KeyedAsk`).
     #[cfg(feature = "link-loss-count")]
     Three = 3 << 1,
-    /// One of four: that ask with the one for tokens said again beside it.
+    /// One of four: that ask with the one for tokens said again beside it, or the one for the keys.
     #[cfg(feature = "link-loss-count")]
     Four = 4 << 1,
+    /// One of five: that ask with both.
+    #[cfg(feature = "link-loss-count")]
+    Five = 5 << 1,
 }
 
 impl Rides {
@@ -9194,7 +9197,8 @@ mod tests {
     }
 
     /// A held reply is one message, and the only one its link's read holds; a pair is two, a
-    /// group's ask for tokens three or four, and none of those of a hold. Turned red by a ride read as another (`Rides::is_held`, `Rides::messages`).
+    /// group's ask three to five, and none of those of a hold. Turned red by a ride read as another
+    /// (`Rides::is_held`, `Rides::messages`).
     #[test]
     fn a_ride_says_how_many_messages_it_lays_out_and_whether_it_is_held() {
         assert_eq!(Rides::Alone.messages(), 1);
@@ -9206,7 +9210,12 @@ mod tests {
         }
         #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         {
-            for (rides, messages) in [(Rides::Pair, 2), (Rides::Three, 3), (Rides::Four, 4)] {
+            for (rides, messages) in [
+                (Rides::Pair, 2),
+                (Rides::Three, 3),
+                (Rides::Four, 4),
+                (Rides::Five, 5),
+            ] {
                 assert_eq!(rides.messages(), messages);
                 #[cfg(feature = "transport-batching")]
                 assert!(!rides.is_held());

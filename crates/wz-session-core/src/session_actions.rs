@@ -14731,7 +14731,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.go_on_from(numbers);
     }
 
-    /// Lay the group's JOIN, which says `list` as [`Self::send_join_of_list`]'s does, ahead of the
+    /// Lay the group's JOIN, which says `says` as [`Self::send_join`]'s does, ahead of the
     /// message sent next on `conduit`, so the two leave in one datagram: whether it lies there, for the
     /// send of that message ([`Self::send_message`]) to go behind, and [`Self::take_back_join`] then.
     /// `begins` is whether the message is the first of a window told whole
@@ -14748,12 +14748,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_lays_ahead)]
     #[cold]
     #[inline(never)]
-    pub fn lay_join_of_list(
+    pub fn lay_join_saying(
         &self,
         conduit: crate::transport_tx::Conduit,
         begins: bool,
         params: &crate::multicast_params::MulticastParams,
-        list: Option<u64>,
+        says: &crate::multicast_join::JoinSays,
     ) -> bool {
         let priority = self.conduit_priority(conduit.priority);
         let route = self.route();
@@ -14766,13 +14766,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = crate::transport_tx::FrameClass::of(
             crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
         );
-        crate::multicast_join::encode_join_of_list(params, &next, list, &mut join)
+        crate::multicast_join::encode_join_saying(params, &next, says, &mut join)
             .ok()
             .and_then(|len| join.get(..len))
             .is_some_and(|join| route.lay_ahead(priority, class, join))
     }
 
-    /// Take back the JOIN [`Self::lay_join_of_list`] laid on `conduit`, where no message came to be
+    /// Take back the JOIN [`Self::lay_join_saying`] laid on `conduit`, where no message came to be
     /// written behind it: refused before its conduit, as by a link that ended.
     #[cfg(wz_lays_ahead)]
     pub fn take_back_join(&self, conduit: crate::transport_tx::Conduit) {

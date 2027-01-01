@@ -124,7 +124,8 @@ enum Takes {
     Asked,
     /// Those, and its tokens on any other key that may be over (the same).
     Unsaid,
-    /// Its subscribers and queryables it did not say again since ([`MemberRows::rest_of`]).
+    /// Its subscribers and queryables such an ask was for, as its tokens, and those of a life that may be
+    /// over ([`MemberRows::rest_of`]).
     Rest,
     /// Those of a life that may be over ([`MemberRows::former_of`]).
     Former,
@@ -141,13 +142,12 @@ impl Takes {
     ) -> bool {
         use crate::declare::remote::{DeclKind, Word};
         let marks = said.marks(kind);
+        let asked = matches!(marks.word, Word::Asked | Word::Again);
         match self {
             Self::Every => true,
-            Self::Asked => {
-                kind == DeclKind::Token && matches!(marks.word, Word::Asked | Word::Again)
-            }
+            Self::Asked => kind == DeclKind::Token && asked,
             Self::Unsaid => kind == DeclKind::Token && marks.word != Word::Sure,
-            Self::Rest => kind != DeclKind::Token && marks.word != Word::Sure,
+            Self::Rest => kind != DeclKind::Token && (asked || marks.former()),
             Self::Former | Self::Ended => marks.former(),
         }
     }
@@ -181,7 +181,9 @@ impl MemberRows {
     }
 
     /// The subscribers and queryables of the member tagged `sender` that its answer to the ask that is
-    /// out is the end of, as [`Self::asked_of`] its tokens.
+    /// out is the end of, as [`Self::asked_of`] its tokens: those on a key it was asked for on, and with
+    /// them each of a life that may be over, as none of them is told to anyone to be taken back. Any other
+    /// stands until its node says so, or its life is over.
     #[cold]
     pub const fn rest_of(sender: u64) -> Self {
         Self {

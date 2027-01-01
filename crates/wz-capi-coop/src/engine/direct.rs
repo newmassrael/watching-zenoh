@@ -3983,6 +3983,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         time_out_gets(session, now_us);
     }
 
+    /// Whether the answer to an ask on `group::EVERY_KEY` tells every subscriber and queryable this session
+    /// tells the group (`replay::tells_a_verbatim`).
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    #[cold]
+    #[inline(never)]
+    fn tells_all_to_every(&mut self) -> bool {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        self.engine.live().is_some_and(|held| {
+            let core = &held.0;
+            super::group_at(&core.faces, at).is_some_and(|group| {
+                !super::replay::tells_a_verbatim(tables(&core.app), group.nth())
+            })
+        })
+    }
+
     /// A group member's Interest, answered on the group from the session's tables and handed to
     /// no plane (`Dispatch::member_ask`): under the group row's send place and the session's lock,
     /// taken as every send on the row takes them (`PlaceTurn`), with the read's slot held, so
@@ -4013,6 +4030,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !group.notes.answers_interests() {
             return false;
         }
+        // The member asks for every subscriber and queryable, and this session holds none an answer to
+        // that is not of.
+        #[cfg(feature = "interest-answer")]
+        let tells_all = (record.interest())
+            .is_some_and(wz_session_core::interest_build::asks_group_entities)
+            && self.tells_all_to_every();
         // Whatever the Interest but its end asks, answered or not, it is of a member
         // that takes nothing of this session before a JOIN of it. One owed goes ahead of the answer,
         // its time come or not. One an ask alone waits for has the Interest kept for behind it, and one
@@ -4032,6 +4055,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 .and_then(wz_session_core::interest_build::asked_that_stand)
             {
                 group.notes.note_asked(record.sender(), kinds);
+            }
+            #[cfg(feature = "interest-answer")]
+            if tells_all {
+                use wz_session_core::interest_build::InterestKinds;
+                let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+                group.notes.note_asked(record.sender(), kinds.bits());
             }
             joins = group.notes.take_owed_join();
             // A build that keeps no ask sends the JOIN ahead of the answer, however long ago the last left.

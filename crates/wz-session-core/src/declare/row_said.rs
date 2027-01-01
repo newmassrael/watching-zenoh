@@ -118,12 +118,12 @@ impl Audience {
     }
 }
 
-/// How many codes of [`Marks`] say no ask of a key: those an entity's row holds.
+/// How many codes of [`Marks`] say no ask.
 const UNASKED_CODES: u32 = 12;
 
-/// How many codes of [`Marks`] say no ask of one that is not sure: those an entity's row holds, in the four
-/// bits it has for them. The ones from [`UNASKED_CODES`] on are of [`Word::Again`].
-const ENTITY_CODES: u32 = 16;
+/// The first code of [`Marks`] of [`Word::Asked`]: those from [`UNASKED_CODES`] to here are of
+/// [`Word::Again`].
+const ASKED_CODES: u32 = 16;
 
 /// How many codes there are.
 const CODES: u32 = 24;
@@ -135,7 +135,7 @@ impl Marks {
         let untold = self.untold as u32;
         match self.word {
             Word::Again if !self.former() => UNASKED_CODES | untold << 1 | life,
-            Word::Asked => ENTITY_CODES | untold << 2 | life,
+            Word::Asked => ASKED_CODES | untold << 2 | life,
             word => {
                 // One of a life that may be over is unsure whatever it says.
                 let at = if self.former() {
@@ -162,7 +162,7 @@ impl Marks {
                 _ => Life::Before,
             }
         }
-        if code >= ENTITY_CODES {
+        if code >= ASKED_CODES {
             return Self {
                 word: Word::Asked,
                 life: life(code & 3),
@@ -309,10 +309,10 @@ impl Marks {
 /// [`GIVEN_IDS`], and the id.
 ///
 /// Of a subscriber or a queryable: whether the peer declared it `complete`, which only a queryable
-/// states, in the lowest bit; how its key met the session's write filters ([`Met`]), in the twelve bits
+/// states, in the lowest bit; how its key met the session's write filters ([`Met`]), in the eleven bits
 /// past it and the low fourteen of the second half; whether the peer said it in answer to an Interest
-/// alone ([`Self::answers`]), in the top bit of the first half; and its marks, in the two bits left in
-/// each half.
+/// alone ([`Self::answers`]), in the top bit of the first half; and the code of its marks, in the three
+/// bits left in the first half and the two in the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowSaid([u16; 2]);
 
@@ -332,13 +332,14 @@ const _: () = assert!(
 const ANSWERS: u16 = 1 << 15;
 
 /// The bits of the first half of an entity's row [`Met`] takes.
-const WHICH: u16 = 0x1ffe;
+const WHICH: u16 = 0x0ffe;
 
 /// The bits of the second half of an entity's row [`Met`] takes.
 const READ_AT: u16 = 0x3fff;
 
-/// Where the lower two bits of the code of an entity's marks lie in the first half of its room.
-const LOW_MARKS: u32 = 13;
+/// Where the lower three bits of the code of an entity's marks lie in the first half of its room.
+const LOW_MARKS: u32 = 12;
+const _: () = assert!(CODES <= 1 << 5, "an entity's row holds every code");
 
 /// Where the upper two lie in the second.
 const HIGH_MARKS: u32 = 14;
@@ -455,13 +456,12 @@ impl RowSaid {
     pub fn marks(self, kind: DeclKind) -> Marks {
         Marks::of(match kind {
             DeclKind::Token => self.word() / GIVEN_IDS,
-            _ => u32::from(self.0[0] >> LOW_MARKS & 3 | (self.0[1] >> HIGH_MARKS) << 2),
+            _ => u32::from(self.0[0] >> LOW_MARKS & 7 | (self.0[1] >> HIGH_MARKS) << 3),
         })
     }
 
     /// The same declaration of `kind`, of which `marks` is known. A token taken back over another link
-    /// carries none: its row stands for its own word alone. Of a subscriber or a queryable that is not
-    /// sure no ask is told apart, as each is on it.
+    /// carries none: its row stands for its own word alone.
     #[cfg_attr(feature = "session-multicast", inline(never))]
     pub fn marked(self, kind: DeclKind, marks: Marks) -> Self {
         if kind == DeclKind::Token {
@@ -472,15 +472,11 @@ impl RowSaid {
             let at = marks.code().wrapping_mul(GIVEN_IDS);
             return Self::of_word(at.wrapping_add(self.given()));
         }
-        let word = match marks.word {
-            Word::Asked => Word::Unsure,
-            word => word,
-        };
-        // Below `ENTITY_CODES`, in four bits.
-        let code = Marks { word, ..marks }.code() as u16;
+        // Below `CODES`, in five bits.
+        let code = marks.code() as u16;
         Self([
-            self.0[0] & !(3 << LOW_MARKS) | (code & 3) << LOW_MARKS,
-            self.0[1] & READ_AT | (code >> 2) << HIGH_MARKS,
+            self.0[0] & !(7 << LOW_MARKS) | (code & 7) << LOW_MARKS,
+            self.0[1] & READ_AT | (code >> 3) << HIGH_MARKS,
         ])
     }
 
@@ -754,14 +750,8 @@ mod tests {
                         (said.complete(), said.answers(), said.met().under(last)),
                         (complete, answers, Some(Meeting::alone(nth)))
                     );
-                    // Each ask is on every one of them.
-                    let read = said.marks(kind);
-                    let word = match marks.word {
-                        Word::Asked => Word::Unsure,
-                        word => word,
-                    };
-                    assert_eq!(read, Marks { word, ..marks });
-                    assert_eq!(said.unheard(kind), word != Word::Sure);
+                    assert_eq!(said.marks(kind), marks);
+                    assert_eq!(said.unheard(kind), marks.word != Word::Sure);
                 }
             }
         }

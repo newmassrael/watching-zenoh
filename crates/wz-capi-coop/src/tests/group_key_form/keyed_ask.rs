@@ -134,10 +134,10 @@ impl Node<'_> {
 /// Each time a session asks its group for the subscribers and queryables that stand, for a member that
 /// never answers and for one met anew too, a node that hears that datagram and nothing before it takes the
 /// ask and knows its key, so it answers; and no ask is for them on every key, at which a node that holds a
-/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. Where the session
-/// holds a list and missed what may be a key of the member's, the keys it numbers are asked for ahead of
-/// them in the same datagram. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
-/// whose key was declared in a datagram before (`KeyedAsk::write_wire`), or by one that leaves without the
+/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. The keys
+/// it numbers, by which it may name what it answers, are asked for ahead of them in the same datagram,
+/// whether the session holds a list or not. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
+/// whose key was declared in a datagram before or with no ask for the keys (`KeyedAsk::write_wire`), or by one that leaves without the
 /// JOIN ahead of it (`GroupTx::behind_a_join`), the first alone or any after it.
 #[test]
 fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
@@ -187,7 +187,7 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
                 "{} of {asks}, {case}: {wrong:#?}",
                 wrong.len()
             );
-            assert_eq!(numbered != 0, listed, "{case}");
+            assert_eq!(numbered, asks, "{case}");
             close(&[&session]);
         }
     });
@@ -220,7 +220,7 @@ fn counted(session: &Member, key: &str) -> Arc<Mutex<Vec<bool>>> {
 /// answer to an ask on `**` leaves it out whether it stands or not. Where a write filter of the session
 /// counts it the group is asked for it on the filter's key, so one taken back unheard is told gone, and one
 /// that stands stays. The CONTROL is the same on a key `**` is for. Turned red by a row let go of by an ask
-/// that was not for it (`RemoteDeclPeer::mark_asked`), or by no ask for the filter's key
+/// that was not for it (`RemoteDeclPeer::asked_lines`), or by no ask for the filter's key
 /// (`next_verbatim_filter`).
 #[test]
 fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
@@ -270,7 +270,7 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
 /// What a member holds on such a key stays known to a session no write filter of which counts it, whose
 /// asks are not for it: the answers that leave it out end nothing. The CONTROL is a subscriber on a key
 /// `**` is for, which the answers leave out as its node took it back unheard. Turned red by a row let go of
-/// by an ask that was not for it (`Session::mark_asked`).
+/// by an ask that was not for it (`Groups::mark_asked`).
 #[test]
 fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
     each_seed(|seed| {

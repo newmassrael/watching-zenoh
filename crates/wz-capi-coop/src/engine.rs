@@ -16509,7 +16509,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// key a wildcard stands for, with an ask for each to say its own again, by which one that reads it says
     /// them as it declared them (`GroupFace::ask_every_token`), and ahead of that on the key of each subscriber
     /// that names a chunk none stands for. A subscriber that asks for the history and a get ask for theirs as they are
-    /// declared.
+    /// declared. The rest is asked for on every key a wildcard stands for, and ahead of that on the key of
+    /// each write filter that names a chunk none stands for (`GroupFace::ask_met`).
     ///
     /// Nothing on a group the session asks nothing of
     /// (`GroupDeclarations::asks_for_liveliness`), whose upstream answers no member's Interest
@@ -16520,12 +16521,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// The group at the place first of the two was asked for what its nodes declare, the one tagged by the
-    /// second among them: each line of it that is not sure is of this ask from here on, its subscribers and
-    /// queryables, and its `tokens` where those were asked for too: on every key a wildcard stands for, and
-    /// with `true` on that of each of the session's subscribers that names a chunk none stands for
-    /// (`next_verbatim`).
+    /// second among them: a whole answer is the end of each line of it that an ask was for and that it leaves
+    /// out (`asks_on`, by its `tokens` and its `filters`).
     #[cfg(all(feature = "group", feature = "declare"))]
-    fn mark_asked(&mut self, member: (usize, u64), tokens: Option<bool>);
+    fn mark_asked(&mut self, member: (usize, u64), tokens: Option<bool>, filters: bool);
 
     /// Read the end of the session of the group whose row lies at place `at`, which ended on its
     /// own (its link was lost, or did not open), at `now_us`, a reading of the session's clock:
@@ -16615,20 +16614,38 @@ fn next_verbatim_filter<Abi: EngineCallbacks>(
         .find(|(.., key)| names_verbatim(key))
 }
 
-/// Whether an ask of the group `nth` for the tokens of its nodes is for those on `key`: the key every
-/// member asks by meets it, or one of the session's own that names what that one does not
-/// ([`next_verbatim`]). By the first alone where there is no `nth`.
-#[cfg(all(feature = "group", feature = "liveliness"))]
-fn asks_tokens_on<Abi: EngineCallbacks>(
+/// Whether the asks of the group `nth` for what its nodes declare are for one of `kind` on `key`: the key
+/// every member asks by meets it, or one of the session's own that names what that one does not, a
+/// liveliness subscriber's for a token ([`next_verbatim`]) and a write filter's of its plane for the rest
+/// ([`next_verbatim_filter`]). With `tokens` the tokens are asked for, and on those keys too where it is
+/// `true`, as the rest is with `filters`. By the first key alone where there is no `nth`.
+#[cfg(all(feature = "group", feature = "declare"))]
+fn asks_on<Abi: EngineCallbacks>(
     tables: &CoopTables<Abi>,
     nth: Option<group::NthGroup>,
-    key: &str,
+    (tokens, filters): (Option<bool>, bool),
+    (kind, key): (wz_session_core::declare::remote::DeclKind, &str),
 ) -> bool {
+    use wz_session_core::declare::remote::DeclKind;
     use wz_session_core::keyexpr_match::keyexpr_intersects;
-    let next = |from| next_verbatim(tables, nth?, from);
-    let mut own = core::iter::successors(next(0), |(past, _)| next(*past));
-    keyexpr_intersects(group::EVERY_KEY, key)
-        || own.any(|(_, asked)| keyexpr_intersects(asked, key))
+    let of_tokens = kind == DeclKind::Token;
+    if of_tokens && (cfg!(not(feature = "liveliness")) || tokens.is_none()) {
+        return false;
+    }
+    if keyexpr_intersects(group::EVERY_KEY, key) {
+        return true;
+    }
+    #[cfg(feature = "liveliness")]
+    if of_tokens {
+        let next = |from| next_verbatim(tables, nth.filter(|_| tokens == Some(true))?, from);
+        let mut own = core::iter::successors(next(0), |(past, _)| next(*past));
+        return own.any(|(_, asked)| keyexpr_intersects(asked, key));
+    }
+    let next = |from| next_verbatim_filter(tables, nth.filter(|_| filters)?, from);
+    let mut own = core::iter::successors(next(0), |(past, ..)| next(*past));
+    own.any(|(_, queryables, asked)| {
+        queryables == (kind == DeclKind::Queryable) && keyexpr_intersects(asked, key)
+    })
 }
 
 /// The group a write addressed to `node`, which falls back to its groups, is sent on, as `reach`
@@ -16908,22 +16925,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         #[cfg(not(feature = "liveliness"))]
         let tokens = false;
         let beside = group::Beside { keys, tokens };
-        let (asked, left) = push.together(|| {
+        let ask = || {
+            let refused = group.refuses_rest(push);
+            if keys && refused {
+                return None;
+            }
             let first = tables_mut(app).take_entity_id()?;
             let mut nth = first;
-            // The asks ahead of it have the ids before its own, taken here too, and all are of one four: the
-            // count of a session's asks goes from its last on to its first behind the last of one
-            // (`multicast_dispatch::group_ask_id`).
+            // The asks ahead of it have the counts before its own, taken here too, and those for the
+            // tokens are of one four with it: the count of a session's asks goes from its last on to its
+            // first behind the last of one (`multicast_dispatch::group_ask_id`).
             while !beside.counts_ask(nth) || nth.wrapping_sub(first) < beside.ahead() {
                 nth = tables_mut(app).take_entity_id()?;
             }
-            let id = group.ask_id(push, nth, keys);
-            // Whether every key of its own was asked for: one the session's rules refuse, or that no
-            // datagram holds, is not.
-            #[cfg(feature = "liveliness")]
-            let mut verbatim = tokens;
-            #[cfg(not(feature = "liveliness"))]
-            let verbatim = false;
+            let id = group.ask_id(push, nth);
             // What this session declares is the answer of one member more to each.
             let own = |id, [keyexprs, rest, tokens]: [bool; 3], key| replay::MemberAsk {
                 id: u64::from(id),
@@ -16933,37 +16948,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 tokens,
                 key,
             };
-            #[cfg(feature = "liveliness")]
+            // The keys the members number, which an answer may name what it says by, are asked for in the
+            // frame of the first ask made. Where one of them was not heard, an end is read for them too:
+            // of the ask on every key for the tokens, or for the rest where none is for those, which they
+            // are asked for with again, as either datagram may be lost.
+            let keys_id = u64::from(push.keys_ask(id));
+            let mut named = (!refused).then_some(keys_id);
+            // Each ask on a key of the session's own, and whether all were made: one its rules refuse, or
+            // that no datagram holds, is not.
             let mut apart = group::AskedApart::NONE;
+            #[cfg(feature = "liveliness")]
+            let mut verbatim = tokens;
             #[cfg(not(feature = "liveliness"))]
-            let apart = ();
+            let verbatim = false;
+            let mut filters = true;
             // Whether those that stand were asked for, by this session's hearing or beside the keys.
             #[cfg(feature = "liveliness")]
             let mut told = None;
             #[cfg(feature = "liveliness")]
             if tokens {
-                if keys && group.refuses_rest(push) {
-                    return None;
-                }
                 // Ahead of the one on every key, the end of whose answer is the end of these too where the
-                // member ended its answer to each (`GroupNotes::answer_ended`). The numbers of its keys are asked for with the
-                // first of them, as its answer may name them so, and by the same ask with that one again, as
-                // either datagram may be lost: one that hears both is asked for the same once more.
-                let mut named = keys.then(|| u64::from(push.keys_ask(id)));
+                // member ended its answer to each (`GroupNotes::answer_ended`).
                 let mut from = 0;
                 while let Some((past, key)) = next_verbatim(tables(app), group.nth(), from) {
-                    let id = tables(app).next_entity_id()?;
+                    let id = push.ask_apart(tables(app).next_entity_id()?);
                     // Whether it left is the whole's to say (`GroupTx::together`).
-                    let asked = group.ask_tokens_held(push, (id, key), (None, named.take()));
+                    let asked = group.ask_tokens_held(push, (id, key), (None, named));
                     if asked {
                         let _ = tables_mut(app).take_entity_id();
-                        apart.made(id);
+                        apart.made(id, true);
+                        named = None;
                     }
                     verbatim &= asked;
                     from = past;
                 }
+                let beside = named.take().or(keys.then_some(keys_id));
                 // The id says that they were asked for: with no ask for them none goes.
-                let says_again = group.ask_every_token(push, id, keys)?;
+                let says_again = group.ask_every_token(push, id, beside)?;
                 // Said once, by the ask whose answer names the most.
                 let again_id = push.tokens_ask(id);
                 let (id, key) = if says_again {
@@ -16973,31 +16994,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 };
                 told = Some(own(id, [false, false, true], key));
             }
-            // The word of a key a member numbers is lost as any other is, and only an answer says it again:
-            // here, but where the ask ahead is for the keys.
-            let keyexprs = !(keys && tokens);
-            if !group.ask_returned(push, id, keyexprs) {
+            // What the session's write filters count on a key the ask for the rest is not for.
+            let mut from = 0;
+            while let Some((past, queryables, key)) =
+                next_verbatim_filter(tables(app), group.nth(), from)
+            {
+                let id = push.ask_apart(tables(app).next_entity_id()?);
+                let asked = group.ask_met(push, (id, key), (queryables, named));
+                if asked {
+                    let _ = tables_mut(app).take_entity_id();
+                    apart.made(id, false);
+                    named = None;
+                }
+                filters &= asked;
+                from = past;
+            }
+            let beside = named.or((keys && !tokens).then_some(keys_id));
+            if !group.ask_returned(push, id, beside) {
                 return None;
             }
             // Behind the last ask: a member takes them for its own as it reads that one, and reads the
             // end of an answer that comes before as one to no ask of its own. The keys first, which the
             // rest is named by.
-            if keys {
-                let keys = own(push.keys_ask(id), [true, false, false], None);
-                group.answer_own(push, tables(app), &keys);
-            }
+            let keys = own(push.keys_ask(id), [true, false, false], None);
+            group.answer_own(push, tables(app), &keys);
             #[cfg(feature = "liveliness")]
             if let Some(told) = &told {
-                if keys {
-                    let keys = own(push.keys_ask(id), true, false, None);
-                    group.answer_own(push, tables(app), &keys);
-                }
                 group.answer_own(push, tables(app), told);
             }
-            group.answer_own(push, tables(app), &own(id, true, false, None));
-            Some((id, verbatim, apart))
-        });
-        let Some((id, verbatim, apart)) = asked.filter(|_| left == group::Left::All) else {
+            let rest = own(id, [false, true, false], Some(group::EVERY_KEY));
+            group.answer_own(push, tables(app), &rest);
+            Some((id, (verbatim, filters), apart))
+        };
+        let (asked, left) = push.together(|| push.behind_a_join(ask));
+        let Some((id, (verbatim, filters), apart)) = asked.filter(|_| left == group::Left::All)
+        else {
             group.wants_ask();
             return false;
         };
@@ -17006,11 +17037,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             push.note_heeds(true);
         }
         #[cfg(not(feature = "declare"))]
-        let _ = verbatim;
-        #[cfg(not(feature = "liveliness"))]
-        let () = apart;
+        let _ = (verbatim, filters);
         if let Some(group) = group_at(&self.faces, at) {
-            #[cfg(feature = "liveliness")]
             group.asked_apart(apart);
             group.asked(id);
         }
@@ -17020,7 +17048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         {
             #[cfg(feature = "declare")]
             if node.duties.has(wz_session_core::member_duty::Duty::SayAsk) {
-                self.mark_asked((at, node.sender), tokens.then_some(verbatim));
+                self.mark_asked((at, node.sender), tokens.then_some(verbatim), filters);
             }
             #[cfg(not(feature = "declare"))]
             let _ = node;
@@ -17030,26 +17058,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(all(feature = "group", feature = "declare"))]
-    fn mark_asked(&mut self, (at, member): (usize, u64), tokens: Option<bool>) {
-        #[cfg(feature = "liveliness")]
+    fn mark_asked(&mut self, (at, member): (usize, u64), tokens: Option<bool>, filters: bool) {
+        use wz_session_core::declare::remote::AsksKey;
         let (nth, app) = (
             group_at(&self.faces, at).map(|group| group.nth()),
             tables(&self.app),
         );
-        let Some(place) = self.faces.get_mut(at) else {
-            return;
-        };
-        #[cfg(feature = "liveliness")]
-        let asks = |key: &str| {
-            tokens.is_some_and(|verbatim| asks_tokens_on(app, nth.filter(|_| verbatim), key))
-        };
-        #[cfg(not(feature = "liveliness"))]
-        let asks = |_: &str| tokens == Some(true);
-        place
-            .row
-            .peer
-            .remote_mut()
-            .asked_lines(member, wz_session_core::thin_call::Consult::new(&asks));
+        if let Some(place) = self.faces.get_mut(at) {
+            let mut remote = place.row.peer.remote_mut();
+            remote.asked_lines(
+                member,
+                AsksKey::new(&mut |kind, key| {
+                    key.is_some_and(|key| asks_on(app, nth, (tokens, filters), (kind, key)))
+                }),
+            );
+        }
     }
 
     #[cfg(feature = "group")]
