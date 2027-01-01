@@ -608,14 +608,16 @@ fn a_close_waits_for_the_room_of_what_its_window_holds() {
 }
 
 /// A flush and a stop inside a callback of the session's read wait for no room, as no send there does, and
-/// the window they leave for want of it is late and not lost: the call answers as sent, and what the
-/// window held is heard once, behind the next put of its conduit or by the session's close, which waits
-/// for its room as for a window's that is open. Only where that room never comes is it lost, and counted.
+/// a window that holds a message that may not be dropped is late there and not lost: the call answers as
+/// sent, and what the window held is heard once, behind the next put of its conduit or by the session's
+/// close, which waits for its room as for a window's that is open. Only where that room never comes is it
+/// lost, and counted. A window whose every message may be dropped is dropped there, as a put of one is:
+/// the call answers that it was not written, the loss is counted, and no room that comes has it heard.
 /// The CONTROLs are the callback, made once, and that it waited for nothing. Turned red by a step that
 /// answers a window it keeps as one not written, and by a close that passes what a closed window left.
 #[cfg(all(wz_windows_wait, feature = "declare", feature = "send-wait"))]
 #[test]
-fn a_window_a_callback_leaves_for_want_of_room_is_late_and_not_lost() {
+fn a_window_a_callback_finds_no_room_for_is_late_or_dropped_as_its_messages_are() {
     use std::sync::{Arc, Mutex};
     use wz_capi_port::{BatchStep, ListenerAsk, SubscriberSink};
     use wz_session_core::sink::SampleRef;
@@ -669,11 +671,13 @@ fn a_window_a_callback_leaves_for_want_of_room_is_late_and_not_lost() {
                     router.push("demo/call", b"call");
                     sim.turn();
                     SessionDrive::step_once(&*client, 0).expect("the session is stepped");
-                    assert_eq!(*told.lock().unwrap(), [(true, 0)], "{case}");
-                    assert_eq!(client.messages_lost(), lost, "late and not lost, {case}");
+                    let late = congestion == CongestionControl::Block;
+                    assert_eq!(*told.lock().unwrap(), [(late, 0)], "{case}");
+                    let dropped = lost.map(|lost| lost + u64::from(!late));
+                    assert_eq!(client.messages_lost(), dropped, "{case}");
                     assert_eq!(heard(&router), [], "CONTROL: {case}");
 
-                    let mut sent = vec![1];
+                    let mut sent = if late { vec![1] } else { Vec::new() };
                     match then {
                         Then::Put => {
                             sim.drain_datagrams_of(SESSION_HOST);
@@ -690,7 +694,7 @@ fn a_window_a_callback_leaves_for_want_of_room_is_late_and_not_lost() {
                     SessionDrive::close(&*client);
                     sim.turns_to_rest();
                     assert_eq!(heard(&router), sent, "{case}");
-                    let gone = u64::from(then == Then::Lost);
+                    let gone = u64::from(!late || then == Then::Lost);
                     assert_eq!(
                         client.messages_lost(),
                         lost.map(|lost| lost + gone),
