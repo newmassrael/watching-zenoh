@@ -6510,6 +6510,24 @@
 "wz-capi-coop:tests::send_wait:::c0f94748 listen" = ""
 "wz-capi-coop:tests::send_wait:::c0f94748 send-wait" = ""
 
+# The same wait beside a read task another thread stops, searched in the build of the laid puts' leg.
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127" = "wz-capi-coop|hook|tests::send_wait::searches::|"
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 app-transport" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 declare" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 group" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 host-pages" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 lease-beside-read" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 link-facts" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 listen" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 liveliness" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 model" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 push" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 query" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 queryable" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 send-wait" = ""
+"wz-capi-coop:tests::send_wait::searches:::2e0a9127 threads" = ""
+
 # The counts of the next leg in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read
 # under the session's lock (`Session::under_places`). One build with the lifecycle queries' leg in
 # that form.
