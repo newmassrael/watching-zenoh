@@ -23466,7 +23466,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn messages_lost_on_the_books(&self) -> u64 {
         let held = self.lock();
-        held.0.engine.transport.links.messages_lost(&held.0.faces)
+        let lost = held.0.engine.transport.links.messages_lost(&held.0.faces);
+        #[cfg(all(wz_session_turns, feature = "session-counts"))]
+        let lost = lost + u64::from(self.kept_out.load(Ordering::Relaxed));
+        lost
     }
 
     /// The frames the session's links lost, read as [`Self::messages_lost_on_the_books`] reads their
