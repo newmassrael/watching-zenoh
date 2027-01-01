@@ -768,12 +768,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.legs.wait.has_begun()
     }
 
+    // Inlined, as the two after it are: what they call is out of line by itself, and a call handed
+    // the leg would have every pass write it to the frame.
     #[cfg(wz_write_reports)]
+    #[inline(always)]
     fn no_link(&mut self, at: usize) {
         self.legs.settles(at, link_report::LinkOutcome::Aborted);
     }
 
     #[cfg(any(wz_write_reports, wz_beats_wait))]
+    #[inline(always)]
     fn dropped_at(&mut self, at: usize) {
         #[cfg(wz_write_reports)]
         self.legs.settles(at, link_report::LinkOutcome::Dropped);
@@ -784,6 +788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(wz_drops_whole)]
+    #[inline(always)]
     fn dropped_as_one(&mut self) {
         self.session.drop_as_one(self.legs);
     }
