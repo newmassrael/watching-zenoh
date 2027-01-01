@@ -1384,9 +1384,9 @@ mod replaying {
 }
 
 /// A program of one thread that drops a session while another is open, the peer of its link: the
-/// dropped session stands, holding what it ran on, as nothing has read that peer to its end, and lets
-/// go by the drop of the last session at the latest. Turned red by a session that stands past the
-/// program's last one; the CONTROL by one that lets go at its drop.
+/// dropped session sent that peer a put it has not read, so it stands, holding what it ran on, and
+/// lets go by the drop of the last session at the latest. Turned red by a session that stands past
+/// the program's last one; the CONTROL by one that lets go at its drop.
 #[cfg(all(
     feature = "single-thread",
     feature = "session-step",
@@ -1396,7 +1396,10 @@ mod replaying {
 fn a_session_dropped_beside_another_lets_go_by_the_last_sessions_drop() {
     use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
     use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
-    use wz_capi_pico::{z_session_loan, Z_CONFIG_CONNECT_KEY};
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_owned_bytes_t, z_put, z_session_loan,
+        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_CONFIG_CONNECT_KEY,
+    };
     /// The most steps of both sessions until their link is up, each of which waits for input.
     const STEPS: usize = 256;
     const STEP_MS: u32 = 10;
@@ -1439,6 +1442,23 @@ fn a_session_dropped_beside_another_lets_go_by_the_last_sessions_drop() {
                 up_after_a_step(&second) && listener
             });
             assert!(up, "the link came up in {STEPS} steps");
+            // What has the close wait for its peer: one sent nothing of the program's is not.
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/storage/stands".as_ptr()),
+                Z_OK
+            );
+            let mut payload: z_owned_bytes_t = core::mem::zeroed();
+            assert_eq!(z_bytes_copy_from_str(&mut payload, c"put".as_ptr()), Z_OK);
+            assert_eq!(
+                z_put(
+                    z_session_loan(&first),
+                    z_view_keyexpr_loan(&key),
+                    z_bytes_move(&mut payload),
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
             drop_session(first);
             supplied.are_held([true, true, false], "CONTROL: by the session that stands");
             drop_session(second);
