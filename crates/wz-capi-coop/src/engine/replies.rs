@@ -43,6 +43,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(all(feature = "group", feature = "advanced"))] node: u64,
         #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
@@ -86,6 +87,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face,
                 #[cfg(wz_group_senders)]
                 sender,
+                #[cfg(all(feature = "group", feature = "advanced"))]
+                node,
                 #[cfg(feature = "group")]
                 names,
                 #[cfg(wz_leaves_answers)]
@@ -110,10 +113,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             reply.ts_stack = arrived.as_ref().or(reply.ts_stack);
         }
+        // What is lost of a node is told apart in an extension's build alone.
+        #[cfg(not(all(feature = "group", feature = "advanced")))]
+        let node = 0;
         let admitted = found.admit(
             #[cfg(wz_group_senders)]
             sender,
-            record.sender(),
+            node,
             reply,
             #[cfg(wz_leaves_answers)]
             taken,
@@ -159,6 +165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(all(feature = "group", feature = "advanced"))] node: u64,
         #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
@@ -181,6 +188,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         face,
                         #[cfg(wz_group_senders)]
                         sender,
+                        #[cfg(all(feature = "group", feature = "advanced"))]
+                        node,
                         #[cfg(feature = "group")]
                         names,
                         #[cfg(wz_leaves_answers)]
@@ -264,7 +273,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         {
             let sender = wz_session_core::wire_id::entity_sender(said.token_id);
-            if sender != 0 && tables(&held.0.app).said_already(get, face.at(), sender) {
+            let node =
+                super::group_at(&held.0.faces, face.at()).and_then(|group| group.node_tag(sender));
+            let said = |node| tables(&held.0.app).said_already(get, face.at(), node);
+            if node.is_some_and(said) {
                 return;
             }
         }

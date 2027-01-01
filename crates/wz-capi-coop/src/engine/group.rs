@@ -3543,12 +3543,18 @@ impl<
         self.table().map_or(0, MemberTable::rows)
     }
 
-    /// The tag past `after` of another address the node of the member tagged `sender` stands at
-    /// (`MulticastDispatcher::row_beside`).
+    /// The tag of the node the member tagged `sender` is, which a get's debt is kept by
+    /// (`MulticastDispatcher::node_tag`).
     #[cfg(feature = "query")]
-    pub(super) fn tag_beside(&self, sender: u64, after: Option<u64>) -> Option<u64> {
-        let row = member_row(sender)?;
-        member_tag(self.table()?.row_beside(row, after.and_then(member_row))?)
+    pub(super) fn node_tag(&self, sender: u64) -> Option<u64> {
+        self.table()?.node_tag(member_row(sender)?)
+    }
+
+    /// The tag of each node that stands in the group (`Self::node_tag`), once for each address it stands at.
+    #[cfg(feature = "query")]
+    pub(super) fn nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        let node = |row| self.table()?.node_tag(row);
+        (0..self.member_rows()).filter_map(node)
     }
 
     /// The member that stands at row `row` of the group's member table.
@@ -7237,17 +7243,14 @@ impl<
         let Some(table) = self.member_table() else {
             return 0;
         };
-        let owes = |row: usize| {
-            let node = table.member_at(row)?;
-            let next = |after: Option<usize>| table.row_beside(row, after);
-            let mut beside = core::iter::successors(next(None), |after| next(Some(*after)));
-            let first = beside.clone().all(|other| other > row);
-            let mut owes = core::iter::once(row).chain(beside.by_ref()).filter(|at| {
-                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice_apart()))
-            });
-            (first && owes.next().is_some()).then_some(())
+        let owes = |row: &usize| {
+            let first = table
+                .row_beside(*row, None)
+                .is_none_or(|other| other > *row);
+            let node = table.node_tag(*row).zip(table.member_at(*row));
+            first && node.is_some_and(|(tag, node)| !over(tag, node.zid.as_slice_apart()))
         };
-        (0..table.rows()).filter_map(owes).count()
+        (0..table.rows()).filter(owes).count()
     }
 
     /// The tags of the member that sends from `addr` and of the other address its node stands at,
@@ -7279,6 +7282,14 @@ impl<
     pub(super) fn is_met_last(&self, sender: u64) -> bool {
         self.member_of(sender)
             .is_none_or(|(row, table)| table.is_met_last(row))
+    }
+
+    /// The tag of the node of the member tagged `sender`, which a get's debt is kept by
+    /// (`MulticastDispatcher::node_tag`). Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn node_tag(&self, sender: u64) -> Option<u64> {
+        let (row, table) = self.member_of(sender)?;
+        table.node_tag(row)
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.

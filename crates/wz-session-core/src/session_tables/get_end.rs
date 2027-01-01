@@ -183,17 +183,16 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
         self.end.hands() && !(self.asked.is_empty() && self.unasked.is_empty())
     }
 
-    /// Whether `node`, the member of the group at place `at` whose records are handed under the tag
-    /// `sender`, owes the get its Final, by the members that stood as it was taken: `None` where the
+    /// Whether the node `node` of the group at place `at`, tagged `tag`, owes the get its Final, by the members that stood as it was taken: `None` where the
     /// row told that member apart from no other.
     #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-    pub fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool> {
+    pub fn owes_member(&self, at: usize, tag: u64, node: &[u8]) -> Option<bool> {
         super::get_row::member_owes(
             &self.asked,
             #[cfg(feature = "addressed-gets")]
             self.answerer.as_ref(),
             at,
-            sender,
+            tag,
             node,
         )
     }

@@ -30,7 +30,9 @@ What happens, and what is done with the rows of the member it is of.
 | 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
 
 One node may stand at two addresses. The end of one of them is no end of the node: what it declared
-stays, and is asked for as row 1 has it. It is told gone with the last address.
+stays, and is asked for as row 1 has it. It is told gone with the last address. A node that opens its
+transport anew says nothing of the address it left, so each of a few it was met at stands until its
+lease is over; past those the one it was heard at least lately ends.
 
 ## Rules
 
@@ -50,7 +52,8 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
    A get is asked once more, by the same id, where a member that owes it its answer is met anew, at
    another address or in another life (row 3): that member drops what it is sent until it hears a JOIN,
    so the ask goes behind the JOIN its own is answered with. A member that ended its answer before owes
-   none, and nothing of a second one is handed. A slow member has nothing asked again.
+   none, and nothing of a second one is handed. What a get is owed is kept by the node, whichever of its
+   addresses it speaks from. A slow member has nothing asked again.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
    node of this crate reads that ask, so the end of an answer to it is always whole.
 6. **A node that begins is asked for by rule 5 alone.** It is met by a JOIN that states that it sent
