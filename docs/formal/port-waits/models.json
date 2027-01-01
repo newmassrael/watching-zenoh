@@ -3,7 +3,7 @@
   "models": [
     {
       "module": "PortWaits",
-      "decision": "how the threads of a session wait on Windows: the reader alone takes what arrives off the session's completion port, room is told by one event the puts and the reader share, and whoever clears that event makes the others look again; docs/formal/port-waits/README.md",
+      "decision": "how the threads of a session wait on Windows: the reader alone takes what arrives off the session's completion port, room is told by one event the puts and the reader share, whoever clears that event makes the others look again, and the look at a link outweighs the event; docs/formal/port-waits/README.md",
       "parts": {
         "ReaderAlone": "TRUE",
         "ArmAnew": "TRUE",
@@ -12,6 +12,7 @@
         "TieFirst": "TRUE",
         "ReaderClears": "TRUE",
         "MoveRings": "TRUE",
+        "Doubts": "TRUE",
         "NameHeld": "TRUE"
       },
       "progress": [
@@ -23,17 +24,17 @@
         {
           "config": "PortWaits.cfg",
           "expect": "holds",
-          "states": 131103
+          "states": 328608
         },
         {
           "config": "PortWaits_moved.cfg",
           "expect": "holds",
-          "states": 51638
+          "states": 84769
         },
         {
           "config": "PortWaits_three.cfg",
           "expect": "holds",
-          "states": 162912
+          "states": 336756
         },
         {
           "config": "PortWaits_without_fairness.cfg",
@@ -74,8 +75,14 @@
         {
           "config": "PortWaits_without_reader_clears.cfg",
           "expect": "violates",
-          "invariant": "Quiet",
+          "invariant": "Trusted",
           "without": "ReaderClears"
+        },
+        {
+          "config": "PortWaits_without_doubts.cfg",
+          "expect": "violates",
+          "invariant": "Quiet",
+          "without": "Doubts"
         },
         {
           "config": "PortWaits_without_move_rings.cfg",
