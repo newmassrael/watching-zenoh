@@ -231,10 +231,22 @@ mod of_a_group {
 
     impl Node {
         fn new(zid: u8) -> Self {
+            Self::on(zid, 7_500)
+        }
+
+        /// A node of the id `zid` on `port` of its host.
+        fn on(zid: u8, port: u16) -> Self {
             let host = IpAddr::V4(Ipv4Addr::new(10, 0, 1, zid));
-            let socket = SimUdpSocket::bind(SocketAddr::new(host, 7_500)).expect("a free port");
+            let socket = SimUdpSocket::bind(SocketAddr::new(host, port)).expect("a free port");
             socket.send_to_group_of(GROUP_AT);
             Self { socket, zid }
+        }
+
+        /// The node's socket is closed, and opened anew on `port`.
+        fn moves_to(&mut self, port: u16) {
+            if self.socket.local().port() != port {
+                *self = Self::on(self.zid, port);
+            }
         }
 
         /// The node's datagram, read by `member`.
@@ -391,6 +403,81 @@ mod of_a_group {
                     let what = format!("{what}, {rule:?}, {reliable} (seed {seed:#x})");
                     assert_eq!(unread(&member), (missed, 0), "{what}");
                 }
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// What a node sent and the group lost as its socket moved to another address is counted, by the first
+    /// JOIN it says there: the numbers go on, and no frame after that JOIN shows the gap. So is what it lost
+    /// as it moves once more. The CONTROLs are a move that lost nothing, and a node that began again at the
+    /// other address, which lost nothing either. Turned red by a count that asks the address of the JOIN
+    /// alone (`MulticastDispatcher::frames_missed_by`).
+    #[test]
+    fn what_a_member_lost_as_its_address_moved_is_counted() {
+        each_seed(|seed| {
+            for (rule, lost) in rules().flat_map(|rule| [0, 1, 3].map(|lost| (rule, lost))) {
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 8);
+                let mut node = Node::new(7);
+                let (mut next, mut missed) = (1, 0);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                let first = node.socket.local().port();
+                for moves in 1..=2 {
+                    let case = format!("{lost} lost, move {moves}, {rule:?} (seed {seed:#x})");
+                    node.moves_to(first + moves);
+                    let join = node.join(next + lost, 0);
+                    node.sends(&sim, &member, &join);
+                    missed += lost;
+                    assert_eq!(unread(&member), (missed, 0), "the JOIN there, {case}");
+                    next += lost;
+                    for _ in 0..2 {
+                        node.sends(&sim, &member, &frame(next, true));
+                        next += 1;
+                    }
+                    let join = node.join(next, 0);
+                    node.sends(&sim, &member, &join);
+                    assert_eq!(unread(&member), (missed, 0), "counted once, {case}");
+                }
+                node.moves_to(first + 3);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+                let case = format!("{lost} lost, {rule:?} (seed {seed:#x})");
+                assert_eq!(unread(&member), (missed, 0), "CONTROL: begun again, {case}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// A node that is back at an address it stood at lost none of what was heard of it at another: its JOIN
+    /// counts what none of its addresses heard, and no more. Turned red by a JOIN judged by what was heard
+    /// at its own address alone (`MulticastDispatcher::frames_missed_by`).
+    #[test]
+    fn what_was_heard_of_a_member_at_another_address_is_not_missed() {
+        each_seed(|seed| {
+            for lost in [0, 2] {
+                let case = format!("{lost} lost (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, GroupJoinRule::Pico, 8);
+                let mut node = Node::new(7);
+                let first = node.socket.local().port();
+                let mut next = 0;
+                for port in [first, first + 1, first] {
+                    node.moves_to(port);
+                    if port != first {
+                        next += lost;
+                    }
+                    let join = node.join(next, 0);
+                    node.sends(&sim, &member, &join);
+                    for _ in 0..3 {
+                        node.sends(&sim, &member, &frame(next, true));
+                        next += 1;
+                    }
+                }
+                assert_eq!(unread(&member), (lost, 0), "{case}");
                 SessionDrive::close(&*member);
             }
         });
