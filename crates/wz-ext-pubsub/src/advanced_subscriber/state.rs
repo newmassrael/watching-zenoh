@@ -840,7 +840,9 @@ impl Attempt {
 
     /// Until when the need is not over, its answer having said a word at `now_ms` that brought nothing
     /// new: for a silence, or once it was asked again for a get's time, which the silences of a cache that
-    /// gives its values further apart than `silence_ms` grow up to (RFC 6298, section 5.5).
+    /// gives its values further apart than `silence_ms` grow up to (RFC 6298, section 5.5). So a history
+    /// whose end is lost each time is waited for longer than one get's time, and not for ever: the
+    /// silence it is asked again after is as long as that in the end.
     fn speaks_until(self, now_ms: u64, silence_ms: u32, patience_ms: u32) -> u64 {
         let wait = match self.step() {
             0 => patience_ms.min(silence_ms),
@@ -2952,6 +2954,7 @@ impl Out {
     /// that, as it came live and no answer brought it. As [`State::note_following`] of one not held back.
     fn came_live(&self, untold: bool, source: &SourceKey, held: &Held) -> Option<SourceKey> {
         let live = untold
+            && self.miss.is_none()
             && matches!(source, SourceKey::Sequenced(_))
             && held.answer_of(&self.kept) == crate::advanced_cache::records::Answered::Not;
         live.then(|| source.clone())
@@ -6108,7 +6111,7 @@ impl State {
             return;
         }
         let by = self.heard_by as u32;
-        let comes_by = |of: Attempt| of.speaks_until(now_ms, silence_ms, patience_ms);
+        let comes_by = |of: Attempt| now_ms + (u64::from(silence_ms) << of.before().step());
         let mut waited = false;
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             waited = state.waited(source);
