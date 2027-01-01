@@ -36,7 +36,6 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{BatchStep, ListenerAsk, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::caps::LINK_TX_BATCHES;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_session_core::link::{LinkCause, LostCause, UnitPart};
@@ -97,12 +96,6 @@ fn queue() -> TxQueueConf {
 /// none does, the call that sends a frame waits for the room of all of it, as zenoh-pico's send
 /// waits in its socket's write (`wz_runtime_coop`'s `keeps-rest`).
 const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
-
-/// Whether a flush whose wait ended with a batch begun and not written whole answers it sent: one that
-/// writes in its call and has no more of the window to write, as the batches a ring of several keeps
-/// are (`LINK_TX_BATCHES`), which the flush waits for and answers together.
-const FLUSH_ANSWERS_SENT: bool = !KEEPS_REST
-    && !(cfg!(feature = "tx-lend-only") && LINK_TX_BATCHES > 1 && RING_RECORDS == LINK_TX_BATCHES);
 
 /// A put that reaches the session's peers alone, under `congestion`.
 fn put(congestion: CongestionControl) -> PublishOptions<'static> {
@@ -1261,66 +1254,110 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
     });
 }
 
-/// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
-/// answers that its link did not write the batch, once that wait is spent, and the rest is
-/// written whole once the peer reads again: the router hears every put of the window and keeps
-/// the session. A link that writes in its call answers the batch it began sent, as a put it began
-/// is, and the session's read writes the rest on, but for one whose ring keeps a window's batches
-/// (`FLUSH_ANSWERS_SENT`). CONTROL: one write was cut.
-/// Turned red by a flush that answers written before its link wrote all (`Session::batch_written`),
-/// or waits past the bound, or by a link that ends for a frame its peer read in part.
+/// A client's window of three puts that `step` hands a link whose stream takes two bytes of it and
+/// then nothing: the session, its router and the puts. The step returns once the wait of a message that
+/// may not be dropped is spent, and answers sent what its link still holds. CONTROL: one write was cut.
+fn a_late_window(sim: &Sim, step: BatchStep) -> (StandIn, EngineHold<IpEngine>, Vec<Vec<u8>>) {
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    let client = sim.open_ip(publisher_config(sim).with(|config| CoopConfig {
+        whatami: WhatAmI::Client,
+        ..config
+    }));
+    sim.rest(&client);
+    assert_eq!(client.batch_all(BatchStep::Start), 1);
+    let puts: Vec<_> = (0..3)
+        .map(|n| {
+            let payload = payload(9, n, PAYLOAD);
+            client
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &payload,
+                    &put(CongestionControl::Block),
+                )
+                .expect("a put into the window is taken");
+            payload
+        })
+        .collect();
+    sim.cut_the_next_write(STAND_IN_AT, 2);
+    let clock = sim.clock();
+    let started = clock.now_us();
+    let stepped = client.batch_step(step);
+    let took_us = clock.now_us() - started;
+    assert_one_write_cut(sim, 2);
+    assert!(
+        stepped.written && client.owes_write(),
+        "{step:?} answered {stepped:?} with a rest of its batch left"
+    );
+    assert!(
+        (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+        "{step:?} gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
+    );
+    (router, client, puts)
+}
+
+/// A client's flush or stop whose peer reads nothing within the wait of a message that may not be
+/// dropped returns once that wait is spent, and answers the batch its link began sent, as a put it began
+/// is: the rest is late and not lost, written whole once the peer reads again. The router hears every put
+/// of the window, once, and keeps the session: a window answered as refused would be sent again by its
+/// program, and what it held be heard twice. CONTROL: one write was cut.
+/// Turned red by a flush that answers as refused what its link writes later
+/// (`Session::written_or_wait`), or waits past the bound, or by a link that ends for a frame its peer
+/// read in part.
 #[test]
-fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking_wait() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
-            whatami: WhatAmI::Client,
-            ..config
-        }));
-        sim.rest(&client);
-        assert_eq!(client.batch_all(BatchStep::Start), 1);
-        let expected: Vec<_> = (0..3)
-            .map(|n| {
-                let payload = payload(9, n, PAYLOAD);
-                client
-                    .publish_on_wire_all(
-                        KEY,
-                        &WireKey::literal(),
-                        &payload,
-                        &put(CongestionControl::Block),
-                    )
-                    .expect("a put into the window is taken");
-                payload
-            })
-            .collect();
-        sim.cut_the_next_write(STAND_IN_AT, 2);
-        let clock = sim.clock();
-        let started = clock.now_us();
-        let stepped = client.batch_step(BatchStep::Flush);
-        let took_us = clock.now_us() - started;
-        assert_one_write_cut(&sim, 2);
-        assert!(
-            stepped.written == FLUSH_ANSWERS_SENT && client.owes_write(),
-            "the flush answered {stepped:?} with a rest of its batch left"
-        );
-        assert!(
-            (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
-            "the flush gave up after {took_us} us, not at the blocking wait of {CLOSE_WAIT_US} us"
-        );
-        if !KEEPS_REST {
-            assert_the_cut_frame_goes_on(&sim, &client, &router, &expected);
-            return;
+fn a_clients_flush_whose_peer_reads_nothing_answers_sent_what_leaves_later() {
+    for step in [BatchStep::Flush, BatchStep::Stop] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, client, puts) = a_late_window(&sim, step);
+            if !KEEPS_REST {
+                assert_the_cut_frame_goes_on(&sim, &client, &router, &puts);
+                return;
+            }
+            room_again(STAND_IN_AT);
+            sim.rest(&client);
+            assert_heard(
+                &heard(&router),
+                &puts,
+                "the router hears every put of the window, each whole",
+            );
+            assert!(!router.ended(), "the router's session ended");
+        });
+    }
+}
+
+/// What a flush or a stop answered sent as late and its link then never writes is counted lost once:
+/// where the peer leaves before it reads, and where the session closes and the close's own wait ends with
+/// no room. The puts before it left in batches of their own, as the window filled, and are heard.
+/// CONTROL: nothing is counted as the step answers.
+#[cfg(all(feature = "listen", feature = "send-wait"))]
+#[test]
+fn a_late_window_that_never_leaves_is_counted_lost_once() {
+    /// The steps a session has to find that its one link ended.
+    const ENDS_WITHIN: usize = 64;
+    for step in [BatchStep::Flush, BatchStep::Stop] {
+        for peer_leaves in [true, false] {
+            each_seed(|seed| {
+                let case = format!("{step:?}, the peer leaves: {peer_leaves}");
+                let sim = Sim::new(seed);
+                let (router, client, puts) = a_late_window(&sim, step);
+                assert_eq!(client.messages_lost(), Some(0), "CONTROL: {case}");
+                if peer_leaves {
+                    sim.end_stream_at(STAND_IN_AT);
+                    let ended = (0..ENDS_WITHIN).any(|_| {
+                        let stepped = SessionDrive::step_once(&*client, 0);
+                        sim.turn();
+                        stepped.is_err()
+                    });
+                    assert!(ended, "CONTROL: the session ends with its link, {case}");
+                }
+                SessionDrive::close(&*client);
+                sim.turns_to_rest();
+                assert_heard(&heard(&router), &puts[..2], &case);
+                assert_eq!(client.messages_lost(), Some(1), "{case}");
+            });
         }
-        room_again(STAND_IN_AT);
-        sim.rest(&client);
-        assert_heard(
-            &heard(&router),
-            &expected,
-            "the router hears every put of the window, each whole",
-        );
-        assert!(!router.ended(), "the router's session ended");
-    });
+    }
 }
 
 /// A client's flush on a stack whose wait for room ends at once, as one that makes no waits
@@ -1384,8 +1421,8 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_sleeps_until_its_peer_rea
 
 /// A client's flush on a stack whose wait for room ends at once, whose peer reads nothing, gives
 /// up at the wait of a message that may not be dropped, spent on the session's sleeps, and
-/// answers that its link did not write the batch, or, where it writes in its call, that it was sent
-/// (`assert_the_cut_frame_goes_on`). CONTROL: one write was cut. Turned red by a flush that asks
+/// answers sent the batch its link began, which the router hears once it reads again. CONTROL: one
+/// write was cut. Turned red by a flush that asks
 /// such a stack's wait for room (`Session::batch_written`), which never reaches
 /// its bound.
 #[test]
@@ -1422,7 +1459,7 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
             "the flush asked a wait for room that ends at once"
         );
         assert!(
-            stepped.written == FLUSH_ANSWERS_SENT && client.owes_write(),
+            stepped.written && client.owes_write(),
             "the flush answered {stepped:?} with a rest of its batch left"
         );
         assert!(
@@ -1435,6 +1472,7 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
         }
         room_again(STAND_IN_AT);
         sim.rest(&client);
+        assert_heard(&heard(&router), &[only], "the router hears the put, late");
         assert!(!router.ended(), "the router's session ended");
     });
 }
@@ -1805,7 +1843,9 @@ fn a_droppable_put_that_sends_a_blocking_puts_batch_waits_its_own_wait_alone() {
 /// The window a refused droppable put met a full stream with stays the window it was: a client's flush
 /// of it waits as the put in it that may not be dropped would. It comes back written once the peer
 /// reads again, which hears that put, or, where the peer reads nothing for that whole wait, comes back
-/// then, and not at once as a flush of an empty window does. CONTROL: the droppable put was refused
+/// then, and not at once as a flush of an empty window does: answered sent where its link holds the
+/// batch, which the peer then hears late, and as refused where it was given up, which no one hears and
+/// is counted lost once. CONTROL: the droppable put was refused
 /// once its own wait was spent. Turned red by a batch handed to a stream that takes none of it, as
 /// answered sent there, for the put that may be dropped (`StreamFlow::takes_now`).
 #[cfg(feature = "listen")]
@@ -1832,6 +1872,8 @@ fn a_flush_after_a_refused_droppable_put_waits_as_the_window_it_left_would() {
             if reads_again {
                 sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
             }
+            #[cfg(feature = "send-wait")]
+            let before = client.messages_lost();
             let stepped = client.batch_step(BatchStep::Flush);
             let took_us = sim.clock().now_us() - started;
             if reads_again {
@@ -1844,7 +1886,23 @@ fn a_flush_after_a_refused_droppable_put_waits_as_the_window_it_left_would() {
                     (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
                     "the flush came back after {took_us} us"
                 );
-                assert!(!stepped.written, "{stepped:?}: the peer read nothing");
+                room_again(STAND_IN_AT);
+                sim.rest(&client);
+                let hears = heard(&router);
+                assert!(window.starts_with(&hears), "{stepped:?}: in their order");
+                assert_eq!(
+                    stepped.written,
+                    hears.len() == window.len(),
+                    "{stepped:?}: {} of {} are heard",
+                    hears.len(),
+                    window.len()
+                );
+                #[cfg(feature = "send-wait")]
+                {
+                    let gone = (window.len() - hears.len()) as u64;
+                    let lost = before.map(|before| before + gone);
+                    assert_eq!(client.messages_lost(), lost, "{stepped:?}: counted once");
+                }
             }
         }
     });

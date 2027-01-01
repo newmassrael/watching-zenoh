@@ -3586,7 +3586,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 }))
         {}
         if let Some((sink, burst)) = burst {
-            sink.end_burst(burst);
+            owed.left = sink.end_burst(burst);
         }
         owed.full = owed.head.is_some() && set.peer.subscribers_mut().link_interests_full();
         owed.put_off = PutOff::default();

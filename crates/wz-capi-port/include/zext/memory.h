@@ -1111,7 +1111,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * a record at a time, and over a serial line a frame at a time. That a part
  * counts is since revision @abi-revision(part-of-an-answer-counts). Where the
  * history of a source that is not sequenced takes longer than ten times
- * query_timeout_ms, the live samples are delivered first. The history of a
+ * query_timeout_ms, the live samples are delivered first. That time begins anew
+ * as the history is asked for again, where an answer before brought a sample of
+ * it older than the live ones, since revision
+ * @abi-revision(history-in-parts-heard-first). The history of a
  * sequenced source is waited for as long as its samples come, each new one
  * beginning that time anew; where none comes for ten times query_timeout_ms
  * while the query goes on, for the answers of other publishers say, its live
@@ -1119,8 +1122,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * what is held of the publisher is then delivered in order, a hole told. What is
  * late of the history is not delivered: a sequenced source's is told to the miss
  * listeners, any other is counted (zext_advanced_subscriber_get_losses), and a
- * history none of which came by then counts one. That there is an end is since
- * revision @abi-revision(history-wait-bounded). One its
+ * history none of which came by then counts one, as does one of a source that
+ * is not sequenced each answer to which lost something at one place. That there
+ * is an end is since revision @abi-revision(history-wait-bounded). One its
  * link was cut from is asked for again of the next node that comes, and a history
  * with an error among its replies, one of them longer than the longest message
  * the session takes, or on whose link or in whose group a message was lost, at
@@ -1136,16 +1140,20 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * keeps no cache, and query_timeout_ms only where it says nothing. A sample
  * that came over another link waits for none of it. Since revision
  * @abi-revision(value-ahead-of-its-token). Where a node's samples ordered by
- * time were heard before it had any token, its first token is not waited for so:
- * a value sent ahead of that one is delivered at once, and the older ones of its
- * cache are counted. Every publisher of this library tells a link its token
- * before any value. A publisher whose samples are ordered by time, each stamped
- * by another session than its own, is known by its link alone. So one that
- * hands on, through a router, values with the time they came with has no older
- * ones delivered once a later value of that time's session was: they are
- * counted (zext_advanced_subscriber_get_losses). Its samples are heard whole
- * where it numbers them (sample_miss_detection), or is linked to the
- * subscriber's session with no router between.
+ * time were heard before it had any token, its first token is not waited for
+ * so: a value sent ahead of that one is delivered at once, and no older one of
+ * its cache is after it, which is counted as below. Every publisher of this
+ * library tells a link its token before any value. A publisher whose samples
+ * are ordered by time, each stamped by another session than its own, is known
+ * by its link alone. So one that hands on, through a router, values with the
+ * time they came with has no older ones delivered once a later value of that
+ * time's session was. Those its cache answers with that are older than the
+ * first one delivered of that session are counted, each once
+ * (zext_advanced_subscriber_get_losses); fewer of them where the bytes it holds
+ * samples back in ran full since. Those past that one are not, as no time tells
+ * a sample that was lost from one that was delivered: such a loss goes untold.
+ * Its samples are heard whole where it numbers them (sample_miss_detection), or
+ * is linked to the subscriber's session with no router between.
  *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live

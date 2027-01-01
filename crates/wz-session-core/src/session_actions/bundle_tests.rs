@@ -101,11 +101,15 @@ use model_locks as locks;
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
 /// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
 /// what it answers for `SessionRuntime::SENDS_END_IN_CALL`, and `HEARS_STAGED` for
-/// `SessionRuntime::LINKS_HEAR_STAGED`.
-struct PlainRuntime<const ENDS_IN_CALL: bool = false, const HEARS_STAGED: bool = true>;
+/// `SessionRuntime::LINKS_HEAR_STAGED`, and `WAITS` for `SessionRuntime::LINKS_WAIT_FOR_ROOM`.
+struct PlainRuntime<
+    const ENDS_IN_CALL: bool = false,
+    const HEARS_STAGED: bool = true,
+    const WAITS: bool = true,
+>;
 
-impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> Runtime
-    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool, const WAITS: bool> Runtime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED, WAITS>
 {
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
@@ -222,8 +226,8 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> ShareValues
-    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool, const WAITS: bool> ShareValues
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED, WAITS>
 {
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
@@ -231,11 +235,12 @@ impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> ShareValues
     }
 }
 
-impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> SessionRuntime
-    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool, const WAITS: bool> SessionRuntime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED, WAITS>
 {
     const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
     const LINKS_HEAR_STAGED: bool = HEARS_STAGED;
+    const LINKS_WAIT_FOR_ROOM: bool = WAITS;
 
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
@@ -304,8 +309,8 @@ impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> SessionRuntime
     }
 }
 
-impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> WrapsActions
-    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool, const WAITS: bool> WrapsActions
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED, WAITS>
 {
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
@@ -18484,6 +18489,15 @@ mod room_ask {
         }
 
         fn tx_slot_abort(&self, _slot: TxSlot) {}
+
+        /// Where `frees_on_wait`, the hand-over of a frame let wait finds the room that came meanwhile.
+        #[cfg(wz_batches_wait)]
+        fn let_wait(&self, wait_us: u64) -> Option<u64> {
+            if self.frees_on_wait && wait_us > 0 {
+                self.untaken.store(false, Ordering::SeqCst);
+            }
+            None
+        }
     }
 
     /// An established session over `link`.
@@ -19151,6 +19165,86 @@ mod room_ask {
         assert!(!actions.congestion_close_ordered(), "and nothing closed");
         assert!(actions.session_send_available());
         assert!(link.sent().is_empty());
+    }
+
+    /// Answers gathered in one frame, by a burst or by the hold of the replies, whose link has no room
+    /// for it as they are let go are late and not lost, as one sent alone is: waited for in the call by
+    /// a link that waits there, and kept by any other, which sends them ahead of its next message.
+    ///
+    /// Turned red by a frame of answers offered once and given up (`SessionLinkActions::leave_answers`).
+    #[cfg(all(
+        wz_unicast_lets_go,
+        feature = "transport-batching",
+        feature = "codec-response-final",
+        not(wz_link_keeps)
+    ))]
+    fn answers_let_go_on_a_full_link<const WAITS: bool>(held: bool) {
+        use crate::response_sink::ResponseSink;
+        let case = (WAITS, held);
+        let mut link = RoomLink::new(true);
+        Arc::get_mut(&mut link)
+            .expect("no one else's yet")
+            .frees_on_wait = true;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime<false, true, WAITS>, StillClock>::new_generic(
+                sink,
+                params(),
+                StillClock,
+            )
+            .expect("the heap has room");
+        actions.enter_established();
+        let opened = if held {
+            actions.hold_replies()
+        } else {
+            actions.begin_burst()
+        };
+        assert!(opened, "CONTROL: this call opened it, {case:?}");
+        let answer = |id| actions.send_final(id, crate::sample::QosLevel::DEFAULT);
+        for id in [7, 8] {
+            assert_eq!(answer(id), Ok(()), "{case:?}");
+        }
+        assert!(link.sent().is_empty(), "CONTROL: they wait, {case:?}");
+        link.room.store(false, Ordering::SeqCst);
+        link.leaves_kept.store(true, Ordering::SeqCst);
+        link.untaken.store(true, Ordering::SeqCst);
+        if held {
+            assert!(!actions.release_replies(true), "none is lost, {case:?}");
+        } else {
+            assert_eq!(actions.end_burst(true), !WAITS, "one is kept, {case:?}");
+        }
+        assert_eq!(link.sent().len(), usize::from(WAITS), "{case:?}");
+        link.untaken.store(false, Ordering::SeqCst);
+        link.free();
+        assert_eq!(answer(9), Ok(()), "{case:?}");
+        let sent = link.sent();
+        assert_eq!(sent.len(), 2, "the two in one frame, {case:?}");
+        assert!(sent[0].len() > sent[1].len(), "ahead of the next, {case:?}");
+    }
+
+    #[cfg(all(
+        wz_unicast_lets_go,
+        feature = "transport-batching",
+        feature = "codec-response-final",
+        not(wz_link_keeps)
+    ))]
+    #[test]
+    fn a_burst_of_answers_waits_for_the_room_of_its_link() {
+        answers_let_go_on_a_full_link::<true>(false);
+        answers_let_go_on_a_full_link::<false>(false);
+    }
+
+    #[cfg(all(
+        wz_unicast_lets_go,
+        feature = "transport-batching",
+        feature = "codec-response-final",
+        feature = "query-replies-with-final",
+        not(wz_link_keeps)
+    ))]
+    #[test]
+    fn a_hold_of_answers_waits_for_the_room_of_its_link() {
+        answers_let_go_on_a_full_link::<true>(true);
+        answers_let_go_on_a_full_link::<false>(true);
     }
 
     /// A burst whose frame its link let go for want of room lost what it held: the sends that joined

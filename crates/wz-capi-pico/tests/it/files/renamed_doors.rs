@@ -70,11 +70,14 @@ fn copy(from: &Path, to: &Path) {
 
 /// What the C compiler says of `source`, or `None` where it reads it.
 fn refused(dir: &Path, source: &str) -> Option<String> {
-    const FEATURES: [&str; 7] = [
+    const FEATURES: [&str; 10] = [
         "E2E_RECEIVER",
         "E2E_SENDER",
         "E2E_SENDER_DEMUX",
         "INSTANCE_KEY",
+        "OPEN_DECLARED",
+        "OPEN_TABLE",
+        "OPEN_TABLE_TOOL",
         "REPLAY_CACHE",
         "SEGMENT_SENDER",
         "TRANSFER_SENDER",
@@ -104,7 +107,7 @@ fn refused(dir: &Path, source: &str) -> Option<String> {
 
 #[test]
 fn a_program_written_for_a_door_that_answered_a_bool_does_not_compile() {
-    let dir = Directory::new();
+    let dir = Directory::new("renamed-doors");
     pico_headers(&dir.0.join("include"));
     // Each door: its old name, its new one, and the arguments both take.
     let doors = [
@@ -152,12 +155,44 @@ fn a_program_written_for_a_door_that_answered_a_bool_does_not_compile() {
     assert!(said.contains(old), "{said}");
 }
 
+/// The functions that make a table and tell one are a host's library's (`zext_tablegen.h`), so the
+/// headers of the library a device runs declare neither, whatever a program switches on.
+#[test]
+fn the_headers_of_the_device_s_library_declare_no_function_that_makes_a_table() {
+    let dir = Directory::new("tool-doors");
+    pico_headers(&dir.0.join("include"));
+    let doors = [
+        (
+            "zext_open_table_from_config",
+            "z_owned_slice_t *t, const z_loaned_config_t *c",
+            "t, c, 0",
+        ),
+        (
+            "zext_open_table_to_text",
+            "z_owned_string_t *t, const void *b",
+            "t, b, 0",
+        ),
+    ];
+    for (old, params, args) in doors {
+        let said = refused(&dir.0, &program(old, params, args))
+            .unwrap_or_else(|| panic!("a program of {old} still compiles"));
+        assert!(said.contains(old), "{said}");
+    }
+    // CONTROL: the function a device opens from a table by stands.
+    let opens = program(
+        "zext_open_from",
+        "z_owned_session_t *s, const zext_open_table_t *t",
+        "s, t, 0, 0, 0, 0",
+    );
+    assert_eq!(refused(&dir.0, &opens), None);
+}
+
 /// A directory of this test, removed as the test ends however it ends.
 struct Directory(PathBuf);
 
 impl Directory {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("wz-renamed-doors-{}", std::process::id()));
+    fn new(of: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("wz-{of}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a writable temporary directory");
         Self(dir)
     }
