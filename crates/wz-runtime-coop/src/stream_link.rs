@@ -2758,9 +2758,9 @@ mod stream_state {
         /// which it is.
         const NO_WAIT: u64 = Self::WAITS_NO_MORE - Self::TOLD_BESIDE as u64;
 
-        /// The high half of [`Self::quiet`] that stands for no listening at all, apart from the longest
-        /// one kept.
-        const LISTENS_NO_MORE: u64 = u32::MAX as u64;
+        /// The bit of [`Self::quiet`]'s high half that stands beside the lease for a close that listens
+        /// for nothing once its peer's stack has every byte ([`Self::listen_no_more`]).
+        const LISTENS_NO_MORE: u64 = 1 << 31;
 
         /// The longest wait a link that writes a frame whole in its send keeps, in microseconds: its
         /// two waits lie in one word, its close's in the high half and a write's in the low, and
@@ -2820,13 +2820,23 @@ mod stream_state {
             );
         }
 
-        /// The link's close listens for nothing of its peer ([`Self::keep_quiet`]).
+        /// The link's close, under `_tx`, listens for nothing of its peer once that peer's stack has
+        /// every byte. The lease stays told ([`Self::keep_quiet`]): until then the peer is waited for
+        /// as any other.
         #[cfg(feature = "alloc")]
-        pub(in crate::stream_link) fn listen_no_more(&self) {
+        pub(in crate::stream_link) fn listen_no_more(&self, _tx: &TxHold<'_, C>) {
+            let quiet = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
             self.quiet.store(
-                Self::LISTENS_NO_MORE << 32,
+                quiet | Self::LISTENS_NO_MORE << 32,
                 core::sync::atomic::Ordering::Relaxed,
             );
+        }
+
+        /// Whether the link was told so ([`Self::listen_no_more`]).
+        #[cfg(feature = "alloc")]
+        pub(in crate::stream_link) fn listens_no_more(&self) -> bool {
+            let quiet = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
+            (quiet >> 32) & Self::LISTENS_NO_MORE != 0
         }
 
         /// When a peer that says nothing from `now_us` on, the clock of its reader, was quiet for
@@ -2839,11 +2849,8 @@ mod stream_state {
             spoke: bool,
         ) -> u64 {
             let word = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
-            let (quiet_us, heard) = (word >> 32, word & u64::from(u32::MAX));
-            #[cfg(feature = "alloc")]
-            if quiet_us == Self::LISTENS_NO_MORE {
-                return 0;
-            }
+            let quiet_us = (word >> 32) & !Self::LISTENS_NO_MORE;
+            let heard = word & u64::from(u32::MAX);
             let now = now_us.saturating_add(CLOSE_BEGINS_AT);
             let heard = if spoke || heard == 0 || heard > now {
                 self.keep_heard(now)
@@ -6789,7 +6796,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::peer_counts`), and by what it takes, of the link or of what the link's stack
     // holds for it. Never, as far as this turn tells, where something is held for the peer and
     // nothing tells whether it takes it, nor for a turn that reads nothing once all is written,
-    // whose peer is the reader's. A peer that says nothing more is no peer whose send a reset answers.
+    // whose peer is the reader's. At once where nothing is held and the close was told to listen no
+    // more (`StreamState::listen_no_more`). A peer that says nothing more is no peer whose send a reset answers.
     #[inline(always)]
     fn done_by_us(
         &self,
@@ -6809,7 +6817,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             return u64::MAX;
         }
-        let held = !wrote.done || read == Some(PeerRead::More) || self.stream_socket().holds_sent();
+        let owes = !wrote.done || self.stream_socket().holds_sent();
+        #[cfg(feature = "alloc")]
+        if !owes && state.listens_no_more() {
+            return 0;
+        }
+        let held = owes || read == Some(PeerRead::More);
         #[cfg(feature = "unixsock-stream")]
         if !held && self.stream_socket().end_spares_unread() {
             return 0;
@@ -7108,12 +7121,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The close listens for nothing of its peer: its session has nothing the peer is to read
-    // (`StreamState::listen_no_more`).
+    // The close listens for nothing of its peer once that peer's stack has every byte: its session has
+    // nothing the peer is to read (`StreamState::listen_no_more`).
     #[cfg(feature = "alloc")]
     pub(crate) fn listen_no_more(&self) {
         if let Some(state) = self.stream() {
-            state.listen_no_more();
+            state.listen_no_more(&self.tx.hold());
         }
     }
 
