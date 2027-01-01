@@ -1836,6 +1836,8 @@ struct SlowCache {
     endless: bool,
     /// The cache goes on with its answer to the newest question alone.
     newest_alone: bool,
+    /// The first value of an answer comes no sooner after its question than the next one after it.
+    begins_late: bool,
     live: u32,
 }
 
@@ -1888,6 +1890,7 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
         recovers,
         endless,
         newest_alone,
+        begins_late,
         live,
     } = scene;
     let turns = Turns::new(60);
@@ -1935,12 +1938,15 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
     let mut gives = Vec::new();
     for round in 0..2 * (KEPT + live) {
         let rows = kept.lock().unwrap().clone();
+        let met = gives.len();
         gives.resize(rows.len(), 0);
         let from = match rows.len() {
             asks if newest_alone => asks - 1,
             _ => usize::from(asked != Asked::Every),
         };
-        let answered = rows.iter().zip(&mut gives).skip(from);
+        // Those asked since the last round wait for the next one.
+        let met = if begins_late { met } else { rows.len() };
+        let answered = rows[..met].iter().zip(&mut gives).skip(from);
         for (&row, given) in answered {
             if endless || *given < KEPT {
                 let number = *given % KEPT;
@@ -2034,6 +2040,7 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
             recovers: false,
             endless: false,
             newest_alone: false,
+            begins_late: false,
             live: 12,
         };
         let (heard, counted, times) = hears_a_slow_cache(scene);
@@ -2082,7 +2089,7 @@ fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
         (10_000, 3_000, 0, 0..8, 4),
         (10_000, 9_000, 0, 0..4, 4),
     ] {
-        for at in scenes {
+        for at in scenes.flat_map(|at| [at, at | 64]) {
             let is = |mark: usize| at & mark != 0;
             let scene = SlowCache {
                 lease_ms: 10_000,
@@ -2094,6 +2101,7 @@ fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
                 recovers: is(4),
                 endless: is(8),
                 newest_alone: !is(16),
+                begins_late: is(64),
                 live,
             };
             let (heard, counted, times) = hears_a_slow_cache(scene);
