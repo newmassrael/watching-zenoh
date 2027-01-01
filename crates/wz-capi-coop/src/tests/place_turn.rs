@@ -787,7 +787,7 @@ mod searches {
     /// session, and says after how many puts the link has none.
     #[cfg(all(feature = "send-wait", wz_lays_puts))]
     fn kept_from_the_session(points: Option<usize>, ahead: Option<usize>) -> KeptFrom {
-        use wz_runtime_coop::ClockSource;
+        use super::super::sim::room_again;
 
         const WAIT_US: u64 = 10_000;
         const STILL_MS: u64 = 100;
@@ -822,7 +822,7 @@ mod searches {
                 puts += 1;
             }
             let Some(points) = points else {
-                sim.room_again_at(client, clock.now_us());
+                room_again(client);
                 sim.turns_to_rest();
                 return (false, puts, 0, Ok(0), false);
             };
@@ -849,7 +849,7 @@ mod searches {
                 (stood, took_ns, own)
             });
             if ahead.is_some() {
-                sim.room_again_at(client, clock.now_us());
+                room_again(client);
             }
             let heard = world.heard(sim)[0];
             let lost = listener.messages_lost().expect("no call of the session's");
