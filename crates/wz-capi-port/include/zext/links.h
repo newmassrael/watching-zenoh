@@ -410,9 +410,8 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  * its link goes. An answer that names links by slot names the slot of
  * the link, not the node's.
  *
- * A row: zid holds the node's zid in the layout of z_id_t, in its first zid_len
- * bytes (1 to 16, not all zero), compared as the handshake reads it with the
- * rest zero; slot is one of the nodes' (ZEXT_LINK_SLOT_NODE, 32 to 63), several
+ * A row: node is the node's zid, not all zero, compared with the one its link's
+ * handshake reads; slot is one of the nodes' (ZEXT_LINK_SLOT_NODE, 32 to 63), several
  * nodes sharing one where a set is to name them together; reserved is zero, and
  * a byte of it set is
  * ZEXT_ERR_UNSUPPORTED. The rows are borrowed, not copied, as
@@ -428,10 +427,9 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  * Since revision @abi-revision(peer-slots).
  * Requires: peer-slots. Stable. */
 typedef struct zext_peer_slot_row_t {
-  uint8_t zid[16];
-  uint8_t zid_len;
+  z_id_t node;
   uint8_t slot;
-  uint8_t reserved[6]; /* zero */
+  uint8_t reserved[7]; /* zero */
 } zext_peer_slot_row_t;
 
 /* Lend config the table of count rows at rows, as stated above. */

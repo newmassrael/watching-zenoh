@@ -179,11 +179,6 @@ unsafe extern "C" fn on_declared(event: *const Lent, context: *mut c_void) {
         watch.entity, event.entity
     );
     assert!(
-        usize::from(event.zid_len) <= event.zid.len(),
-        "a node of {} bytes",
-        event.zid_len
-    );
-    assert!(
         event.phase <= ZEXT_DECLARATION_PHASE_LIVE,
         "a watch's event in phase {}",
         event.phase

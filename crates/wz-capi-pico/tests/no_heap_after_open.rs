@@ -7858,10 +7858,9 @@ const LISTENERS_SLOT: u8 = wz_session_core::link_restriction::NODE_SLOTS.start;
 ))]
 static PEER_SLOTS: [wz_capi_pico::peer_slots::zext_peer_slot_row_t; 1] =
     [wz_capi_pico::peer_slots::zext_peer_slot_row_t {
-        zid: [0x11; 16],
-        zid_len: 16,
+        node: [0x11; 16],
         slot: LISTENERS_SLOT,
-        reserved: [0; 6],
+        reserved: [0; 7],
     }];
 
 /// What the sessions of `Stage::PeerSlots` are opened with: the pair's time base, the listener an

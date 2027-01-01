@@ -414,7 +414,7 @@ pub unsafe extern "C" fn zext_open_table_to_text(
 mod tests {
     use super::*;
     use crate::config_policy::tests::Config;
-    use crate::open_table::format_1;
+    use crate::open_table::format_2;
     use crate::open_table::frame::{FORMAT, OWN_DIGEST};
     use crate::open_table::tests::{
         bringing, bytes_of, stated, table, table_as, value, words, FLAGS, LAYOUT, LEN,
@@ -429,11 +429,11 @@ mod tests {
     /// them. Turned red by a table read as far as its head says.
     #[test]
     fn a_length_that_is_not_the_tables_is_refused() {
-        let whole = core::mem::size_of_val(&format_1::TABLE);
+        let whole = core::mem::size_of_val(&format_2::TABLE);
         let read = |len: usize| {
             // SAFETY: as many bytes of a table, or fewer. The length no object has is refused unread, and
             // so is every other for what it is.
-            unsafe { table_at(format_1::TABLE.as_ptr().cast(), len) }.err()
+            unsafe { table_at(format_2::TABLE.as_ptr().cast(), len) }.err()
         };
         assert_eq!(read(whole), None, "CONTROL");
         for len in [
@@ -450,14 +450,14 @@ mod tests {
         }
         assert_eq!(read(usize::MAX), Some(NO_TABLE));
         assert_eq!(read(usize::MAX - 3), Some(NO_TABLE));
-        let mut longer = format_1::TABLE.to_vec();
+        let mut longer = format_2::TABLE.to_vec();
         longer.push(0);
         let read = stated(&longer, &bringing(&[value(c"router", b"192.0.2.1")]));
         assert_eq!(read.err(), Some(NO_TABLE), "a word past the table");
     }
 
-    /// A head that is none, one at no multiple of 4 and one of a later library are each refused by the
-    /// code the header names, before anything of the table is read. Turned red by a later layout read as
+    /// A head that is none, one at no multiple of 4 and one of another layout are each refused by the
+    /// code the header names, before anything of the table is read. Turned red by another layout read as
     /// this one's, or by an address taken as it is.
     #[test]
     fn a_head_this_library_does_not_read_is_refused() {
@@ -473,7 +473,10 @@ mod tests {
             "CONTROL: a table that states nothing"
         );
         assert_eq!(read(&with(LAYOUT, 0)), Some(Z_EINVAL), "the layout 0");
-        assert_eq!(read(&with(LAYOUT, FORMAT + 1)), Some(ZEXT_ERR_UNSUPPORTED));
+        for other in [FORMAT - 1, FORMAT + 1] {
+            let code = read(&with(LAYOUT, other));
+            assert_eq!(code, Some(ZEXT_ERR_UNSUPPORTED), "the layout {other}");
+        }
         assert_eq!(
             read(&with(SIZE, 52)),
             Some(Z_EINVAL),

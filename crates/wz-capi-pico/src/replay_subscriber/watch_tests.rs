@@ -394,12 +394,11 @@ impl Watched {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind: ZEXT_DECLARATION_LOST,
             entity: ZEXT_ENTITY_QUERYABLE,
-            zid_len: 0,
-            reserved: [0; 4],
+            reserved: [0; 5],
             id: 1,
             keyexpr: core::ptr::null(),
             keyexpr_len: 0,
-            zid: [0; ZID_MAX],
+            node: crate::zid::z_id_t::empty(),
             phase: 0,
         };
         let context = Counted::as_ptr(self.shared()).as_ptr().cast::<c_void>();

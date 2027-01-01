@@ -17,16 +17,17 @@ use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlo
 use crate::abi::z_loaned_config_t;
 use crate::config::{stating, ConfigState};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
+use crate::zid::z_id_t;
 
-/// One row of a config's table of peers: the node's zid, its first `zid_len` bytes (1 to 16, not
-/// all zero), the slot its faces are given (32 to 63) and six reserved bytes, zero.
+/// One row of a config's table of peers: the node's zid, laid out as a `z_id_t` and not all zero,
+/// the slot its faces are given (32 to 63) and seven reserved bytes, zero.
 #[allow(non_camel_case_types)]
 pub type zext_peer_slot_row_t = PeerSlotRow;
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
-    assert!(core::mem::offset_of!(zext_peer_slot_row_t, zid_len) == 16);
-    assert!(core::mem::offset_of!(zext_peer_slot_row_t, slot) == 17);
+    assert!(core::mem::offset_of!(zext_peer_slot_row_t, slot) == core::mem::size_of::<z_id_t>());
+    assert!(core::mem::offset_of!(zext_peer_slot_row_t, reserved) == 17);
     assert!(core::mem::size_of::<zext_peer_slot_row_t>() == 24);
     assert!(core::mem::align_of::<zext_peer_slot_row_t>() == 1);
 };
@@ -53,7 +54,7 @@ pub(crate) fn admitted(rows: &'static [PeerSlotRow]) -> Result<&'static [PeerSlo
 /// the table back; a second call replaces the first.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array with rows; `Z_EINVAL` for a row whose zid
-/// has no byte, more than 16 or only zero bytes, or whose slot is none of the nodes' (32 to 63), and
+/// has only zero bytes, or whose slot is none of the nodes' (32 to 63), and
 /// for two rows naming one node; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A refused call leaves the config as it was. `z_open`
 /// refuses a config with rows whose session resolves `entity-link-restriction` off, with
 /// `Z_ERR_CONFIG_INVALID_VALUE`.
@@ -102,11 +103,10 @@ mod tests {
     /// The row that gives the node of the four bytes `byte` the slot `slot`.
     fn row(byte: u8, slot: u8) -> zext_peer_slot_row_t {
         let mut row = zext_peer_slot_row_t {
-            zid_len: 4,
             slot,
             ..zext_peer_slot_row_t::default()
         };
-        row.zid[..4].copy_from_slice(&[byte; 4]);
+        row.node[..4].copy_from_slice(&[byte; 4]);
         row
     }
 
@@ -126,14 +126,11 @@ mod tests {
         assert_eq!(state.peer_slots, &good[..]);
         let kept = state.peer_slots;
         let mut no_zid = row(0xc1, 37);
-        no_zid.zid_len = 0;
-        let mut long_zid = row(0xc1, 37);
-        long_zid.zid_len = 17;
+        no_zid.node = [0; 16];
         let mut reserved = row(0xc1, 37);
         reserved.reserved[0] = 1;
-        let refusals: [([zext_peer_slot_row_t; 2], ZResult); 9] = [
+        let refusals: [([zext_peer_slot_row_t; 2], ZResult); 8] = [
             ([row(0xc3, 38), no_zid], Z_EINVAL),
-            ([row(0xc3, 38), long_zid], Z_EINVAL),
             ([row(0xc3, 38), row(0xc4, 64)], Z_EINVAL),
             // The first slot of the endpoints dialled, of the ports and of the groups, and the last
             // before the nodes'.
@@ -248,10 +245,9 @@ mod tests {
         /// [`row`], for a static.
         const fn const_row(byte: u8, slot: u8) -> zext_peer_slot_row_t {
             zext_peer_slot_row_t {
-                zid: [byte, byte, byte, byte, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                zid_len: 4,
+                node: [byte, byte, byte, byte, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 slot,
-                reserved: [0; 6],
+                reserved: [0; 7],
             }
         }
     }
