@@ -20684,8 +20684,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::walk_faces`) or waits in its own loop, where a port is asked at every step, or
     /// before the open's wait is over. A face or a group that holds input makes the wait none, but
     /// where a look at the session's own entries is owed beside it (`Self::looks_beside`). `None` once the session closed.
+    // A part of the pump's wait, whose frame is over before a row is turned: every step that finds
+    // nothing makes it, so it is a call of its own only where a driven read makes it too.
     #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(never)]
+    #[cfg_attr(feature = "driven-reader", inline(never))]
+    #[cfg_attr(not(feature = "driven-reader"), inline(always))]
     fn seat_wait(
         &self,
         own: &mut ReaderOwn,
