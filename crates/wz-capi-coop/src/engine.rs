@@ -34073,8 +34073,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     /// What its link still holds then, or holds of a step that waits for no room
     /// (`Self::waits_for_no_room`), leaves late, and counts written: a program told that it failed
-    /// would send it again, and its peer hear it twice. What zenoh-pico's failed flush and stop do with
-    /// their batch is not followed (`docs/upstream-parity.md` section 7).
+    /// would send it again, and its peer hear it twice. A flush or a stop that fails is
+    /// written up in `docs/upstream-parity.md` section 7.
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
         #[cfg(any(wz_face_places, wz_send_lock))]
         let (took, written) = self.step_written(step, false).unwrap_or((0, false));

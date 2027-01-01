@@ -9351,6 +9351,21 @@ source = "crates/wz-volume-abi/src/lib.rs"
 register = []
 why = "7 field(s) copied by of"
 
+[[second_form]]
+key = "form:wz-session-core::query_rows::FinalHold~wz-session-core::query_rows::UnsentFinal"
+count = 2
+bytes = 312
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+sites = [
+  "crates/wz-session-core/src/query_rows.rs:51",
+  "crates/wz-session-core/src/query_rows.rs:645",
+]
+source = "crates/wz-session-core/src/query_rows.rs"
+register = []
+why = "3 field(s) copied by value"
+allow = "a row holds a query while it is answered; UnsentFinal is a Final that no hold remains on, waiting for its link to take it"
+
 # ---- value_table ----
 
 [[value_table]]
