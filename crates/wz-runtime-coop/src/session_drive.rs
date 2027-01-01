@@ -47,7 +47,10 @@ use wz_session_core::caps;
 use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
+#[cfg(any(
+    not(all(feature = "session-slot", feature = "reassembly")),
+    feature = "hears-parts"
+))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd};
