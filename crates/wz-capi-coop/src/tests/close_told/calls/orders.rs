@@ -814,10 +814,13 @@ impl Act for ClosedIfSettled {
     /// session closed, where the put stood.
     type Out = Option<(u64, bool)>;
 
-    fn on<L: CoopLinks + 'static>(self, _: &Sim, scene: Scene<L>, _over: Over) -> Self::Out {
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, _over: Over) -> Self::Out {
         use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
 
-        let Scene { engine, .. } = scene;
+        let Scene { engine, names, .. } = scene;
+        engine.release_query(names.query);
+        sim.rest(&engine);
+        assert!(engine.is_settled(), "CONTROL: nothing owed");
         let options = PublishOptions::put()
             .with_locality(Locality::Any)
             .with_congestion_control(CongestionControl::Block);
