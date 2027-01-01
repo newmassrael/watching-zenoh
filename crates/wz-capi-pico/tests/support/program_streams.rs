@@ -210,8 +210,6 @@ struct Carried {
     stack_bytes: usize,
     /// The stack at each end that kept something.
     stacks: Vec<(End, Stack)>,
-    /// How many datagrams of a group a member had no room for ([`Streams::lost_in_groups`]).
-    lost_in_groups: usize,
 }
 
 /// What the program's stack at an end holds for its session, as a host's socket holds what a
@@ -892,9 +890,7 @@ impl Streams {
                 under_way.push((to, Arrival::Bytes(bytes.to_vec(), Some(source.clone()))));
                 continue;
             }
-            if self.bring(to, bytes, Some(&source)) == ZEXT_ERR_LINK_FULL {
-                self.carried().lost_in_groups += 1;
-            }
+            let _ = self.bring(to, bytes, Some(&source));
         }
         Some(true)
     }
@@ -998,12 +994,6 @@ impl Streams {
     /// refusal is heard without this.
     pub(crate) fn keep_refused(&self, most: usize) {
         self.carried().stack_bytes = most;
-    }
-
-    /// How many datagrams of a group did not reach a member for want of room, in its session and in
-    /// what its stack keeps ([`Self::keep_refused`]), one for each member.
-    pub(crate) fn lost_in_groups(&self) -> usize {
-        self.carried().lost_in_groups
     }
 
     /// The bytes the stacks keep that no session took yet ([`Self::keep_refused`]).
