@@ -27366,7 +27366,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 return false;
             }
-            let Some(owed) = owed else {
+            // Read where it lies: a copy of it would stand under its send too.
+            let Some(owed) = &owed else {
                 // The ends the walk had the group owe leave together.
                 #[cfg(feature = "group")]
                 if on.as_ref().is_some_and(|on| !self.ends_left(on, at)) {
@@ -27416,7 +27417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // with the Final behind it.
                     let in_row = matches!(owed.by, OwedBy::Row);
                     let err_ask = if in_row || link.is_some() { asked } else { ask };
-                    self.tell_before(&owed, link, err_ask)
+                    self.tell_before(owed, link, err_ask)
                 } else {
                     owed::Sent::Took
                 };
@@ -27429,7 +27430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(OwedOn::Group(group)) => end_on_group(group, of, owed.row.untold),
                     None => owed::Sent::Gone,
                 };
-                self.end_sent(at, &owed, link, (spent, sent), &mut next);
+                self.end_sent(at, owed, link, (spent, sent), &mut next);
                 sent
             };
             #[cfg(wz_replies_in_line)]
