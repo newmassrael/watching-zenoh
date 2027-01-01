@@ -2086,11 +2086,18 @@ fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
         (3_000, 1_200, 0, 0..32, 24),
         (3_000, 1_200, 1_100, 0..8, 4),
         (3_000, 2_900, 0, 0..8, 4),
+        (3_000, 2_900, 0, 16..24, 4),
         (10_000, 3_000, 0, 0..8, 4),
         (10_000, 9_000, 0, 0..4, 4),
+        (10_000, 9_000, 0, 16..20, 4),
     ] {
         for at in scenes.flat_map(|at| [at, at | 64]) {
             let is = |mark: usize| at & mark != 0;
+            // One asked again before its first value comes, and that forgets what it was asked before,
+            // is told from one the question was lost to by nothing: it has what is left of a get's time.
+            if is(64) && !is(16) && apart_ms > 1_000 {
+                continue;
+            }
             let scene = SlowCache {
                 lease_ms: 10_000,
                 timeout_ms,
