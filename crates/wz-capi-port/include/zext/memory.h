@@ -1141,7 +1141,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * that came over another link waits for none of it. Since revision
  * @abi-revision(value-ahead-of-its-token). A node whose samples are ordered by
  * time is asked so once of each link it comes over, had it a token before or
- * not. A member of a group is at the end of no link: where its samples ordered
+ * not, since revision @abi-revision(stamped-value-ahead-of-its-token): before,
+ * only where none of them was heard until then. A member of a group is at the end of no link: where its samples ordered
  * by time were heard before it had any token, a value it sends ahead of its
  * first one is delivered at once, and no older one of its cache is after it,
  * which is counted as below. Every publisher of this library tells a link its
