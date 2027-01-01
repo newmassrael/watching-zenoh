@@ -338,6 +338,11 @@ pub(super) struct DropWait {
     /// it once.
     #[cfg(wz_session_turns)]
     kept_out: core::cell::Cell<bool>,
+    /// Whether the message found its links with no room once and comes back to them
+    /// (`Session::passes_until_room`): it stands in their lines itself then, and each pass asks who
+    /// stands ahead of it there (`Session::passes_over`), where a first one is dropped behind any.
+    #[cfg(wz_legs_come_back)]
+    comes_back: core::cell::Cell<bool>,
 }
 
 /// How a take of the session made for a message waits for it (`Session::live_by`): as any take does,
@@ -424,7 +429,16 @@ impl DropWait {
             bytes: 0,
             #[cfg(wz_session_turns)]
             kept_out: core::cell::Cell::new(false),
+            #[cfg(wz_legs_come_back)]
+            comes_back: core::cell::Cell::new(false),
         }
+    }
+
+    /// Whether the message comes back to links it found with no room.
+    #[cfg(wz_legs_come_back)]
+    #[inline(always)]
+    pub(super) fn comes_back(&self) -> bool {
+        self.comes_back.get()
     }
 
     /// Go on from `before`, a wait of the same message that came first: one wait of both.
@@ -1928,6 +1942,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut no_room: DroppedOn,
         mut pass: LaterPass<'_>,
     ) -> PassesEnded {
+        #[cfg(wz_legs_come_back)]
+        wait.began().comes_back.set(true);
         #[cfg(all(test, feature = "std"))]
         if let Some(found_none) = self.takes.found_no_room.take() {
             found_none();

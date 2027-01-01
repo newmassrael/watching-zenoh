@@ -6052,6 +6052,21 @@
 "wz-capi-coop:tests::put_targets:::4276d381 query" = ""
 "wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
 
+# The same module where a place of the faces has a ring of laid puts (`host-pages`): a retried put's
+# later offer finds its place by a path of that form.
+"wz-capi-coop:tests::put_targets:::4c35a016" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::4c35a016 admission-retry" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 face-send-places" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 host-pages" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 link-report" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 listen" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 publish-reached-targets" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 publish-target" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 query" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 queryable" = ""
+"wz-capi-coop:tests::put_targets:::4c35a016 transport-stats" = ""
+
 # Puts to sets and to lists of nodes with their sends reported and retried where each face has a send
 # place of its own (`face-send-places`), whose retry passes the faces apart. `transport-stats` counts
 # the puts that find no room.

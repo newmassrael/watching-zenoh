@@ -31859,7 +31859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sent = self.face_leg(
             walk.tries,
             #[cfg(wz_lays_puts)]
-            (walk.judged, again.is_some()),
+            walk.judged,
             face,
             at,
             reached,
@@ -32008,8 +32008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// did not find up. One whose place another thread holds past its wait is laid for the next to take
     /// it (`FaceLeg::lays_at`), and `Err` where it is not, with why. A leg of a publish `judged` already,
     /// which goes to every face, or that a link keeps a chain of, is laid so too or has the place in its
-    /// turn, where the close takes more. One that comes `back` from a wait for the face's room tries the
-    /// place as it did first.
+    /// turn, where the close takes more.
     // The place is what is asked twice, and the leg sent from one point: a second would inline the
     // whole of the send again.
     #[cfg(wz_face_writes)]
@@ -32018,21 +32017,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn face_leg<P: ?Sized>(
         &self,
         drops: Drops<'_>,
-        #[cfg(wz_lays_puts)] (judged, back): (bool, bool),
+        #[cfg(wz_lays_puts)] judged: bool,
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
     ) -> Result<Option<Option<FanoutError>>, LegUnplaced> {
-        // One slot of the frame the leg is sent from, whichever asking it was had by. A leg that comes back
-        // stands in the face's line already, which its send reads (`Self::passes_over_owing`).
-        #[cfg(wz_lays_puts)]
-        let mut place = match drops.filter(|_| back) {
-            Some(wait) => self.tried_place_of(face, at, wait),
-            None => self.leg_place_of(face, at, drops),
-        };
-        #[cfg(not(wz_lays_puts))]
+        // One slot of the frame the leg is sent from, whichever asking it was had by.
         let mut place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
         if let Err(why) = place {
@@ -32111,6 +32103,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "push")]
         if let Some(wait) = drops.filter(|_| <CoopForm as ThreadForm>::OTHER_THREADS) {
             let held = self.tried_place_of(row, at, wait)?;
+            // One that comes back stands in the line already, which its send reads
+            // (`Self::passes_over`).
+            #[cfg(wz_legs_come_back)]
+            if wait.comes_back() {
+                return Ok(held);
+            }
             // Read with the place held and nowhere else, so no send comes to stand ahead of the leg
             // between the look that lets it go on and its send.
             #[cfg(wz_behind_waiters)]
@@ -35066,6 +35064,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             line.stand(&full);
         })?;
         Some(waiting())
+    }
+
+    /// Another send's wait for the room of the faces at the places `at`, which stands in their lines
+    /// until what is answered is let go of.
+    #[cfg(all(
+        test,
+        debug_assertions,
+        wz_behind_waiters,
+        wz_face_places,
+        wz_write_reports,
+        feature = "admission-retry",
+        feature = "publish-reached-targets",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(crate) fn waiting_beside(
+        &'static self,
+        at: &[usize],
+    ) -> alloc::boxed::Box<dyn core::any::Any> {
+        let mut full = DroppedOn::none(0);
+        for &at in at {
+            full.insert(at);
+        }
+        let mut line = self.rooms.waiting();
+        line.stand(&full);
+        alloc::boxed::Box::new(line)
     }
 
     /// [`Self::holding_the_send_place_of`], the place held as the session's own holders hold it

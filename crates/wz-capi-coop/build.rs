@@ -1448,6 +1448,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_lays_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_lays_on_groups)");
+    println!("cargo:rustc-check-cfg=cfg(wz_legs_come_back)");
     // A place of the faces has a ring of puts written for whoever sends on it next
     // (`wz_session_core::laid_puts`), where the open may reserve its address and touch none of its pages, each
     // face's leg is sent under its own place and the reader sends what a place is owed.
@@ -1461,6 +1462,11 @@ fn main() {
         if set("CARGO_FEATURE_GROUP") && !set("CARGO_FEATURE_ACCESS_ACL_MULTICAST") {
             println!("cargo:rustc-cfg=wz_lays_on_groups");
         }
+    }
+    // A droppable put is held to its one wait on the passes after its first too, each of which it makes
+    // standing in the lines of the faces it waits on (`DropWait::comes_back`).
+    if behind_waiters && face_places && (session_turns || lays_puts) {
+        println!("cargo:rustc-cfg=wz_legs_come_back");
     }
     let mut keeps_puts = false;
     if set("CARGO_FEATURE_DECLARE")
