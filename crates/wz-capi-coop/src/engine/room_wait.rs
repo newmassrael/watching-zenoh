@@ -927,7 +927,7 @@ impl SendWait {
     /// where the one wait of a message that may be dropped did, whatever of it went by on a turn, behind
     /// another's wait or on other links before ([`DropWait`]), and now for any other.
     #[cfg(wz_send_waits)]
-    fn from_us(&self, now_us: u64) -> u64 {
+    fn start_us(&self, now_us: u64) -> u64 {
         #[cfg(feature = "push")]
         if self.droppable() {
             return self.began.start_us(now_us);
@@ -2394,7 +2394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_drop_marks)]
         let begins = spending.is_none();
         let spending = spending.get_or_insert_with(|| {
-            let from_us = wait.from_us(now_us);
+            let from_us = wait.start_us(now_us);
             Spending::new(
                 wait.deadline(
                     &config.tx_queue,
@@ -3844,7 +3844,7 @@ mod tests {
         let wait = super::DropWait::new();
         assert_eq!(wait.left_us(100, 1_000), 100, "it begins");
         assert_eq!(wait.left_us(100, 1_060), 40);
-        assert_eq!(wait.from_us(1_070), 1_000, "of its own room next");
+        assert_eq!(wait.start_us(1_070), 1_000, "of its own room next");
         assert_eq!(wait.left_us(100, 1_080), 20, "and of a turn after it");
         let spent = super::DropWait::new();
         assert_eq!(spent.left_us(100, 0), 100, "at the clock's start too");

@@ -1938,7 +1938,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a put sent as `kept` keeps it, riding by its `own` way where it states one
     /// (`Self::own_way`), may be dropped on a link with no room for it (`Self::drops`): judged by
     /// what is sent.
-    #[cfg(all(wz_prepared_puts, any(wz_face_places, test, feature = "filter-room")))]
+    #[cfg(all(
+        wz_prepared_puts,
+        any(
+            wz_face_places,
+            test,
+            feature = "filter-room",
+            all(
+                wz_prepared_group_puts,
+                wz_waits_in_turn,
+                feature = "multicast-beside-unicast"
+            )
+        )
+    ))]
     #[inline(always)]
     fn kept_drops(&self, kept: &Kept, own: Option<PlainPutParams>) -> bool {
         let (reliable, congestion) = match own {
