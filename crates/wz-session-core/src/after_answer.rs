@@ -368,13 +368,20 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// The place of `query` waited for its `room` or its end: the one it is waited for in already,
     /// else the first free, which is one given before or the next row.
     fn place_for(&mut self, query: WaitedQuery, room: bool) -> Option<u32> {
-        let places = || (0..u32::BITS).map(|at| 1_u32.rotate_left(at));
-        let waited =
-            |&mask: &u32| self.query(mask) == Some(query) && (self.rooms & mask != 0) == room;
-        if let Some(mask) = places().find(waited) {
-            return Some(mask);
+        let of_its_kind = if room { self.rooms } else { !self.rooms };
+        let mut left = self.used & of_its_kind;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            if self.query(mask) == Some(query) {
+                return Some(mask);
+            }
         }
-        let mask = places().find(|mask| self.used & mask == 0)?;
+        let free = self.used.trailing_ones();
+        if free == u32::BITS {
+            return None;
+        }
+        let mask = 1_u32.rotate_left(free);
         match self.queries.get_mut(mask.trailing_zeros() as usize) {
             Some(place) => *place = query,
             None => self.queries.push(query).ok()?,
