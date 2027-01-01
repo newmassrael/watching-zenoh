@@ -5994,49 +5994,111 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
     assert_eq!(script.get_count(), 2, "nothing more");
 }
 
+/// What comes of a publisher that nothing names its values by, in
+/// [`what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard`].
+enum Unnamed {
+    /// The value live, through the router.
+    Live(u8),
+    /// The publisher's token, which asks its cache.
+    Token,
+    /// The cache's answer to the get asked last, whole: these values, each so many times.
+    Answer(core::ops::RangeInclusive<u8>, usize),
+}
+
 /// What a publisher kept that nothing names it by, its values stamped by another session and come through
-/// a router, is delivered in its order or counted, each value once: whether the later value came before
-/// its token or while the history the token asks for is out. Turned red by one that is let go of as an
-/// older value of that session and counted by none.
+/// a router, is counted once each where it is older than the first that session's values were heard from:
+/// whenever that came, and however often an answer brings it. One past that is not, as nothing tells
+/// whether it was heard: a cache that brings again what came live has lost nothing. Turned red by one let
+/// go of and counted by none, by a count of each answer's, or by a count of what was heard.
 #[test]
-fn what_nothing_names_its_publisher_by_is_heard_or_counted() {
-    const KEPT: u8 = 3;
+fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
+    use Unnamed::{Answer, Live, Token};
     let by = NamedBy::AnothersTime;
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
+    let scenes: [(&str, &[Unnamed], &[u8], u64); 9] = [
+        ("ahead", &[Live(4), Token, Answer(1..=3, 1)], &[4], 3),
+        ("behind", &[Token, Live(4), Answer(1..=3, 1)], &[4], 3),
+        ("twice each", &[Live(4), Token, Answer(1..=3, 2)], &[4], 3),
+        (
+            "live goes on",
+            &[Live(4), Live(5), Token, Live(6), Answer(1..=6, 1), Live(7)],
+            &[4, 5, 6, 7],
+            3,
+        ),
+        (
+            "asked again",
+            &[
+                Live(4),
+                Token,
+                Answer(1..=3, 1),
+                Live(5),
+                Token,
+                Answer(1..=5, 1),
+            ],
+            &[4, 5],
+            3,
+        ),
+        (
+            "one older comes later",
+            &[Live(4), Token, Answer(2..=3, 1), Token, Answer(1..=4, 1)],
+            &[4],
+            3,
+        ),
+        (
+            "both gets out",
+            &[Live(4), Token, Token, Answer(1..=3, 1)],
+            &[4],
+            3,
+        ),
+        (
+            "all heard live",
+            &[Live(1), Live(2), Live(3), Token, Answer(1..=3, 1)],
+            &[1, 2, 3],
+            0,
+        ),
+        (
+            "some never came",
+            &[Live(1), Live(4), Token, Answer(1..=4, 1)],
+            &[1, 4],
+            0,
+        ),
+    ];
     let mut wrong = Vec::new();
-    for (ahead, over) in [(true, 1), (false, 1), (true, 2), (false, 2)] {
+    for (name, comes, heard, lost) in scenes {
         counting_in(64 * 1024, &options, |script, delivered, losses| {
             script.tells_room.store(true, Ordering::SeqCst);
             script.answer_leg(0, 0);
-            let puts = || {
-                let sample = by.live(KEPT + 1);
-                let record = sample.record();
-                let over = SessionZid::new(&[ROUTER]).ok();
-                script.callback(0)(&record.stating_link_peer(over));
-            };
-            if ahead {
-                puts();
-            }
-            token_told(script, LivelinessSampleKind::Put, &by.token());
-            assert_eq!(script.get_count(), 2, "CONTROL: its cache is asked");
-            if !ahead {
-                puts();
-            }
-            for v in 1..=KEPT {
-                for _ in 0..over {
-                    script.reply(1, 0, &by.kept(v));
+            for come in comes {
+                match come {
+                    Live(v) => {
+                        let sample = by.live(*v);
+                        let record = sample.record();
+                        let over = SessionZid::new(&[ROUTER]).ok();
+                        script.callback(0)(&record.stating_link_peer(over));
+                    }
+                    Token => {
+                        let asked = script.get_count();
+                        token_told(script, LivelinessSampleKind::Put, &by.token());
+                        assert!(
+                            script.get_count() > asked,
+                            "CONTROL: {name}: its cache is asked"
+                        );
+                    }
+                    Answer(values, times) => {
+                        let get = script.get_count() - 1;
+                        for v in values.clone() {
+                            for _ in 0..*times {
+                                script.reply(get, 0, &by.kept(v));
+                            }
+                        }
+                        script.answer_leg(get, 0);
+                    }
                 }
             }
-            script.answer_leg(1, 0);
-            let heard = delivered.lock().unwrap().clone();
-            let lost = losses.load(Ordering::SeqCst);
-            let whole = heard == (1..=KEPT + 1).collect::<Vec<u8>>() && lost == 0;
-            let counted = heard == [KEPT + 1] && lost == u64::from(KEPT);
-            if !whole && !counted {
-                wrong.push(format!(
-                    "ahead {ahead}, {over} each: {heard:?}, {lost} lost"
-                ));
+            let (told, counted) = (delivered.lock().unwrap(), losses.load(Ordering::SeqCst));
+            if *told != heard || counted != lost {
+                wrong.push(format!("{name}: {told:?}, {counted} lost"));
             }
         });
     }

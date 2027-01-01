@@ -576,11 +576,36 @@ impl Held {
         }
     }
 
+    /// The latest time handed on beside the notes from `first` on, if any was.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn latest_noted(&self, first: Option<NonZeroU32>) -> Option<u64> {
+        // SAFETY: the first block's head.
+        let latest = first.map_or(0, |id| unsafe { self.notes_at(id).add(3).read() });
+        (latest != 0).then_some(latest)
+    }
+
+    /// The earliest time noted from `first` on.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    #[cold]
+    pub(crate) fn earliest_noted(&self, first: NonZeroU32) -> u64 {
+        let (mut next, mut least) = (Some(first), u64::MAX);
+        while let Some(id) = next {
+            // SAFETY: as [`Self::each_note`]'s, read alone.
+            unsafe {
+                let words = self.notes_at(id);
+                for nth in 0..words.add(1).read() as u32 as usize {
+                    least = least.min(words.add(NOTES_HEAD + nth * NOTE + 1).read());
+                }
+                next = self.listed_notes(id);
+            }
+        }
+        least
+    }
+
     /// Let go of the notes from `first` on: the latest time handed on beside them, if any was.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn let_go_notes(&mut self, first: Option<NonZeroU32>) -> Option<u64> {
-        // SAFETY: the first block's head.
-        let latest = first.map_or(0, |id| unsafe { self.notes_at(id).add(3).read() });
+        let latest = self.latest_noted(first);
         let mut next = first;
         while let Some(id) = next {
             // SAFETY: as [`Self::each_note`]'s, each block given back once and read no more.
@@ -589,7 +614,7 @@ impl Held {
                 give(self.table(), id);
             }
         }
-        (latest != 0).then_some(latest)
+        latest
     }
 
     /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too

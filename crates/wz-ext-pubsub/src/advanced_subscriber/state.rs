@@ -755,7 +755,7 @@ struct SourceState {
     /// The number of the first sample handed on of this sequenced source's life, or of the least one
     /// an answer brought after it, told lost ([`Self::lose_before`]). Zero, which nothing comes
     /// before, where none is known. A timestamped source's: the high half of the complement of
-    /// [`Self::let_go_from`].
+    /// [`Self::let_go_from`], or of [`Self::first_heard`].
     #[cfg(feature = "advanced-history")]
     first: u32,
     /// The stamp of the last sample handed on of the life of this sequenced source before the one that
@@ -1188,8 +1188,7 @@ impl SourceState {
     #[cfg(feature = "engine-host")]
     const WAITED: Marks = Marks(1 << 6);
     /// Nothing more of this timestamped source goes on for the room while it waits ([`Self::passes`]): an
-    /// answer came that nothing tells from one that comes again, or that its notes have no room for. Of
-    /// one that is silent, its notes are of what came late ([`Self::late_is_new`]).
+    /// answer came that nothing tells from one that comes again, or that its notes have no room for.
     #[cfg(feature = "advanced-history")]
     const KEEPS_ALL: Marks = Marks(1 << 5);
     /// An answer of this timestamped source came with no note of it, the one get there was at the time
@@ -1243,6 +1242,13 @@ impl SourceState {
     /// ([`State::first_source`]) is out: the token that follows asks for the same.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const BY_SAMPLE: Marks = Marks(1 << 1);
+    /// The time before which none of this timestamped source's samples was handed on is known
+    /// ([`Self::first_heard`]): the words of [`Self::let_go_from`] hold it, which tell nothing meanwhile.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const FIRST_HEARD: Marks = Marks(1 << 2);
+    /// Some of this timestamped source's notes are of what came late ([`Self::late_is_new`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const LATE: Marks = Marks(1 << 3);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
     /// asked again.
@@ -1340,7 +1346,6 @@ impl SourceState {
     fn waits_beside(&mut self, bit: u32) {
         if self.over_at == 0 && self.is_silent() && self.delivers() {
             self.went.set(Self::SILENT, false);
-            (self.first, self.asked_from) = (0, 0);
         }
         self.over_at |= bit;
     }
@@ -1373,37 +1378,85 @@ impl SourceState {
             self.went.set(Self::LET_GO, false);
             return 0;
         }
-        (self.first, self.asked_from) = (0, 0);
-        if !self.delivers() && self.last != 0 {
-            self.lets_go_from(self.last);
+        if !self.knows_first() {
+            (self.first, self.asked_from) = (0, 0);
+            if !self.delivers() && self.last != 0 {
+                self.hears_first(self.last);
+            }
         }
         u64::from(core::mem::take(&mut self.untold))
     }
 
-    /// Whether the sample at `time` an answer brings of this timestamped source is one its wait was given
-    /// up for ([`Self::waits_no_more`]): older than every live one.
+    /// Whether the sample at `time` an answer brings of this timestamped source, which went on past it, is
+    /// one it never handed on: older than the first that went on, or than the first live one its wait was
+    /// given up for ([`Self::waits_no_more`]). Of a later one nothing tells whether it was handed on.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn came_late(&self, time: u64) -> bool {
-        let first = (u64::from(self.first) << 32) | u64::from(self.asked_from);
-        self.is_silent() && first != 0 && time < !first
+        self.first_heard().is_some_and(|first| time < first)
     }
 
     /// Whether the late sample `of` names, by the name of who put it and its time, came late for the first
     /// time ([`Self::came_late`]), so that it is lost once however many answers bring it, to a get of the
-    /// source's `own` or not. Noted for as long as the source is silent, as one asked later may bring it
-    /// too; one there is no room to note is new each time.
+    /// source's `own` or not. Noted for as long as any get is out, which may bring it
+    /// too ([`Self::settles_late`]); one there is no room to note is new each time.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn late_is_new(&mut self, held: &mut Held, of: (u64, u64), own: bool) -> bool {
         if self.noted().is_none() {
             self.began = held.first_notes().map_or(0, core::num::NonZeroU32::get);
         }
-        self.went.set(Self::KEEPS_ALL, true);
         let Some(noted) = self.noted() else {
             return true;
         };
+        self.said.set(Self::LATE, true);
         let new = held.seen(noted, of, false, false) == Seen::New;
         let _ = held.note(noted, of, own, true, true);
         new
+    }
+
+    /// No get is out that may bring what came late of this timestamped source again: its notes go, and the
+    /// earliest of them stands for all, as what a later answer brings from there on was counted.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn settles_late(&mut self, held: &mut Held) {
+        let earliest = self.noted().map(|noted| held.earliest_noted(noted));
+        if let (Some(earliest), true) = (earliest, self.knows_first()) {
+            self.hears_first(earliest);
+        }
+        if let Some(latest) = self.let_go_notes(held) {
+            self.last = self.last.max(latest);
+        }
+    }
+
+    /// Whether the words of [`Self::let_go_from`] hold what [`Self::first_heard`] reads instead.
+    #[cfg(feature = "advanced-history")]
+    fn knows_first(&self) -> bool {
+        #[cfg(feature = "engine-host")]
+        return self.said.has(Self::FIRST_HEARD);
+        #[cfg(not(feature = "engine-host"))]
+        false
+    }
+
+    /// The time none of this timestamped source's samples was handed on before, where it is known.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn first_heard(&self) -> Option<u64> {
+        (self.knows_first()).then(|| !((u64::from(self.first) << 32) | u64::from(self.asked_from)))
+    }
+
+    /// The sample at `time` of this timestamped source goes on, or is the first live one as its wait is
+    /// given up: none older was handed on where none is known to have been. Nothing is noted while the
+    /// words tell what was let go of.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn hears_first(&mut self, time: u64) {
+        if self.let_go_from().is_none() && self.first_heard().is_none_or(|first| time < first) {
+            self.lets_go_from(time);
+            self.said.set(Self::FIRST_HEARD, true);
+        }
+    }
+
+    /// A token of the source came or went: what was said of its tokens before is over.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn tokens_begin_anew(&mut self) {
+        self.said.set(Self::GONE, false);
+        self.said.set(Self::BY_SAMPLE, false);
     }
 
     /// What a drain of the source `source` that found no more to hand on leaves of what a full
@@ -1420,10 +1473,16 @@ impl SourceState {
             return (0, true);
         }
         // What came late is noted still ([`Self::late_is_new`]).
-        if self.is_silent() && self.went.has(Self::KEEPS_ALL) {
-            return (0, false);
-        }
-        if let Some(latest) = self.let_go_notes(held) {
+        #[cfg(feature = "engine-host")]
+        let late = self.said.has(Self::LATE);
+        #[cfg(not(feature = "engine-host"))]
+        let late = false;
+        let latest = if late {
+            held.latest_noted(self.noted())
+        } else {
+            self.let_go_notes(held)
+        };
+        if let Some(latest) = latest {
             self.last = self
                 .last_delivered()
                 .map_or(latest, |last| last.max(latest));
@@ -1496,6 +1555,8 @@ impl SourceState {
     fn let_go_notes(&mut self, held: &mut Held) -> Option<u64> {
         let latest = held.let_go_notes(self.noted());
         self.began = 0;
+        #[cfg(feature = "engine-host")]
+        self.said.set(Self::LATE, false);
         self.went.set(Self::KEEPS_ALL, false);
         self.went.set(Self::UNNOTED, false);
         self.went.set(Self::LEFT_ANSWER, false);
@@ -1720,7 +1781,7 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn let_go_from(&self) -> Option<u64> {
         let kept = (u64::from(self.first) << 32) | u64::from(self.asked_from);
-        (kept != 0 && !self.is_silent()).then_some(!kept)
+        (kept != 0 && !self.knows_first()).then_some(!kept)
     }
 
     /// Count the sample at `time` of this timestamped source, which a full hold-back let go of while
@@ -1746,6 +1807,8 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn lets_go_from(&mut self, time: u64) {
         (self.first, self.asked_from) = ((!time >> 32) as u32, !time as u32);
+        #[cfg(feature = "engine-host")]
+        self.said.set(Self::FIRST_HEARD, false);
     }
 
     /// An answer brought the sample at `time` of this timestamped source, which holds none of that
@@ -1876,7 +1939,7 @@ impl SourceState {
         #[cfg(feature = "engine-host")]
         {
             self.links.set(Self::HISTORY, true);
-            self.said = Marks::NONE;
+            self.tokens_begin_anew();
         }
         if self.delivers() {
             self.marks.set(Self::RENEWED, true);
@@ -3000,6 +3063,8 @@ fn next_of(
 fn pass(held: &mut Held, state: &mut SourceState) -> Option<Out> {
     let time = state.first_passes(held)?;
     let kept = held.take_first(&mut state.held)?;
+    #[cfg(feature = "engine-host")]
+    state.hears_first(time);
     held.passed(state.noted()?, time);
     Some(Out { miss: None, kept })
 }
@@ -3994,6 +4059,14 @@ impl State {
         let (mut slot, mut waits) = (0, false);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             #[cfg(feature = "engine-host")]
+            if state.said.has(SourceState::LATE) {
+                if let (false, 0, Some(held)) = (history_pending, out, self.held.as_mut()) {
+                    state.settles_late(held);
+                } else {
+                    waits = true;
+                }
+            }
+            #[cfg(feature = "engine-host")]
             if matches!(source, SourceKey::Timestamped(_)) && state.over_at != 0 {
                 if state.over_at & out == 0 {
                     state.over_at = 0;
@@ -4217,6 +4290,10 @@ fn goes(source: &SourceKey, state: &mut SourceState, key: u64) -> Option<Option<
         SourceKey::Timestamped(_) => {
             if last_delivered.is_some_and(|last| key <= last) {
                 return None;
+            }
+            #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+            if last_delivered.is_none() {
+                state.hears_first(key);
             }
             state.last = key;
             state.went.set(SourceState::DELIVERS, true);
@@ -4637,6 +4714,7 @@ impl State {
                     if let (true, Some(held)) = (!live && state.came_late(key), out.held.as_mut()) {
                         let new = state.late_is_new(held, (name, key), own);
                         self.lost = self.lost.saturating_add(u64::from(new));
+                        self.history.set(Self::RESTS, true);
                     }
                     return run;
                 }
@@ -5963,7 +6041,7 @@ impl State {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn token_gone(&mut self, source: &SourceKey, last: bool) {
         if let Some((_, state)) = self.sources.get_mut(source) {
-            state.said = Marks::NONE;
+            state.tokens_begin_anew();
             state.said.set(SourceState::GONE, last);
         }
     }
