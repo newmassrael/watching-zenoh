@@ -67,7 +67,7 @@ const CUTS: [usize; 4] = [1, 2, 194, PAYLOAD];
 const CHAIN: usize = 3_000;
 /// The most droppable puts made into a cut stream before one finds no room: the ring takes the
 /// first few behind the rest it owes, and a put after them asks for room it does not find.
-const FILL_AT_MOST: u8 = 8;
+const FILL_AT_MOST: u8 = 8 + RING_RECORDS as u8;
 /// How long a droppable put waits for room before it is dropped, and a blocking one before it is
 /// refused, in microseconds: short beside the lease, so the stand-in hears from the session within
 /// it whatever the test spends.
@@ -1681,22 +1681,33 @@ fn two_full_links(sim: &Sim) -> TwoFullLinks {
     sim.rest(&publisher);
     sim.withhold_room(STAND_IN_AT);
     sim.withhold_room(SECOND_AT);
-    let mut taken = Vec::new();
-    let refused = (0..FILL_AT_MOST).find_map(|n| {
-        let payload = payload(2, n, PAYLOAD);
-        let answer = timed_put(sim, &publisher, &payload, CongestionControl::Drop);
-        if answer.1 > 0 {
-            return Some(answer);
-        }
-        taken.push(payload);
-        None
-    });
+    let (taken, refused) = droppable_puts_until_one_waits(sim, &publisher);
     TwoFullLinks {
         peers,
         publisher,
         taken,
         refused,
     }
+}
+
+/// Put droppable messages into links that take nothing until one waits for room: those answered at
+/// once, and what the one that waited was answered, if one was made to (at most [`FILL_AT_MOST`]).
+#[cfg(feature = "listen")]
+fn droppable_puts_until_one_waits(
+    sim: &Sim,
+    publisher: &EngineHold<IpEngine>,
+) -> (Vec<Vec<u8>>, Option<(bool, u64)>) {
+    let mut taken = Vec::new();
+    let waited = (0..FILL_AT_MOST).find_map(|n| {
+        let payload = payload(2, n, PAYLOAD);
+        let answer = timed_put(sim, publisher, &payload, CongestionControl::Drop);
+        if answer.1 > 0 {
+            return Some(answer);
+        }
+        taken.push(payload);
+        None
+    });
+    (taken, waited)
 }
 
 /// Whether a put of `payload` under `congestion` is answered as sent, and how long it took on the
@@ -1759,12 +1770,13 @@ fn a_droppable_put_that_sends_a_blocking_puts_batch_waits_its_own_wait_alone() {
                 let answer = timed_put(&sim, &publisher, payload, congestion);
                 assert_eq!(answer, (true, 0), "CONTROL: into the batch");
             }
-            let past = payload(2, 0, PAYLOAD);
+            let (behind, refused) = droppable_puts_until_one_waits(&sim, &publisher);
             assert_eq!(
-                timed_put(&sim, &publisher, &past, CongestionControl::Drop),
-                (false, DROP_WAIT_US),
+                refused,
+                Some((false, DROP_WAIT_US)),
                 "joined {joined}: its own wait, told"
             );
+            batch.extend(behind);
             room_again(STAND_IN_AT);
             let after = payload(3, 0, PAYLOAD);
             let answer = timed_put(&sim, &publisher, &after, CongestionControl::Block);
@@ -1802,12 +1814,12 @@ fn a_flush_after_a_refused_droppable_put_waits_as_the_window_it_left_would() {
             sim.rest(&client);
             assert_eq!(client.batch_all(BatchStep::Start), 1);
             sim.withhold_room(STAND_IN_AT);
-            let held = payload(1, 0, PAYLOAD - 100);
-            let answer = timed_put(&sim, &client, &held, CongestionControl::Block);
+            let mut window = vec![payload(1, 0, PAYLOAD - 100)];
+            let answer = timed_put(&sim, &client, &window[0], CongestionControl::Block);
             assert_eq!(answer, (true, 0), "CONTROL: into the batch");
-            let past = payload(2, 0, PAYLOAD);
-            let (taken, took_us) = timed_put(&sim, &client, &past, CongestionControl::Drop);
-            assert_eq!((taken, took_us), (false, DROP_WAIT_US), "CONTROL: refused");
+            let (behind, refused) = droppable_puts_until_one_waits(&sim, &client);
+            assert_eq!(refused, Some((false, DROP_WAIT_US)), "CONTROL: refused");
+            window.extend(behind);
             let started = sim.clock().now_us();
             if reads_again {
                 sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
@@ -1818,7 +1830,7 @@ fn a_flush_after_a_refused_droppable_put_waits_as_the_window_it_left_would() {
                 assert!(stepped.written && !client.owes_write(), "{stepped:?}");
                 assert_eq!(took_us, READS_AGAIN_US, "as the peer read again");
                 sim.rest(&client);
-                assert_heard(&heard(&router), &[held], "the put in the window");
+                assert_heard(&heard(&router), &window, "the puts in the window");
             } else {
                 assert!(
                     (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
