@@ -7051,18 +7051,15 @@ impl Gone {
 /// Count as never left the `messages` of `bytes` held for a link or a join that went, whose callers
 /// were told they went (`OwedAnswers::let_go_laid_at`, [`Gone`]). That they are lost is counted apart.
 #[cfg(all(wz_owes_answers, feature = "link-facts"))]
-fn retire_laid<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+fn retire_laid<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     core: &mut EngineState<L, C, Abi>,
     (messages, bytes): (u32, u64),
 ) {
-    core.engine
-        .transport
-        .links
-        .retire_never_left(wz_session_core::link::NeverLeft {
-            messages: messages.into(),
-            bytes,
-            ..Default::default()
-        });
+    core.leave_behind(wz_session_core::link::NeverLeft {
+        messages: messages.into(),
+        bytes,
+        ..Default::default()
+    });
 }
 
 /// Send a reply held for its link's room as it was written, `written` and its `bytes`, over `actions`,
@@ -7074,7 +7071,7 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     bytes: &[u8],
     ask: RoomAsk,
 ) -> super::owed::Sent {
-    sent_asking(actions, ask, bytes.len(), || {
+    sent_asking(actions, ask, || {
         actions.send_written_reply(written, bytes).map_err(|_| ())
     })
 }
@@ -7094,7 +7091,7 @@ fn send_put_laid<C: ClockSource + 'static, D: ?Sized + DynSink>(
         EgressAsk::Admission
     };
     let named = actions.set_chain_sender(super::room_wait::KEPT_PUTS);
-    let sent = sent_asking(actions, ask, hand.bytes().len(), || {
+    let sent = sent_asking(actions, ask, || {
         (actions.send_written_put(&put.written, hand.bytes(), rules)).map_err(|_| ())
     });
     actions.set_chain_sender(named);
@@ -7117,20 +7114,13 @@ pub(super) fn goes_behind_a_chain<C: ClockSource + 'static, D: ?Sized + DynSink>
     actions.keeps_chain_of(&kept)
 }
 
-/// What `send` over `actions` of what was held for its link's room, a message of `bytes` bytes, came to,
-/// asking as `ask` says. One its link took no more of, as it had ended, never left: its caller was
-/// answered that it was sent, and no close of the link finds it held.
+/// What `send` over `actions` of what was held for its link's room came to, asking as `ask` says.
 #[cfg(wz_owes_answers)]
 fn sent_asking<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     ask: RoomAsk,
-    bytes: usize,
     send: impl FnOnce() -> Result<(), ()>,
 ) -> super::owed::Sent {
-    #[cfg(feature = "link-facts")]
-    let lost = actions.link.tx.messages_lost_this_life();
-    #[cfg(not(feature = "link-facts"))]
-    let _ = bytes;
     let before = actions.set_room_ask(ask);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
@@ -7138,15 +7128,7 @@ fn sent_asking<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let took = !still_owed(actions, ask);
     actions.set_room_ask(before);
     match sent {
-        Err(_) if took => {
-            #[cfg(feature = "link-facts")]
-            if !actions.sends_open() {
-                let tx = &actions.link.tx;
-                tx.owes_still(lost, 1);
-                tx.count_never_left(1, bytes as u64);
-            }
-            super::owed::Sent::Lost
-        }
+        Err(_) if took => super::owed::Sent::Lost,
         _ => sent_of(took),
     }
 }
@@ -26714,11 +26696,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (messages, bytes) = gone.taken.get();
         if messages != 0 {
             retire_laid(core, (messages, bytes.into()));
-            // A close that began says it with the rest of what it left, and once more where it did.
+            // A close that began says it with the rest of what it left.
             if !self.is_closing() {
                 core.say_never_left();
-            } else if core::mem::take(&mut core.engine.left_said) {
-                core.left_by_the_close();
             }
         }
     }

@@ -19231,6 +19231,12 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(feature = "link-facts")]
     fn left_by_the_close(&mut self) -> wz_session_core::link::NeverLeft;
 
+    /// Keep `left` beside what the links let go of left, which the next line says
+    /// ([`Self::say_never_left`]). What a thread the close passed over finds once the close's line was
+    /// said says a line of its own here: the lines come to what the report tells.
+    #[cfg(feature = "link-facts")]
+    fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft);
+
     /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
     /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
     /// where it had (`UpFacts::declared_to`): a link that joined the face is told none of its own,
@@ -19268,6 +19274,30 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// place: a group keeps no replay.
     /// Out of line: a lost face and a group that ended each take what the peer declared.
     fn lose_link(&mut self, id: FaceId);
+}
+
+/// Say in the log what links were answered as sent for and never sent, and, where they went with their
+/// session, which `closed`, what of the rest no peer's host had acknowledged: nothing where there is
+/// neither.
+#[cfg(feature = "link-facts")]
+#[cold]
+#[inline(never)]
+fn say_left_behind(left: wz_session_core::link::NeverLeft, closed: bool) {
+    let left = wz_session_core::link::CloseLeft {
+        never_left: left.messages,
+        of: "messages",
+        bytes: left.bytes,
+        session_closed: closed,
+        // A link that ends under a session that stands is told as lost, its stream's bytes with it.
+        unacknowledged: if closed {
+            left.unacknowledged
+        } else {
+            wz_session_core::link::Unacknowledged::NONE
+        },
+    };
+    if !left.is_none() {
+        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -19505,11 +19535,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "link-facts")]
     fn left_by_the_close(&mut self) -> wz_session_core::link::NeverLeft {
         if core::mem::replace(&mut self.engine.left_said, true) {
+            #[cfg(feature = "group")]
+            {
+                let mut late = wz_session_core::link::NeverLeft::default();
+                for group in groups_of(&self.faces).joins() {
+                    late.add(group.take_never_left());
+                }
+                self.leave_behind(late);
+            }
             return self.engine.transport.links.never_left();
         }
         let left = self.say_never_left();
         self.engine.transport.links.retire_never_left(left);
         left
+    }
+
+    #[cfg(feature = "link-facts")]
+    fn leave_behind(&mut self, left: wz_session_core::link::NeverLeft) {
+        if self.engine.left_said {
+            say_left_behind(left, self.engine.released);
+        }
+        self.engine.transport.links.retire_never_left(left);
     }
 
     #[cfg(feature = "link-facts")]
@@ -19522,23 +19568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for group in groups_of(&self.faces).joins() {
             left.add(group.take_never_left());
         }
-        let said = left;
-        let left = wz_session_core::link::CloseLeft {
-            never_left: left.messages,
-            of: "messages",
-            bytes: left.bytes,
-            session_closed: self.engine.released,
-            // A link that ends under a session that stands is told as lost, its stream's bytes with it.
-            unacknowledged: if self.engine.released {
-                left.unacknowledged
-            } else {
-                wz_session_core::link::Unacknowledged::NONE
-            },
-        };
-        if !left.is_none() {
-            wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
-        }
-        said
+        say_left_behind(left, self.engine.released);
+        left
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {

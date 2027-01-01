@@ -723,7 +723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let core = &mut held.0;
             let left = core.count_untold_groups();
-            core.engine.transport.links.retire_never_left(left);
+            core.leave_behind(left);
         }
     }
 
@@ -864,7 +864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let messages = core.count_owed(at);
                         let links = &mut core.engine.transport.links;
                         links.retire_lost(messages.into());
-                        links.retire_never_left(wz_session_core::link::NeverLeft {
+                        core.leave_behind(wz_session_core::link::NeverLeft {
                             messages: messages.into(),
                             ..Default::default()
                         });
