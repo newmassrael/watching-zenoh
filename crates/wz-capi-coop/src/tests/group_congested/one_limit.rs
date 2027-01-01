@@ -570,7 +570,11 @@ fn no_step_of_the_session_holds_a_blocking_put_past_its_limit() {
                     if from == From::Thread && group == Some(JOIN_FITS) && joins {
                         assert_ne!(joined, 0, "CONTROL: a JOIN left in the put's wait");
                     }
-                    let due = if from == From::Thread { limit_us } else { 0 };
+                    // A build without the program's transport drives a stepped session over the
+                    // host's links, whose sends wait as a thread's do (`Session::program_drives`).
+                    let waits = from == From::Thread
+                        || (from == From::Step && !cfg!(feature = "app-transport"));
+                    let due = if waits { limit_us } else { 0 };
                     if sent.is_ok() || !(due..=due + LOOK_US).contains(&took) {
                         red.push(format!(
                             "{limit_us} us, a JOIN each {join_ms} ms of {lease_ms}, group {group:?}, \
