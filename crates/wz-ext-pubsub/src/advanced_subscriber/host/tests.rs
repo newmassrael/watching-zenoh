@@ -12122,6 +12122,8 @@ fn waits_for_an_answer(
         if ends_ms.is_none() {
             script.reply(0, 0, &old_answered(nth + 1));
         }
+        let slow = silence != 0 && every_ms > u64::from(silence);
+        assert!(!slow || script.get_count() > 1, "CONTROL: asked again");
         let handed = delivered.lock().unwrap().clone();
         went = (nth * every_ms, handed, losses.load(Ordering::SeqCst));
     });
