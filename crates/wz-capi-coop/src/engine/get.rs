@@ -286,7 +286,8 @@ pub const fn filter_row_fits(before: &[FilterRowReading]) -> bool {
     while let [(bits, form, was), after @ ..] = rest {
         if *bits == usize::BITS
             && *form == filter_row_form()
-            && bytes > *was + wz_session_core::session_tables::WRITE_FILTER_ROW_FACE_BYTES
+            && bytes
+                > was.saturating_add(wz_session_core::session_tables::WRITE_FILTER_ROW_FACE_BYTES)
         {
             return false;
         }
