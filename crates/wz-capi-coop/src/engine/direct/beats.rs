@@ -147,14 +147,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         mut made: FilteredPut,
     ) -> FilteredPut {
-        if self.beats_owed.load(Ordering::Acquire)
-            && put.restates()
-            && matches!(made, FilteredPut::Sent(Ok(_)))
-            && self.passed_over_here()
-        {
-            made = FilteredPut::Sent(Err(FanoutError::NoRoom));
+        if self.beats_owed.load(Ordering::Acquire) {
+            self.tell_a_pass(put, &mut made);
         }
         made
+    }
+
+    /// [`Self::told_of_a_pass`] where some job is owed a word.
+    // Out of line: no put of a session that owes none carries it in its door.
+    #[cold]
+    #[inline(never)]
+    fn tell_a_pass(&self, put: &PutOn<'_>, made: &mut FilteredPut) {
+        if put.restates() && matches!(made, FilteredPut::Sent(Ok(_))) && self.passed_over_here() {
+            *made = FilteredPut::Sent(Err(FanoutError::NoRoom));
+        }
     }
 
     #[cold]
