@@ -4692,8 +4692,10 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
 
 /// A peer's get whose one face went between the decision and the request's write asks nobody: the
 /// session passes over a face whose link ended before the write, as over one whose link ended
-/// under its send, so the get is answered as one that reached nobody and ends before it returns,
-/// and is not refused for a link the face no longer holds. The CONTROL is the same get on that
+/// under its send, so the get is answered as one that reached nobody and ends, and is not refused for
+/// a link the face no longer holds. The thread that lost the face may be the one that ended it, whose
+/// call of the get's end comes after its own hold and may come after the get returned
+/// (`Session::end_gets`). The CONTROL is the same get on that
 /// face while it keeps its link and refuses the message at its write, which is the link's refusal
 /// (`Refusal::Unavailable`). Turned red by a leg written on no link told to the get as one its
 /// link refused (`SendTo::told_no_link`).
@@ -4763,10 +4765,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
         "the face's leg reached no link"
     );
     assert_eq!(issued, Ok(0), "the get asked nobody");
-    assert!(
-        leg.lock().unwrap().ended,
-        "the get ended before it returned"
-    );
+    until("the get's end to be told", || leg.lock().unwrap().ended);
 }
 
 /// A get's leg the request's write finds refused while its face keeps its link is taken back by the
