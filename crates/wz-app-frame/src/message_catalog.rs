@@ -549,7 +549,7 @@ fn text(value: &str) -> Written<Json5Value> {
 /// The value of one member more, `key`, of the object `entries` holds the members of.
 fn put(entries: &mut Vec<(String, Json5Value)>, key: &str, value: Json5Value) -> Written<()> {
     let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
-    push_heap_row(entries, (key, value)).map_err(|_| CapacityFull(()))
+    push_heap_row(entries, (key, value))
 }
 
 /// The object of `members`.
@@ -568,7 +568,7 @@ fn list<T, E: From<CapacityFull<()>>>(
 ) -> Result<Json5Value, E> {
     let mut items = heap_rows(rows.len())?;
     for (i, row) in rows.iter().enumerate() {
-        push_heap_row(&mut items, item(i, row)?).map_err(|_| CapacityFull(()))?;
+        push_heap_row(&mut items, item(i, row)?)?;
     }
     Ok(Json5Value::Array(items))
 }

@@ -728,12 +728,14 @@ other would each wait for the other to read. The owner approved this structure o
 are those of `tests::waiting_replies`, `tests::owned_faces` and `tests::group_beside`
 (`crates/wz-capi-coop`).
 
-1. Where another thread may read, it does: an owner of the pool is marked blocked for the wait
-   (`OwnerPool::mark_here`), so another takes its links, as leader and followers do.
-2. Where none is left, the waiting thread reads them itself (`Session::read_on`): the link its query
-   came by always, whose reader it is; every other link no thread reads; and, where it is the last owner
-   of a pool, those of the pool's other sessions (`OwnerPool::read_others_on`). It sends the KeepAlives
-   that fall due, as the read it stands in for would (`Session::keep_links`).
+1. Where another thread may read, it does: an owner of the pool gives its other links back to the session's
+   seat for the wait (`OwnerPool::mark_here`), which reads them or gives them to another owner, as leader and
+   followers do.
+2. What the waiting thread keeps it reads itself (`Session::read_on`): the link its query came by always,
+   whose reader it is, and where it is no owner, as the seat and the one reader are, every other link no
+   owner holds. A link given back to a seat that waits itself is read on by that wait, which the give rings
+   (`Session::back_owned`). It sends the KeepAlives that fall due, as the read it stands in for would
+   (`Session::keep_links`).
 3. Nothing it reads is handed over, so no callback runs inside a callback. The bytes lie in the link's own
    buffer behind the unit handed out, which stays where the callback reads it, and past that buffer in
    the session's store. The link's next step takes them back in the order they came, before it reads

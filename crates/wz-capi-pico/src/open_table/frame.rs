@@ -662,6 +662,11 @@ pub(crate) struct Out {
     bytes: Vec<u8>,
     full: bool,
     asks: u32,
+    /// The refusal of the first secret a text of it holds.
+    refused: Result<(), ZResult>,
+    /// The part being written, and where the length of its rows lies once it has one.
+    part: Part,
+    rows_at: Option<usize>,
     /// The fields of the rows being written.
     fields: &'static [Field],
 }
@@ -689,13 +694,16 @@ impl Out {
             bytes: Vec::new(),
             full: false,
             asks: 0,
-            fields: &[],
+            refused: Ok(()),
+            part: Part::Profile,
+            rows_at: None,
+            fields: Part::Profile.fields(),
         };
         out.push(&[0; HEAD_BYTES]);
         out
     }
 
-    // Out of line, as [`Self::part`] is: a table is written of some fifty fields, each a call of it.
+    // Out of line: a table is written of some fifty fields, each a call of it.
     #[inline(never)]
     fn push(&mut self, raw: &[u8]) {
         if self.full || self.bytes.try_reserve(raw.len()).is_err() {
@@ -715,6 +723,11 @@ impl Out {
         self.asks & flag != 0
     }
 
+    /// That no text written so far holds a secret.
+    pub(crate) fn no_secret(&self) -> Result<(), ZResult> {
+        self.refused
+    }
+
     fn word(&mut self, word: u32) {
         self.push(&word.to_le_bytes());
     }
@@ -727,13 +740,16 @@ impl Out {
         }
     }
 
-    /// The length of what `write` writes, before it.
-    #[inline(never)]
-    fn sized(&mut self, write: &dyn Fn(&mut Self)) {
+    /// Room for a length, and where it lies: what is written from here to [`Self::ends`] is as long.
+    fn begins(&mut self) -> usize {
         let at = self.bytes.len();
         self.word(0);
-        let from = self.bytes.len();
-        write(self);
+        at
+    }
+
+    #[inline(never)]
+    fn ends(&mut self, at: usize) {
+        let from = at.saturating_add(4);
         let len = u32::try_from(self.bytes.len().saturating_sub(from));
         match (len, self.bytes.get_mut(at..from)) {
             (Ok(len), Some(place)) if !self.full => place.copy_from_slice(&len.to_le_bytes()),
@@ -756,61 +772,82 @@ impl Out {
         self.raw(&[]);
     }
 
+    /// A text the device's values stand in. None of a table's is written but here, so none of them
+    /// holds a secret unseen.
+    fn filled(&mut self, puts: &[Put<'_>], text: &str) {
+        let key = match (self.part, puts.first()) {
+            (Part::Keys, Some(Put::Word(key))) => u8::try_from(*key).ok(),
+            _ => None,
+        };
+        if self.refused.is_ok() {
+            self.refused = super::write::no_secret(key, text);
+        }
+        if super::values::names_a_value(text) {
+            self.ask(ASKS_VALUES);
+        }
+        self.counted(&[text.as_bytes()]);
+    }
+
     /// One row of the part or the field being written.
+    #[inline(never)]
     pub(crate) fn row(&mut self, puts: &[Put<'_>]) {
         let fields = self.fields;
         debug_assert_eq!(puts.len(), fields.len(), "a value for each field");
-        self.sized(&|out| {
-            for (put, field) in puts.iter().zip(fields) {
-                match (*put, field.kind) {
-                    (Put::Text(text), Kind::Text) => out.counted(&[text.as_bytes()]),
-                    (Put::Filled(text), Kind::Filled) => {
-                        if super::values::names_a_value(text) {
-                            out.ask(ASKS_VALUES);
-                        }
-                        out.counted(&[text.as_bytes()]);
-                    }
-                    (Put::Joined(first, then), Kind::Text) => {
-                        out.counted(&[first.as_bytes(), then.as_bytes()]);
-                    }
-                    (Put::Word(word), Kind::Word) => out.word(word),
-                    (Put::Long(long), Kind::Long) => out.push(&long.to_le_bytes()),
-                    (Put::Raw(raw), Kind::Raw) => out.counted(&[raw]),
-                    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
-                    (Put::Rows(write), Kind::Rows(within)) => {
-                        out.fields = within;
-                        out.sized(write);
-                        out.fields = fields;
-                    }
-                    // A writer that does not go by the list: no table is made of it.
-                    _ => {
-                        debug_assert!(false, "{} is another kind", field.name);
-                        out.full = true;
-                    }
+        if self.rows_at.is_none() {
+            self.word(u32::from(self.part as u16) | NOT_PASSED_OVER);
+            self.rows_at = Some(self.begins());
+        }
+        let row = self.begins();
+        for (put, field) in puts.iter().zip(fields) {
+            match (*put, field.kind) {
+                (Put::Text(text), Kind::Text) => self.counted(&[text.as_bytes()]),
+                (Put::Filled(text), Kind::Filled) => self.filled(puts, text),
+                (Put::Joined(first, then), Kind::Text) => {
+                    self.counted(&[first.as_bytes(), then.as_bytes()]);
+                }
+                (Put::Word(word), Kind::Word) => self.word(word),
+                (Put::Long(long), Kind::Long) => self.push(&long.to_le_bytes()),
+                (Put::Raw(raw), Kind::Raw) => self.counted(&[raw]),
+                #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
+                (Put::Rows(write), Kind::Rows(within)) => {
+                    self.fields = within;
+                    let rows = self.begins();
+                    write(self);
+                    self.ends(rows);
+                    self.fields = fields;
+                }
+                // A writer that does not go by the list: no table is made of it.
+                _ => {
+                    debug_assert!(false, "{} is another kind", field.name);
+                    self.full = true;
                 }
             }
-        });
+        }
+        self.ends(row);
     }
 
-    /// `part` of the rows `write` writes, and nothing where it writes none.
+    /// The rows from here on are `part`'s. One none is written of is not in the table.
     #[inline(never)]
-    pub(crate) fn part(&mut self, part: Part, write: &dyn Fn(&mut Self)) {
-        let at = self.bytes.len();
-        self.word(u32::from(part as u16) | NOT_PASSED_OVER);
-        let from = self.bytes.len().saturating_add(4);
-        self.fields = part.fields();
-        self.sized(write);
-        if self.bytes.len() == from {
-            self.bytes.truncate(at);
+    pub(crate) fn part(&mut self, part: Part) {
+        if let Some(rows) = self.rows_at.take() {
+            self.ends(rows);
         }
+        self.part = part;
+        self.fields = part.fields();
     }
 
     /// The table, whole, with `flags` beside what it asks: `None` where the heap had no room for it.
-    pub(crate) fn made(self, flags: u32) -> Option<Vec<u8>> {
+    pub(crate) fn made(mut self, flags: u32) -> Option<Vec<u8>> {
+        if let Some(rows) = self.rows_at.take() {
+            self.ends(rows);
+        }
         let Self {
             mut bytes,
             full,
             asks,
+            refused: _,
+            part: _,
+            rows_at: _,
             fields: _,
         } = self;
         let whole = u32::try_from(bytes.len()).ok().filter(|_| !full)?;

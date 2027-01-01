@@ -1356,8 +1356,39 @@ impl LaidFor {
     }
 }
 
+/// The bits of [`OwedAnswers::owing`] that count the faces marked as owing: more than the places of any
+/// session and the threads that mark one.
+#[cfg(wz_put_rings)]
+const FACES: usize = (1 << 20) - 1;
+#[cfg(all(wz_owes_answers, not(wz_put_rings)))]
+const FACES: usize = usize::MAX;
+/// One put being laid, among the bits there that count them, up to [`LAYS_OVER`].
+#[cfg(wz_put_rings)]
+const A_LAY: usize = FACES + 1;
+/// Set there once the close takes no more puts laid ([`OwedAnswers::end_lays`]).
+#[cfg(wz_put_rings)]
+const LAYS_OVER: usize = 1 << 31;
+#[cfg(wz_put_rings)]
+const LAYS: usize = LAYS_OVER - A_LAY;
+
+/// A put being laid, which the close waits for ([`OwedAnswers::laying`]).
+#[cfg(wz_put_rings)]
+struct Laying<'o>(&'o AtomicUsize);
+
+#[cfg(wz_put_rings)]
+impl Drop for Laying<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(A_LAY, Ordering::Release);
+    }
+}
+
 /// The answers the session's reader owes its links, and how many faces are marked as owing
 /// ([`OwesMark`]), read with no lock.
+///
+/// The word that counts the faces also says whether a put may still be laid and how many are being laid:
+/// run-down protection, as Windows' `EX_RUNDOWN_REF`. A writer enters it, publishes and leaves, and the
+/// close ends the entering and then waits until none is inside, so every put it let in lies where the
+/// close's last look finds it and no other is ever answered as sent.
 ///
 /// No byte of a store is written as the session opens.
 #[cfg(wz_owes_answers)]
@@ -1480,9 +1511,9 @@ impl OwedAnswers {
 
     /// Lay a put made for the link, or the join, of `generation` in the ring of place `at`, `mark` that
     /// of its face, behind every put laid there before and every reply held, which `write` writes into the
-    /// bytes it asks of those free: `None` where the ring lacks a row or the bytes, or `write` wrote none.
-    /// Any thread lays one, with nothing held; whoever takes the place next sends it
-    /// (`Session::write_owed`).
+    /// bytes it asks of those free: `None` where the ring lacks a row or the bytes, `write` wrote none, or
+    /// the close takes no more ([`Self::lays_over`]). Any thread lays one, with nothing held; whoever takes
+    /// the place next sends it (`Session::write_owed`).
     #[cfg(wz_put_rings)]
     pub(super) fn lay(
         &self,
@@ -1491,6 +1522,7 @@ impl OwedAnswers {
         (generation, sender): (u64, u64),
         write: impl FnOnce(PutRoom<'_, '_>) -> Option<WrittenPut>,
     ) -> Option<Laid<'_>> {
+        let _laying = self.begin_lay()?;
         let ring = self.rings.to_lay(at)?;
         let behind = ring.held.load(Ordering::Acquire);
         let mut claim = None;
@@ -1521,6 +1553,39 @@ impl OwedAnswers {
             #[cfg(wz_keeps_puts)]
             amid: was & AMID != 0,
         })
+    }
+
+    /// Begin to lay a put: `None` once the close takes no more, or while more threads lay one than the word
+    /// counts.
+    #[cfg(wz_put_rings)]
+    fn begin_lay(&self) -> Option<Laying<'_>> {
+        let enter = |word: usize| {
+            (word & LAYS_OVER == 0 && word & LAYS != LAYS).then(|| word.wrapping_add(A_LAY))
+        };
+        (self.owing)
+            .try_update(Ordering::AcqRel, Ordering::Acquire, enter)
+            .is_ok()
+            .then(|| Laying(&self.owing))
+    }
+
+    /// Lay no put from here on, as the close is about to send what lies laid for the last time: whether a
+    /// face owes anything or a put is being laid still.
+    #[cfg(wz_put_rings)]
+    pub(super) fn end_lays(&self) -> bool {
+        self.owing.fetch_or(LAYS_OVER, Ordering::AcqRel) & !LAYS_OVER != 0
+    }
+
+    /// Whether the close takes no more puts laid.
+    #[cfg(wz_lays_puts)]
+    pub(super) fn lays_over(&self) -> bool {
+        self.owing.load(Ordering::Acquire) & LAYS_OVER != 0
+    }
+
+    /// Whether a put is being laid: once it answers no after [`Self::end_lays`], every put laid lies where
+    /// a look for one finds it.
+    #[cfg(wz_put_rings)]
+    pub(super) fn laying(&self) -> bool {
+        self.owing.load(Ordering::Acquire) & LAYS != 0
     }
 
     /// The first put laid for place `at` whose priority is none of `past`, in the caller's hand, `mark`
@@ -1720,7 +1785,7 @@ impl OwedAnswers {
 
     /// Whether any face is marked as owing: what a look for one asks first.
     pub(super) fn owing_any(&self) -> bool {
-        self.owing.load(Ordering::Acquire) > 0
+        self.owing.load(Ordering::Acquire) & FACES != 0
     }
 
     /// Whether a reply of the query `of` names is held: its Final, and a reply made after them,
@@ -1980,6 +2045,29 @@ mod tests {
             "no place"
         );
         assert!(!mark.holds_laid());
+    }
+
+    /// Once the close ended the laying of puts none is laid, nor is a face marked for one, and what a face
+    /// owes is counted beside that end as before it. CONTROL: a put laid before it, which the end answers
+    /// for. Turned red by an end the word's count of faces hides or moves.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn no_put_is_laid_once_the_close_ended_the_laying() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(!store().end_lays(), "CONTROL: nothing owed");
+        assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb1)).is_some());
+        assert!(!owed.lays_over() && !owed.laying(), "CONTROL");
+        assert!(owed.end_lays(), "one lies laid");
+        assert!(owed.lays_over() && !owed.laying() && owed.owing_any());
+        assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb2)).is_none());
+        assert_eq!(owed.let_go_laid_at(3, &mark), 1);
+        assert!(!mark.owes() && !owed.owing_any() && !owed.laying());
+        let of = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, of);
+        assert!(owed.owing_any() && owed.lays_over());
+        owed.pop_refused(&mark);
+        assert!(!owed.owing_any() && owed.lays_over());
     }
 
     /// A store made as [`store`] makes one, in a place of the byte `fill`.
@@ -2770,6 +2858,47 @@ mod tests {
                     "a debt neither done nor marked"
                 );
             });
+        }
+
+        /// Two threads that each lay a put beside the close's end of it: a put answered as laid is one the
+        /// close finds in its look once none is being laid, and no other is, in every order of the three.
+        /// CONTROL: an order in which the close came first, and one in which it did not. Turned red by an
+        /// end that waits for no put being laid (`OwedAnswers::laying`), or by a put laid past it
+        /// (`OwedAnswers::begin_lay`).
+        #[cfg(wz_lays_puts)]
+        #[test]
+        fn a_put_laid_beside_the_closes_end_of_it_is_one_the_close_finds() {
+            use std::sync::Arc;
+            let came_to = Arc::new([const { core::sync::atomic::AtomicUsize::new(0) }; 3]);
+            let seen = Arc::clone(&came_to);
+            check(move || {
+                let (owed, marks) = (store(), [OwesMark::new(), OwesMark::new()]);
+                let lays = |at: usize| {
+                    owed.lay(at, &marks[at], (1, 0), super::put(1, 0xb1))
+                        .is_some()
+                };
+                let (found, laid) = scope(|threads| {
+                    let other = threads.spawn(|| lays(0));
+                    let one = threads.spawn(|| lays(1));
+                    let _ = owed.end_lays();
+                    while owed.laying() {
+                        Parker::new().park_timeout_ns(1);
+                    }
+                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]));
+                    (found, [other.join(), one.join()])
+                });
+                assert_eq!(
+                    found,
+                    laid.map(u32::from),
+                    "found by the close, answered as laid"
+                );
+                let laid = laid.iter().filter(|laid| **laid).count();
+                came_to[laid].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            });
+            let seen = seen
+                .each_ref()
+                .map(|runs| runs.load(core::sync::atomic::Ordering::Relaxed));
+            assert!(seen.iter().all(|runs| *runs > 0), "CONTROL: {seen:?}");
         }
 
         /// The doer's order: the mark is cleared, then the work is read.
