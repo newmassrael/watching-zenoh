@@ -126,6 +126,11 @@ wz, crates/wz-ext-pubsub/src/advanced_subscriber: host.rs 24,696 and state.rs 4,
 - Estimate. High 12,000: the host bodies that only wrap (15,000) become about 5,000, the twice kept state about 2,000. Low 3,000: note 1's figure for the host half alone, which is also 25 % of the high.
 - ADV-1, ADV-2, ADV-3 and ADV-K1 are landed: this is a new row, not theirs. left-advanced has no estimate and no list of bodies; this row can take its place for the asking.
 
+**Closed.** The record was built (adv-one-asking-1 and -2) and measured ship -64, api +16 B against the
+estimate above of 3,000 to 12,000; RAM +0. The host's one issuer is not built: read side by side, the
+history's get and the recovery's share their start alone, so one body would keep both arms. The sums
+of section 0 that count this replacement are to be read less its estimate.
+
 ### R5. One leg of a put, one loop of its passes
 
 - zenoh-pico: _z_write, net/primitives.c:170 (523), makes the message and hands it to tx.c:286-337 once. A put has no legs, no promise and no retry there.

@@ -7,7 +7,7 @@ change = "I717206288578e14f88532b83af0fe8e5c20472fb"
 families = ["advanced"]
 cases = ["*"]
 owner = "size-030"
-# Step 1 of adv-one-asking. Judged with the replacement, at adv-one-asking.
+# Step 1 of adv-one-asking. adv-one-asking is closed: judged by this reading.
 # Read: the two methods of Attempt and the node count (2df592029d over 2204fc0c8f, which differ by no
 # other code): api +48, ship -16, pdef +0, nostd +0 B. A method inlined into both its callers leaves
 # both bodies in the image.

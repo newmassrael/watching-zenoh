@@ -8,6 +8,6 @@ families = ["advanced"]
 cases = ["*"]
 owner = "size-030"
 after = ["adv-one-asking-1"]
-# Step 2 of adv-one-asking. Judged with the replacement, at adv-one-asking.
+# Step 2 of adv-one-asking. adv-one-asking is closed: judged by this reading.
 # Read at a93678aa3a over 2204fc0c8f (no other code between): api -32, ship -48, pdef +0, nostd +0 B.
 # RAM: static +0, a source's row 56 B and the state 1,720 B on the host, both as before.
