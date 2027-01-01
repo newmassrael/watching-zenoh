@@ -253,6 +253,20 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         self.joins
     }
 
+    /// Keep what the link of `face` says of each sample as `core` tells it ([`Self::link_told`]).
+    // Out of line: the node told would stand under the callbacks of a key that several rows hear.
+    #[cfg(wz_samples_say_peer)]
+    #[inline(never)]
+    fn hear_link<L: CoopLinks + 'static, C: ClockSource + 'static>(
+        &mut self,
+        core: &EngineState<L, C, Abi>,
+        face: HeldFace,
+    ) {
+        let peer = link_told_of(core, face);
+        self.link_peer = peer.map_or(Default::default(), |peer| peer.zid.into_padded());
+        self.untold_link = peer.map_or(0, |peer| peer.untold_link());
+    }
+
     /// What the link says of each sample: the node at its far end, and the link while that may still
     /// declare.
     #[cfg(wz_samples_say_peer)]
@@ -625,11 +639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         #[cfg(wz_samples_say_peer)]
-        {
-            let peer = link_told_of(&live.0, of.0);
-            repeats.link_peer = peer.map_or(Default::default(), |peer| peer.zid.into_padded());
-            repeats.untold_link = peer.map_or(0, |peer| peer.untold_link());
-        }
+        repeats.hear_link(&live.0, of.0);
         #[cfg(wz_pushes_apart)]
         {
             (repeats.heard, repeats.read_held) = ((came.1, came.2), true);
