@@ -5,5 +5,6 @@ status = "not-started"
 families = ["advanced"]
 cases = ["*"]
 owner = "size-030"
-# Part R3 of the note, up to 3,000 B read from names and sizes, not from an attempt.
+# Part R3 of the note, up to 3,000 B read from names and sizes, not from an attempt. The one body
+# that sends and times a get is there already (`ask`), so what is left to fold is the deciding.
 deletes = ["ask_history","ask_recovery","ask_again"]

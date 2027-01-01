@@ -17,7 +17,7 @@
 
 use core::cell::{Cell, Ref, RefCell, RefMut};
 use core::ffi::c_int;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::net::{IpAddr, SocketAddr};
 use core::ops::Deref;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -797,7 +797,8 @@ struct Peer<S: DatagramSocket, C> {
 /// session, and beside it a handshake a hello of its address began, which takes the open one's
 /// place only once it is done (RFC 6347 section 4.2.8).
 struct Peers<S: DatagramSocket, C, const PEERS: usize> {
-    held: [Option<Peer<S, C>>; PEERS],
+    /// Let go of by this table's own drop.
+    held: ManuallyDrop<[Option<Peer<S, C>>; PEERS]>,
     /// A handshake's alone, for when an open session is in every place of `held`: a peer that
     /// proved no key ends none of them.
     waiting: Option<Peer<S, C>>,
@@ -807,7 +808,7 @@ impl<S: DatagramSocket, C, const PEERS: usize> Peers<S, C, PEERS> {
     /// No peer's session, written at `at`, the place of one ([`WrittenCell::write_at`]).
     fn write_at(at: *mut Self) {
         write_fields!(at, Peers { waiting: None } in_place {
-            held => |held: *mut [Option<Peer<S, C>>; PEERS]| {
+            held => |held: *mut ManuallyDrop<[Option<Peer<S, C>>; PEERS]>| {
                 for place in 0..PEERS {
                     // SAFETY: one of the array's places, each written once.
                     unsafe { held.cast::<Option<Peer<S, C>>>().add(place).write(None) };
@@ -849,14 +850,16 @@ impl<S: DatagramSocket, C, const PEERS: usize> Peers<S, C, PEERS> {
 
     /// Where a handshake begins: an empty place, or that of the handshake heard from longest ago.
     fn room(&self) -> Option<usize> {
-        self.iter().position(Option::is_none).or_else(|| {
-            self.iter()
-                .enumerate()
-                .filter_map(|(index, place)| Some((index, place.as_ref()?)))
-                .filter(|(_, peer)| !peer.open)
-                .min_by_key(|(_, peer)| peer.heard_ms)
-                .map(|(index, _)| index)
-        })
+        let mut oldest: Option<(u64, usize)> = None;
+        for (index, place) in self.iter().enumerate() {
+            let Some(peer) = place else {
+                return Some(index);
+            };
+            if !peer.open && oldest.is_none_or(|(heard_ms, _)| peer.heard_ms < heard_ms) {
+                oldest = Some((peer.heard_ms, index));
+            }
+        }
+        oldest.map(|(_, index)| index)
     }
 
     /// The handshake at `index` is done: its session takes the place of its peer's open one,
@@ -879,6 +882,17 @@ impl<S: DatagramSocket, C, const PEERS: usize> Peers<S, C, PEERS> {
         done.open = true;
         if let Some(place) = to.and_then(|to| self.held.get_mut(to)) {
             *place = Some(done);
+        }
+    }
+}
+
+impl<S: DatagramSocket, C, const PEERS: usize> Drop for Peers<S, C, PEERS> {
+    fn drop(&mut self) {
+        // The count is kept from the compiler, which writes a walk of a count it knows out place by
+        // place, as it does the drop of an array.
+        let places = core::hint::black_box(PEERS);
+        for place in self.held.iter_mut().take(places) {
+            *place = None;
         }
     }
 }
@@ -2922,6 +2936,22 @@ mod tests {
         old.send_to(SERVER, b"old").unwrap();
         assert_eq!(port.try_recv(&mut buf), Ok(None), "the old session is over");
         carries(&mut new, &mut port);
+    }
+
+    /// A port let go of gives back every session it held: one comes and goes with an open session
+    /// as many times as the library's arena has KiB, each session more than one. Turned red by a
+    /// table that goes with a session in a place of it (`Peers`'s drop).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn a_port_let_go_of_gives_its_sessions_back() {
+        let _library = library();
+        for _ in 0..512 {
+            let (_client, port, _to_client, _to_server) = meet();
+            assert_eq!(port.sessions(), 1, "CONTROL: an open session goes");
+        }
     }
 
     /// A port whose every place holds an open session gives none of them to a peer that proved no

@@ -487,7 +487,11 @@ mod e2e {
             );
             let mut slot_sender = 0u64;
             assert_eq!(
-                zext_e2e_receiver_get_slot_sender(zext_e2e_receiver_loan(&rx), 0, &mut slot_sender),
+                zext_e2e_receiver_get_slot_sender_id(
+                    zext_e2e_receiver_loan(&rx),
+                    0,
+                    &mut slot_sender
+                ),
                 Z_OK
             );
             assert_eq!(
