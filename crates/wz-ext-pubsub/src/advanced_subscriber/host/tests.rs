@@ -12086,51 +12086,69 @@ fn old_answered(nth: u64) -> InboundReply {
 }
 
 /// How long `live` waits for a history whose answer brings an old sample every `every_ms` and ends after
-/// `ends_ms`, where it does: until when it is not handed on, in milliseconds, what is handed on by one
-/// answer later, and how many samples are counted lost by then. `silence` is as
-/// [`counting_where_silent`]'s.
+/// `ends_ms`, where it does: until when it is not handed on and when the history was asked for last, in
+/// milliseconds, what is handed on by one answer later, and how many samples are counted lost by then.
+/// `silence` is as [`counting_where_silent`]'s.
 fn waits_for_an_answer(
     live: &Sample,
     every_ms: u64,
     silence: u32,
     ends_ms: Option<u64>,
-) -> (u64, Vec<u8>, u64) {
+) -> ((u64, u64), Vec<u8>, u64) {
     const ROOM: usize = 1 << 20;
     const FROM: u64 = 1_000;
+    /// How often the clock is read.
+    const TICK_MS: u64 = 500;
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
-    let mut went = (0, Vec::new(), 0);
+    let mut went = ((0, 0), Vec::new(), 0);
     counting_where_silent((ROOM, silence), &options, |script, delivered, losses| {
         let heard = || delivered.lock().unwrap().contains(&LIVE);
         script.time_comes(FROM);
         script.callback(0)(&live.record());
         assert!(!heard(), "CONTROL: held for the history");
-        let mut nth = 0;
-        while !heard() && nth * every_ms < 20 * get_timeout() {
+        let (mut nth, mut now, mut asked_ms) = (0, 0, 0);
+        while !heard() && now < 20 * get_timeout() {
+            now += TICK_MS;
+            let count = script.get_count();
+            silence_comes(script, FROM + now);
+            if script.get_count() != count {
+                asked_ms = now;
+            }
+            if heard() || now % every_ms != 0 {
+                continue;
+            }
             nth += 1;
-            script.time_comes(FROM + nth * every_ms);
-            // One with no end gives the same on and on: what is older than `live` has an end.
-            let old = ends_ms.map_or(1, |_| nth);
-            script.reply(0, 0, &old_answered(old));
-            if ends_ms.is_some_and(|ends_ms| nth * every_ms >= ends_ms) {
-                script.answer_leg(0, 0);
+            // Each question is answered, one asked again beside the one before it.
+            let asked: Vec<usize> = script.gets_out().collect();
+            for &get in &asked {
+                script.reply(get, 0, &old_answered(nth));
+            }
+            if ends_ms.is_some_and(|ends_ms| now >= ends_ms) {
+                for get in asked {
+                    script.answer_leg(get, 0);
+                }
                 break;
             }
         }
         if ends_ms.is_none() {
             script.reply(0, 0, &old_answered(nth + 1));
         }
+        let slow = silence != 0 && every_ms > u64::from(silence);
+        assert!(!slow || script.get_count() > 1, "CONTROL: asked again");
         let handed = delivered.lock().unwrap().clone();
-        went = (nth * every_ms, handed, losses.load(Ordering::SeqCst));
+        went = ((now, asked_ms), handed, losses.load(Ordering::SeqCst));
     });
     went
 }
 
-/// A live sample waits for a history that is answered with the same on and on, for ten gets' times
-/// and no more, whether its publisher numbers it or not and whether an answer may fall silent or not;
-/// what was to come of its history is counted, or the late sample that came. Where the answer ends
-/// before, however long after a get's time, it goes on after all of it and nothing is lost. Turned red
+/// A live sample waits for a history that is answered with one more old sample on and on, for ten gets'
+/// times and no more, whether its publisher numbers it or not and whether an answer may fall silent or
+/// not; what was to come of its history is counted, or the late sample that came. One slower than a
+/// silence is asked for again beside itself and that long is counted from the last time, which comes
+/// within the first two gets' times, as each waits for twice the silence. Where the answer ends before, however long after a get's time, it goes on after all of it and nothing is lost. Turned red
 /// by a get's time counted from its last answer alone (`WAITS_GETS`), by a total one no longer than a
-/// get's, or by one that hands on and counts nothing (`SourceState::waited_out`).
+/// get's or begun anew by each older sample (`State::admit`), or by one that hands on and counts nothing
+/// (`SourceState::waited_out`).
 #[test]
 fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     let timed = {
@@ -12141,11 +12159,21 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     };
     let limit = 10 * get_timeout();
     for (live, numbered) in [(sample(5, LIVE), true), (timed, false)] {
-        for (every_ms, silence) in [(get_timeout() / 4, 0), (500, SILENCE as u32)] {
-            let run = format!("numbered {numbered}, silence {silence}");
-            let (waited, handed, lost) = waits_for_an_answer(&live, every_ms, silence, None);
-            let most = limit + get_timeout() / 4 + every_ms;
-            assert!((limit..=most).contains(&waited), "{run}: {waited} ms");
+        for (every_ms, silence) in [
+            (get_timeout() / 4, 0),
+            (500, SILENCE as u32),
+            (2 * SILENCE, SILENCE as u32),
+            (3 * SILENCE, SILENCE as u32),
+        ] {
+            let run = format!("numbered {numbered}, every {every_ms} ms, silence {silence}");
+            let ((waited, asked_ms), handed, lost) =
+                waits_for_an_answer(&live, every_ms, silence, None);
+            assert!(asked_ms <= 2 * get_timeout(), "{run}: asked at {asked_ms}");
+            let most = asked_ms + limit + get_timeout() / 4 + every_ms;
+            assert!(
+                (limit..=most).contains(&waited),
+                "{run}: {waited} ms, asked at {asked_ms}, {handed:?}, {lost} lost"
+            );
             assert_eq!(handed.last(), Some(&LIVE), "{run}: nothing old after it");
             assert_eq!(lost, 1, "{run}");
 
@@ -12165,11 +12193,11 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
 }
 
 /// A live sample that waits for a history of samples in the order of their times waits ten gets' times from
-/// each answer that brought some of what lies before it, so a history that comes in parts is heard whole
-/// first, with none counted. Where what an answer brings is newer than the
+/// each time that is asked for again after an answer that brought some of what lies before it, so a history
+/// that comes in parts is heard whole first, with none counted. Where what an answer brings is newer than the
 /// live one it waits no longer, and the place each answer lost is counted. Turned red by a wait counted from
 /// the live sample however the history goes on, or begun anew by what comes past it
-/// (`SourceState::MET_LIVE`), or by a history given up that counts none of a place its answers lost
+/// (`SourceState::BRINGS_OLDER`), or by a history given up that counts none of a place its answers lost
 /// (`SourceState::waited_out`).
 #[test]
 fn a_live_sample_waits_on_while_each_answer_brings_some_of_what_is_before_it() {
@@ -12264,18 +12292,35 @@ fn a_numbered_history_is_heard_whole_however_long_it_takes() {
     });
 }
 
-/// So is one whose publisher numbers nothing, as what is older than the live sample that waits has an end
-/// too. Once the answer comes to that one, it is waited for no longer than any other with no end, though
-/// each sample past it is a new one. Turned red by a wait counted from the live sample however the history
-/// goes on (`State::admit`), or by one that what comes past a live sample starts anew
-/// (`SourceState::MET_LIVE`).
+/// One whose publisher numbers nothing is heard whole where an answer brings it within ten gets' times, and
+/// where it takes longer what is live is handed on then, after what came by then, and something is counted:
+/// no time tells how many more are older than a live sample. So is it where the answer goes on past the
+/// live one. Turned red by a wait that an older sample begins anew (`State::admit`), or by one that what
+/// comes past a live sample does (`SourceState::waits_anew`).
 #[test]
-fn a_history_ordered_by_time_is_heard_whole_up_to_what_is_live() {
+fn a_history_ordered_by_time_is_waited_for_ten_gets_times_of_an_answer() {
     const ROOM: usize = 1 << 20;
     const FROM: u64 = 1_000;
-    const LAST: u8 = 100;
+    const LAST: u8 = 40;
+    const LONGER: u8 = 100;
     let every_ms = get_timeout() / 4;
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+
+    counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+        script.time_comes(FROM);
+        script.callback(0)(&stamped_live(LONGER).record());
+        for v in 1..LONGER {
+            script.time_comes(FROM + u64::from(v) * every_ms);
+            script.reply(0, 0, &stamped(v));
+        }
+        script.answer_leg(0, 0);
+        let handed = delivered.lock().unwrap().clone();
+        let came = handed.len() as u8 - 1;
+        assert!((LAST..=LAST + 2).contains(&came), "{handed:?}");
+        let order: Vec<u8> = (1..=came).chain([LONGER]).collect();
+        assert_eq!(handed, order, "what came by then, and what is live");
+        assert_ne!(losses.load(Ordering::SeqCst), 0, "told of");
+    });
 
     counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
         script.time_comes(FROM);
@@ -12301,7 +12346,7 @@ fn a_history_ordered_by_time_is_heard_whole_up_to_what_is_live() {
             script.time_comes(FROM + u64::from(v) * every_ms);
             script.reply(0, 0, &stamped(v));
         }
-        let limit = 10 * get_timeout() + u64::from(MET - 1) * every_ms;
+        let limit = 10 * get_timeout();
         let most = limit + get_timeout() / 4 + every_ms;
         assert!(
             (limit..=most).contains(&(u64::from(v) * every_ms)),

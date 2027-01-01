@@ -1151,8 +1151,9 @@ fn instant(by: u32, now_ms: u64) -> u64 {
 /// are still to bring. A get is over that long after its last answer (an idle timeout), which bounds an
 /// answer that stops and none that goes on for ever: this is the total one beside it. Ten is a
 /// judgment: ten of the longest pauses an answer may make let a slow history end, and are not for ever. A
-/// history of numbers is not cut by it, as each that comes begins the time anew (`State::admit`), nor is
-/// one ordered by time until it comes to what is live ([`SourceState::MET_LIVE`]): there is an end to both.
+/// history of numbers is not cut by it, as each that comes begins the time anew (`State::admit`) and is
+/// one less to come. No time tells how many more are older than it, so of a history ordered by time no
+/// sample does, and only one asked for again after it brought some does ([`SourceState::waits_anew`]).
 #[cfg(feature = "engine-host")]
 const WAITS_GETS: u32 = 10;
 
@@ -1364,10 +1365,11 @@ impl SourceState {
     /// a sample that comes ahead of the token of a publisher that is back is the first word of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const GONE: Marks = Marks(1);
-    /// The answers came to a sample of this timestamped source that came live, or past it, since the first
-    /// live one it holds back began to wait: what comes from there on is no less to come.
+    /// An answer brought a sample of this timestamped source, older than the live ones that wait, since its
+    /// history was asked for last ([`Self::waits_anew`]): one held already too, as a cache asked again begins
+    /// with what it gave before.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    const MET_LIVE: Marks = Marks(1 << 4);
+    const BRINGS_OLDER: Marks = Marks(1 << 4);
     /// A get of the source's history that a sample of it asked ahead of its token
     /// ([`State::first_source`]) is out: the token that follows asks for the same.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -1681,26 +1683,25 @@ impl SourceState {
     }
 
     /// An answer brought the sample this source holds under `at`, `before` being what the answers said of
-    /// one it took the place of ([`Held::answered`]): whether it is the first to bring that.
+    /// one it took the place of ([`Held::answered`]).
     #[cfg(feature = "advanced-history")]
     fn answered(
         &mut self,
         held: &mut Held,
         at: (Order, u64),
         before: Option<crate::advanced_cache::records::Answered>,
-    ) -> bool {
+    ) {
         #[cfg(feature = "engine-host")]
         let loose = self.links.has(Self::AFTER_LOSS);
         #[cfg(not(feature = "engine-host"))]
         let loose = false;
-        let (first, mended) = held.answered(&self.held, at, loose, before);
+        let mended = held.answered(&self.held, at, loose, before);
         #[cfg(feature = "engine-host")]
         if mended {
             self.links.set(Self::MENDED, true);
         }
         #[cfg(not(feature = "engine-host"))]
         let _ = mended;
-        first
     }
 
     /// Let go of this timestamped source's notes: the latest time handed on beside them, if any was.
@@ -2278,6 +2279,19 @@ impl SourceState {
         }
         let waited = part_mark(now_ms, patience_ms).wrapping_sub(self.waits_from);
         Some(waits_parts(patience_ms).saturating_sub(waited))
+    }
+
+    /// The history of `source`, this one, is asked for at `now_ms`: where it is ordered by time and the answers
+    /// before brought some of what lies before the live samples that wait, those wait as long as they may from
+    /// here on, as a history some of which is lost each time comes in as many parts.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn waits_anew(&mut self, source: &SourceKey, now_ms: u64, patience_ms: u32) {
+        let anew = matches!(source, SourceKey::Timestamped(_))
+            && self.asking.said.take(Self::BRINGS_OLDER)
+            && self.waits_from != 0;
+        if anew {
+            self.waits_from = part_mark(now_ms, patience_ms);
+        }
     }
 
     /// What the source `source` names holds back waited as long as it may ([`Self::waits_yet`]) and goes
@@ -2893,13 +2907,9 @@ impl Outlet<'_> {
                 }
                 #[cfg(feature = "advanced-history")]
                 Order::Time if held.holds_key(&state.held, order, key) => {
-                    let met = !live && state.answered(held, (order, key), None);
-                    #[cfg(feature = "engine-host")]
-                    if met {
-                        state.asking.said.set(SourceState::MET_LIVE, true);
+                    if !live {
+                        state.answered(held, (order, key), None);
                     }
-                    #[cfg(not(feature = "engine-host"))]
-                    let _ = met;
                     return Hold::Again;
                 }
                 #[cfg(feature = "advanced-history")]
@@ -2925,7 +2935,7 @@ impl Outlet<'_> {
                 state.came_back(key, known);
             }
             if let Some(held) = self.held.as_mut() {
-                let _ = state.answered(held, (order, key), before);
+                state.answered(held, (order, key), before);
             }
         }
         if held {
@@ -5034,11 +5044,12 @@ impl State {
             if !live {
                 brings = matches!(hold, Hold::Held | Hold::First);
                 #[cfg(feature = "advanced-history")]
-                if brings
+                if (brings || matches!(hold, Hold::Again))
                     && matches!(source, SourceKey::Timestamped(_))
-                    && (out.held.as_ref()).is_some_and(|held| held.is_past_live(&state.held, key))
+                    && !state.delivers()
+                    && key < state.last
                 {
-                    state.asking.said.set(SourceState::MET_LIVE, true);
+                    state.asking.said.set(SourceState::BRINGS_OLDER, true);
                 }
             }
             #[cfg(feature = "engine-host")]
@@ -5047,14 +5058,11 @@ impl State {
                     state.waits_from = 0;
                 }
                 begins = live && patient && state.waits_from == 0;
-                // One more of its history is one less to come: its numbers come to an end, and so does
-                // what is older than the first live one.
+                // A number more of its history is one less to come.
                 let fewer = brings && matches!(source, SourceKey::Sequenced(_));
                 #[cfg(feature = "advanced-history")]
-                let fewer = fewer || brings && !state.asking.said.has(SourceState::MET_LIVE);
-                #[cfg(feature = "advanced-history")]
                 if begins {
-                    state.asking.said.set(SourceState::MET_LIVE, false);
+                    state.asking.said.set(SourceState::BRINGS_OLDER, false);
                 }
                 if begins || (fewer && state.waits_from != 0) {
                     state.waits_from = part_mark(now_ms, patience_ms);
@@ -6882,6 +6890,7 @@ impl State {
                     state
                         .went
                         .set(SourceState::LONE_GET, state.noted().is_none());
+                    state.waits_anew(source, now_ms, self.patience_ms);
                 }
                 let waited = state.waited(source);
                 let by_ms = match state.asking.attempt.step() {
@@ -6907,7 +6916,7 @@ impl State {
             }
             None => {
                 #[cfg(feature = "advanced-history")]
-                self.asks_anew();
+                self.asks_anew(now_ms);
                 if silence_ms == 0 {
                     return by_ms;
                 }
@@ -7213,16 +7222,19 @@ impl State {
     /// Every publisher's history is about to be asked for: what was lost of the gets before says nothing of
     /// it, where none is out.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn asks_anew(&mut self) {
-        if self.every_out() > 1 {
-            return;
+    fn asks_anew(&mut self, now_ms: u64) {
+        let alone = self.every_out() <= 1;
+        if alone {
+            self.losses.set(Self::LOSS_OR_LOST, false);
+            self.history.set(Self::LOSS_OR_LOST_OF_ONE, false);
         }
-        self.losses.set(Self::LOSS_OR_LOST, false);
-        self.history.set(Self::LOSS_OR_LOST_OF_ONE, false);
         let mut slot = 0;
-        while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
-            state.links.set(SourceState::LOST, false);
-            state.links.set(SourceState::SPEAKS, false);
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            state.waits_anew(source, now_ms, self.patience_ms);
+            if alone {
+                state.links.set(SourceState::LOST, false);
+                state.links.set(SourceState::SPEAKS, false);
+            }
         }
     }
 

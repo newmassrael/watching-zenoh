@@ -346,6 +346,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &BatchSteps::within(u64::MAX),
             #[cfg(wz_windows_wait)]
             None,
+            #[cfg(wz_close_hands_on)]
+            None,
         );
     }
 
