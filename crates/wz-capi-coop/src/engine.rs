@@ -29789,6 +29789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 .filter(|_| owed);
                             // Asked in this frame: one more lies under the group's send.
                             let made = if let Some((group, tx)) = to {
+                                group.asks_behind_join(tx);
                                 let ask = || match request {
                                     Some(request) => group.ask(
                                         (tx, room),
