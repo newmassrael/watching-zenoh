@@ -29735,6 +29735,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // leg owes the members it is written to, one that joined since the get began among them.
                     #[cfg(feature = "group")]
                     if let Some((at, _)) = row {
+                        // The get waits for the tokens as a put does, and says them itself.
+                        #[cfg(wz_group_tokens_first)]
+                        if let Some(tx) = place.as_mut().and_then(|place| place.tx()) {
+                            let _ = core.let_group_send(at, tx);
+                        }
                         let reached = core
                             .groups_reached(reach)
                             .is_none_or(|reached| reached.contains(at));
