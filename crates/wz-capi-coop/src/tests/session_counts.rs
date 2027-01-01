@@ -839,26 +839,22 @@ mod of_a_group {
                     ],
                     vec![
                         ("back by a frame, behind one lost", frame(2, true), 1),
-                        (
-                            "one that says one was left out, behind one lost",
-                            left_out,
-                            2,
-                        ),
-                        ("a best-effort one, behind one lost", frame(1, false), 3),
-                        ("one it sent before, come again", frame(0, true), 3),
+                        ("one its sender left out", left_out, 1),
+                        ("a best-effort one, behind one lost", frame(1, false), 2),
+                        ("one it sent before, come again", frame(0, true), 2),
                     ],
                     vec![
-                        ("back by a JOIN, three lost", node.join(7, 3), 6),
-                        ("its frame", frame(7, true), 6),
-                        ("a JOIN that shows none", node.join(8, 3), 6),
+                        ("back by a JOIN, three lost", node.join(7, 3), 5),
+                        ("its frame", frame(7, true), 5),
+                        ("a JOIN that shows none", node.join(8, 3), 5),
                     ],
                     vec![
-                        ("CONTROL: back, none lost", node.join(8, 3), 6),
-                        ("its frame", frame(8, true), 6),
+                        ("CONTROL: back, none lost", node.join(8, 3), 5),
+                        ("its frame", frame(8, true), 5),
                     ],
                     vec![
-                        ("CONTROL: one that began again", node.join(0, 0), 6),
-                        ("its first frame again", frame(0, true), 6),
+                        ("CONTROL: one that began again", node.join(0, 0), 5),
+                        ("its first frame again", frame(0, true), 5),
                     ],
                 ];
                 for (life, steps) in lives.into_iter().enumerate() {
