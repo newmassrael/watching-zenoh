@@ -1,0 +1,17 @@
+title = "a group's node is one machine: whether it is here and what is known of its tokens, decided in one chart"
+design = "docs/group-token-knowledge.md"
+section = "Rules"
+status = "branch"
+branch = "group-step2-code-b-1231"
+change = "Ib3443ea7b19259bba27b43536d7d21d0ad4d5347"
+families = ["multicast", "liveliness", "declare"]
+cases = ["*"]
+owner = "rx-session-1223"
+# A replacement for one rule in one body and not for bytes: the owner approved this structure on
+# 2026-12-31. Judged where it is complete; the verdict of the four images and the instructions are not
+# read yet. A build without groups takes none of it.
+# The chart is sources/session/proposed/group_member.scxml. What the bodies below guessed apart (is it
+# the same life, is a row in doubt, is it to be asked again, whose deadline is first) are its events.
+# No `adds` yet: a name there is held to the image, and no image of this was read.
+deletes = ["NodeDebt", "AskAgain", "PeerSlot::resumes", "PeerSlot::away", "PeerSlot::began_again", "MulticastDispatcher::first_to_lapse", "MulticastDispatcher::takes_back", "GroupFace::ask_tokens_again", "RowSaid::in_doubt", "MemberRows::in_doubt_of", "MemberRows::nameless_of"]
+after = ["ALLOC-member-rows"]
