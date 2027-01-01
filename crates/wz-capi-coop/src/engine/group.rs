@@ -4629,12 +4629,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cold]
     #[inline(never)]
     fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        if self.keeps_a_chain() {
-            return self.actions.send_message(message, ask);
-        }
+        let offered = self.keeps_a_chain().then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
-        if ask == RoomAsk::Waits {
+        let offered = offered.or_else(|| {
             use wz_session_core::link::{LinkRoom, RoomWait};
+            if ask != RoomAsk::Waits {
+                return None;
+            }
             let queue = &self.actions.params.tx_queue;
             let droppable = message.outbound.droppable(queue);
             let wait = if droppable {
@@ -4650,12 +4651,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let came = link.is_some_and(|link| {
                 link.wait_for_room(Priority::DEFAULT, wait).room != LinkRoom::Congested
             });
-            if came && self.join_if_awaited() {
-                let ask = if droppable { RoomAsk::Spent } else { ask };
-                return self.actions.send_message(message, ask);
-            }
+            (came && self.join_if_awaited()).then_some(if droppable { RoomAsk::Spent } else { ask })
+        });
+        match offered {
+            Some(ask) => self.actions.send_message(message, ask),
+            None => self.actions.refuse_message(message, ask),
         }
-        self.actions.refuse_message(message, ask)
     }
 
     /// How many frames the group's link took, a count that wraps and is no other while it takes
@@ -5760,23 +5761,27 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
-    /// holds written and it kept open, or closed and what it held written. Whether a start opened
-    /// it, which one of a window already open does not.
-    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) -> bool {
-        // What the link failed of the window is the next send's to answer (`Self::publish`).
-        let opened = match step {
-            wz_capi_port::BatchStep::Start => self.actions.open_batch_window() == Ok(true),
-            wz_capi_port::BatchStep::Flush => {
-                let _ = self.actions.batch_flush();
-                false
-            }
-            wz_capi_port::BatchStep::Stop => {
-                let _ = self.actions.batch_stop();
-                false
-            }
-        };
+    /// holds written and it kept open, or closed and what it held written. What it came to is noted in
+    /// `steps` at the row's place `at`, as a link's window is.
+    pub(super) fn batch(
+        &self,
+        step: wz_capi_port::BatchStep,
+        at: usize,
+        steps: &super::BatchSteps,
+    ) {
+        // A group's put is told of its drop whoever makes it (`Session::past_its_drop`). A start opens
+        // the window of a group joined again since the program's window opened.
+        if super::batch_link(&self.actions, step, (at, true), steps) {
+            steps.opened.set(true);
+        }
         self.arm_if_lost();
-        opened
+    }
+
+    /// Whether the group's link has no room yet for what a batch window left on it
+    /// (`super::direct::send_wait::holds_window`).
+    #[cfg(all(wz_windows_wait, feature = "send-wait"))]
+    pub(super) fn holds_window(&self) -> bool {
+        super::direct::send_wait::holds_window(&self.actions)
     }
 }
 
@@ -7230,7 +7235,7 @@ impl<
             let mut beside = core::iter::successors(next(None), |after| next(Some(*after)));
             let first = beside.clone().all(|other| other > row);
             let mut owes = core::iter::once(row).chain(beside.by_ref()).filter(|at| {
-                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice()))
+                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice_apart()))
             });
             (first && owes.next().is_some()).then_some(())
         };

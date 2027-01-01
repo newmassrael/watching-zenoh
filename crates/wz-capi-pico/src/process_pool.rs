@@ -2468,6 +2468,9 @@ pub(crate) fn attach_log() -> bool {
 /// least as many of each held value ([`Pools::admit`]). Nothing is reserved for the open, so an
 /// open makes no allocation for the pools but the region's own when it reserves the first.
 pub(crate) fn admit_open(held: &Held) -> Result<(), OpenRefusal> {
+    // Read as data: a value of none would be judged by no compare, so a build's least values would
+    // make the body.
+    let held = core::hint::black_box(held);
     RESERVED.with(|reserved| reserved.admit_open(held))
 }
 
@@ -2920,9 +2923,11 @@ fn first_plan() -> Option<&'static Plan> {
     #[cfg(feature = "memory-provider")]
     if crate::memory_provider::OBJECT_POOLS.is_provided() {
         const LEAST: &Result<Plan, Unplanned> = &LEAST_PLAN;
-        return LEAST.as_ref().ok();
+        return LEAST.as_ref().ok().map(core::hint::black_box);
     }
-    BUILT.as_ref().ok()
+    // Which plan it is the optimizer is not told, so the region is laid out by its counts as they
+    // are read, in one body whatever they are.
+    BUILT.as_ref().ok().map(core::hint::black_box)
 }
 
 /// The plan this crate's unit-test binary reserves its region from ([`test_counts`]).

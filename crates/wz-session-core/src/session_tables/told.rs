@@ -2012,6 +2012,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map(Owed::Declared)
     }
 
+    /// The first token at or after place `from` of that order `face`, the face at `at`, is owed the
+    /// declaration of, what it tells written into `said`, `from` moved past it: what a writer tells
+    /// a new link ahead of what it tells at a pace. `None` where it is owed none.
+    pub fn next_untold_token<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        face: ToldFace,
+        telling: Telling,
+        from: &mut usize,
+        said: &mut Option<X>,
+    ) -> Option<DeclaredRow> {
+        *said = None;
+        if !Self::TOLD_KEPT {
+            return None;
+        }
+        // The tokens are told last, so what is owed from their first place on is a token.
+        *from = self.told.owed_from((*from).max(pass_starts(TOKENS_PASS)))?;
+        self.next_untold(at, face, telling, from, said)
+    }
+
     /// Whether any face may be owed a retraction ([`Self::next_retraction`]): one word's read.
     #[inline]
     pub fn owes_retractions(&self) -> bool {

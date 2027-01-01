@@ -68,6 +68,7 @@
 use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -109,6 +110,20 @@ pub fn rows_of<T, const N: usize>(array: &[T; N]) -> &[T] {
 pub fn rows_of_mut<T, const N: usize>(array: &mut [T; N]) -> &mut [T] {
     // SAFETY: as `rows_of`'s; the slice borrows the array exclusively.
     unsafe { core::slice::from_raw_parts_mut(array.as_mut_ptr(), room::<N>()) }
+}
+
+/// The `N` bytes of `place`, each made `0`, as a slice whose length is its room read as data
+/// ([`room`]): a room on a caller's frame, whose zeroes an array of zeroes would have laid out as
+/// one store for each few bytes of `N`.
+#[inline(always)]
+pub fn zeroed_room<const N: usize>(place: &mut MaybeUninit<[u8; N]>) -> &mut [u8] {
+    let bytes = place.as_mut_ptr().cast::<u8>();
+    // SAFETY: `room::<N>()` is `N`, the bytes `place` has, which the slice borrows exclusively and
+    // which are written here before it is made.
+    unsafe {
+        bytes.write_bytes(0, room::<N>());
+        core::slice::from_raw_parts_mut(bytes, room::<N>())
+    }
 }
 
 /// Whether this build's [`Profile`] is the FIXED policy, on which every push past
@@ -6248,6 +6263,17 @@ mod tests {
     /// Room for rows is taken once and holds every row asked for, and more rows than the address
     /// space holds are refused with no end to the program.
     #[cfg(feature = "alloc")]
+    #[test]
+    fn a_zeroed_room_is_every_byte_of_its_place_at_zero() {
+        let mut place = MaybeUninit::new([7u8; 9]);
+        let room = zeroed_room(&mut place);
+        assert_eq!(room, [0; 9]);
+        room.fill(3);
+        // SAFETY: the room is the place's bytes, each written.
+        assert_eq!(unsafe { place.assume_init() }, [3; 9]);
+        assert!(zeroed_room(&mut MaybeUninit::<[u8; 0]>::uninit()).is_empty());
+    }
+
     #[test]
     fn room_for_rows_is_taken_whole_or_refused() {
         let mut rows = heap_rows::<u16>(3).expect("room for three");

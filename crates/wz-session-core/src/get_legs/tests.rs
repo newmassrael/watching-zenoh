@@ -438,6 +438,83 @@ fn the_members_that_owe_are_kept_beside_the_debts() {
     assert_eq!(told(&owed, 2), (96, Vec::new()));
 }
 
+/// What is lost of each member of a group is kept apart where every member asked stands in the first half
+/// of the rows told apart: no other member's reply takes it, one that came later owes nothing as before,
+/// and a member past the rows is told apart from none still. Where one that was asked stands in the other
+/// half nothing is kept apart, and that one owes as before. Turned red by a mark that lies over a member's
+/// own bit (`MARK_SHIFT`), by a member past the bits taken for one that came later (`is_past_marks`), or by
+/// marks begun over a member that owes (`LegColumn::mark_losses`).
+#[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+#[test]
+fn what_is_lost_of_each_member_is_kept_apart_in_the_first_half_of_the_rows() {
+    /// The group's place, and the tag of the member of row `row`.
+    const AT: usize = 3;
+    fn tag(row: u64) -> u64 {
+        row + 1
+    }
+    let asked = |rows: &[u64]| {
+        let mut owed = OwedLegs::<1, 2>::NONE;
+        assert_eq!(owed.owe(AT, LegOwes::Members(4)), Some(4));
+        for row in rows {
+            let _ = owed.set_member(AT, tag(*row), true);
+        }
+        owed.mark_losses(AT);
+        owed
+    };
+    let mut owed = asked(&[0, 7, 15, 40]);
+    assert!(!owed.lost_some(), "CONTROL");
+    assert!(owed.lose_of(AT, tag(7)));
+    assert!(owed.lost_some());
+    for (row, owes) in [
+        (0, Some(true)),
+        (1, Some(false)),
+        (7, Some(true)),
+        (15, Some(true)),
+        (23, Some(false)),
+        (40, None),
+        (48, None),
+    ] {
+        assert_eq!(owed.member_owes(AT, tag(row)), owes, "row {row}");
+    }
+    assert!(!owed.take_loss_of(AT, tag(0)), "another's");
+    assert!(!owed.lose_of(AT, tag(23)), "it was asked nothing");
+    assert!(!owed.lose_of(AT, tag(40)), "no mark is kept of it");
+    assert!(!owed.lose_of(AT, 0), "a link's peer");
+    assert_eq!(owed.set_member(AT, tag(7), false), Some(true), "its Final");
+    assert!(owed.take_loss_of(AT, tag(7)), "its Final took nothing back");
+    assert!(!owed.take_loss_of(AT, tag(7)), "once");
+    assert!(!owed.lost_some());
+    assert_eq!(owed.group_finals(AT), 4, "no Final is counted by it");
+    // One of a row past the marks owes the get once none are kept.
+    assert!(owed.lose_of(AT, tag(0)));
+    assert_eq!(owed.set_member(AT, tag(23), true), Some(false));
+    assert_eq!(owed.member_owes(AT, tag(23)), Some(false), "CONTROL");
+    assert_eq!(owed.end_marks(AT), Some(true), "something was lost");
+    assert_eq!(owed.end_marks(AT), None, "none is kept");
+    assert!(!owed.lost_some());
+    assert_eq!(asked(&[0]).end_marks(AT), Some(false));
+    assert_eq!(owed.set_member(AT, tag(23), true), Some(false));
+    assert_eq!(owed.member_owes(AT, tag(23)), Some(true));
+    assert!(!owed.lose_of(AT, tag(0)));
+    // And where one was asked from the start.
+    let mut owed = asked(&[0, 16]);
+    assert!(!owed.lose_of(AT, tag(0)));
+    assert_eq!(owed.member_owes(AT, tag(16)), Some(true));
+    assert_eq!(owed.member_owes(AT, tag(17)), Some(false));
+}
+
+/// A group of more members than its count of Finals holds is refused, with nothing changed. Turned red by
+/// a count that spills into the mark above it (`GroupDebt::MARKS`).
+#[test]
+fn a_group_of_more_members_than_are_counted_is_refused() {
+    const MOST: u16 = 0x7fff;
+    let mut owed = OwedLegs::<1, 2>::NONE;
+    assert_eq!(owed.owe(3, LegOwes::Members(MOST + 1)), None);
+    assert!(owed.is_empty());
+    assert_eq!(owed.owe(3, LegOwes::Members(MOST)), Some(MOST));
+    assert_eq!(owed.group_finals(3), MOST);
+}
+
 /// A member that owes a get its Final and came again is noted for its group alone, to the end of that
 /// group's debt: its count, its place and who owes it stay, and a debt that takes the word after it holds
 /// no such note. One that owes nothing, a link's peer and a group not asked note none. Turned red by a

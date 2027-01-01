@@ -610,7 +610,7 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
             super::super::group_stack::member_config(1, super::super::group_stack::GROUP);
         config.groups[0].declarations = GroupDeclarations::Mapped;
         let (socket, transport, member) =
-            super::open_on_program_socket_of(&sim, false, config, |_, _| {});
+            super::open_on_program_socket_from(&sim, false, config, |_| {}, |_, _| {});
         let step = || {
             for _ in 0..8 {
                 SessionDrive::step_once(&*member, 0).expect("the session steps");

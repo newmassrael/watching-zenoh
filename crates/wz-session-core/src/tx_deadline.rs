@@ -147,9 +147,9 @@ pub struct PushDeadline {
     /// zero for one that does not.
     #[cfg(feature = "tx-kept-chain")]
     sender: u64,
-    /// The bits of [`DROPPABLE`] and those beside it that hold of the message: one byte, so a
+    /// The bits of [`DROPPABLE`] and those beside it that hold of the message, in one store, so a
     /// deadline is made in as many writes as it has words.
-    marks: u8,
+    marks: u16,
     /// That the deadline was made, so a message that made none yet ([`LateDeadline`]) is told in no
     /// word beside it: one would lie on the frame of every send.
     made: Made,
@@ -169,29 +169,33 @@ const _: () = assert!(size_of::<Option<PushDeadline>>() == size_of::<PushDeadlin
 const NO_WINDOW: u64 = u64::MAX;
 
 /// The message may be dropped when its link has no room ([`PushDeadline::droppable`]).
-const DROPPABLE: u8 = 1;
+const DROPPABLE: u16 = 1;
 /// The sender may not wait at all ([`PushDeadline::probe`]), for every frame and fragment of the
 /// message. A configured wait of zero is not the same: it still sends a chain, and abandons it if
 /// the lane fills.
-const PROBING: u8 = 1 << 1;
+const PROBING: u16 = 1 << 1;
 /// The sender holds the room of every frame of the message ([`PushDeadline::covered`]), so a chain
 /// asks for no room after its first frame either.
-const COVERED: u8 = 1 << 2;
+const COVERED: u16 = 1 << 2;
 /// The message's chain draws on the session's fragment budget ([`TxQueueConf::fragment_credit`]).
 #[cfg(feature = "tx-fragment-credit")]
-const CREDITS_FRAGMENTS: u8 = 1 << 3;
+const CREDITS_FRAGMENTS: u16 = 1 << 3;
 /// The message's chain goes to its end once begun ([`PushDeadline::to_the_end`]).
 #[cfg(wz_chain_to_end)]
-const TO_END: u8 = 1 << 4;
+const TO_END: u16 = 1 << 4;
 /// The sender spent the message's wait before it sent ([`PushDeadline::spent`]).
 #[cfg(feature = "alloc")]
-const SPENT: u8 = 1 << 5;
+const SPENT: u16 = 1 << 5;
 /// No chain of the message begins now ([`PushDeadline::holding_chain`]).
 #[cfg(wz_chain_hold)]
-const HOLDS_CHAIN: u8 = 1 << 6;
+const HOLDS_CHAIN: u16 = 1 << 6;
 /// The message rides a window answered as one ([`PushDeadline::rides_told`]).
 #[cfg(wz_told_window)]
-const TOLD: u8 = 1 << 7;
+const TOLD: u16 = 1 << 7;
+/// The sender offers the message again where its link has no room for it, whatever its wait reads
+/// ([`PushDeadline::comes_back`]).
+#[cfg(feature = "alloc")]
+const COMES_BACK: u16 = 1 << 8;
 
 /// The bit of a sender's name ([`PushDeadline::of_sender`]) that says more than one message is sent
 /// under it, so the name does not tell which of them a kept chain was cut from and the message's
@@ -296,7 +300,7 @@ impl PushDeadline {
 
     /// The marks of a message's deadline that its sender states nothing of: whether it may be
     /// dropped, and what its queue says of its chain.
-    fn marks_of(droppable: bool, conf: &TxQueueConf) -> u8 {
+    fn marks_of(droppable: bool, conf: &TxQueueConf) -> u16 {
         let marks = if droppable { DROPPABLE } else { 0 };
         #[cfg(feature = "tx-fragment-credit")]
         let marks = if conf.fragment_credit {
@@ -314,7 +318,7 @@ impl PushDeadline {
     /// ([`Self::left_on_link`]) is read alone. What it holds besides its waits is the queue's
     /// (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "alloc")]
-    fn at_once(droppable: bool, conf: &TxQueueConf, mark: u8) -> Self {
+    fn at_once(droppable: bool, conf: &TxQueueConf, mark: u16) -> Self {
         let window_us = if droppable { 0 } else { NO_WINDOW };
         Self {
             left_us: 0,
@@ -329,7 +333,7 @@ impl PushDeadline {
 
     /// Whether the bit `mark` holds of the message.
     #[inline(always)]
-    const fn marked(&self, mark: u8) -> bool {
+    const fn marked(&self, mark: u16) -> bool {
         self.marks & mark != 0
     }
 
@@ -518,6 +522,32 @@ impl PushDeadline {
     #[cfg(feature = "alloc")]
     pub fn spent(droppable: bool, conf: &TxQueueConf) -> Self {
         Self::at_once(droppable, conf, SPENT)
+    }
+
+    /// This deadline, of a sender that offers the message again where its link has no room for it, and
+    /// so has not waited for it to its end: [`Self::spent`]'s with no wait of its own, and what it
+    /// finds in front of the message is not its to give up ([`Self::gives_up_batch`]).
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn comes_back(self) -> Self {
+        Self {
+            marks: self.marks | COMES_BACK,
+            ..self
+        }
+    }
+
+    /// Whether a push at this deadline, once it waited as long as it may where its wire waits in the
+    /// push (`waits`), gives up the batch in front of its message, whose messages were answered as
+    /// sent: not a sender that comes back, and one that waits with nothing held only once that wait is
+    /// spent. A message that may be dropped waits no longer than that, so it gives up none that holds one
+    /// that may not (`blocks`): it goes itself, and the batch at a send of its own class or at a flush.
+    #[cfg(feature = "transport-batching")]
+    pub(crate) fn gives_up_batch(&self, waits: bool, blocks: bool) -> bool {
+        #[cfg(feature = "alloc")]
+        let (spent, back) = (self.marked(SPENT), self.marked(COMES_BACK));
+        #[cfg(not(feature = "alloc"))]
+        let (spent, back) = (false, false);
+        !(self.is_probe() || back) && (waits || spent) && !(blocks && self.droppable())
     }
 
     /// Whether this is the deadline of a blocking message whose sender spent its whole wait before

@@ -107,7 +107,7 @@ use crate::advanced_cache::records::lent_table;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
-use super::miss_listeners::{ListenerName, MissCallback, MissListeners, NONE_TAKEN};
+use super::miss_listeners::{ListenerName, MissCallback, MissListeners, Taken};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -1019,7 +1019,8 @@ impl<E: SubscriberHost> Rows<E> {
         if let Some(row) = self.subscriber.take() {
             // The listeners first, while the row stands to walk them: from another thread the
             // turn waits for a walk calling one; from inside one, its call lets it go.
-            let mut taken = NONE_TAKEN;
+            let mut room = Taken::room();
+            let mut taken = room.none();
             in_turn(engine, row, |shared| {
                 // SAFETY: in the column's turn, which alone reads and writes the table.
                 unsafe { shared.listeners.retract_all(&mut taken) };
@@ -1844,6 +1845,9 @@ unsafe fn write_shared_part<E: SubscriberHost>(
 
 /// Declare the `@adv/sub` detection token by `declarer` when the caller asked for it, else
 /// `None`.
+// Out of line: the key's room lies on this frame alone, so the declaration's stands under none of
+// it and finds its own values at the same places whatever the room's size is.
+#[inline(never)]
 fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
     engine: &E,
     keyexpr: &str,

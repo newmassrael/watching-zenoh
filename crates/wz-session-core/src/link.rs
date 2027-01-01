@@ -1952,8 +1952,9 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
-    /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
-    /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
+    /// frame now, as a stream link still writing the rest of an earlier one and a datagram link whose
+    /// socket has no room cannot, and
+    /// `slot` still the sender's, to offer again or give back; otherwise what
     /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
     /// keeps a batch the link answers `None` for (`crate::send_place::SendPlace::offer_held`).
     ///
@@ -2115,7 +2116,8 @@ pub trait BoxedLinkDriver {
     /// waited for as `wait` says: the answer to the room, and the record where that is
     /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
     /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
-    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], or until the link
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], until the link takes it
+    /// where it is offered (`Self::ring_offer`), or until the link
     /// goes, which takes a record still out with it, and the place writes
     /// its bytes where they lie ([`RingRecord::bytes_mut`]; `docs/design/link-tx-ring.md`
     /// section 4.2).
@@ -2168,21 +2170,44 @@ pub trait BoxedLinkDriver {
         )
     }
 
-    /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
-    /// batches behind it: a link whose ring holds several batches leaves it there unwritten while
-    /// it has room for another, and writes what it holds in one write once it has not, or once a
-    /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
+    /// [`Self::ring_commit`] in a build whose places may keep a batch: one its place `keeps` is handed
+    /// over as [`Self::tx_offer`] of a slot is, `None` where the link has no room for it, the record
+    /// still the place's.
     ///
-    /// The default commits the record as any other, written as the link writes every frame.
-    #[cfg(wz_link_parks)]
-    fn ring_park(
+    /// One a window filled (`parks`) may wait in the link's ring for the batches behind it: a link
+    /// whose ring holds several batches leaves it there unwritten while it has room for another, and
+    /// writes what it holds in one write once it has not, or once a frame that may not wait is
+    /// committed behind it. The default hands over the slot the record was lent as, whichever it is.
+    #[cfg(wz_ring_offers)]
+    fn ring_offer(
         &self,
-        record: RingRecord,
+        record: &RingRecord,
         len: usize,
         reliability: Reliability,
         priority: crate::qos::Priority,
-    ) -> LinkSendOutcome {
-        self.ring_commit(record, len, reliability, priority)
+        parks: bool,
+        keeps: bool,
+    ) -> Option<LinkSendOutcome> {
+        let _ = parks;
+        let (slot, start, carried) = (
+            record.lent.grant.slot,
+            record.lent.grant.headroom,
+            record.carried,
+        );
+        if keeps {
+            return self.tx_offer(slot, start, len, reliability, priority, carried);
+        }
+        Some(self.tx_slot_send_carrying(slot, start, len, reliability, priority, carried))
+    }
+
+    /// Let the frames a send place hands over next wait `wait_us` at most between them for the room
+    /// the link refuses them, in the hand-over, as the ask of a frame's own room lets that frame
+    /// ([`Self::wait_for_room`]): what the last ones left of what they were let, or `None` of a link
+    /// whose hand-over waits for no room, the default.
+    #[cfg(wz_batches_wait)]
+    fn let_wait(&self, wait_us: u64) -> Option<u64> {
+        let _ = wait_us;
+        None
     }
 
     /// Give `record` back unwritten: the batch was let go, or the session is unwinding.

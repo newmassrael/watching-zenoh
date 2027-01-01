@@ -15,8 +15,9 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
+use core::mem::{ManuallyDrop, MaybeUninit};
 
-use wz_session_core::bounded::ZeroEmpty;
+use wz_session_core::bounded::{room, rows_of, rows_of_mut, ZeroEmpty};
 use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 use wz_session_core::row_callback::CDrop;
 
@@ -127,18 +128,57 @@ struct Row {
     callback: MissCallback,
 }
 
-/// The callbacks a retraction of every listener took out of the table, kept where its caller lets
-/// go of them once it left the column's turn.
-pub(crate) type Taken = [MissCallback; MAX_SAMPLE_MISS_LISTENERS];
+/// The place of the callbacks a retraction of every listener takes out of the table
+/// ([`MissListeners::retract_all`]), kept where its caller lets go of them once it left the
+/// column's turn.
+pub(crate) struct Taken(MaybeUninit<[MissCallback; MAX_SAMPLE_MISS_LISTENERS]>);
 
-/// What [`MissListeners::retract_all`] is handed to take the callbacks into.
-pub(crate) const NONE_TAKEN: Taken = [const { MissCallback::NONE }; MAX_SAMPLE_MISS_LISTENERS];
+impl Taken {
+    /// Room for every listener's callback, for [`Self::none`] to make.
+    pub(crate) const fn room() -> Self {
+        Self(MaybeUninit::uninit())
+    }
+
+    /// The rows, each of no callback.
+    pub(crate) fn none(&mut self) -> TakenRows<'_> {
+        let first = self.0.as_mut_ptr().cast::<MissCallback>();
+        // SAFETY: the room's rows, as many as the slice is given, written here before it is made; a
+        // callback of zeroes is none (`MissListeners`' `ZeroEmpty`).
+        unsafe {
+            first.write_bytes(0, room::<MAX_SAMPLE_MISS_LISTENERS>());
+            TakenRows(core::slice::from_raw_parts_mut(
+                first,
+                room::<MAX_SAMPLE_MISS_LISTENERS>(),
+            ))
+        }
+    }
+}
+
+/// The callbacks of a [`Taken`], let go of as this is dropped.
+pub(crate) struct TakenRows<'t>(&'t mut [MissCallback]);
+
+impl Drop for TakenRows<'_> {
+    fn drop(&mut self) {
+        // SAFETY: each row holds a callback, and the room drops none of them after this.
+        unsafe { core::ptr::drop_in_place(&raw mut *self.0) };
+    }
+}
 
 /// The listeners of one subscriber; see the module doc.
 pub(crate) struct MissListeners {
     /// The order the last declaration took; zero before the first.
     last: UnsafeCell<u64>,
-    rows: [UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS],
+    /// Let go of by this table's own drop, as rows of a length read as data ([`room`]), where the
+    /// array's would be laid out once for each row.
+    rows: ManuallyDrop<[UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS]>,
+}
+
+impl Drop for MissListeners {
+    fn drop(&mut self) {
+        let rows: &mut [UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS] = &mut self.rows;
+        // SAFETY: each row is whole, and nothing reads one after this.
+        unsafe { core::ptr::drop_in_place(&raw mut *rows_of_mut(rows)) };
+    }
 }
 
 // SAFETY: zeroes are no declaration made and rows of order zero, free, each callback of no function
@@ -146,6 +186,12 @@ pub(crate) struct MissListeners {
 unsafe impl ZeroEmpty for MissListeners {}
 
 impl MissListeners {
+    /// The rows.
+    fn rows(&self) -> &[UnsafeCell<Row>] {
+        let rows: &[UnsafeCell<Row>; MAX_SAMPLE_MISS_LISTENERS] = &self.rows;
+        rows_of(rows)
+    }
+
     /// A table with every row free.
     #[cfg(test)]
     pub(crate) fn new() -> Self {
@@ -166,7 +212,7 @@ impl MissListeners {
         // stands across this.
         unsafe {
             let Some((index, row)) = self
-                .rows
+                .rows()
                 .iter()
                 .enumerate()
                 .find(|(_, row)| (*row.get()).seq == 0)
@@ -190,7 +236,7 @@ impl MissListeners {
     /// # Safety
     /// As [`Self::insert`]'s.
     pub(crate) unsafe fn retract(&self, name: ListenerName) -> MissCallback {
-        let Some(row) = self.rows.get(name.index()) else {
+        let Some(row) = self.rows().get(name.index()) else {
             return MissCallback::NONE;
         };
         // SAFETY: the caller's.
@@ -209,8 +255,8 @@ impl MissListeners {
     ///
     /// # Safety
     /// As [`Self::insert`]'s.
-    pub(crate) unsafe fn retract_all(&self, taken: &mut Taken) {
-        for (row, out) in self.rows.iter().zip(taken.iter_mut()) {
+    pub(crate) unsafe fn retract_all(&self, taken: &mut TakenRows<'_>) {
+        for (row, out) in self.rows().iter().zip(taken.0.iter_mut()) {
             // SAFETY: the caller's.
             unsafe {
                 let row = &mut *row.get();
@@ -249,7 +295,7 @@ impl MissListeners {
         loop {
             // The next row by order, read with no reference kept: a call may write any row.
             let mut next: Option<(u64, usize)> = None;
-            for (index, row) in self.rows.iter().enumerate() {
+            for (index, row) in self.rows().iter().enumerate() {
                 // SAFETY: the caller's.
                 let (seq, leaving) = unsafe { ((*row.get()).seq, (*row.get()).leaving) };
                 let due = seq >= from && seq <= last && !leaving;
@@ -350,6 +396,22 @@ mod tests {
         }
     }
 
+    /// A table that goes lets go of every callback it holds, its last row's among them, once.
+    /// Turned red by a drop that leaves the rows as they are, or that walks fewer.
+    #[test]
+    fn a_table_that_goes_lets_go_of_every_listener_once() {
+        let seen: Vec<Seen> = (0..MAX_SAMPLE_MISS_LISTENERS)
+            .map(|_| Seen::default())
+            .collect();
+        let table = MissListeners::new();
+        for seen in &seen {
+            // SAFETY: the test's thread is the turn's.
+            let _ = unsafe { table.insert(callback(seen)) }.expect("a row is free");
+        }
+        drop(table);
+        assert!(seen.iter().all(|seen| seen.drops.load(SeqCst) == 1));
+    }
+
     /// A table holds its bound of listeners and hands one past it back; a retraction frees a row
     /// whose name the next declaration does not share, and an old name retracts nothing. Turned
     /// red by a name that leaves out how many times its row was taken, or a full table that keeps
@@ -421,7 +483,8 @@ mod tests {
         unsafe { table.tell(core::ptr::null()) };
         assert_eq!(first.calls.load(SeqCst), 1, "told nothing after");
         assert_eq!(second.calls.load(SeqCst), 2);
-        let mut taken = NONE_TAKEN;
+        let mut room = Taken::room();
+        let mut taken = room.none();
         // SAFETY: as above.
         unsafe { table.retract_all(&mut taken) };
         drop(taken);

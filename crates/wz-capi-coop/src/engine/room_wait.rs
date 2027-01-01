@@ -192,7 +192,7 @@ pub(super) struct SendWait {
     /// When the message's own time ends, on the session's clock: a get's deadline
     /// ([`Self::ends_by`]), `u64::MAX` for a message that has none, and zero once it ended the wait
     /// ([`Self::is_over`]).
-    #[cfg(wz_request_waits)]
+    #[cfg(wz_windows_wait)]
     until_us: core::cell::Cell<u64>,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
     #[cfg(all(feature = "push", wz_send_waits))]
@@ -283,6 +283,9 @@ pub(super) struct SendWait {
     /// Whether the message is an answer ([`Self::of_an_answer`]).
     #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     answer: bool,
+    /// Whether the message restates the present ([`Self::restating`]).
+    #[cfg(wz_beats_wait)]
+    restates: bool,
 }
 
 /// A count a wait keeps of its message's fragments or legs, in half a word: the wait lies in the frame of
@@ -543,6 +546,7 @@ enum LegsSaid {
     #[cfg(any(
         wz_plans,
         wz_replies_wait,
+        wz_windows_wait,
         all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
     ))]
     Nothing,
@@ -558,7 +562,7 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable: core::cell::Cell::new(droppable),
-            #[cfg(wz_request_waits)]
+            #[cfg(wz_windows_wait)]
             until_us: core::cell::Cell::new(u64::MAX),
             #[cfg(all(feature = "push", wz_send_waits))]
             began: DropWait::new(),
@@ -613,7 +617,24 @@ impl SendWait {
             late_answer: false,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: false,
+            #[cfg(wz_beats_wait)]
+            restates: false,
         }
+    }
+
+    /// The wait of a message that restates the present, where `restates`: none, as the link's room has
+    /// it made again (`Session::beat_fell_short`).
+    #[cfg(wz_beats_wait)]
+    #[inline(always)]
+    pub(super) fn restating(self, restates: bool) -> Self {
+        Self { restates, ..self }
+    }
+
+    /// Whether the message restates the present ([`Self::restating`]).
+    #[cfg(wz_beats_wait)]
+    #[inline(always)]
+    pub(super) fn restates(&self) -> bool {
+        self.restates
     }
 
     /// The wait of a message that carries `bytes`, by which a peer that has not taken one message more
@@ -667,6 +688,7 @@ impl SendWait {
         #[cfg(any(
             wz_plans,
             wz_replies_wait,
+            wz_windows_wait,
             all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
         ))]
         {
@@ -675,6 +697,7 @@ impl SendWait {
         #[cfg(not(any(
             wz_plans,
             wz_replies_wait,
+            wz_windows_wait,
             all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
         )))]
         false
@@ -698,10 +721,11 @@ impl SendWait {
 
     /// The wait, its passes saying nothing of what became of their legs, so none of them is counted
     /// lost (`Session::count_lost_waiting`): a plan's and an answer's, whose links' own sends say it,
-    /// and one that stands behind other sends, which sends nothing.
+    /// one that stands behind other sends, which sends nothing, and a batch window's.
     #[cfg(any(
         wz_plans,
         wz_replies_wait,
+        wz_windows_wait,
         all(any(wz_one_lock, wz_send_lock), wz_behind_waiters)
     ))]
     pub(super) fn says_no_leg(self) -> Self {
@@ -710,6 +734,18 @@ impl SendWait {
             says: LegsSaid::Nothing,
             ..self
         }
+    }
+
+    /// The wait begun at `from_us`, on the session's clock: one that goes on with what an earlier wait
+    /// of the same call left, by one deadline of both.
+    #[cfg(wz_windows_wait)]
+    pub(super) fn begun_at(self, from_us: u64) -> Self {
+        #[cfg(feature = "push")]
+        // Zero says it has not begun.
+        self.began.began_us.set(from_us.max(1));
+        #[cfg(not(feature = "push"))]
+        let _ = from_us;
+        self
     }
 
     /// The wait of an answer where `answer`: one spent is refused alone, and leaves what the session
@@ -975,7 +1011,7 @@ impl SendWait {
     /// the links' room: the message is of no use after it, as a get's request is after the get's
     /// deadline. The links did not fail it, so none of them is made to pay for it: the last pass
     /// asks each for room once more, and leaves the message unsent where there is none.
-    #[cfg(wz_request_waits)]
+    #[cfg(wz_windows_wait)]
     pub(super) fn ends_by(&self, until_us: u64) {
         self.until_us.set(until_us);
     }
@@ -987,11 +1023,11 @@ impl SendWait {
         any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
     ))]
     pub(super) fn is_over(&self) -> bool {
-        #[cfg(wz_request_waits)]
+        #[cfg(wz_windows_wait)]
         {
             self.until_us.get() == 0
         }
-        #[cfg(not(wz_request_waits))]
+        #[cfg(not(wz_windows_wait))]
         false
     }
 
@@ -1725,14 +1761,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(found_none) = self.takes.found_no_room.take() {
             found_none();
         }
-        // The faces that hold the send back behind a topology list are written it and asked again,
-        // before a sender that waits for no room is refused: where another thread wrote the list
-        // since the pass found it owed, none is left to write, and the link has the room the send
+        // The faces that hold the send back behind what their peers are told first are written it and
+        // asked again, before a sender that waits for no room is refused: where another thread wrote
+        // it since the pass found it owed, none is left to write, and the link has the room the send
         // was held back from.
-        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-        if self.tell_lists(&no_room) || (self.waits_for_no_room() && self.gossips()) {
+        #[cfg(wz_holds_sends)]
+        if self.tell_first(&no_room) || (self.waits_for_no_room() && self.tells_first()) {
             let again = Again::outside_the_lines(no_room, false);
             no_room = self.pass_over(mark, wait, (false, false), &again, &mut pass);
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
+        }
+        // One that restates waits for no link and is dropped on none: each that had no room is owed it,
+        // and the wait is for the groups alone. A chain begun goes on, as nothing else ends it.
+        #[cfg(wz_beats_wait)]
+        if wait.restates && wait.sent.get() == 0 {
+            no_room = self.beat_fell_short(&no_room);
             if no_room.is_empty() {
                 return PassesEnded::Done;
             }
@@ -1826,7 +1871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
-            #[cfg(wz_request_waits)]
+            #[cfg(wz_windows_wait)]
             let left_us = left_us.min(self.own_left_us(wait));
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
@@ -1903,11 +1948,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let apart = false;
             // The message's own time ended first: no link's wait did, so none is asked as one whose
             // wait is spent.
-            #[cfg(wz_request_waits)]
+            #[cfg(wz_windows_wait)]
             let over = !spent && !apart && self.own_left_us(wait) == 0;
-            #[cfg(not(wz_request_waits))]
+            #[cfg(not(wz_windows_wait))]
             let over = false;
-            #[cfg(wz_request_waits)]
+            #[cfg(wz_windows_wait)]
             if over {
                 wait.ends_by(0);
             }
@@ -1925,8 +1970,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(again) = again else {
                 return PassesEnded::Done;
             };
-            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-            self.tell_lists(&no_room);
+            #[cfg(wz_holds_sends)]
+            self.tell_first(&no_room);
             #[cfg(wz_holds_chains)]
             self.tell_untold(&untold);
             let found = self.pass_over(
@@ -1957,11 +2002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long the message of `wait` may wait by its own time ([`SendWait::ends_by`]), `u64::MAX` for one
     /// that has none, whose clock is not read.
-    #[cfg(wz_request_waits)]
+    #[cfg(wz_windows_wait)]
     fn own_left_us(&self, wait: &SendWait) -> u64 {
         match wait.until_us.get() {
             u64::MAX => u64::MAX,
-            until_us => until_us.saturating_sub(self.due.now_us()),
+            until_us => until_us.saturating_sub(self.read_out_clock_us()),
         }
     }
 
@@ -2159,6 +2204,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.rooms.sleep_a_look(left_us);
         #[cfg(not(wz_behind_waiters))]
         super::wait_owed(self.rooms.waits(), None, left_us);
+    }
+
+    /// Write each of `faces`, where a send found no room, what its peer is told first
+    /// (`Replays::sends_first_at`), its list behind the older faces' (`Self::tell_older_lists`):
+    /// whether any was owed some. A send held behind that alone finds its room once it is written, so
+    /// it writes it as an operation that stands behind the declarations writes those, and waits for
+    /// no turn of the reader: it may be the reader's own.
+    #[cfg(all(wz_holds_sends, wz_send_waits, not(wz_one_link)))]
+    #[inline(never)]
+    fn tell_first(&self, faces: &DroppedOn) -> bool {
+        let (mut owed, mut from) = (false, 0);
+        while let Some(at) = faces.next_from(from) {
+            from = at.saturating_add(1);
+            if !self.live().is_some_and(|mut live| live.0.ask_first(at)) {
+                continue;
+            }
+            #[cfg(feature = "gossip")]
+            if !owed {
+                self.tell_older_lists(None);
+            }
+            owed = true;
+            // A place the program keeps across its own calls (`transmit-hold`) is tried.
+            #[cfg(all(wz_tokens_first, wz_plans))]
+            {
+                #[cfg(wz_transmit_hold)]
+                let wait = self
+                    .transmit_holder
+                    .load(core::sync::atomic::Ordering::Acquire)
+                    == 0;
+                #[cfg(not(wz_transmit_hold))]
+                let wait = true;
+                let _ = self.write_told_of(at, wait, None);
+            }
+            #[cfg(all(wz_tokens_first, not(wz_plans)))]
+            self.write_told_at(at);
+        }
+        owed
+    }
+
+    /// Whether the session tells a peer anything its sends stand behind
+    /// (`Replays::sends_first_at`): one that gossips, or holds a token.
+    #[cfg(all(wz_holds_sends, wz_send_waits, not(wz_one_link)))]
+    fn tells_first(&self) -> bool {
+        self.live().is_some_and(|live| {
+            #[cfg(feature = "gossip")]
+            if live.0.engine.gossip.is_some() {
+                return true;
+            }
+            !super::tables(&live.0.app).tokens().is_empty()
+        })
     }
 
     /// Whether a link of `untold` (`Self::untold_of`), read before the wait at hand, was told its

@@ -8497,9 +8497,6 @@ unsafe fn place_in<'a>(
     let limits: &mut SessionLimits = limits_at.write(opening_limits());
     #[cfg(feature = "config-limits")]
     let mut held = crate::process_pool::Held::LEAST;
-    // No config of a build without `config-limits` states a held value.
-    #[cfg(not(feature = "config-limits"))]
-    let held = crate::process_pool::Held::LEAST;
     let mut endpoints =
         ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
     let read = read_open_in(
@@ -8523,8 +8520,13 @@ unsafe fn place_in<'a>(
     let purpose = placed.purpose();
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
+    #[cfg(feature = "config-limits")]
+    let asked = &held;
+    // No config of a build without `config-limits` states a held value.
+    #[cfg(not(feature = "config-limits"))]
+    let asked = &crate::process_pool::Held::LEAST;
     or_refuse!(
-        purpose.admit_held(&held),
+        purpose.admit_held(asked),
         crate::process_pool::OpenRefusal::code
     );
     let mut reading = reading;
