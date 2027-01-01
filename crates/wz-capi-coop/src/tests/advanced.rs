@@ -2201,7 +2201,7 @@ fn value_in(sent: &[u8]) -> Option<u32> {
 /// asked for again until both came whole, and counts none. Where nothing of one's ever comes, one is
 /// counted. Turned red by a history asked again from a sample of one publisher that another's cache leaves
 /// its own out by, by one publisher's whole history taken for the other's, and by a publisher told gone as
-/// its answer on every key ends ahead of the one on its own (`CoopCore::ask_returned`).
+/// its answer on every key ends ahead of the one on its own (`Groups::ask_returned`).
 #[cfg(all(
     feature = "std",
     feature = "push",

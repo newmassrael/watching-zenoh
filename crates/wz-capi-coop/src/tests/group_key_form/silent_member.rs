@@ -605,3 +605,85 @@ fn a_group_nothing_is_lost_in_is_asked_for_no_tokens() {
         }
     });
 }
+
+/// The tokens a group is asked for, in the order it is: the id of each ask, whether it is for the keys its
+/// members number, and the key it is for the tokens on.
+fn asks_in_turn(world: &World) -> Vec<(u64, bool, Option<String>)> {
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+
+    let mut asks = Vec::new();
+    for (_, datagram) in asked_by_first(world) {
+        // The key is declared ahead of the ask that names it by its number.
+        let mut names = None;
+        walk_datagram(&datagram, |message| match message {
+            Some(NetworkMessage::Declare(declare)) => {
+                if let DeclareVariantIn::CodecZenohDeclKexpr(named) = &declare.body {
+                    names = id_and_suffix(&named.keyexpr.body).1.map(String::from);
+                }
+            }
+            Some(NetworkMessage::Interest(ask)) if ask.c() => {
+                let body = wz_session_core::interest_build::interest_body(&ask.header_c_or_f);
+                if let Some(body) = body {
+                    let on = names.clone().filter(|_| body.to());
+                    asks.push((ask.interest_id, body.ke(), on));
+                }
+            }
+            _ => {}
+        });
+    }
+    asks
+}
+
+/// The datagrams member 1 of `world` sent since the last look.
+fn asked_by_first(world: &World) -> Vec<(u8, Vec<u8>)> {
+    let mut datagrams = world.network.datagrams.lock().unwrap();
+    datagrams.drain(..).filter(|(by, _)| *by == 1).collect()
+}
+
+/// A token on a key with a chunk no wildcard stands for, which its member names by a number of its own said
+/// before the session joined: the session asks for the numbers ahead of the tokens on that key, so the
+/// answer is read where it comes first, and the token is told there once and no more. Turned red by the
+/// numbers asked for with the tokens on every key alone (`Groups::ask_returned`), whose answer comes
+/// behind this one.
+#[test]
+fn a_token_by_a_number_on_a_key_no_wildcard_meets_is_read_as_it_is_first_said() {
+    const APART: &str = "lab/@apart/token";
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let whole = GroupKeyForm::Whole;
+        let mut member = Silent::beside(&world, whole, false, Kind::Stock, 40);
+        let told = hear_tokens(&member.session, "lab/@apart/**");
+        world.turns.for_ms(20);
+        world.forget();
+        member.joins();
+        let mut for_both = 0;
+        for turn in 1..=200 {
+            for (id, keys, tokens) in asks_in_turn(&world) {
+                if keys {
+                    let own = fx::declare(fx::decl_kexpr(number(0).into(), APART));
+                    member.declares(true, fx::answering(own, id));
+                }
+                if tokens.is_some_and(|on| on.contains('@')) {
+                    for_both += 1;
+                    let token = fx::declare(fx::decl_token(1, number(0), None));
+                    member.declares(true, fx::answering(token, id));
+                }
+                let end = fx::declare(fx::decl_final());
+                member.declares(true, fx::answering(end, id));
+            }
+            world.turns.for_ms(50);
+            if turn % 50 == 0 {
+                member.joins();
+            }
+        }
+        let case = format!("seed {seed:#x}");
+        assert!(for_both != 0, "CONTROL: asked for the token, {case}");
+        let there = (LivelinessSampleKind::Put, APART.to_owned());
+        assert_eq!(*told.lock().unwrap(), [there], "{case}");
+        let counts = SessionApi::session_counts(&*member.session).expect("the session is open");
+        assert_eq!(counts.unread_key_dropped, 0, "{case}");
+        close(&[&member.session]);
+    });
+}

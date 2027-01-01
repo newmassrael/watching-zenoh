@@ -16448,8 +16448,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     return None;
                 }
                 // Ahead of the one on every key, the end of whose answer is the end of these too, as a
-                // member answers in the order it is asked. Each number a key is said by there is asked
-                // for with the first of them.
+                // member answers in the order it is asked. The numbers of its keys are asked for with the
+                // first of them, as its answer may name them so, and by the same ask with that one again, as
+                // either datagram may be lost: one that hears both is asked for the same once more.
                 let mut named = keys.then(|| u64::from(push.keys_ask(id)));
                 let mut from = 0;
                 while let Some((past, _)) = next_verbatim(tables(app), group.nth(), from) {
