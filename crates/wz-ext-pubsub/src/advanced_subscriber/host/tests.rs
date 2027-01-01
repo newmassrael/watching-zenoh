@@ -12093,6 +12093,62 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     }
 }
 
+/// A live sample that waits for a history of samples in the order of their times waits ten gets' times from
+/// each time that is asked for again after an answer that brought some of what lies before it, so a history
+/// that comes in parts is heard whole first, with none counted. Where what an answer brings is newer than the
+/// live one it waits no longer, and the place each answer lost is counted. Turned red by a wait counted from
+/// the live sample however the history goes on, or begun anew by what comes past it
+/// (`SourceState::BRINGS_OLDER`), or by a history given up that counts none of a place its answers lost
+/// (`SourceState::waited_out`).
+#[test]
+fn a_live_sample_waits_on_while_each_answer_brings_some_of_what_is_before_it() {
+    const ROOM: usize = 1 << 20;
+    const FROM: u64 = 1_000;
+    const KEPT: u8 = 60;
+    const PAST: u8 = KEPT + 1;
+    const LAST: u8 = 200;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    for lacks in [None, Some(5u8)] {
+        counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+            script.time_comes(FROM);
+            // Past what the publisher kept, or past its first samples alone.
+            let live = lacks.map_or(PAST, |lacks| lacks + 5);
+            script.callback(0)(&stamped_live(live).record());
+            let heard = || delivered.lock().unwrap().contains(&live);
+            let (mut get, mut last) = (0, 0);
+            while !heard() && last < LAST {
+                assert_eq!(script.get_count(), get + 1, "asked again past {last}");
+                last += 1;
+                script.time_comes(FROM + u64::from(last) * get_timeout() / 2);
+                for v in last.saturating_sub(1).max(1)..=last {
+                    if Some(v) != lacks && v != live {
+                        script.reply_after(
+                            get,
+                            &stamped(v),
+                            lacks.is_some_and(|lacks| v == lacks + 1),
+                        );
+                    }
+                }
+                if lacks.is_none() && last == KEPT {
+                    script.answer_leg(get, 0);
+                } else {
+                    script.hole_leg(get, 0);
+                }
+                get += 1;
+            }
+            let lost = losses.load(Ordering::SeqCst);
+            if lacks.is_none() {
+                let whole: Vec<u8> = (1..=PAST).collect();
+                assert_eq!((delivered.lock().unwrap().clone(), lost), (whole, 0));
+            } else {
+                let most = 24 + 2 * live;
+                assert!((20..=most).contains(&last), "waits no longer: {last}");
+                assert_eq!(lost, 1, "the place each answer lost");
+            }
+        });
+    }
+}
+
 /// A history whose publisher numbers its samples is heard whole before the live one that waits for it,
 /// though it takes ten gets' times several times over, as each number that comes is one less to come. One whose
 /// answer brings the same number on and on is waited for no longer than any other with no end. Turned red
