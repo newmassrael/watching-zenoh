@@ -26,6 +26,9 @@
 //   none         nothing: the loop alone, whose cost the others carry too;
 //   step         one turn of a session with nothing to read (THE STEP, below);
 //   put-step     a put and one such turn after it;
+//   pair-put, pair-steps  a put and two turns of a session whose peer is a second session of this program, over a
+//                stream and a time the program keeps in memory (node_pair.h); the two do the same, and the one who
+//                counts collects inside the put or inside the turns;
 //   declare-recv no loop: the declarations the session is told, COUNT of them (see below);
 //   queryable    no count: a queryable on KEY that answers each query with SIZE bytes, for -d SECONDS.
 // Every OP but open opens one session first and waits -w SECONDS (1) for the peer's
@@ -164,6 +167,7 @@
 #include "zext.h"
 #endif
 #ifdef BENCH_PROGRAM_TRANSPORT
+#include "node_pair.h"
 #include "program_transport.h"
 #endif
 
@@ -1024,7 +1028,8 @@ int main(int argc, char **argv) {
     }
     const int serves = strcmp(op, "queryable") == 0;
     const int receives = strcmp(op, "declare-recv") == 0;
-    if (run == NULL && !serves && !receives) return usage();
+    const int pairs = strcmp(op, "pair-put") == 0 || strcmp(op, "pair-steps") == 0;
+    if (run == NULL && !serves && !receives && !pairs) return usage();
     const int steps = run == op_step || run == op_put_step;
     const int puts = run == op_put || run == op_put_step;
     if (steps && !HAS_STEP) {
@@ -1050,7 +1055,7 @@ int main(int argc, char **argv) {
         }
         connect_to = stepped_end;
     }
-    if (PROGRAM_STEPS && run != op_none && !puts && !steps) {
+    if (PROGRAM_STEPS && run != op_none && !puts && !steps && !pairs) {
         printf("op_probe: %s waits for what a task of the library reads, and this library is of one thread\n", op);
         return 1;
     }
@@ -1089,6 +1094,14 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (pairs) {
+#if defined(BENCH_PROGRAM_TRANSPORT) && NP_BUILT
+        return np_run(op, count, size, keyexpr, start_on_input, begin_ns);
+#else
+        printf("op_probe: %s needs a build with BENCH_PROGRAM_TRANSPORT over a library with a time base and a step\n", op);
+        return 1;
+#endif
+    }
     const int opens = run == op_open;
     uint64_t opened_ns = 0;
     if (!opens) {
