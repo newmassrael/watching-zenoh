@@ -8562,6 +8562,14 @@ uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
  * bound is never late, and early by at most the packets between the two.
  * WZ_DISSECT_NO_TIMESTAMP until a packet carried an instant.
  *
+ * Bytes that nothing may ever read hold nothing: those of a direction that was
+ * reset or finished, or that was not read as zenoh (undecided, looking for its
+ * framing, or never read a unit), and every byte once wz_dissect_live_end was
+ * called. A message such a
+ * direction reads after all is stamped no earlier than the instant the capture
+ * stood at when it was let go of, so its `ts_ns` can be later than its
+ * packet's.
+ *
  * Read it after a drain that returned fewer records than its buffer holds:
  * every record with an earlier `ts_ns` has been handed out by then. It holds
  * for packets pushed in the order of their instants, each with one. Outside

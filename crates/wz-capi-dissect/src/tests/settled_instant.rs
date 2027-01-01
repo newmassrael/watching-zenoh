@@ -105,6 +105,21 @@ fn no_instant_is_settled_before_a_packet_carries_one_through_the_abi() {
     unsafe { wz_dissect_live_close(handle) };
 }
 
+/// Forty bytes no zenoh sender wrote hold nothing: their first two read as a
+/// length of 32767, which never arrives, and a later packet of another
+/// conversation settles at its own instant.
+#[test]
+fn a_stream_that_is_not_zenoh_does_not_hold_the_settled_instant() {
+    let mut junk = vec![0xFFu8, 0x7F];
+    junk.resize(40, 0x5A);
+    let handle = open_live(WZ_DISSECT_LIMITS_NONE).expect("NONE is a preset");
+    push_live(handle, 1_000_000, &tcp_packet(1000, &junk));
+    let other = udp_packet([10, 0, 0, 3], 4000, [10, 0, 0, 4], 4001, b"elsewhere");
+    push_live(handle, 2_000_000, &other);
+    assert_eq!(settled(handle), 2_000_000);
+    unsafe { wz_dissect_live_close(handle) };
+}
+
 /// A small deterministic generator, so a failing seed reproduces.
 struct Xorshift(u64);
 

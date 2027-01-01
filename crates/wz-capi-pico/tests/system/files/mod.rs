@@ -61,6 +61,8 @@ mod pico_abi_option_layout;
 ))]
 mod quic_listen_cert;
 mod region_pages;
+// A program written for a door that has a new name does not compile: the C compiler answers.
+mod renamed_doors;
 #[cfg(all(feature = "scout", target_os = "linux"))]
 mod scout_device_down;
 #[cfg(all(
