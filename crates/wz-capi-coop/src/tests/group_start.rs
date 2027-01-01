@@ -2787,11 +2787,10 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
                     (node.declare_entity_on_wire(TELLS, WireKey::literal(), None, ask))
                         .expect("a session with ids left declares");
                 });
-            let [stays, node] = &sessions;
             let lays = cfg!(all(feature = "threads", wz_lays_on_groups));
             #[cfg(all(feature = "threads", wz_lays_on_groups))]
             {
-                let node: &WorldMember = node;
+                let node: &WorldMember = &sessions[1];
                 let laid = node.holding_the_group_place_as_its_read(|| {
                     std::thread::scope(|threads| {
                         threads.spawn(|| put(node, VALUE, 0));
@@ -2799,7 +2798,7 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
                 });
                 assert!(laid.is_some(), "{case}");
             }
-            put(stays, TELLS, 0);
+            put(&sessions[0], TELLS, 0);
             turns.turn();
             turns.turn();
             assert!(told.load(Ordering::SeqCst), "CONTROL: {case}");
