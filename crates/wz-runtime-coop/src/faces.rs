@@ -11082,6 +11082,60 @@ mod tests {
         assert_eq!(stack.waits.load(Ordering::SeqCst), 5);
     }
 
+    /// A stack each of whose waits ends after `each_us` of its time as something came, whatever it names.
+    struct EndedEach {
+        each_us: u64,
+        now_us: core::sync::atomic::AtomicU64,
+    }
+
+    impl LinkWaits for EndedEach {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {
+            self.now_us.fetch_add(self.each_us, Ordering::SeqCst);
+        }
+
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+    }
+
+    /// Over a session's clock that stands still, as a program's does that waits in its close, a drain
+    /// goes by what its waits took: one each of whose waits is ended early, by a peer that speaks without
+    /// pause or one that takes a little now and then, ends its link neither before the peer took all nor
+    /// long after. Turned red by a drain that counts such a wait as a look, whatever it took
+    /// (`RestClock::rested`): of waits of a tenth of a look it gives up on a living peer in a tenth of its
+    /// time, and of long ones it stands for many times as long.
+    #[test]
+    fn a_drain_over_a_clock_that_stands_goes_by_what_its_waits_took() {
+        const DONE_US: u64 = 600_000;
+        for each_us in [100, 20_000] {
+            let dial = DrainFace {
+                id: 100,
+                link: Link::Placed(DrainWire::new(DONE_US, Some(WaitOn::Socket(3)))),
+                life: idle_life(),
+            };
+            let mut faces: Supervised<Net, DrainFace> =
+                Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+            let stack = EndedEach {
+                each_us,
+                now_us: core::sync::atomic::AtomicU64::new(0),
+            };
+            let mut sleeps = |_| panic!("the link names its room");
+            let drain = CloseDrain {
+                waits: &stack,
+                sleep_us: SleepUs::new(&mut sleeps),
+                clock: CloseClock::default(),
+            };
+            faces.end(drain, || 0);
+            assert_eq!(
+                stack.now_us.load(Ordering::SeqCst),
+                DONE_US,
+                "waits of {each_us} us"
+            );
+        }
+    }
+
     /// A drain whose own thread reads the peers waits for what one sends with its link's room, and for
     /// what the peer of a link that wrote all sends; one whose thread does not waits for room alone. A
     /// link that names nothing to wait for makes the wait a look. Turned red by a drain that leaves a
