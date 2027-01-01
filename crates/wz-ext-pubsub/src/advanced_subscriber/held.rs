@@ -769,6 +769,21 @@ impl Held {
         }
     }
 
+    /// Whether the last sample `tree` holds before the time `time` came live, and no answer brought it.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn is_past_live(&self, tree: &Tree, time: u64) -> bool {
+        let (mut below, mut before) = (tree.root, None);
+        while let Some(id) = below {
+            below = if Order::Time.follows(self.key_at(id, Order::Time), time) {
+                before = Some(id);
+                Chain::next(self.area, id)
+            } else {
+                back_of(self.area, id)
+            };
+        }
+        before.is_some_and(|id| answered(at(self.area, id)) == Answered::Not)
+    }
+
     /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]
     pub(crate) fn unanswered(&mut self, tree: &Tree) {

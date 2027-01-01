@@ -12097,11 +12097,11 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
 }
 
 /// A live sample that waits for a history of samples in the order of their times waits ten gets' times from
-/// each time that is asked for again after an answer that brought some of what lies before it, so a history
-/// that comes in parts is heard whole first, with none counted. Where what an answer brings is newer than the
+/// each answer that brought some of what lies before it, so a history that comes in parts is heard whole
+/// first, with none counted. Where what an answer brings is newer than the
 /// live one it waits no longer, and the place each answer lost is counted. Turned red by a wait counted from
 /// the live sample however the history goes on, or begun anew by what comes past it
-/// (`SourceState::BRINGS_OLDER`), or by a history given up that counts none of a place its answers lost
+/// (`SourceState::MET_LIVE`), or by a history given up that counts none of a place its answers lost
 /// (`SourceState::waited_out`).
 #[test]
 fn a_live_sample_waits_on_while_each_answer_brings_some_of_what_is_before_it() {
