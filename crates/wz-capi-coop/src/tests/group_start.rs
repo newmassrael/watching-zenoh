@@ -4605,7 +4605,7 @@ fn a_value_put_behind_a_node_that_opened_anew_is_heard_wherever_its_socket_opens
                     turns.turn();
                 }
                 if opening == 2 {
-                    SessionDrive::send_join_on_groups(&**says).expect("the group takes a JOIN");
+                    says.send_join_on_groups().expect("the group takes a JOIN");
                 }
                 turns.for_ms(4 * TURN_MS);
                 alone(false, "once the node stays");
