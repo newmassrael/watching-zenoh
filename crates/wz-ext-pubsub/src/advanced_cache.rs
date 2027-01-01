@@ -892,15 +892,6 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
     filter: &F,
 ) -> (Asked<F>, usize) {
     let params = cache_params(view.parameters);
-    // What is asked for again lay within the get's bounds as it was asked for first.
-    if let Some(skip) = place_of(ring, view.parameters) {
-        let asked = Asked {
-            sn: None,
-            time: None,
-            since: 0,
-        };
-        return (asked, skip);
-    }
     let sn_range = params.sn.map(parse_sn_range);
     // Read as upstream reads it, a `u32`: a cap past one caps no ring's samples, as no cap does.
     let max = params
@@ -913,7 +904,7 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
     let time_range = params.time.and_then(|value| filter.read(value, now_ntp64));
-    let asked = Asked::<F> {
+    let mut asked = Asked::<F> {
         sn: sn_range,
         time: time_range,
         since: (params.since).map_or(0, |value| value.parse().unwrap_or(0)),
@@ -921,42 +912,26 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
     // twice, counting and then replying, so an answer keeps no list of its own.
-    let mut matched = 0usize;
+    //
+    // The first it holds of those the get names is what an answer goes on from, by its place and not its
+    // time: a sample another session stamped may be older than the one before it.
+    let (mut matched, mut before, mut from) = (0usize, 0usize, None);
     ring.for_each_held(&mut |s| {
+        if from.is_none() && params.names(&s.sample) {
+            from = Some(before);
+        }
+        before += 1;
         if asked.holds(s) {
             matched += 1;
         }
     });
+    if let Some(before) = from {
+        // What is asked for again lay within the get's bounds as it was asked for first.
+        (asked.sn, asked.time, asked.since) = (None, None, 0);
+        return (asked, before);
+    }
     let skip = max.map_or(0, |m| matched.saturating_sub(m));
     (asked, skip)
-}
-
-/// How many samples `ring` keeps before the first it holds of those the raw `params` ask from
-/// ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)), or `None` where it holds none. The place
-/// and not the time is what an answer goes on from: a sample another session stamped may be older than
-/// the one before it.
-#[inline(never)]
-fn place_of<R: HeldSamples + ?Sized>(ring: &R, params: Option<&[u8]>) -> Option<usize> {
-    use wz_session_core::selector_params::{each_param, from_word, FROM_PARAM};
-    let list = core::str::from_utf8(params?).ok()?;
-    let mut place = None;
-    for (key, value) in each_param(list) {
-        let word = wz_session_core::credential_identity::lowercase_hex(value);
-        let Some(word) = word.filter(|_| key == FROM_PARAM) else {
-            continue;
-        };
-        let mut before = 0usize;
-        ring.for_each_held(&mut |s| {
-            let is_it = (s.sample.timestamp)
-                .and_then(|(time, zid)| from_word(time, zid))
-                .is_some_and(|held| u128::from(held) == word);
-            if is_it && place.is_none_or(|place| before < place) {
-                place = Some(before);
-            }
-            before += 1;
-        });
-    }
-    place
 }
 
 /// Send the samples `asked` holds of those at `span` in `ring`, oldest first, but for the first
@@ -1190,8 +1165,8 @@ fn held_matches<F: TimeFilter>(
 }
 
 /// The values of `_sn`, `_max`, `_time` and `_since` a cache answers by, each the first occurrence of
-/// its key in the raw parameter bytes a query carries (`_sn=10..20;_max=5;_anyke`), read in one
-/// walk of the list as zenoh-pico's handler reads its three
+/// its key in the raw parameter bytes a query carries (`_sn=10..20;_max=5;_anyke`), and the words of
+/// its `_from`s, read in one walk of the list as zenoh-pico's handler reads its three
 /// (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
 /// `static void _ze_advanced_cache_query_parse_parameters(`). Non-UTF-8 parameters carry none: a
 /// selector this node cannot read is one whose keys it must not claim to have found.
@@ -1210,6 +1185,16 @@ fn cache_params(params: Option<&[u8]>) -> CacheParams<'_> {
             "_max" => &mut found.max,
             "_time" => &mut found.time,
             wz_session_core::selector_params::SINCE_PARAM => &mut found.since,
+            wz_session_core::selector_params::FROM_PARAM => {
+                let word = wz_session_core::credential_identity::lowercase_hex(value)
+                    .and_then(|word| u64::try_from(word).ok());
+                if let (Some(word), Some(none)) =
+                    (word, found.from.iter_mut().find(|word| **word == 0))
+                {
+                    *none = word;
+                }
+                continue;
+            }
             _ => continue,
         };
         if slot.is_none() {
@@ -1226,6 +1211,20 @@ struct CacheParams<'a> {
     max: Option<&'a str>,
     time: Option<&'a str>,
     since: Option<&'a str>,
+    /// The words of the samples named
+    /// ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)), zero for none.
+    from: [u64; wz_session_core::selector_params::FROM_MOST],
+}
+
+impl CacheParams<'_> {
+    /// Whether the query names `sample`.
+    fn names(&self, sample: &SampleRef<'_>) -> bool {
+        let [first, ..] = self.from;
+        first != 0
+            && (sample.timestamp)
+                .and_then(|(time, zid)| wz_session_core::selector_params::from_word(time, zid))
+                .is_some_and(|word| word != 0 && self.from.contains(&word))
+    }
 }
 
 /// Parse an `_sn` range string into inclusive `(lo, hi)` bounds, mirroring

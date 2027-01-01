@@ -567,7 +567,10 @@ impl IntoRoom<'_, '_, '_> {
             self.parts.is_some() || end <= self.at,
             "the form of a text in the room is written over bytes not read yet"
         );
-        match self.room.get_mut(self.len..end) {
+        // Cut by the length copied, and not by where it ends, so that the two are seen to be one
+        // length and the copy has no end that panics.
+        let free = self.room.get_mut(self.len..).unwrap_or_default();
+        match free.get_mut(..bytes.len()) {
             Some(dst) => {
                 dst.copy_from_slice(bytes);
                 self.len = end;

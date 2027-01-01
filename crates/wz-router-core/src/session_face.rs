@@ -196,6 +196,24 @@ where
         Some(self.0.link_keys())
     }
 
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_number(
+        &self,
+        id: wz_session_core::wire_id::ExprId,
+        reliable: bool,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        self.0.hear_number(id, reliable)
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_key_declared(
+        &self,
+        id: wz_session_core::wire_id::ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        self.0.hear_key_declared(id, key)
+    }
+
     fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading {
         self.0.key_table_reading()
     }
