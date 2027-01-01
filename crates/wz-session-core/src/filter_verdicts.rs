@@ -31,7 +31,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use crate::atomic::{AtomicU32, Ordering};
 
-use crate::bounded::{KeyBacking, ZeroEmpty};
+use crate::bounded::{room, rows_of, KeyBacking, ZeroEmpty};
 use crate::caps;
 use crate::locality::Locality;
 use crate::placed::PlacedRef;
@@ -303,7 +303,7 @@ impl<F: FarPlaces> RowWords<F> {
 
     /// Word `on` of the places written.
     fn set(&self, on: usize) -> Option<&AtomicU32> {
-        word_in(&self.written, |past| self.far.written(past), on)
+        word_in(rows_of(&self.written), |past| self.far.written(past), on)
     }
 
     /// The word of each row of `rows` at its place, which `place` reads of it, a later one than the
@@ -321,10 +321,11 @@ impl<F: FarPlaces> RowWords<F> {
         mut write: impl FnMut(R) -> u32,
     ) {
         let (mut on, mut now, mut past) = (0usize, 0u32, false);
+        let near = rows_of(&self.words);
         for row in rows {
             let at = place(&row);
             let (of, bit) = place_bit(at);
-            let Some(word) = self.word(at) else {
+            let Some(word) = word_in(near, |past| self.far.word(past), at) else {
                 continue;
             };
             let value = write(row);
@@ -342,9 +343,9 @@ impl<F: FarPlaces> RowWords<F> {
         // The far places are walked where a row stands past the near ones, or a walk before named
         // one there.
         let most = if HAS_FAR && on < NEAR_SET && !names_past(&self.past) {
-            NEAR_SET
+            room::<NEAR_SET>()
         } else {
-            PLACE_WORDS
+            room::<PLACE_WORDS>()
         };
         while on < most {
             past |= self.keep(on, now);
@@ -377,7 +378,7 @@ impl<F: FarPlaces> RowWords<F> {
                 .wrapping_add(gone.trailing_zeros() as usize);
             // The lowest bit set, cleared.
             gone &= gone.wrapping_sub(1);
-            if let Some(word) = self.word(at) {
+            if let Some(word) = word_in(rows_of(&self.words), |past| self.far.word(past), at) {
                 word.store(0, Ordering::Release);
             }
         }

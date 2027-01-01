@@ -68,12 +68,17 @@ pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
     key: u64,
     held: impl FnOnce() -> I,
 ) -> bool {
-    /// The keyexpr ids a member names a key by: every `u16` but zero.
-    const EVERY_ID: usize = u16::MAX as usize;
     // No member declares one more than every id, so no row is read to count them.
-    crate::caps::MAX_MEMBER_KEYEXPRS < EVERY_ID
-        && past_keyexprs(key, crate::caps::MAX_MEMBER_KEYEXPRS, held)
+    !EVERY_ID && past_keyexprs(key, crate::caps::MAX_MEMBER_KEYEXPRS, held)
 }
+
+/// The most keyexpr ids a member may hold and still be refused one: it names a key by every `u16`
+/// but zero.
+const REFUSED_PAST: usize = 65_534;
+const _: () = assert!(REFUSED_PAST + 1 == u16::MAX as usize);
+
+/// Whether a member may hold a key under every id it has.
+const EVERY_ID: bool = crate::caps::MAX_MEMBER_KEYEXPRS > REFUSED_PAST;
 
 /// [`past_member_keyexprs`] of a member that may hold `most`.
 #[inline]

@@ -37,7 +37,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_platform::os::{mutex_in, CalledGuard, Mutex};
 
-use crate::bounded::{room, rows_of};
+use crate::bounded::{room, rows_of, rows_of_mut};
 use crate::caps::{MAX_LINK_EVENTS_LISTENERS, MAX_TRANSPORT_EVENTS_LISTENERS};
 use crate::face::{FaceEventKind, FaceLinkRow, NumberedRow};
 use crate::face_plane::FaceListeners;
@@ -344,7 +344,10 @@ impl<P> GatePlace<P> {
 impl<P> Drop for ListenerRows<P> {
     /// The gates made go, each with the listener it holds; a place none was made in holds nothing.
     fn drop(&mut self) {
-        for (id, place) in self.ids.iter_mut().zip(&mut self.gates) {
+        for (id, place) in rows_of_mut(&mut self.ids)
+            .iter_mut()
+            .zip(rows_of_mut(&mut self.gates))
+        {
             if !matches!(*id.get_mut(), UNMADE | MAKING) {
                 // SAFETY: the word says the gate was made here, and it goes here alone.
                 unsafe { place.0.get_mut().assume_init_drop() };

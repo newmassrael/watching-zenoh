@@ -39,8 +39,17 @@
    "file": "crates/wz-session-core/src/filter_verdicts.rs",
    "const": "HAS_FAR",
    "past": {"MAX_PUBLISHERS + MAX_QUERIERS + MAX_MATCHING_LISTENERS": 256},
-   "bodies": ["wz_session_core::filter_verdicts::RowWords::", "wz_session_core::filter_verdicts::FarWords::"],
+   "bodies": ["wz_session_core::filter_verdicts::RowWords::", "wz_session_core::filter_verdicts::FarWords::", "wz_session_core::session_state::SessionState::write_verdicts_at", "wz_capi_pico::pubsub::publisher_write", "wz_capi_coop::engine::Session::put_own", "wz_capi_coop::engine::Session::put_once", "wz_capi_coop::engine::Session::publish_kept", "wz_capi_coop::engine::Session::keep_plan", "wz_capi_coop::engine::Session::way_of", "wz_capi_coop::engine::Session::holds_back::{closure#1}::{closure#0}"],
    "why": "A build of many write filters keeps the words of those past the first ones apart, so an open writes and takes the pages of the first ones alone, and a put reads on which side its filter's word lies; a build of few has every word in one place.",
+   "bytes": {"pico-api-coop-nostd": null, "pico-peer-coop": null, "pico-client-coop-nostd": null}
+  },
+  {
+   "name": "the keys of a member counted against no bound",
+   "file": "crates/wz-session-core/src/multicast_member_scope.rs",
+   "const": "EVERY_ID",
+   "past": {"MAX_MEMBER_KEYEXPRS": 65534},
+   "bodies": ["<core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<wz_session_core::row_pool::Rows<wz_session_core::row_pool::Keyed<wz_session_core::id_map::AliasRow<wz_session_core::key_arena::interned::KeyRef, wz_session_core::session_tables::Absent>>>, <wz_session_core::pubsub::SubscriberPeer<wz_session_core::bounded::Lent>>::alias_ids::{closure#0}>, wz_session_core::multicast_member_scope::past_keyexprs<core::iter::adapters::map::Map<wz_session_core::row_pool::Rows<wz_session_core::row_pool::Keyed<wz_session_core::id_map::AliasRow<wz_session_core::key_arena::interned::KeyRef, wz_session_core::session_tables::Absent>>>, <wz_session_core::pubsub::SubscriberPeer<wz_session_core::bounded::Lent>>::alias_ids::{closure#0}>, <wz_session_core::pubsub::SubscriberPeer<wz_session_core::bounded::Lent>>::absorb_declare_view<wz_session_core::bounded::Region, <wz_session_core::pubsub::SubscriberPeer<wz_session_core::bounded::Lent>>::take_key_declare<wz_session_core::session_tables::SessionTables<wz_capi_coop::engine::CoopRows<wz_capi_pico::callbacks::PicoCallbacks>, wz_session_core::bounded::Region>>::{closure#0}>::{closure#0}>::{closure#0}> as core::iter::traits::iterator::Iterator>::count", "wz_capi_coop::engine::direct::DirectSink::declare_key"],
+   "why": "A member that may hold a key under every id it has is refused none, so a build of that bound counts no member's keys; one of a lower bound counts them at each key a member declares.",
    "bytes": {"pico-api-coop-nostd": null, "pico-peer-coop": null, "pico-client-coop-nostd": null}
   },
   {
