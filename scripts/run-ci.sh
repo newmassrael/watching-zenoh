@@ -15918,8 +15918,9 @@ layer_c1bf_cargo_clippy_all_features() {
             [[ -n "$crate" && -n "${held["$crate/$label"]:-}" ]] && mine+="$crate $label $args_line"$'\n'
         done <<<"$plan"
         plan="$mine"
+        # Last, so that the leg's verdict is its own.
         if [[ -n "$tier" ]]; then
-            python3 scripts/lib/lane_times.py --plan C1bf --tier "$tier" --seconds "$seconds" <<<"$keys" || return 1
+            python3 scripts/lib/lane_times.py --plan C1bf --tier "$tier" --seconds "$seconds" <<<"$keys"
         fi
     }
     _c1bf_clippy() {
@@ -30301,13 +30302,13 @@ layer_vmiri_interpreter() {
     # --shard` deals it by the seconds of the file `WZ_VMIRI_SECONDS` names (`test_sets.py --timed
     # Vmiri`), so the shards of one count run every part once.
     local -a shard_units=()
-    local tier=""
+    local tier="" times="${WZ_VMIRI_SECONDS:-}"
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
             echo "  Layer Vmiri FAIL: WZ_VMIRI_SHARD and WZ_VMIRI_SHARDS name a shard together, and only one is set" >&2
             return 1
         fi
-        local dealt shard_part times="${WZ_VMIRI_SECONDS:-}"
+        local dealt shard_part
         if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS" \
             ${times:+--seconds "$times"})"; then
             echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
@@ -30319,14 +30320,16 @@ layer_vmiri_interpreter() {
             fi
         done <<<"$dealt"
         tier="$(_runci_timed_tier)"
-        if [[ -n "$tier" && -n "$times" ]]; then
-            local parts
-            parts="$(python3 scripts/lib/miri_units.py --parts miri)" || return 1
-            python3 scripts/lib/lane_times.py --plan Vmiri --tier "$tier" --seconds "$times" <<<"$parts" || return 1
-        fi
     fi
+    _vmiri_timed_plan() {
+        python3 scripts/lib/miri_units.py --parts miri \
+            | python3 scripts/lib/lane_times.py --plan Vmiri --tier "$tier" --seconds "$times"
+    }
     _runci_legs_open Vmiri || return 1
     _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
+    if [[ -n "$tier" && -n "$times" ]]; then
+        _runci_leg timed-plan --after miri_units.selftest -- _vmiri_timed_plan
+    fi
     _runci_leg interpret --after miri_units.selftest -- env WZ_VERIFY_TIMED="${tier:+Vmiri $tier}" \
         bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
