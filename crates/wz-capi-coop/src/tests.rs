@@ -9957,9 +9957,9 @@ mod sim;
 pub(crate) use sim::beside_a_retry_pause;
 #[cfg(wz_behind_waiters)]
 pub(crate) use sim::passes_in_the_world;
-pub(crate) use sim::sleeps_in_the_world;
 #[cfg(all(feature = "app-transport", feature = "group"))]
 pub(crate) use sim::waits_for_the_program;
+pub(crate) use sim::{host_of_the_world, sleeps_in_the_world};
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
 // What the ids of a session's Interests cost on the wire, read off a stream's bytes.

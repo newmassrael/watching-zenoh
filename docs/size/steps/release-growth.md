@@ -109,8 +109,8 @@ section 1:
 | listen code in programs that never listen | 42k an image | a static link's matter: the shared library exports every call | not for this artifact |
 
 R3 has no place in the order: every get of the subscriber already leaves by one body (`ask`), as
-zenoh-pico's by `_ze_advanced_subscriber_run_query`
-(`vendor/zenoh-pico/src/api/advanced_subscriber.c`), and what differs among the `ask_*` bodies is
+zenoh-pico's by the body at
+`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_ze_advanced_subscriber_run_query`, and what differs among the `ask_*` bodies is
 what each decides. Its estimate of up to 3,000 below was read from names and sizes alone.
 
 R4 has a design: [group-by-the-links-bodies.md](group-by-the-links-bodies.md), with zenoh-pico read

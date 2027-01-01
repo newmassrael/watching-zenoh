@@ -830,7 +830,7 @@ mod beside_a_close {
     use wz_capi_port::FanoutError;
     use wz_host_sync::model::{stand_back_after, switch_point};
     use wz_host_sync::spawn_fn;
-    use wz_runtime_coop::session_drive::LOOK_US;
+    use wz_runtime_coop::session_drive::hears_within_us;
 
     use super::super::sim::in_one_order_of;
     use super::*;
@@ -974,10 +974,11 @@ mod beside_a_close {
                 let _ = blocking_put(&client, b"blocking");
                 sim.clock().now_us() - from
             });
-            // The close goes on as the put lets go of the send lock, and may look once at the link
-            // before this thread reads the clock.
+            // The close goes on as the put lets go of the send lock, and may rest once for the link's
+            // room before this thread reads the clock.
+            let rest_us = hears_within_us(CLOSE_US - WAIT_US);
             assert!(
-                (WAIT_US..=WAIT_US + LOOK_US).contains(&put_us),
+                (WAIT_US..=WAIT_US + rest_us).contains(&put_us),
                 "CONTROL: the put's bound: {put_us} us (seed {seed:#x})"
             );
             assert_eq!(held_us, CLOSE_US, "the close's one time (seed {seed:#x})");
