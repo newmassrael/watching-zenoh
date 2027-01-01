@@ -320,9 +320,13 @@ pub(super) struct StateTurn<'w> {
     of: core::marker::PhantomData<&'w ()>,
 }
 
-#[cfg(all(wz_state_turns, any(wz_face_writes, wz_session_turns)))]
-impl<'w> From<Drops<'w>> for StateTurn<'w> {
-    fn from(drops: Drops<'w>) -> Self {
+#[cfg(all(
+    wz_state_turns,
+    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
+    not(wz_one_link)
+))]
+impl<'w> From<Option<&'w DropWait>> for StateTurn<'w> {
+    fn from(drops: Option<&'w DropWait>) -> Self {
         #[cfg(not(wz_session_turns))]
         let _ = drops;
         Self {

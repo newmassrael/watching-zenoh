@@ -204,9 +204,9 @@ use super::link_writer::LinkWriter;
 use super::push::repeats::RunGoes;
 #[cfg(feature = "group")]
 use super::room_wait::GroupsSent;
-#[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
 #[cfg(wz_state_turns)]
 use super::room_wait::StateTurn;
+#[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
 use super::room_wait::{DropWait, Drops};
 
 #[cfg(wz_leaves_answers)]
