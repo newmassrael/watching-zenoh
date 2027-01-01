@@ -108,6 +108,7 @@ fn an_id_that_names_no_kind_ends_the_link_it_came_by() {
             settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
             assert_eq!(engine.faces_up(), 1, "CONTROL: the link reads on");
             warnings::take();
+            warnings::take_of_links();
             assert_eq!(warnings::take_errors(), [""; 0], "CONTROL: an id it knows");
             sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
             router.send(Command::EndReplies(UNASKED));
@@ -126,6 +127,11 @@ fn an_id_that_names_no_kind_ends_the_link_it_came_by() {
                     && errors[0].starts_with("link to ")
                     && errors[0].contains(&named),
                 "id {kind:#04x}: errors {errors:?}, warnings {warned:?}"
+            );
+            let ends = warnings::take_of_links();
+            assert!(
+                ends.len() == 1 && ends[0].contains("ended: "),
+                "id {kind:#04x}: the link's end is told as any other, {ends:?}"
             );
         }
     });
