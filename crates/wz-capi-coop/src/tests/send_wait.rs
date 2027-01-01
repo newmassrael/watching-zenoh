@@ -212,6 +212,8 @@ fn a_wait_sleeps_in_no_step_once_another_pass_wrote_what_it_waits_for() {
         let began_us = sim.clock().now_us();
         let waited = engine.send_wait(GIVEN_MS, &|most_ms| {
             SessionDrive::step_once(&*engine, 0).expect("the pass of another thread");
+            // With something left to turn in the world, a wait of it ends at once whatever it is for.
+            sim.turns_to_rest();
             SessionDrive::step_once(&*engine, most_ms)
         });
         assert_eq!(waited, Some(0), "seed {seed:#x}");
