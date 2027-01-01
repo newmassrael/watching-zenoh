@@ -8323,6 +8323,8 @@ impl SessionWaits {
     /// The last wait was a look at the session's own entries beside a face that holds input
     /// (`Session::looks_beside`): it asked no face's, so its pass reads each as one after no wait.
     const ASIDE: Self = Self(1 << 6);
+    /// What the last wait left of its own, which the next one begins without.
+    const LAST: Self = Self(Self::MARKED.0 | Self::TIMED.0 | Self::ASIDE.0);
 
     /// Whether any of `marks` is set.
     #[inline(always)]
@@ -16068,12 +16070,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let last = match self.read_direct(wait_us, at, by) {
                 Ok(last) => last,
                 // Behind a pass that took input: another thread's read took the seat, and reads on.
-                Err(StepRefused::ReadUnderWay) if passes.took.units != 0 => break,
+                Err(StepRefused::ReadUnderWay) if passes.units != 0 => break,
                 Err(refused) => return Err(refused),
             };
             // A pass that took nothing, or left nothing it saw, is the read's last: an idle step asks
-            // no more than what the pass came to.
+            // no more than what the pass came to, which is the read's where it is the only one.
             if last.units == 0 || !last.left {
+                if passes.units == 0 {
+                    return Ok(last);
+                }
                 passes.took.and(last);
                 break;
             }
@@ -19198,11 +19203,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.quiet_wait_ended(found > 0);
         }
         let waited = waits && bound.is_some_and(|us| us > 0);
-        #[cfg(feature = "group")]
-        let time = match awaited_us {
-            Some(us) => GroupTime::of_wait(task, us),
-            None => GroupTime::of_pass(task, most_us.min(self.idle_wait_us())),
-        };
         // A wait that ended has the clock read anew, for the pass or for a caller that counts from
         // the wait's end.
         #[cfg(feature = "group")]
@@ -19210,13 +19210,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if waited {
             *now_us = self.due.now_us();
         }
-        #[cfg(feature = "group")]
-        let time = match time {
-            GroupTime::Within(most_us) if waited && most_us != u64::MAX => {
-                GroupTime::Within(most_us.saturating_sub(now_us.saturating_sub(began_us)))
-            }
-            time => time,
-        };
         // What the wait found is marked where its readers read it: nothing after the wait reads
         // the rows, and no take of the session tells it. A read that ends here has no reader of it.
         let looks = quiet.is_some() && waits;
@@ -19263,6 +19256,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ControlFlow::Break(Ok(()));
             }
         }
+        // What the wait left of the time of a pass that goes on: one that ended above asks for none.
+        #[cfg(feature = "group")]
+        let time = match awaited_us {
+            Some(us) => GroupTime::of_wait(task, us),
+            None => match GroupTime::of_pass(task, most_us.min(self.idle_wait_us())) {
+                GroupTime::Within(most_us) if waited && most_us != u64::MAX => {
+                    GroupTime::Within(most_us.saturating_sub(now_us.saturating_sub(began_us)))
+                }
+                time => time,
+            },
+        };
         // A wait made on no face's entry has every face read as ready.
         let every = bound.is_none() || own.room.is_empty() || own.waits.any(SessionWaits::ASIDE);
         // The rows are turned from here on, which may answer a dial the entries name.
@@ -20718,8 +20722,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let now_us = *now_us;
         // The entries may be put anew from here on, and name what no look asked.
-        own.waits.set(SessionWaits::MARKED, false);
-        own.waits.set(SessionWaits::ASIDE, false);
+        own.waits.set(SessionWaits::LAST, false);
         // The session's entries the last wait put are kept where nothing of them moved since.
         // A look reads a dial's answer off the entry that names it too.
         let beside_kept = own.waits.any(SessionWaits::KEPT)
@@ -20861,8 +20864,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a due
         // of the rows does.
         let stack_us = faces_stack_us.min(ports_stack_us);
-        if tells {
-            own.waits.set(SessionWaits::TIMED, stack_us != u64::MAX);
+        if tells && stack_us != u64::MAX {
+            own.waits.set(SessionWaits::TIMED, true);
         }
         let due_us = due_us.min(stack_us);
         // Whether the wait ends at the read's own bound, with nothing come due by then.
