@@ -1274,8 +1274,9 @@ impl SourceState {
 
     /// What this timestamped source held back went on as its node gave all of its answer with nothing lost
     /// ([`State::node_answered`]): its history is whole, though nothing held tells it any more. Until
-    /// another is asked, or a loss that may be of any node's. A mark of the numbered sources' alone
-    /// otherwise.
+    /// another is asked, or a loss that may be of any node's. It tells of the history of every node alone
+    /// ([`State::history_told`]), and not of a node that went, which is no such one: it was not heard to the
+    /// end. A mark of the numbered sources' alone otherwise.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const WENT_WHOLE: Marks = Self::JOB;
 
@@ -1626,7 +1627,6 @@ impl SourceState {
         let whole = self.links.has(Self::ENDS)
             && !self.went_on()
             && all == crate::advanced_cache::records::Answered::Linked;
-        let whole = whole || self.marks.has(Self::WENT_WHOLE);
         (whole, self.last_delivered().or(joined))
     }
 
