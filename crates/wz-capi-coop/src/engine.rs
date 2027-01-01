@@ -9897,11 +9897,12 @@ struct DeclareLeft {
 /// under the writes the decision is told the faces by.
 struct RowDeclared<'k, 's, Abi: EngineCallbacks> {
     key: &'k str,
-    /// As the caller states it, which is what a refusal before the hold is told by: only a caller
-    /// that reads a refusal at the key and at the entity alike has the policy rule it.
+    /// As the caller states it until the decision rules it, which is what a refusal before the hold
+    /// is told by: only a caller that reads a refusal at the key and at the entity alike has the
+    /// policy rule it.
     stated: KeyStated,
     /// The kind of the entity whose key's statement the session's `entity-key-declaration` rules
-    /// (`KeyStated::ruled`), where it does.
+    /// (`KeyStated::rule`), where it does.
     ruled: Option<wz_session_core::row_callback::ListenerKind>,
     /// The links the entity is limited to: its row keeps them, and only the faces they admit
     /// are told it, and no group but where they reach the groups (`link_sets`). The key its own
@@ -27378,7 +27379,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         DeclareRefusal,
     > {
         let longest = self.longest_key;
-        let (key, links) = (asked.key, asked.links);
+        let key = asked.key;
         // An entity no peer could be told of is refused by name, as the session's one send of its
         // declaration would refuse it.
         if cfg!(not(feature = "declare")) {
@@ -27399,10 +27400,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is taken, and so is a rule this build reads not. Judged here, where every kind's
         // declaration passes.
         if !closing
-            && ((links.is_restricted() && {
+            && ((asked.links.is_restricted() && {
                 cold_path();
                 self.refuses_links()
-            }) || link_sets::refuses_rule(links))
+            }) || link_sets::refuses_rule(asked.links))
         {
             cold_path();
             return Err(asked.refused(
@@ -27432,9 +27433,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let taken_back = &mut *back.borrow_mut().taken;
             let RowDeclared {
                 key,
-                ref stated,
+                ref mut stated,
                 ruled,
-                links,
+                ref links,
                 ref mut entity,
             } = *place;
             // Whether a liveliness subscriber is handed the tokens the session knows first, once its
@@ -27446,14 +27447,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 cold_path();
                 return Err(DeclareRefusal::Unlinked);
             }
-            let by_policy;
-            let stated = match ruled {
-                None => stated,
-                Some(kind) => {
-                    by_policy = stated.ruled(core.engine.policy.entity_key_declaration(), kind);
-                    &by_policy
-                }
-            };
+            // Where it stands: a second statement would lie under every write of the decision.
+            if let Some(kind) = ruled {
+                stated.rule(core.engine.policy.entity_key_declaration(), kind);
+            }
+            let stated = &*stated;
             // What the row's making reads of the session, read before the tables are taken.
             let exposed = exposed_by(&core.engine.policy);
             // The aggregate the entity stands on, whose declaration is told for it, as the
@@ -27464,7 +27462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 false => None,
                 true => {
                     cold_path();
-                    Some(core.engine.entity_links(links))
+                    Some(core.engine.entity_links(*links))
                 }
             };
             // The key step and the row in one take of the tables, every kind written by the

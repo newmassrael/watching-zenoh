@@ -21533,7 +21533,7 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
 /// `zenoh`: a subscriber's and a queryable's declared to its first wild chunk and announced on
 /// that, a token's and a liveliness subscriber's announced as handed with nothing declared; under
 /// `zenoh-pico`, and where the caller names a declaration of its own, it goes as the caller named
-/// it. Turned red by the rule of the policy left out of any of them (`KeyStated::ruled`).
+/// it. Turned red by the rule of the policy left out of any of them (`KeyStated::rule`).
 #[test]
 fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
     use crate::limit_binding::Quota;
@@ -21544,7 +21544,11 @@ fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
     for kind in [Samples, Queries, Token, Tokens] {
         for retracts in [false, true] {
             let on_callers = KeyStated::on_callers(text, retracts);
-            let by_text = on_callers.ruled(Zenoh, kind);
+            let under = |mut stated: KeyStated, keys| {
+                stated.rule(keys, kind);
+                stated
+            };
+            let by_text = under(on_callers, Zenoh);
             if matches!(kind, Samples | Queries) {
                 assert_eq!(
                     by_text,
@@ -21562,10 +21566,10 @@ fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
             } else {
                 assert_eq!(by_text, on_callers, "{kind:?}");
             }
-            assert_eq!(on_callers.ruled(ZenohPico, kind), on_callers, "{kind:?}");
+            assert_eq!(under(on_callers, ZenohPico), on_callers, "{kind:?}");
             let named = KeyStated::on_callers(KeyexprRef::by_id(7), retracts);
             for value in [Zenoh, ZenohPico] {
-                assert_eq!(named.ruled(value, kind), named, "{value:?} {kind:?}");
+                assert_eq!(under(named, value), named, "{value:?} {kind:?}");
             }
         }
     }
