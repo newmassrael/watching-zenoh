@@ -6929,15 +6929,26 @@ impl State {
 
     /// Whether the get that ended as `end` says at `now_ms`, of the source `of` names or of every publisher's
     /// history, leaves another of its kind amid its answer: a get is out of its time a get's time after its
-    /// last answer, so a new sample that came within that is another's, which its end says nothing of.
+    /// last answer, so a sample that came within that is another's, which its end says nothing of. A new
+    /// one says so, and of a need asked again any, as each of those alone has it over later
+    /// ([`Attempt::speaks_until`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn another_speaks(&mut self, of: Option<SourceTag>, end: GetOutcome, now_ms: u64) -> bool {
-        let out = match of {
-            Some(tag) => (self.sources.tagged_mut(tag))
-                .map_or(0, |(_, state)| usize::from(state.pending_queries)),
-            None => self.every_out(),
+        let (out, attempt, over) = match of {
+            Some(tag) => {
+                (self.sources.tagged_mut(tag)).map_or((0, Attempt::NEW, 0), |(_, state)| {
+                    (
+                        usize::from(state.pending_queries),
+                        state.attempt,
+                        state.owed_by,
+                    )
+                })
+            }
+            None => (self.every_out(), self.every_attempt, self.every_by.0),
         };
-        end == GetOutcome::TIMED_OUT && out > 1 && self.heard_by > now_ms
+        let heard = self.heard_by > now_ms
+            || self.silence_ms != 0 && attempt.step() != 0 && !is_come(over, now_ms);
+        end == GetOutcome::TIMED_OUT && out > 1 && heard
     }
 
     /// The get that is over, of the source `of` names or of every publisher's history, ended as `end` says:
