@@ -6,15 +6,21 @@
 //!
 //! Each port has one manual-reset event. One that waits for room gives it to the socket of its link
 //! each time it is about to sleep (`WSAEventSelect` with `FD_WRITE`): the system signals it at once where
-//! the socket has room, and else once it has. A send sleeps on the events of its links' ports and on a
-//! timer of its own ([`wz_host_sync::Alarm`]). The port's reader, where it waits for room as well,
+//! the socket has room, and else once it has. A send sleeps on the events of its links' ports and on an
+//! alarm of its own ([`wz_host_sync::Alarm`]). The port's reader, where it waits for room as well,
 //! ties the event to the port and sleeps in its dequeue.
 //!
+//! The signal is a hint and the look at the socket (`WSAPoll`) the truth. The system keeps what it tells
+//! by the sends it refused: a stream filled by a send it took whole owes no refusal, and is told at once
+//! to have room it has not, each time it is given the event. A wait the event tells so of a socket the
+//! look finds full has that socket looked at each millisecond from then on, and gives it the event no
+//! more ([`Asked::goes_round`]); else it would go round for as long as the stream is full.
+//!
 //! The event is shared, so one that clears it may clear another's signal. Each sleeper is therefore
-//! named on the port it sleeps on, with the lock of the names held, and whoever clears the event makes
-//! the alarm of every other due: it looks again. The order, clear, give the event to the socket, sleep,
-//! is the eventcount's (Reed and Kanodia, 1979). `docs/formal/port-waits/` holds the model of the steps
-//! and what each part keeps.
+//! named on the port it sleeps on, with the lock of the names held, and whoever clears the event rings
+//! every other: it looks again. The order, clear, give the event to the socket, sleep, is the
+//! eventcount's (Reed and Kanodia, 1979). `docs/formal/port-waits/` holds the model of the steps and
+//! what each part keeps.
 //!
 //! The lock of the names is taken with the port's own lock held where both are, never the other way
 //! round, and the lock of the slots' sockets with it held.
@@ -232,6 +238,8 @@ struct Named<'a> {
     sleeper: &'a Sleeper<'a>,
     /// How many of the sockets asked for were given the port's event.
     given: usize,
+    /// The event was signalled as it was given, to a wait that went round before.
+    told: bool,
 }
 
 impl Drop for Named<'_> {
@@ -254,6 +262,10 @@ pub(crate) struct Asked {
     ends: bool,
     /// A bit for each of `rooms` whose peer ended its half with no room made since.
     ended: u8,
+    /// A bit for each of `rooms` the event told of with no room there ([`Self::goes_round`]).
+    doubted: u8,
+    /// The wait went round before: a look found nothing.
+    again: bool,
 }
 
 const _: () = assert!(MOST_ROOMS <= u8::BITS as usize);
@@ -272,6 +284,8 @@ impl Asked {
             rung: false,
             ends: false,
             ended: 0,
+            doubted: 0,
+            again: false,
         }
     }
 
@@ -330,6 +344,23 @@ impl Asked {
         self.rooms.iter().take(self.count)
     }
 
+    /// The wait goes round, its look having found nothing. Where the event was signalled as it was given
+    /// (`told`), the look since is of full sockets the system takes to have room: each is looked at for the
+    /// rest of the wait and given the event no more.
+    fn goes_round(&mut self, told: bool) {
+        self.again = true;
+        if !told {
+            return;
+        }
+        let mut doubted = self.doubted;
+        for (place, at) in self.asked().enumerate() {
+            if !room_told(at.fd, at.revents) {
+                doubted |= 1 << place;
+            }
+        }
+        self.doubted = doubted;
+    }
+
     /// Look at the sockets, with no wait: whether the wait is over.
     fn look(&mut self) -> bool {
         let Some(rooms) = self
@@ -352,17 +383,23 @@ impl Asked {
         over
     }
 
-    /// Give `event`, `port`'s, to each of the sockets on that port, with the lock of the port's names
-    /// held: how many it tells all of. One whose peer ended its half is given it for its room alone,
-    /// since the system would signal that end at once each time, and is not counted: whether the
-    /// connection was reset since is looked at.
+    /// Whether the event is to tell of any of the sockets.
+    fn gives(&self) -> bool {
+        self.doubted.count_ones() as usize != self.count
+    }
+
+    /// Give `event`, `port`'s, to each of the sockets on that port that is not doubted, with the lock of
+    /// the port's names held: how many it tells all of. One whose peer ended its half is given it for its
+    /// room alone, since the system would signal that end at once each time, and is not counted: whether
+    /// the connection was reset since is looked at.
     fn give(&self, event: &Event, port: &Port, names: &Names) -> usize {
         self.asked()
             .enumerate()
             .filter(|(place, at)| {
-                let here = port.found(at.fd).is_some_and(|slot| {
-                    slot.life.load(Ordering::Acquire) == TAKEN && slot.on(port)
-                });
+                let here = self.doubted & (1 << place) == 0
+                    && port.found(at.fd).is_some_and(|slot| {
+                        slot.life.load(Ordering::Acquire) == TAKEN && slot.on(port)
+                    });
                 let ended = self.ended & (1 << place) != 0;
                 let mut what = ws::FD_WRITE;
                 if !ended {
@@ -411,9 +448,10 @@ fn past(deadline_ns: u64) -> bool {
     wz_host_sync::monotonic_ns() >= deadline_ns
 }
 
-/// Sleep until `alarm`, set to `deadline_ns`, is due or the event of a port one of `named` is on is set.
+/// Sleep until `alarm`, set to `deadline_ns`, is due or rung, or the event of a port one of `named` is on
+/// is set.
 fn sleep(alarm: &Alarm, named: &[Option<Named<'_>>], deadline_ns: u64, set: bool) {
-    let mut on: [HANDLE; MOST_PORTS + 1] = [ptr::null_mut(); MOST_PORTS + 1];
+    let mut on: [HANDLE; MOST_PORTS + 2] = [ptr::null_mut(); MOST_PORTS + 2];
     let events = named
         .iter()
         .flatten()
@@ -421,10 +459,7 @@ fn sleep(alarm: &Alarm, named: &[Option<Named<'_>>], deadline_ns: u64, set: bool
         .filter_map(|named| named.port.rooms.event.as_ref())
         .map(|event| event.event.0);
     let mut count = 0u32;
-    for (place, handle) in on
-        .iter_mut()
-        .zip(core::iter::once(alarm.handle()).chain(events))
-    {
+    for (place, handle) in on.iter_mut().zip(alarm.handles().into_iter().chain(events)) {
         *place = handle;
         count += 1;
     }
@@ -442,13 +477,15 @@ fn sleep(alarm: &Alarm, named: &[Option<Named<'_>>], deadline_ns: u64, set: bool
 impl Port {
     /// Name `sleeper` here, then give the port's event to the sockets of `asked` that are on this port:
     /// with the lock held a move of one of them takes ([`Self::ring_rooms`]), so none is given the event
-    /// of a port it left. The event is cleared first. For a wait in the port's dequeue it is tied to
-    /// the port before it is given, once while a tie stands.
+    /// of a port it left. The event is cleared first, and looked at after where the wait went round before:
+    /// it is signalled by then of a socket the system takes to have room. For a wait in the port's
+    /// dequeue it is tied to the port before it is given, once while a tie stands.
     fn name<'a>(&'a self, sleeper: &'a Sleeper<'a>, asked: &Asked) -> Named<'a> {
         let mut names = self.rooms.names.lock();
         names.put(sleeper);
         let mut given = 0;
-        if let Some(event) = self.rooms.event.as_ref().filter(|_| asked.count != 0) {
+        let mut at_once = false;
+        if let Some(event) = self.rooms.event.as_ref().filter(|_| asked.gives()) {
             let told = if sleeper.alarm.is_some() {
                 names.clear(event, sleeper);
                 true
@@ -464,6 +501,7 @@ impl Port {
             };
             if told {
                 given = asked.give(event, self, &names);
+                at_once = asked.again && event.is_set();
             }
         }
         names.hear(sleeper);
@@ -472,6 +510,7 @@ impl Port {
             port: self,
             sleeper,
             given,
+            told: at_once,
         }
     }
 
@@ -495,7 +534,6 @@ impl Port {
         }
         let alarm = Alarm::of_this_thread();
         loop {
-            // Before it is named, so a ring made from then on is not cleared.
             let mut set = alarm.arm(deadline_ns);
             let sleepers: [Sleeper<'_>; MOST_PORTS] =
                 core::array::from_fn(|_| Sleeper::new(Some(&alarm), asked));
@@ -503,13 +541,13 @@ impl Port {
             for ((place, sleeper), port) in named.iter_mut().zip(&sleepers).zip(asked.ports(self)) {
                 *place = port.map(|port| port.name(sleeper, asked));
             }
-            if !sleepers.iter().any(|sleeper| sleeper.rung.get()) {
+            let told = named.iter().flatten().any(|named| named.told);
+            if !told && !sleepers.iter().any(|sleeper| sleeper.rung.get()) {
                 let given: usize = named.iter().flatten().map(|named| named.given).sum();
                 let mut until = deadline_ns;
                 if given < asked.count {
-                    // One moved since its port was read, one whose peer ended its half, or one the
-                    // system tells nothing of. A ring made since the first set is cleared, and the
-                    // look comes as soon.
+                    // One moved since its port was read, one whose peer ended its half, one the event
+                    // is in doubt of, or one the system tells nothing of.
                     until = until.min(deadline(LOOK_US));
                     set = alarm.arm(until);
                 }
@@ -517,7 +555,11 @@ impl Port {
             }
             drop(named);
             asked.rung |= sleepers.iter().any(|sleeper| sleeper.rung.get());
-            if asked.look() || asked.rung || past(deadline_ns) {
+            if asked.look() || asked.rung {
+                return;
+            }
+            asked.goes_round(told);
+            if past(deadline_ns) {
                 return;
             }
         }
@@ -544,7 +586,7 @@ impl Port {
             let seen = self.with_state(|state| state.rooms);
             let sleeper = Sleeper::new(None, asked);
             let named = self.name(&sleeper, asked);
-            if !sleeper.rung.get() {
+            if !named.told && !sleeper.rung.get() {
                 let until = if named.given < asked.count {
                     deadline_ns.min(deadline(LOOK_US))
                 } else {
@@ -553,14 +595,16 @@ impl Port {
                 self.wait_until(until, &|state| state.rooms != seen || found(state));
             }
             // What the event tells of came as a packet; the rest is looked at.
-            let look = named.given < asked.count || self.with_state(|state| state.rooms != seen);
+            let told = named.told;
+            let look =
+                told || named.given < asked.count || self.with_state(|state| state.rooms != seen);
             drop(named);
             asked.rung |= sleeper.rung.get();
-            if (look && asked.look())
-                || asked.rung
-                || self.with_state(|state| found(state))
-                || past(deadline_ns)
-            {
+            if (look && asked.look()) || asked.rung || self.with_state(|state| found(state)) {
+                return;
+            }
+            asked.goes_round(told);
+            if past(deadline_ns) {
                 return;
             }
         }
@@ -614,10 +658,15 @@ impl Port {
 #[cfg(test)]
 mod tests {
     use super::super::super::completion::dequeues;
+    use super::super::super::poll_writable;
     use super::super::close;
     use super::super::tests::{bound_datagram_socket, held_datagram_socket, port_keeping};
     use super::super::{home_of, Posted, Shared};
     use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::windows::io::AsRawSocket as _;
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
     use wz_host_test_support::stall::until;
 
     /// A bound for a wait whose test says what ends it.
@@ -625,24 +674,9 @@ mod tests {
 
     /// Whether `alarm` is due, which this look takes.
     fn due(alarm: &Alarm) -> bool {
-        // SAFETY: the alarm's timer, live while it is lent, and a wait of no time.
-        unsafe { WaitForSingleObject(alarm.handle(), 0) == WAIT_OBJECT_0 }
-    }
-
-    /// Wait until `alarm` was rung, for `what`, which takes the ring: the system tells one a moment
-    /// after the call that made it.
-    #[track_caller]
-    fn rung(alarm: &Alarm, what: &str) {
-        until(what, || due(alarm));
-    }
-
-    /// Whether nobody rang `alarm`: looked at once a ring of another, made now, was told.
-    #[track_caller]
-    fn quiet(alarm: &Alarm) -> bool {
-        let later = Alarm::of_this_thread();
-        later.ring();
-        rung(&later, "a ring made later");
-        !due(alarm)
+        let on = alarm.handles();
+        // SAFETY: the alarm's two handles, live while it is lent, and a wait of no time.
+        unsafe { WaitForMultipleObjects(2, on.as_ptr(), 0, 0) != WAIT_TIMEOUT }
     }
 
     /// A wait for room on `socket`, or for the bell.
@@ -672,13 +706,13 @@ mod tests {
         let first = Sleeper::new(Some(&one), &asked);
         let named = port.name(&first, &asked);
         assert_eq!(named.given, 1, "CONTROL: the socket is given the event");
-        until("the signal of its room", || event.is_set());
-        assert!(quiet(&one), "CONTROL: nobody rang");
+        assert!(event.is_set(), "CONTROL: it has room");
+        assert!(!due(&one), "CONTROL: nobody rang");
         let second = Sleeper::new(Some(&other), &asked);
         let beside = port.name(&second, &asked);
-        rung(&one, "the ring of whoever cleared the signal it slept on");
-        assert!(quiet(&other), "the one that cleared looks after");
-        until("the signal of the event given anew", || event.is_set());
+        assert!(due(&one), "the signal it slept on was cleared");
+        assert!(!due(&other), "the one that cleared looks after");
+        assert!(event.is_set(), "given anew, signalled anew");
         drop(named);
         drop(beside);
         assert!(port.rooms.names.lock().first.is_null(), "both gone");
@@ -707,6 +741,73 @@ mod tests {
         assert!(dequeues() > before, "through the port");
         assert!(posted.end());
         close(socket);
+    }
+
+    /// A stream whose far end reads nothing, and the far end.
+    fn stream() -> (TcpStream, TcpStream, ws::SOCKET) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let near = TcpStream::connect(listener.local_addr().expect("its address"));
+        let near = near.expect("a connection");
+        near.set_nonblocking(true).expect("no write waits");
+        let (far, _) = listener.accept().expect("the far end");
+        let socket = near.as_raw_socket() as ws::SOCKET;
+        (near, far, socket)
+    }
+
+    /// A stream filled by writes none of which was refused is told to have room each time it is given the
+    /// event. A wait for its room, a send's or the reader's, whether the far end goes on or ended its
+    /// half, goes round for that once: it gives the event to the stream no more, looks at it each
+    /// millisecond, and ends once the far end read. CONTROL: a stream that refused a write is given the
+    /// event each time. Turned red, as a hang, by a wait that takes the event for the truth, which never
+    /// doubts it.
+    #[test]
+    fn a_full_stream_that_refused_no_write_is_looked_at_and_given_the_event_no_more() {
+        /// A wait for what it is handed on this port until this instant.
+        type Wait = fn(&Port, &mut Asked, u64);
+        let waits: [Wait; 2] = [
+            |port, asked, until| port.sleep_for(asked, until),
+            |port, asked, until| port.wait_beside(asked, until, &|_| false),
+        ];
+        for (ended, wait) in [false, true]
+            .into_iter()
+            .flat_map(|ended| waits.map(|wait| (ended, wait)))
+        {
+            let (mut near, mut far, socket) = stream();
+            let posted = Posted::stream(socket);
+            let port = port_keeping(4);
+            assert!(port.hold(socket), "the port holds the stream");
+            if ended {
+                far.shutdown(std::net::Shutdown::Write)
+                    .expect("its half ended");
+            }
+            let mut sent = 0;
+            let mut asked = asking(Some(socket), false);
+            // The stacks move bytes on for a while after the stream was full.
+            until("a wait in doubt of the event", || {
+                while poll_writable(socket, 0) {
+                    sent += near.write(&[0; 1000]).expect("it looked open");
+                }
+                wait(&port, &mut asked, deadline(1_000));
+                asked.doubted != 0
+            });
+            let alarm = Alarm::of_this_thread();
+            let sleeper = Sleeper::new(Some(&alarm), &asked);
+            let named = port.name(&sleeper, &asked);
+            assert_eq!((named.given, named.told), (0, false), "given it no more");
+            drop(named);
+            drop(alarm);
+            far.read_exact(&mut std::vec![0; sent]).expect("the bytes");
+            wait(&port, &mut asked, deadline(HOUR_US));
+            assert_eq!(asked.found(socket), Some(true), "read, so there is room");
+
+            until("CONTROL: a full stream the event tells nothing of", || {
+                while near.write(&[0; 65_536]).is_ok() {}
+                let mut asked = asking(Some(socket), false);
+                wait(&port, &mut asked, deadline(1_000));
+                asked.found(socket) == Some(false) && asked.doubted == 0
+            });
+            assert!(posted.end(), "nothing stands");
+        }
     }
 
     /// The bell's ring is kept for a wait that comes after it, taken by one wait and by no second,
@@ -749,7 +850,7 @@ mod tests {
         let seen = port.with_state(|state| state.rooms);
         port.ring_rooms();
         port.ring_rooms();
-        rung(&alarm, "the ring that has the send look again");
+        assert!(due(&alarm), "the send looks again");
         port.wait_for(HOUR_US, |state| state.rooms != seen);
         // What a second packet would add.
         port.wait_for(0, |_| false);
@@ -809,7 +910,7 @@ mod tests {
         let sleeper = Sleeper::new(Some(&alarm), &asked);
         let named = held.name(&sleeper, &asked);
         assert!(posted.end(), "nothing stands");
-        rung(&alarm, "the ring of the socket's end");
+        assert!(due(&alarm), "the end rang it");
         assert_eq!(Shared::holders(&port.0), 2, "the socket's given back");
         assert!(home_of(socket).is_none(), "found by its value no more");
         close(socket);
@@ -833,12 +934,12 @@ mod tests {
         let mut asked = asking(Some(socket), false);
         let sleeper = Sleeper::new(Some(&alarm), &asked);
         let named = port.name(&sleeper, &asked);
-        assert!(quiet(&alarm), "CONTROL: nobody rang");
+        assert!(!due(&alarm), "CONTROL: nobody rang");
         assert!(
             set.hold(WaitOn::Socket(socket), 5, false),
             "the set holds it"
         );
-        rung(&alarm, "the ring of the move");
+        assert!(due(&alarm), "the move rang it");
         drop(named);
         let ports = asked.ports(&port);
         assert_eq!(

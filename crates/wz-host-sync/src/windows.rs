@@ -23,11 +23,11 @@ use windows_sys::Win32::System::SystemInformation::{
     GetSystemInfo, GetSystemTimePreciseAsFileTime, SYSTEM_INFO,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
-    GetProcessAffinityMask, SetWaitableTimer, SwitchToThread, TlsAlloc, TlsFree, TlsGetValue,
-    TlsSetValue, WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, STACK_SIZE_PARAM_IS_A_RESERVATION,
-    TIMER_ALL_ACCESS, TLS_OUT_OF_INDEXES,
+    CreateEventW, CreateThread, CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
+    GetProcessAffinityMask, ResetEvent, SetEvent, SetWaitableTimer, SwitchToThread, TlsAlloc,
+    TlsFree, TlsGetValue, TlsSetValue, WaitForMultipleObjects, WaitForSingleObject, WaitOnAddress,
+    WakeByAddressAll, WakeByAddressSingle, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    STACK_SIZE_PARAM_IS_A_RESERVATION, TIMER_ALL_ACCESS, TLS_OUT_OF_INDEXES,
 };
 #[cfg(any(feature = "thread-names", feature = "thread-attributes"))]
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
@@ -38,7 +38,7 @@ pub(crate) use image::KEPT_NOTE;
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
 /// performance counter reads `deadline_ns`. It may end sooner: the caller reads the word again.
 /// A wait with no deadline is the system's wait on the address. One with a deadline sleeps on a
-/// waiter's timer ([`Waiter`]), which a wake of the word sets due: the address wait counts its
+/// waiter's timer and its ring ([`Waiter`]), which a wake of the word makes: the address wait counts its
 /// time in milliseconds the system's timer ends at its tick, 15.6 ms by default, so a wait of less
 /// would last a tick.
 #[inline(never)]
@@ -53,7 +53,7 @@ pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
 }
 
 /// [`wait`] for at most `within_ns` from now: whether that time ran out. Its deadline is made of a
-/// reading of the counter here: a waiter's timer tells nothing of whether a wake set it due.
+/// reading of the counter here: a waiter's sleep tells nothing of what ended it.
 #[inline(never)]
 pub(crate) fn wait_for(word: &AtomicU32, expected: u32, within_ns: u64) -> bool {
     let deadline_ns = monotonic_ns().saturating_add(within_ns);
@@ -91,11 +91,11 @@ pub(crate) fn wake_all(word: &AtomicU32) {
     wake_timed(word);
 }
 
-/// Set due now the timer of each waiter asleep on `word` with a deadline. The fence orders the
+/// Ring each waiter asleep on `word` with a deadline. The fence orders the
 /// caller's change of the word before the read of who waits, as a waiter's mark is ordered before
 /// its read of the word (`Waiter::wait`): either the waiter reads the changed word and does not
-/// sleep, or this reads its mark, made after the waiter set its timer to its deadline, and sets it
-/// due now over that. With no timed waiter, the fence and one load.
+/// sleep, or this reads its mark and rings it, which it sleeps on or comes to. With no timed waiter,
+/// the fence and one load.
 // Out of line: both wakes' one body.
 #[inline(never)]
 fn wake_timed(word: &AtomicU32) {
@@ -107,27 +107,23 @@ fn wake_timed(word: &AtomicU32) {
     // SAFETY: a waiter's page is never given back once published, and its link is written before.
     while let Some(waiter) = unsafe { at.as_ref() } {
         if ptr::eq(waiter.word.load(Ordering::Acquire), word) {
-            waiter.set_due(DUE_NOW);
+            waiter.rings();
         }
         at = waiter.next.cast_mut();
     }
 }
 
-/// A due time of zero: the absolute time 1601-01-01, long past, so the system signals the timer as
-/// soon as it looks at its timers, which may be after the call that set it returned: one of high
-/// resolution is not signalled yet there.
-const DUE_NOW: i64 = 0;
-
 /// What a thread sleeps on for a time of its own: a timer of high resolution, which ends the sleep
 /// at its due within about half a millisecond, where the system's other waits end at a tick of its
-/// timer, and which a wake of its word sets due now. Kept on pages of their own, their timers with them,
-/// until the image is unloaded ([`image::let_go_of_timed_waits`]).
+/// timer, and an event, which a wake of its word signals: a timer of that resolution set due now is
+/// signalled as late as any. Kept on pages of their own, their handles with them, until the image is
+/// unloaded ([`image::let_go_of_timed_waits`]).
 ///
 /// Where a timed wait finds it is kept, so that the wait itself never fails: a session's open and a
-/// thread this crate starts keep the first run of them, their timers made, and are refused where the
+/// thread this crate starts keep the first run of them, their handles made, and are refused where the
 /// system makes them not ([`keep_timed_waits`]); a thread this crate starts is bound one before it
 /// starts ([`Lent::bound`]); any other thread takes one of the run for each timed wait and gives it
-/// back after. Past the first run a wait makes one more, and a system that gives it no timer then
+/// back after. Past the first run a wait makes one more, and a system that gives it no handle then
 /// ends the process, as an allocation the heap refuses does.
 struct Waiter {
     /// The word its thread sleeps on now, with a deadline; null while it sleeps on none.
@@ -136,6 +132,9 @@ struct Waiter {
     taken: AtomicBool,
     /// Its timer, which resets as a wait takes it; null until made.
     timer: AtomicPtr<c_void>,
+    /// Its ring, an event which resets as a wait takes it, so one made before a sleep ends that sleep;
+    /// null until made.
+    ring: AtomicPtr<c_void>,
     /// What a thread it is bound to runs first ([`Lent::bound`]), until that thread takes it.
     start: AtomicPtr<c_void>,
     /// The next waiter kept, written once before the waiter is published ([`WAITERS`]).
@@ -152,7 +151,7 @@ static WAITERS: AtomicPtr<Waiter> = AtomicPtr::new(ptr::null_mut());
 /// How many waiters are marked on a word now: a wake that reads none walks no waiter.
 static TIMED: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether the first run of waiters is kept, its timers made ([`keep_timed_waits`]).
+/// Whether the first run of waiters is kept, its handles made ([`keep_timed_waits`]).
 static KEPT: AtomicBool = AtomicBool::new(false);
 
 /// The thread-local place of a thread's bound waiter, `TLS_OUT_OF_INDEXES` until it is made, with
@@ -168,8 +167,8 @@ const WAITERS_A_RUN: usize = 16;
 // The page holds the run and the note it is kept by.
 const _: () = assert!(WAITERS_A_RUN * core::mem::size_of::<Waiter>() + KEPT_NOTE <= 4096);
 
-/// Keep the first run of waiters, each with its timer made, and the thread-local place a bound
-/// waiter is found in: nothing once kept. The system's code where it gives no page, timer or place,
+/// Keep the first run of waiters, each with its handles made, and the thread-local place a bound
+/// waiter is found in: nothing once kept. The system's code where it gives no page, handle or place,
 /// which a session's open, or a thread's start, answers with its refusal.
 // Out of line: an open's and a start's one body.
 #[inline(never)]
@@ -189,12 +188,12 @@ pub(crate) fn keep_timed_waits() -> Result<(), u32> {
         }
         BOUND.store(made, Ordering::Release);
     }
-    Waiter::run_made(timer_made, WAITERS_A_RUN)?.give_back();
+    Waiter::run_made(handle_made, WAITERS_A_RUN)?.give_back();
     KEPT.store(true, Ordering::Release);
     Ok(())
 }
 
-/// Close the timer of every waiter kept and give the thread-local place back
+/// Close the handles of every waiter kept and give the thread-local place back
 /// ([`image::let_go_of_timed_waits`]).
 ///
 /// # Safety
@@ -203,12 +202,8 @@ unsafe fn let_go_of_timed_waits() {
     let mut at = WAITERS.swap(ptr::null_mut(), Ordering::Acquire);
     // SAFETY: as in `wake_timed`.
     while let Some(waiter) = unsafe { at.as_ref() } {
-        let timer = waiter.timer.swap(ptr::null_mut(), Ordering::Relaxed);
-        if !timer.is_null() {
-            // SAFETY: the waiter's timer, closed once, which no wait sleeps on (the caller's
-            // contract).
-            unsafe { CloseHandle(timer) };
-        }
+        // SAFETY: no wait sleeps on the waiter (the caller's contract).
+        unsafe { waiter.close() };
         at = waiter.next.cast_mut();
     }
     KEPT.store(false, Ordering::Release);
@@ -224,6 +219,28 @@ unsafe fn let_go_of_timed_waits() {
 fn last_system_error() -> u32 {
     // SAFETY: no argument; any thread.
     unsafe { GetLastError() }
+}
+
+/// What a waiter sleeps on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handle {
+    Timer,
+    Ring,
+}
+
+/// A waiter's `handle`: the system's code where it makes none.
+fn handle_made(handle: Handle) -> Result<HANDLE, u32> {
+    match handle {
+        Handle::Timer => timer_made(),
+        Handle::Ring => {
+            // SAFETY: no attributes and no name; a refusal is a null handle.
+            let ring = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+            if ring.is_null() {
+                return Err(last_system_error());
+            }
+            Ok(ring)
+        }
+    }
 }
 
 /// A timer for a waiter: of high resolution where the system gives one, and before Windows 10 1803,
@@ -254,25 +271,25 @@ impl Waiter {
         unsafe { TlsGetValue(index).cast::<Self>().cast_const().as_ref() }
     }
 
-    /// A waiter no thread holds, its timer made, taken for the calling thread. A system that gives
-    /// no page or timer for one past the first run ends the process: a timed wait has no refusal to
+    /// A waiter no thread holds, its handles made, taken for the calling thread. A system that gives
+    /// no page or handle for one past the first run ends the process: a timed wait has no refusal to
     /// answer, and its caller's open or start was the place to refuse.
     fn taken() -> &'static Self {
-        match Self::taken_with(timer_made) {
+        match Self::taken_with(handle_made) {
             Ok(waiter) => waiter,
             Err(code) => no_waiter(code),
         }
     }
 
-    /// [`Self::taken`], its timer made by `make` where it is not yet: the system's code where it
+    /// [`Self::taken`], its handles made by `make` where they are not yet: the system's code where it
     /// gives none, and nothing taken.
-    fn taken_with(make: fn() -> Result<HANDLE, u32>) -> Result<&'static Self, u32> {
+    fn taken_with(make: fn(Handle) -> Result<HANDLE, u32>) -> Result<&'static Self, u32> {
         let mut at = WAITERS.load(Ordering::Acquire);
         // SAFETY: as in `wake_timed`.
         while let Some(waiter) = unsafe { at.as_ref() } {
             if !waiter.taken.load(Ordering::Relaxed) && !waiter.taken.swap(true, Ordering::Acquire)
             {
-                if let Err(code) = waiter.with_timer(make) {
+                if let Err(code) = waiter.with_handles(make) {
                     waiter.give_back();
                     return Err(code);
                 }
@@ -283,15 +300,18 @@ impl Waiter {
         Self::run_made(make, 1)
     }
 
-    /// A run of new waiters on a page of their own, the first `timed` of them with their timers
+    /// A run of new waiters on a page of their own, the first `timed` of them with their handles
     /// made by `make`, published, the first taken for the calling thread. The system's code where it
-    /// gives no page or no timer, and nothing of the run kept.
-    fn run_made(make: fn() -> Result<HANDLE, u32>, timed: usize) -> Result<&'static Self, u32> {
+    /// gives no page or no handle, and nothing of the run kept.
+    fn run_made(
+        make: fn(Handle) -> Result<HANDLE, u32>,
+        timed: usize,
+    ) -> Result<&'static Self, u32> {
         let Some(page) = map_pages(4096) else {
             return Err(last_system_error());
         };
         // The page comes zeroed (`map_pages`), each place of it a waiter on no word, taken by
-        // none, with no timer: what is left is the first's taking and the links.
+        // none, with no handle: what is left is the first's taking and the links.
         let first = page.as_ptr().cast::<Self>();
         // SAFETY: the page holds the run from its start, which lies on a page and so on the waiter's
         // alignment; nothing of it is published yet, so this is its one reader and writer.
@@ -303,11 +323,10 @@ impl Waiter {
         }
         for place in 0..timed.min(WAITERS_A_RUN) {
             // SAFETY: as above.
-            if let Err(code) = unsafe { &*first.add(place) }.with_timer(make) {
-                for made in 0..place {
-                    // SAFETY: as above; each of these made its timer, closed once here, which
-                    // nothing else reads.
-                    unsafe { CloseHandle((*first.add(made)).timer.load(Ordering::Relaxed)) };
+            if let Err(code) = unsafe { &*first.add(place) }.with_handles(make) {
+                for made in 0..=place {
+                    // SAFETY: as above; nothing else reads what these made.
+                    unsafe { (*first.add(made)).close() };
                 }
                 // SAFETY: the page this call mapped, of which nothing was published.
                 unsafe { unmap_pages(page, 4096) };
@@ -331,16 +350,39 @@ impl Waiter {
         Ok(unsafe { &*first })
     }
 
-    /// Make the waiter's timer with `make` where it is not yet: the system's code where it makes
-    /// none. Asked by the thread that holds the waiter, or of a run not yet published.
-    fn with_timer(&self, make: fn() -> Result<HANDLE, u32>) -> Result<(), u32> {
-        if self.timer.load(Ordering::Relaxed).is_null() {
-            self.timer.store(make()?, Ordering::Relaxed);
+    /// Make each of the waiter's handles with `make` where it is not yet: the system's code where it
+    /// makes none, which leaves what was made. Asked by the thread that holds the waiter, or of a run
+    /// not yet published.
+    fn with_handles(&self, make: fn(Handle) -> Result<HANDLE, u32>) -> Result<(), u32> {
+        for (handle, place) in [(Handle::Timer, &self.timer), (Handle::Ring, &self.ring)] {
+            if place.load(Ordering::Relaxed).is_null() {
+                place.store(make(handle)?, Ordering::Relaxed);
+            }
         }
         Ok(())
     }
 
-    /// Set the timer due at `due`, in hundreds of nanoseconds, below zero for a time from now, which
+    /// Close what the waiter made of its handles.
+    ///
+    /// # Safety
+    /// No thread sleeps on the waiter, or rings it, now or after.
+    unsafe fn close(&self) {
+        for place in [&self.timer, &self.ring] {
+            let handle = place.swap(ptr::null_mut(), Ordering::Relaxed);
+            if !handle.is_null() {
+                // SAFETY: the waiter's own, closed once.
+                unsafe { CloseHandle(handle) };
+            }
+        }
+    }
+
+    /// Ring it: the sleep under way on its word ends, or the next one.
+    fn rings(&self) {
+        // SAFETY: the waiter's event, never closed once published.
+        unsafe { SetEvent(self.ring.load(Ordering::Relaxed)) };
+    }
+
+    /// Set the timer due at `due`, in hundreds of nanoseconds below zero, a time from now, which
     /// clears what it signalled before: whether the system set it.
     fn set_due(&self, due: i64) -> bool {
         // SAFETY: the waiter's timer, never closed once published; `due` is a live local.
@@ -357,11 +399,10 @@ impl Waiter {
     }
 
     /// Sleep until the performance counter reads `deadline_ns` or, with `on`, a wake of its word
-    /// while it reads the value given. The timer is set to the deadline first, then the waiter is
-    /// marked on the word and the word read after: a wake that changed it before is seen here, and
-    /// one after finds the mark and sets the timer due now over the deadline (`wake_timed`). It may
-    /// end sooner, on a wake meant for a wait this waiter made before, which its caller's loop reads
-    /// as a wake that changed nothing.
+    /// while it reads the value given. The waiter is marked on the word and the word read after: a wake
+    /// that changed it before is seen here, and one after finds the mark and rings the waiter
+    /// (`wake_timed`). It may end sooner, on a wake meant for a wait this waiter made before, which its
+    /// caller's loop reads as a wake that changed nothing; a sleep on no word hears no ring.
     // Out of line: every timed wait's and sleep's one body.
     #[inline(never)]
     fn wait(&self, on: Option<(&AtomicU32, u32)>, deadline_ns: u64) {
@@ -370,20 +411,23 @@ impl Waiter {
         if left_ns == 0 || !self.set_due(due) {
             return;
         }
-        if let Some((word, _)) = on {
-            self.word
-                .store(ptr::from_ref(word).cast_mut(), Ordering::Release);
-            TIMED.fetch_add(1, Ordering::Relaxed);
-            fence(Ordering::SeqCst);
-        }
-        if on.is_none_or(|(word, expected)| word.load(Ordering::Relaxed) == expected) {
+        let timer = self.timer.load(Ordering::Relaxed);
+        let Some((word, expected)) = on else {
             // SAFETY: the waiter's timer, never closed.
-            unsafe { WaitForSingleObject(self.timer.load(Ordering::Relaxed), INFINITE) };
+            unsafe { WaitForSingleObject(timer, INFINITE) };
+            return;
+        };
+        self.word
+            .store(ptr::from_ref(word).cast_mut(), Ordering::Release);
+        TIMED.fetch_add(1, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        if word.load(Ordering::Relaxed) == expected {
+            let on = [self.ring.load(Ordering::Relaxed), timer];
+            // SAFETY: the waiter's two handles, never closed.
+            unsafe { WaitForMultipleObjects(2, on.as_ptr(), 0, INFINITE) };
         }
-        if on.is_some() {
-            self.word.store(ptr::null_mut(), Ordering::Relaxed);
-            TIMED.fetch_sub(1, Ordering::Relaxed);
-        }
+        self.word.store(ptr::null_mut(), Ordering::Relaxed);
+        TIMED.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Let the waiter go, for the next wait to take.
@@ -392,12 +436,12 @@ impl Waiter {
     }
 }
 
-/// The end of a timed wait past the first run of waiters that the system gives no page or timer
+/// The end of a timed wait past the first run of waiters that the system gives no page or handle
 /// for ([`Waiter::taken`]).
 #[cold]
 #[inline(never)]
 fn no_waiter(code: u32) -> ! {
-    panic!("wz-host-sync: the system gave no page or timer for a timed wait (os error {code})")
+    panic!("wz-host-sync: the system gave no page or handle for a timed wait (os error {code})")
 }
 
 /// A waiter lent: to a thread this crate starts, taken before the thread is and given back as it
@@ -411,10 +455,10 @@ pub(crate) struct Lent {
 
 impl Lent {
     /// A waiter for a thread about to start, the first run of them kept: the system's code where it
-    /// gives no page, timer or thread-local place for one, which refuses the start.
+    /// gives no page, handle or thread-local place for one, which refuses the start.
     pub(crate) fn bound() -> Result<Self, u32> {
         keep_timed_waits()?;
-        Waiter::taken_with(timer_made).map(|waiter| Self {
+        Waiter::taken_with(handle_made).map(|waiter| Self {
             waiter,
             taken: true,
         })
@@ -456,36 +500,38 @@ impl Drop for Lent {
     }
 }
 
-/// What a thread sleeps on beside handles of its caller's own: the timer its timed waits sleep on
-/// ([`Waiter`]), which ends the sleep at an instant within about half a millisecond, and which any
-/// thread may make due ([`Self::ring`]). It is a semaphore of its owner's alone (Dijkstra's private
-/// semaphore): a ring no sleep took yet ends the next one. The system may tell a ring a moment after
-/// the call that made it, so a look with no wait may come before it. Lent for as long as this lives,
-/// so its thread makes no timed wait meanwhile.
+/// What a thread sleeps on beside handles of its caller's own: the timer and the ring its timed waits
+/// sleep on ([`Waiter`]), of which the one ends the sleep at an instant within about half a
+/// millisecond, and the other as any thread rings it ([`Self::ring`]). It is a semaphore of its owner's
+/// alone (Dijkstra's private semaphore): a ring no sleep took yet ends the next one, but for one left
+/// of the waits before it was lent. Lent for as long as this lives, so its thread makes no timed wait
+/// meanwhile.
 pub struct Alarm(Lent);
 
 impl Alarm {
     /// The calling thread's.
     pub fn of_this_thread() -> Self {
-        Self(Lent::this_thread())
+        let lent = Lent::this_thread();
+        // SAFETY: the waiter's event, never closed once published.
+        unsafe { ResetEvent(lent.waiter.ring.load(Ordering::Relaxed)) };
+        Self(lent)
     }
 
-    /// Set it to the instant the host's monotonic clock reads `deadline_ns`, which clears a ring made
+    /// Set it to the instant the host's monotonic clock reads `deadline_ns`, which leaves a ring made
     /// before: `false` where the system set none, whose sleep is then bounded by its caller.
     pub fn arm(&self, deadline_ns: u64) -> bool {
         let left_ns = deadline_ns.saturating_sub(crate::monotonic_ns());
         self.0.waiter.set_due(crate::counter::due_in(left_ns))
     }
 
-    /// Make it due now, from any thread: the sleep under way ends, or the next one, unless it is set
-    /// anew first.
+    /// Ring it, from any thread: the sleep under way ends, or the next one.
     pub fn ring(&self) {
-        self.0.waiter.set_due(DUE_NOW);
+        self.0.waiter.rings();
     }
 
-    /// The timer, signalled once it is due until one wait took that: for a wait on several handles.
-    pub fn handle(&self) -> HANDLE {
-        self.0.waiter.timer.load(Ordering::Relaxed)
+    /// The ring and the timer, each signalled until one wait took that: for a wait on several handles.
+    pub fn handles(&self) -> [HANDLE; 2] {
+        [&self.0.waiter.ring, &self.0.waiter.timer].map(|handle| handle.load(Ordering::Relaxed))
     }
 }
 
@@ -899,7 +945,7 @@ pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Opti
 #[cfg(test)]
 mod tests {
     use super::{
-        spawn_with, value_of, wait, AtomicU32, Lent, Ordering, Waiter, DUE_NOW, HANDLE,
+        handle_made, spawn_with, value_of, wait, AtomicU32, Handle, Lent, Ordering, Waiter, HANDLE,
         WAITERS_A_RUN,
     };
 
@@ -912,31 +958,45 @@ mod tests {
     }
 
     /// A handle maker the system refuses, with the code of a quota it ran out of.
-    fn refused() -> Result<HANDLE, u32> {
+    fn refused(_: Handle) -> Result<HANDLE, u32> {
         Err(1450)
     }
 
-    /// A waiter given back is free for the next wait and keeps the timer it made, so a later take
+    /// One the system refuses the ring alone.
+    fn ring_refused(handle: Handle) -> Result<HANDLE, u32> {
+        if handle == Handle::Ring {
+            return Err(1450);
+        }
+        handle_made(handle)
+    }
+
+    /// A waiter given back is free for the next wait and keeps the handles it made, so a later take
     /// makes none: a maker that would be refused is not asked. Turned red by a waiter not given
-    /// back, or one whose timer is made again at each take.
+    /// back, or one whose handles are made again at each take.
     #[test]
     fn a_waiter_given_back_keeps_its_timer() {
         let waiter = Waiter::taken();
-        let timer = waiter.timer.load(Ordering::Relaxed);
-        assert!(!timer.is_null(), "its timer is made");
+        let made = || [&waiter.timer, &waiter.ring].map(|handle| handle.load(Ordering::Relaxed));
+        let handles = made();
+        assert!(
+            handles.iter().all(|handle| !handle.is_null()),
+            "both are made"
+        );
         waiter.give_back();
         assert!(!waiter.taken.load(Ordering::Relaxed), "given back");
-        assert_eq!(waiter.with_timer(refused), Ok(()), "no timer is made again");
-        assert_eq!(waiter.timer.load(Ordering::Relaxed), timer);
+        assert_eq!(waiter.with_handles(refused), Ok(()), "none is made again");
+        assert_eq!(made(), handles);
     }
 
-    /// A run whose timers the system refuses is refused with the system's code, the page it mapped
-    /// given back: what a session's open answers with its refusal (`keep_timed_waits`). Turned red
-    /// by a run kept without its timers, or a refusal that answers no code.
+    /// A run whose timers, or whose rings, the system refuses is refused with the system's code, the
+    /// page it mapped given back: what a session's open answers with its refusal
+    /// (`keep_timed_waits`). Turned red by a run kept without them, or a refusal that answers no code.
     #[test]
     fn a_run_whose_timers_the_system_refuses_is_refused_with_its_code() {
-        let refusal = Waiter::run_made(refused, WAITERS_A_RUN).map(|_| ());
-        assert_eq!(refusal, Err(1450));
+        for make in [refused, ring_refused] {
+            let refusal = Waiter::run_made(make, WAITERS_A_RUN).map(|_| ());
+            assert_eq!(refusal, Err(1450));
+        }
     }
 
     /// A binder that the system refuses.
@@ -953,15 +1013,14 @@ mod tests {
         assert!(started.is_none(), "the thread was started");
     }
 
-    /// A wake left on a thread's waiter, its timer set due now after its wait had ended, ends no
-    /// later timed wait before its time: the wait sets the timer to its own deadline first, which
-    /// clears what it signalled. Turned red by a timed wait that sleeps on its timer as it finds it
-    /// (`Waiter::wait` not setting it first).
+    /// A wake left on a thread's waiter, its ring made after its wait had ended, ends no later timed
+    /// wait before its time: the wait finds its word unchanged and sleeps on to its deadline. Turned
+    /// red by a timed wait that takes the end of a sleep for a wake, or for the end of its time.
     #[test]
     fn a_wake_left_on_a_waiter_ends_no_wait_before_its_time() {
         Lent::bound().expect("the system gives a waiter").run(|| {
             let waiter = Waiter::bound_here().expect("bound to this thread");
-            assert!(waiter.set_due(DUE_NOW), "the timer is set");
+            waiter.rings();
             let parker = crate::Parker::new();
             let deadline = crate::monotonic_ns() + 20_000_000;
             assert!(!parker.park_timeout_ns(20_000_000), "nothing woke it");
@@ -972,39 +1031,30 @@ mod tests {
         });
     }
 
-    /// An alarm set to an instant far off is due once it is rung, once, and one set anew is rung no
-    /// more: looked at after a ring made later, of another alarm, was told. CONTROL: it is not due
-    /// before the ring. Turned red by a ring that a wait must be under way for (as a hang), or by a
-    /// set that leaves a ring made before.
+    /// An alarm rung is due as the ring returns, once, and a ring made before it is set stays. CONTROL:
+    /// set an hour off, it is not due. Turned red by a ring that a wait must be under way for, one the
+    /// system tells later than the call that made it, or one a set clears.
     #[test]
-    fn a_rung_alarm_is_due_once_and_setting_it_clears_the_ring() {
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        use wz_host_test_support::stall::until;
-        let (alarm, later) = (
-            super::Alarm::of_this_thread(),
-            super::Alarm::of_this_thread(),
-        );
-        let due = |alarm: &super::Alarm| {
-            // SAFETY: the alarm's timer, never closed while it is lent.
-            unsafe { WaitForSingleObject(alarm.handle(), 0) == WAIT_OBJECT_0 }
-        };
-        let later_ring_told = || {
-            later.ring();
-            until("a ring made later", || due(&later));
-        };
+    fn a_rung_alarm_is_due_at_once_and_once() {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+        let alarm = super::Alarm::of_this_thread();
+        let on = alarm.handles();
+        // SAFETY: the alarm's two handles, never closed while it is lent, and a wait of no time.
+        let due = || unsafe { WaitForMultipleObjects(2, on.as_ptr(), 0, 0) } != WAIT_TIMEOUT;
         let hour = crate::monotonic_ns() + 3_600_000_000_000;
         assert!(alarm.arm(hour), "the timer is set");
-        later_ring_told();
-        assert!(!due(&alarm), "CONTROL: an hour is left");
+        assert!(!due(), "CONTROL: an hour is left");
         alarm.ring();
-        until("the ring", || due(&alarm));
-        later_ring_told();
-        assert!(!due(&alarm), "a wait took the ring");
+        assert!(due(), "rung");
+        assert!(!due(), "a wait took the ring");
         alarm.ring();
         assert!(alarm.arm(hour), "set anew");
-        later_ring_told();
-        assert!(!due(&alarm), "the ring before is cleared");
+        assert!(due(), "the ring before stays");
+        alarm.ring();
+        drop(alarm);
+        let _anew = super::Alarm::of_this_thread();
+        assert!(!due(), "a ring left is none of the next alarm");
     }
 
     /// An entry is the name's when its name matches without regard to ASCII case and an `=`
