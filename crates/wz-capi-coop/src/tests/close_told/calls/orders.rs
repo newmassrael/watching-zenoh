@@ -733,6 +733,76 @@ fn a_close_shorter_than_its_lease_ends_within_its_time_wherever_a_put_stands() {
     );
 }
 
+/// The scene of [`a_close_tells_of_no_silence_by_waiting_for_a_thread_in_a_send`].
+struct BehindARefused {
+    at: usize,
+}
+
+impl Act for BehindARefused {
+    /// How long the close took, in the microseconds of its clock, where the put stood.
+    type Out = Option<u64>;
+
+    fn lease_ms(&self) -> Option<u64> {
+        Some(6 * CLOSE_US / 1_000)
+    }
+
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, _over: Over) -> Self::Out {
+        use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+
+        const MESSAGE: usize = 700;
+        const WINDOW: usize = 2 * MESSAGE;
+        let Scene { router, engine, .. } = scene;
+        let blocks = || {
+            PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block)
+        };
+        let put = |payload: &[u8]| {
+            engine.publish_on_wire_all(KEY, &WireKey::literal(), payload, &blocks())
+        };
+        sim.waits_sleep();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        while put(&[0; MESSAGE]).is_ok() {}
+        assert_eq!(engine.faces_up(), 1, "CONTROL: the link stands");
+        scope(|threads| {
+            let stands = threads.spawn(|| {
+                stand_back_after(self.at, 2_000 * CLOSE_US);
+                let _ = put(STANDS);
+                stood_back()
+            });
+            // Until the put stands, waits for room or is done.
+            Parker::new().park_timeout_ns(1);
+            let began = now_ns();
+            SessionDrive::close(&*engine);
+            let took_us = (now_ns() - began) / 1_000;
+            stands.join().then_some(took_us)
+        })
+    }
+}
+
+/// A close of a session whose peer stopped reading, which a put found before, tells its link how long
+/// the peer was silent, and waits for no thread that stands still inside a send on that link to tell it.
+/// Turned red by a teller that waits for the send half of the link, which it reaches with no hold of the
+/// place the link's sends are made under (`StreamFlow::silent_for`).
+#[test]
+fn a_close_tells_of_no_silence_by_waiting_for_a_thread_in_a_send() {
+    let mut late = Vec::new();
+    let mut stood = 0;
+    for at in 0.. {
+        let closed = in_one_order(move |sim| on_scene(sim, Over::Tcp, BehindARefused { at }));
+        let Some(took_us) = closed else {
+            break;
+        };
+        stood += 1;
+        if took_us > CLOSE_US {
+            late.push((at, took_us));
+        }
+    }
+    assert!(stood > 0, "CONTROL: a put stood");
+    assert!(late.is_empty(), "{late:?}");
+}
+
 /// [`a_close_ends_within_its_time_wherever_a_put_stands`] where the peer ends the stream before the close
 /// began, and while it waits for the thread that stands. CONTROL: the read found the end of some before
 /// the close. Turned red by a put that goes with the link its read lost and is answered as sent.

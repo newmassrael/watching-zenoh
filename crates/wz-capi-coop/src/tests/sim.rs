@@ -3553,10 +3553,13 @@ impl LinkWaits for SimWaits {
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
-                give_way_in_a_wait();
+                let slept = self.sleeps_in_a_wait(timeout_us);
                 let state = self.net.state();
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
+                }
+                if slept {
+                    return false;
                 }
             }
             return self.net.spend_waiting(&[on], timeout_us);
@@ -3883,7 +3886,7 @@ impl SimWaits {
                     let mut state = self.net.state();
                     state.names_closed += state.closed_of(on) - before;
                 }
-                give_way_in_a_wait();
+                self.sleeps_in_a_wait(timeout_us);
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
