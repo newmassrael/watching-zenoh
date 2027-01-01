@@ -33653,7 +33653,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return left_us;
         }
         let began_us = self.read_out_clock_us();
-        let _ = self.window_step(Some(BatchStep::Stop), left_us);
+        let stepped = self.window_step(Some(BatchStep::Stop), left_us);
+        // A link left holding the window's batch is waited for as a stop waits for it
+        // (`Self::step_written`), within what is left of the close's time. Where the links share a
+        // place the step waited in its call.
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        {
+            let mut stepped = stepped;
+            let mut until_us = self
+                .live()
+                .map(|core| core.0.now_us().saturating_add(left_us));
+            while self.written_or_wait(&stepped, &mut until_us).is_none() {
+                stepped = self.window_step(None, left_us);
+            }
+        }
+        #[cfg(not(any(wz_face_places, wz_send_lock)))]
+        let _ = stepped;
         left_us.saturating_sub(self.read_out_clock_us().saturating_sub(began_us))
     }
 
