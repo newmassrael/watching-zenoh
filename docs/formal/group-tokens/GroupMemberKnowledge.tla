@@ -175,6 +175,7 @@ CONSTANTS
     OlderKept,      \* and not of those a JOIN before that one doubted
     FramesProve,    \* the life a JOIN begins is proved by a frame of it, by no other JOIN
     BeginsEnds,     \* a JOIN a life begins with ends the lines of the one held at once
+    BeginsUnproved, \* and of each before it, where no frame of the one held was heard
     EndedAsked,     \* and the one held is asked if it goes on
     BeatEnds,       \* a member that gives no whole answer is asked no more
     HoleKeepsBeat,  \* a hole does not set the beat back
@@ -889,7 +890,7 @@ ReadOpening ==
     /\ behind' = 0
     /\ same' = TRUE
     /\ IF row.at # "none" /\ ~(class = "named" /\ row.named)
-          /\ ~(StatesNext /\ ~BeginsEnds)
+          /\ ~(StatesNext /\ ~(BeginsEnds /\ (row.proved \/ BeginsUnproved)))
        THEN LET late == same /\ (row.proved \/ row.late)
             IN /\ row' = [Ended(row, class = "named") EXCEPT !.late = late,
                                                             !.short = began /\ ~late]

@@ -35,6 +35,7 @@
         "OlderKept": "TRUE",
         "FramesProve": "TRUE",
         "BeginsEnds": "TRUE",
+        "BeginsUnproved": "TRUE",
         "EndedAsked": "TRUE",
         "MarkNamed": "TRUE",
         "EndsWhereMet": "TRUE",
@@ -461,6 +462,14 @@
           "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
         },
         {
+          "config": "GroupMemberKnowledge_without_begins_unproved.cfg",
+          "expect": "violates",
+          "property": "BeganAfresh",
+          "without": "BeginsUnproved",
+          "promise": "kept",
+          "why": "the promise says nothing of how long a member is doubted, and the token is told gone as the lease of the life that said it ends"
+        },
+        {
           "config": "GroupMemberKnowledge_without_ended_asked.cfg",
           "expect": "violates",
           "property": "Returns",
@@ -700,6 +709,7 @@
         "OlderKept": "TRUE",
         "FramesProve": "TRUE",
         "BeginsEnds": "TRUE",
+        "BeginsUnproved": "TRUE",
         "EndedAsked": "TRUE",
         "BeatEnds": "TRUE",
         "HoleKeepsBeat": "TRUE",
@@ -1043,6 +1053,12 @@
           "expect": "violates",
           "property": "AsTheChart",
           "without": "BeginsEnds"
+        },
+        {
+          "config": "GroupMemberAsChart_without_begins_unproved.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BeginsUnproved"
         },
         {
           "config": "GroupMemberAsChart_without_ended_asked.cfg",
