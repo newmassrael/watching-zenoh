@@ -10,7 +10,7 @@
 //! test's:
 //!
 //! * an exported function (`#[no_mangle]`) that answers a code answers only told ones and `Z_OK`,
-//!   but for [`UNTOLD`];
+//!   but for [`UNTOLD`] and [`PASSED_ON`];
 //! * a function that tells is called as the whole answer of its caller, or inside
 //!   `crate::ffi::step` or `crate::ffi::aside`, which take its failure off the record: any other
 //!   call of it counts a failure its caller does not answer, or one failure twice.
@@ -21,6 +21,10 @@ use std::path::Path;
 
 /// The one exported function whose refusal is not written: it reads the record.
 const UNTOLD: &str = "zext_call_get_cause";
+
+/// The exported functions that are the boundary of doors built apart from this library: what one
+/// answers outside `guarded` is a failure its caller tells, or takes off the record.
+const PASSED_ON: [&str; 2] = ["zext_interface_call", "zext_interface_short_storage"];
 
 /// The boundary that writes the record.
 const TELLS: [&str; 2] = ["guarded", "answered"];
@@ -461,6 +465,12 @@ fn exits_of(tokens: &[Token], part: Range<usize>) -> Vec<Exit> {
     if block < end && is(tokens, block, "{") && closing(tokens, block) == end - 1 {
         return exits(tokens, block + 1..end - 1);
     }
+    if let Some(arms) = arms_of(tokens, start..end) {
+        return arms
+            .into_iter()
+            .flat_map(|arm| exits_of(tokens, arm))
+            .collect();
+    }
     // A path, and its call where the call is all there is.
     let mut name = start;
     while name + 2 < end && is(tokens, name + 1, "::") && !is(tokens, name + 2, "<") {
@@ -484,6 +494,42 @@ fn exits_of(tokens: &[Token], part: Range<usize>) -> Vec<Exit> {
         .map(|token| token.text.as_str())
         .collect();
     vec![Exit::Value(text.join(" "))]
+}
+
+/// The value of each arm of the `match` that is all of `part`, `None` where it is no `match`.
+fn arms_of(tokens: &[Token], part: Range<usize>) -> Option<Vec<Range<usize>>> {
+    if !is(tokens, part.start, "match") {
+        return None;
+    }
+    // The first of `marks` from `at` on that lies in no group, or `end`.
+    let find = |mut at: usize, end: usize, marks: &[&str]| {
+        while at < end && !marks.contains(&tokens[at].text.as_str()) {
+            at = if ["(", "[", "{"].contains(&tokens[at].text.as_str()) {
+                closing(tokens, at) + 1
+            } else {
+                at + 1
+            };
+        }
+        at.min(end)
+    };
+    let open = find(part.start + 1, part.end, &["{"]);
+    let close = closing(tokens, open);
+    if close + 1 != part.end {
+        return None;
+    }
+    let mut arms = Vec::new();
+    let mut at = find(open + 1, close, &["=>"]);
+    while at < close {
+        let from = at + 1;
+        let to = if is(tokens, from, "{") {
+            closing(tokens, from) + 1
+        } else {
+            find(from, close, &[","])
+        };
+        arms.push(from..to);
+        at = find(to, close, &["=>"]);
+    }
+    Some(arms)
 }
 
 /// What the block `body` answers: its value, one for each build it is written for, and each answer
@@ -716,7 +762,7 @@ fn breaches(files: &[Source]) -> (Vec<String>, usize) {
             let place = |line| format!("{}.rs:{line} {}", file.path, function.name);
             if function.exported && function.answers_code {
                 exported += 1;
-                if function.name != UNTOLD {
+                if function.name != UNTOLD && !PASSED_ON.contains(&function.name.as_str()) {
                     out.extend(
                         whole
                             .iter()
@@ -746,8 +792,9 @@ fn breaches(files: &[Source]) -> (Vec<String>, usize) {
                         && inner.body.end < function.body.end
                         && inner.body.contains(&at)
                 });
-                // A told answer is no more than the function's own where the function is told.
-                let whole = told.contains(&own)
+                // A told answer is no more than the function's own where the function is told, or
+                // where what it answers besides is its caller's to tell.
+                let whole = (told.contains(&own) || PASSED_ON.contains(&function.name.as_str()))
                     && whole
                         .iter()
                         .any(|exit| matches!(exit, Exit::Call(called, _) if *called == at));
@@ -804,7 +851,15 @@ fn every_exported_function_tells_its_failure_once() {
     let mut sources = Vec::new();
     let src = wz_codegen_build::data_dir("crates/wz-capi-pico/src");
     collect(&src, "", &mut sources);
-    let (found, exported) = breaches(&read(&sources));
+    let files = read(&sources);
+    for name in PASSED_ON.iter().chain([&UNTOLD]) {
+        let mut functions = files.iter().flat_map(|file| &file.functions);
+        assert!(
+            functions.any(|function| function.exported && function.name == *name),
+            "CONTROL: the library exports no {name}"
+        );
+    }
+    let (found, exported) = breaches(&files);
     assert!(
         exported > 300,
         "CONTROL: the library exports hundreds of functions that answer a code, not {exported}"
@@ -837,6 +892,9 @@ fn the_reading_finds_each_way_a_failure_is_not_told() {
         "#[no_mangle] pub extern \"C\" fn a() -> bool { false }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => return own(1), _ => {} } own(2) }",
         "impl T { fn own() {} } #[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| { T::own(); 2 }) }",
+        "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => own(1), 2 | 3 => { own(2) } _ => guarded(|| Z_EINVAL), } }",
+        "#[no_mangle] pub extern \"C\" fn zext_interface_call() -> ZResult { match x { 1 => guarded(run), 2 => step(run), _ => guarded(|| Z_EINVAL), } }",
+        "#[no_mangle] pub extern \"C\" fn zext_interface_short_storage() -> ZResult { crate::ffi::short_storage(1, 2) }",
         "fn judge(x: u8) -> bool { x == 1 } #[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| { judge(1); 2 }) }",
     ] {
         assert_eq!(breaches_in(&format!("{told} {kept}")), [""; 0], "{kept}");
@@ -846,6 +904,9 @@ fn the_reading_finds_each_way_a_failure_is_not_told() {
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { if x { return Z_EINVAL; } own(1) }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { let y = b()?; own(y) }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => own(1), _ => Z_EINVAL } }",
+        "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => own(1), _ => { Z_EINVAL } } }",
+        "#[no_mangle] pub extern \"C\" fn a() -> ZResult { match x { 1 => own(1), _ => step(|| own(2)) } }",
+        "#[no_mangle] pub extern \"C\" fn zext_interface_call() -> ZResult { guarded(run); step(run) }",
         "#[no_mangle] pub extern \"C\" fn a() -> ZResult { guarded(|| own(1)) }",
         "#[no_mangle] pub extern \"C\" fn a() { own(1); }",
         "#[no_mangle] pub extern \"C\" fn a() { guarded(|| Z_OK); }",
