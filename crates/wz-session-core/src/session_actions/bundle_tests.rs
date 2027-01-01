@@ -14755,6 +14755,7 @@ mod rx_sn_gate {
             assert_eq!(
                 group
                     .admit_member_head(MEMBER, head(reliable, sn), 1)
+                    .judged
                     .verdict(),
                 Some(verdict),
                 "the member, step {step}"
