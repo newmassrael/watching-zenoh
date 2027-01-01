@@ -12,7 +12,7 @@ use core::ptr::NonNull;
 
 use wz_capi_coop::arena::ArenaMemory;
 #[cfg(feature = "config-plan")]
-use wz_capi_coop::arena::ArenaRefused;
+use wz_capi_coop::arena::{ArenaLimit, ArenaRefused};
 #[cfg(feature = "config-plan")]
 use wz_capi_coop::OpenError;
 #[cfg(feature = "config-plan")]
@@ -25,21 +25,12 @@ use crate::open_purpose::OpenOf;
 use crate::process_pool::Held;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 
-/// A limit that refuses an open: its id, what was stated and the most that is held.
-#[cfg(feature = "config-plan")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LimitPast {
-    pub(crate) limit: &'static str,
-    pub(crate) stated: usize,
-    pub(crate) bound: usize,
-}
-
 /// What an open records for a door that asks what it takes: the memory it asks for its session, which
 /// gives none, and, for a plan, the limit that refused it one and the held values its config states.
 pub(crate) struct OpenMeasure {
     asked: Cell<Option<Layout>>,
     #[cfg(feature = "config-plan")]
-    past: Cell<Option<LimitPast>>,
+    past: Cell<Option<(ArenaLimit, UnlentRows)>>,
     #[cfg(feature = "config-plan")]
     held: Cell<Option<Held>>,
 }
@@ -75,21 +66,13 @@ impl OpenMeasure {
     #[cfg(feature = "config-plan")]
     pub(crate) fn refused(&self, refused: &OpenError) {
         if let OpenError::Arena(ArenaRefused::Limit { limit, why }) = refused {
-            let (stated, bound) = match *why {
-                UnlentRows::OverCeiling { value, ceiling } => (value, ceiling),
-                UnlentRows::NoCeiling => (0, 0),
-            };
-            self.past.set(Some(LimitPast {
-                limit: limit.name(),
-                stated,
-                bound,
-            }));
+            self.past.set(Some((*limit, *why)));
         }
     }
 
-    /// The limit that refused the open its session's block.
+    /// The limit that refused the open its session's block, and why, as the engine said them.
     #[cfg(feature = "config-plan")]
-    pub(crate) fn past(&self) -> Option<LimitPast> {
+    pub(crate) fn past(&self) -> Option<(ArenaLimit, UnlentRows)> {
         self.past.get()
     }
 
@@ -139,4 +122,58 @@ pub(crate) unsafe fn measured(
         })
     };
     Ok((measure, code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A measure answers the block it was asked and gives none for it, and, asked none, the code the
+    /// open ended with, which is never that it opened. Turned red by a measure that gives memory, or
+    /// one that answers `Z_OK` where no block was asked.
+    #[test]
+    fn a_measure_keeps_the_block_it_is_asked_and_gives_none() {
+        let measure = OpenMeasure::new();
+        assert_eq!(measure.block(Z_ERR_NULL), Err(Z_ERR_NULL));
+        assert_eq!(measure.block(Z_OK), Err(Z_ERR_GENERIC));
+        let asked = Layout::new::<[u64; 9]>();
+        assert_eq!(measure.reserve(asked), None);
+        assert_eq!(measure.block(Z_ERR_GENERIC), Ok(asked));
+    }
+
+    fn loaned(handle: *mut core::ffi::c_void) -> z_loaned_config_t {
+        z_loaned_config_t {
+            handle,
+            _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    /// No config is no measure. Turned red by one read through a null pointer.
+    #[test]
+    fn no_config_is_not_measured() {
+        let unset = loaned(core::ptr::null_mut());
+        for config in [core::ptr::null(), core::ptr::from_ref(&unset)] {
+            // SAFETY: null, or a live local.
+            assert_eq!(unsafe { measured(config) }.err(), Some(Z_ERR_NULL));
+        }
+    }
+
+    /// The open of a config its reading refuses asks no block, and its code is the measure's. The
+    /// config is read where it lies and may be read again. Turned red by a measure that takes the
+    /// config, or keeps nothing of why the open ended.
+    #[test]
+    fn a_config_the_open_refuses_asks_no_block() {
+        let mut state = ConfigState::default();
+        assert_eq!(state.insert(crate::Z_CONFIG_MODE_KEY, "neither"), Z_OK);
+        let config = loaned(core::ptr::from_mut(&mut state).cast());
+        let mut codes = [Z_OK; 2];
+        for code in &mut codes {
+            // SAFETY: a live local nothing changes during the call.
+            let (measure, answered) = unsafe { measured(&config) }.expect("a config is measured");
+            assert_eq!(measure.block(answered), Err(answered));
+            *code = answered;
+        }
+        assert_ne!(codes, [Z_OK; 2], "the open refuses the mode");
+        assert_eq!(codes[0], codes[1]);
+    }
 }
