@@ -6955,9 +6955,13 @@ const NAMED_WAITS: usize = 8;
 
 /// What a send that waits for its links' room names in one sleep, in the sending thread's own frame.
 #[cfg(wz_behind_waiters)]
-pub(crate) type NamedWaits = wz_session_core::bounded::BoundedVec<
+pub(crate) type NamedWaits = WaitsOf<NAMED_WAITS>;
+
+/// What one sleep names, `N` at most, in the frame of the thread that sleeps.
+#[cfg(any(wz_behind_waiters, feature = "group", wz_window_waits))]
+pub(crate) type WaitsOf<const N: usize> = wz_session_core::bounded::BoundedVec<
     wz_runtime_coop::session_drive::LinkWait,
-    NAMED_WAITS,
+    N,
     wz_session_core::bounded::Static,
 >;
 
@@ -7520,7 +7524,8 @@ impl<W: LinkWaits> LinkRooms<W> {
             rooms.asleep = rooms.asleep.saturating_sub(1);
             return slept(&rooms);
         }
-        self.sleep_in_stack(rooms, on, bound_us)
+        let bell = self.bell_beside(on);
+        self.sleep_in_stack(rooms, on, bell, bound_us)
     }
 
     /// Whether the bell is for a send the last ring is still to wake, the table's or the stack's own.
@@ -7532,23 +7537,29 @@ impl<W: LinkWaits> LinkRooms<W> {
             && (rooms.in_stack.owes_a_ring() || self.waits.bell_owed() == Some(true))
     }
 
-    /// The sleep of [`Self::sleep`] on what `on` names, one at least, in the stack's waits beside the
-    /// bell, `bound_us` at most, and a look where the stack has none: counted among those the bell wakes
-    /// from before the table, `rooms`, is let go of.
+    /// Name the bell beside what `on` names: whether the stack has one and `on` had a place for it.
+    #[cfg(wz_behind_waiters)]
+    fn bell_beside<const N: usize>(&self, on: &mut WaitsOf<N>) -> bool {
+        self.bell.as_ref().is_some_and(|bell| {
+            let on_bell = wz_runtime_coop::session_drive::SessionWake::on(bell);
+            on.push(wz_runtime_coop::session_drive::LinkWait::input(on_bell))
+                .is_ok()
+        })
+    }
+
+    /// The sleep of [`Self::sleep`] on what `on` names, one at least and the bell where `bell`
+    /// ([`Self::bell_beside`]), in the stack's waits, `bound_us` at most, and a look where it names
+    /// none: counted among those the bell wakes from before the table, `rooms`, is let go of.
     #[cfg(wz_behind_waiters)]
     fn sleep_in_stack(
         &self,
         mut rooms: MutexGuard<'_, RoomTable>,
-        on: &mut NamedWaits,
+        on: &mut [wz_runtime_coop::session_drive::LinkWait],
+        bell: bool,
         bound_us: u64,
     ) -> Slept {
         let rings = rooms.in_stack.sleeps();
         drop(rooms);
-        let bell = self.bell.as_ref().is_some_and(|bell| {
-            let on_bell = wz_runtime_coop::session_drive::SessionWake::on(bell);
-            on.push(wz_runtime_coop::session_drive::LinkWait::input(on_bell))
-                .is_ok()
-        });
         let bound_us = if bell {
             bound_us
         } else {
@@ -7578,16 +7589,31 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// The wait of a close for the room of what `on` names, one at least, `bound_us` at most, beside the
-    /// session's reader as a send's: whether it came or the table rang meanwhile. No send sleeps past
+    /// session's reader as a send's: whether it came or the table rang since the caller read `seen`
+    /// ([`Self::rings_now`]), ahead of its look at what `on` is to name. No send sleeps past
     /// [`Self::close`], and this does.
-    #[cfg(all(wz_behind_waiters, feature = "group"))]
-    pub(crate) fn rest_in_stack(&self, on: &mut NamedWaits, bound_us: u64) -> bool {
-        self.sleep_in_stack(lock(&self.rooms), on, bound_us).moved
+    #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
+    pub(crate) fn rest_in_stack<const N: usize>(
+        &self,
+        seen: u32,
+        on: &mut WaitsOf<N>,
+        bound_us: u64,
+    ) -> bool {
+        let rooms = lock(&self.rooms);
+        if rooms.in_stack.rings() != seen {
+            return true;
+        }
+        let bell = self.bell_beside(on);
+        self.sleep_in_stack(rooms, on, bell, bound_us).moved
     }
 
     /// Whether a wait on what a send or a close names takes nothing the session's reader is woken by: it
     /// names the bell, or no other thread reads (`LinkWaits::parks_for_room`).
-    #[cfg(any(feature = "group", all(wz_behind_waiters, wz_runtime_link_owes)))]
+    #[cfg(any(
+        feature = "group",
+        wz_window_waits,
+        all(wz_behind_waiters, wz_runtime_link_owes)
+    ))]
     pub(crate) fn waits_apart(&self) -> bool {
         #[cfg(wz_behind_waiters)]
         let apart = self.bell.is_some();
@@ -7597,7 +7623,11 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// Whether a sleep on the room of `on` lasts until it comes (`LinkWaits::parks_for_room`).
-    #[cfg(any(feature = "group", all(wz_behind_waiters, wz_runtime_link_owes)))]
+    #[cfg(any(
+        feature = "group",
+        wz_window_waits,
+        all(wz_behind_waiters, wz_runtime_link_owes)
+    ))]
     pub(crate) fn parks_for_room(&self, on: WaitOn) -> bool {
         self.waits.parks_for_room(on, self.waits_apart())
     }
@@ -7613,8 +7643,9 @@ impl<W: LinkWaits> LinkRooms<W> {
         );
     }
 
-    /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`).
-    #[cfg(all(wz_behind_waiters, wz_window_waits))]
+    /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`,
+    /// `Self::rest_in_stack`).
+    #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
     pub(crate) fn rings_now(&self) -> u32 {
         lock(&self.rooms).in_stack.rings()
     }
@@ -9325,12 +9356,13 @@ fn join_latch(latch: Option<NonNull<wz_session_core::row_callback::CallLatch>>) 
 /// runs, which ends it.
 type TakenEntity<Abi> = Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>;
 
-/// What a row's going left the call that takes it out past the session's lock, in the call's own place:
-/// an undeclaration's, and that of a declaration a link refused, written under the hold that took the
-/// row out (`Session::take_row`) and let go of by `Session::row_taken`.
-struct RowGoing<'a, Abi: EngineCallbacks> {
+/// What a row's going left the call that takes it out past the session's lock: an undeclaration's, and
+/// that of a declaration a link refused, written under the hold that took the row out
+/// (`Session::take_row`) and let go of by `Session::row_taken`. The row and the aggregates lie in places
+/// of the call's own, which this borrows and keeps nothing of.
+struct RowGoing<'a, 'c, Abi: EngineCallbacks> {
     /// The row, with the program's callback.
-    taken: TakenEntity<Abi>,
+    taken: &'c mut TakenEntity<Abi>,
     /// What the calls of a row that runs are waited for by.
     joined: Option<Joined>,
     /// Whether it moved a matching listener's verdict.
@@ -9340,24 +9372,30 @@ struct RowGoing<'a, Abi: EngineCallbacks> {
     counted: bool,
     /// The aggregates it retired, which the router hosted for it.
     #[cfg(all(feature = "router", feature = "open-plan"))]
-    retired: Vec<DeclaredRow>,
+    retired: &'c mut Vec<DeclaredRow>,
     /// Counted from the hold that retires the row until its callback's drop ended: a close on
     /// another thread finds the row stands no more, whether its taker waits for a call
     /// of it still or drops it, and waits for the count (`Session::join_rest`).
     under_way: Option<UnderWay<'a>>,
 }
 
-impl<Abi: EngineCallbacks> RowGoing<'_, Abi> {
-    const NONE: Self = Self {
-        taken: None,
-        joined: None,
-        matched: false,
-        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
-        counted: false,
-        #[cfg(all(feature = "router", feature = "open-plan"))]
-        retired: Vec::new(),
-        under_way: None,
-    };
+impl<'c, Abi: EngineCallbacks> RowGoing<'_, 'c, Abi> {
+    /// A going of nothing yet, to be written into the call's places, both empty.
+    fn into_places(
+        taken: &'c mut TakenEntity<Abi>,
+        #[cfg(all(feature = "router", feature = "open-plan"))] retired: &'c mut Vec<DeclaredRow>,
+    ) -> Self {
+        Self {
+            taken,
+            joined: None,
+            matched: false,
+            #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
+            counted: false,
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            retired,
+            under_way: None,
+        }
+    }
 }
 
 /// How an operation that declares takes back what a link refused, handed what it decided: called under
@@ -26586,7 +26624,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut kept = DeclareLeft::default();
         // What the tables refused or a declaration that failed whole once made took back, the
         // program's callback with it: let go of as the call ends.
-        let refused = core::cell::RefCell::new(RowGoing::NONE);
+        let mut taken = None;
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut retired = Vec::new();
+        let refused = core::cell::RefCell::new(RowGoing::into_places(
+            &mut taken,
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            &mut retired,
+        ));
         // The declarations of a liveliness subscriber's key the peers are told with its ask, where
         // it asks behind its history.
         #[cfg(feature = "liveliness")]
@@ -26598,7 +26643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let take = move |core: &mut EngineState<L, C, Abi>,
                          legs: &mut Legs<'_, C, L, Abi>|
               -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
-            let taken_back = &mut back.borrow_mut().taken;
+            let taken_back = &mut *back.borrow_mut().taken;
             if stated.needs_link && links_lost(core) {
                 cold_path();
                 return Err(DeclareRefusal::Unlinked);
@@ -27196,7 +27241,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.unhost_in_router(row);
         }
         // What the row's going leaves this call past the hold that takes it out.
-        let mut going = RowGoing::NONE;
+        let mut taken = None;
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut retired = Vec::new();
+        let mut going = RowGoing::into_places(
+            &mut taken,
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            &mut retired,
+        );
         // Whether the row is a token its session's own subscribers hear, left as it stands.
         #[cfg(feature = "liveliness-to-self")]
         let mut heard = false;
@@ -27360,7 +27412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: DeclaredRow,
         word: Option<u64>,
         joins: bool,
-        going: &mut RowGoing<'s, Abi>,
+        going: &mut RowGoing<'s, '_, Abi>,
     ) -> Result<Result<(), MatchingListenerHandle>, StaleWord> {
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         let own_id = row
@@ -27371,9 +27423,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
             .and_then(|handle| tables(&core.app).tokens().get(handle))
             .map(|token| u64::from(token.id()));
-        let removed = core.undo(row, word, Going::Told, joins, &mut going.taken, legs)?;
+        let removed = core.undo(row, word, Going::Told, joins, going.taken, legs)?;
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
-        if let (Some(id), Some(_)) = (own_id, &going.taken) {
+        if let (Some(id), Some(_)) = (own_id, &*going.taken) {
             going.counted = self.counts_own_token(id, None);
         }
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -33382,16 +33434,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// takes now: its socket, held by `held` from this look, made under the session's lock, to the
     /// wait's end, so the socket a sleep names is that link's until then. `Unnamed` where the socket
     /// cannot be held.
-    #[cfg(all(feature = "threads", wz_window_waits))]
+    #[cfg(wz_window_waits)]
     fn room_named(
         &self,
         core: &EngineState<L, C, Abi>,
         at: usize,
-        held: &mut HeldLinks<'_, Self>,
+        #[cfg(feature = "threads")] held: &mut HeldLinks<'_, Self>,
     ) -> wz_runtime_coop::faces::RoomOwed {
         use wz_runtime_coop::faces::{FaceWire, LinkWire, RoomOwed};
         let link = core.faces.face(at).and_then(|face| face.link.wire());
         match link.map_or(RoomOwed::Unnamed, |link| link.room_owed()) {
+            #[cfg(feature = "threads")]
             RoomOwed::On(on)
                 if is_given_again(on)
                     && !(self.rooms.waits().waits_for_room(on) && held.hold(at)) =>
@@ -34088,8 +34141,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
-        // On one thread a close after this one, one from a callback let go of below among them, has
-        // no call to wait for, and what this one leaves is a read's, whose frame lies below it.
+        // On one thread a close after this one has no call to wait for, and what this one leaves is a
+        // read's, whose frame lies below it.
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::OVER);
         // The sends that waited in their links beside this close had their part of its time.

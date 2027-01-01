@@ -1430,7 +1430,7 @@ pub(super) struct RowCells {
     /// Written in the read slot with the session's lock let go of, and cleared by a holder of the row's
     /// send place that found the room itself (`GroupTx::keep_beside`). Who waits for the room is the
     /// send at the front of the row's line where one stands (`LinkRooms::is_waited_on`), else the
-    /// session's read, and its close once that began (`Session::rest_for_groups`): each is woken by the
+    /// session's read, and its close once that began (`Session::rest_for_room`): each is woken by the
     /// stack as the room comes, and what is told of it asks the socket once.
     ///
     /// Beside it, in the same word ([`IFACE_ASKED`]), whether the JOIN that waits had the host asked for

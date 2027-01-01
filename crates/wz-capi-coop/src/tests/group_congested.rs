@@ -1760,7 +1760,7 @@ fn a_full_groups_socket_is_open_until_the_put_that_waits_for_it_lets_go_of_it() 
 /// The socket a close waits on for its full group's room is closed by no other close while the wait names
 /// it: a second close of the session, made by another thread, ends beside the wait, and the socket goes
 /// as the wait lets go of it. The CONTROL is that the second close ran inside the wait. Turned red by a
-/// close that names the group's socket and holds nothing of it (`Session::rest_for_groups`).
+/// close that names the group's socket and holds nothing of it (`Session::rest_for_room`).
 #[cfg(all(wz_behind_waiters, feature = "liveliness"))]
 #[test]
 fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it() {

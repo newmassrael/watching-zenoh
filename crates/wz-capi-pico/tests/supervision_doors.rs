@@ -4,8 +4,9 @@
 //! The node's supervisor driven through the C doors (the deadline the application feeds, an
 //! instrument of the observation plane).
 //!
-//! One test, in a process of its own, because the supervisor is the process's: the arms run in
-//! order against it. They run in a simulation of the model checker (`wz_host_sync::model`), whose
+//! In a process of their own, because the supervisor is the process's: the arms of the first test
+//! run in order against it, and each other test leaves no checkpoint supervised and no callback set.
+//! They run in a simulation of the model checker (`wz_host_sync::model`), whose
 //! clock is the one the supervisor reads and moves only where the test sleeps: a deadline of
 //! 100 ms is missed by a sleep of 250 ms and by nothing else, however long the host keeps the
 //! test's thread between two doors.
@@ -17,7 +18,10 @@
 
 use wz_test_panics as _;
 
+use std::cell::Cell;
 use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use wz_capi_pico::closures::{
@@ -234,4 +238,153 @@ fn arms() {
         1,
         "a cleared hook does not run"
     );
+    // The next test starts with no checkpoint supervised.
+    assert_eq!(zext_supervision_stop(0), Z_OK);
+}
+
+/// What a test's callback saw and does.
+#[derive(Default)]
+struct Tally {
+    calls: Cell<usize>,
+    last: Cell<Option<zext_supervision_expiry_t>>,
+    drops: Cell<usize>,
+    /// The drops there were as its last call returned.
+    drops_in_the_call: Cell<usize>,
+    /// The tallies of the closures its call sets in its place, in order.
+    then: Cell<Option<[core::ptr::NonNull<Tally>; 2]>>,
+    /// Whether its call clears the callback.
+    clears: Cell<bool>,
+}
+
+unsafe extern "C" fn on_expiry(event: *const Lent, context: *mut c_void) {
+    let tally = &*context.cast::<Tally>();
+    tally.calls.set(tally.calls.get() + 1);
+    tally
+        .last
+        .set(Some(*event.cast::<zext_supervision_expiry_t>()));
+    for next in tally.then.get().into_iter().flatten() {
+        assert_eq!(set(&mut tallied(next.as_ref())), Z_OK);
+    }
+    if tally.clears.get() {
+        assert_eq!(clear(), Z_OK);
+    }
+    tally.drops_in_the_call.set(tally.drops.get());
+}
+
+unsafe extern "C" fn on_drop(context: *mut c_void) {
+    let tally = &*context.cast::<Tally>();
+    tally.drops.set(tally.drops.get() + 1);
+}
+
+fn tallied(tally: &Tally) -> zext_owned_closure_supervision_t {
+    let mut owned = zext_owned_closure_supervision_t {
+        context: null_mut(),
+        call: None,
+        drop: None,
+    };
+    let context = tally as *const Tally as *mut c_void;
+    // SAFETY: a local closure the constructor fills.
+    let rc =
+        unsafe { zext_closure_supervision(&mut owned, Some(on_expiry), Some(on_drop), context) };
+    assert_eq!(rc, Z_OK);
+    owned
+}
+
+fn set(owned: &mut zext_owned_closure_supervision_t) -> ZResult {
+    // SAFETY: a closure built above, moved once.
+    unsafe { zext_supervision_set_callback(zext_closure_supervision_move(owned)) }
+}
+
+fn clear() -> ZResult {
+    // SAFETY: a null callback clears.
+    unsafe { zext_supervision_set_callback(null_mut()) }
+}
+
+/// Have `checkpoint` miss a deadline of a millisecond on the simulation's clock, and be looked at.
+fn expire(checkpoint: u8) {
+    assert_eq!(zext_supervision_start(checkpoint, 1), Z_OK);
+    wz_host_sync::sleep_ms(1);
+    assert_eq!(zext_supervision_check(), Z_OK);
+    assert_eq!(state(checkpoint), (Z_OK, ZEXT_SUPERVISION_EXPIRED));
+    assert_eq!(zext_supervision_stop(checkpoint), Z_OK);
+}
+
+/// The callback set is called with the checkpoint and the bytes filled; the closure is taken, and
+/// a replacement while no call runs drops the old one at once, as a clear drops the last. Turned
+/// red by a closure left with its owner, or by a drop run twice or not at all.
+#[test]
+fn a_callback_replaced_while_idle_is_dropped_at_once_and_null_clears() {
+    wz_host_sync::model::simulate(|| {
+        let (first, second) = (Tally::default(), Tally::default());
+        let mut owned = tallied(&first);
+        assert_eq!(set(&mut owned), Z_OK);
+        assert!(
+            owned.context.is_null() && owned.call.is_none() && owned.drop.is_none(),
+            "the closure is taken"
+        );
+        expire(1);
+        assert_eq!(first.calls.get(), 1);
+        assert_eq!(
+            first.last.get(),
+            Some(zext_supervision_expiry_t {
+                struct_size: size_of::<zext_supervision_expiry_t>(),
+                checkpoint: 1,
+                reserved: Default::default(),
+            })
+        );
+        assert_eq!(set(&mut tallied(&second)), Z_OK);
+        assert_eq!(first.drops.get(), 1, "the replaced one is dropped at once");
+        expire(0);
+        assert_eq!((first.calls.get(), second.calls.get()), (1, 1));
+        assert_eq!(clear(), Z_OK);
+        assert_eq!(second.drops.get(), 1, "a clear drops the callback");
+        expire(0);
+        assert_eq!(second.calls.get(), 1, "no callback runs once it is cleared");
+        assert_eq!(clear(), Z_OK, "clearing none is not an error");
+    });
+}
+
+/// A closure with no call clears the callback, and its drop runs at once.
+#[test]
+fn a_closure_with_no_call_clears_the_callback_and_is_dropped() {
+    wz_host_sync::model::simulate(|| {
+        let (set_first, empty) = (Tally::default(), Tally::default());
+        assert_eq!(set(&mut tallied(&set_first)), Z_OK);
+        let mut owned = tallied(&empty);
+        owned.call = None;
+        assert_eq!(set(&mut owned), Z_OK);
+        assert_eq!((set_first.drops.get(), empty.drops.get()), (1, 1));
+        expire(1);
+        assert_eq!((set_first.calls.get(), empty.calls.get()), (0, 0));
+    });
+}
+
+/// From inside its own call a callback may be replaced as often as the program likes, and
+/// cleared: neither is refused, the one being called is dropped when its call has returned and
+/// not before, and one that never was called is dropped as it is replaced. Turned red by a
+/// replacement refused, waited for, or dropped inside the call it ends.
+#[test]
+fn a_callback_replaced_and_cleared_from_its_own_call_is_dropped_after_it() {
+    wz_host_sync::model::simulate(|| {
+        let (outer, between, last) = (Tally::default(), Tally::default(), Tally::default());
+        outer.then.set(Some(
+            [&between, &last].map(core::ptr::NonNull::<Tally>::from),
+        ));
+        last.clears.set(true);
+        assert_eq!(set(&mut tallied(&outer)), Z_OK);
+        expire(1);
+        assert_eq!((outer.calls.get(), outer.drops.get()), (1, 1));
+        assert_eq!(
+            outer.drops_in_the_call.get(),
+            0,
+            "its call had not returned"
+        );
+        assert_eq!((between.calls.get(), between.drops.get()), (0, 1));
+        assert_eq!((last.calls.get(), last.drops.get()), (0, 0));
+        expire(0);
+        assert_eq!((last.calls.get(), last.drops.get()), (1, 1));
+        assert_eq!(last.drops_in_the_call.get(), 0);
+        expire(0);
+        assert_eq!(last.calls.get(), 1, "it cleared itself");
+    });
 }
