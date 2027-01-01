@@ -45,7 +45,12 @@ pub(in crate::engine) struct Tries;
 
 /// Of a [`PlaceKey`] whose take waits for whatever holds the place now. Named in the forms that have a
 /// door which takes such a key ([`RowSite::lend_told_under`], [`RowSite::hold_send_under`]).
-#[cfg(any(wz_lends_actions, wz_owes_answers, feature = "group"))]
+#[cfg(any(
+    wz_lends_actions,
+    wz_owes_answers,
+    feature = "group",
+    all(test, wz_request_waits)
+))]
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct Waits;
 
@@ -395,7 +400,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> cor
     wz_owes_answers,
     wz_keeps_between,
     feature = "group",
-    feature = "app-transport"
+    feature = "app-transport",
+    all(test, wz_request_waits)
 ))]
 pub(in crate::engine) struct PlaceTurn<
     's,
@@ -411,10 +417,16 @@ pub(in crate::engine) struct PlaceTurn<
     _of: PhantomData<&'s Session<L, C, Abi>>,
     #[cfg(wz_send_lock)]
     _send: Option<SendHeld<'s>>,
-    #[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
+    #[cfg(all(
+        wz_one_lock,
+        any(wz_owes_answers, feature = "group", all(test, wz_request_waits))
+    ))]
     core: CoreGuard<'s, L, C, Abi>,
     // Held alone where nothing asks the turn what the place is taken with ([`Self::key`]).
-    #[cfg(all(wz_one_lock, not(any(wz_owes_answers, feature = "group"))))]
+    #[cfg(all(
+        wz_one_lock,
+        not(any(wz_owes_answers, feature = "group", all(test, wz_request_waits)))
+    ))]
     _core: CoreGuard<'s, L, C, Abi>,
 }
 
@@ -451,7 +463,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_owes_answers,
         wz_keeps_between,
         feature = "group",
-        feature = "app-transport"
+        feature = "app-transport",
+        all(test, wz_request_waits)
     ))]
     fn turn_of<'s>(
         &'s self,
@@ -466,9 +479,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _of: PhantomData,
             #[cfg(wz_send_lock)]
             _send: send,
-            #[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
+            #[cfg(all(
+                wz_one_lock,
+                any(wz_owes_answers, feature = "group", all(test, wz_request_waits))
+            ))]
             core: self.lock(),
-            #[cfg(all(wz_one_lock, not(any(wz_owes_answers, feature = "group"))))]
+            #[cfg(all(
+                wz_one_lock,
+                not(any(wz_owes_answers, feature = "group", all(test, wz_request_waits)))
+            ))]
             _core: self.lock(),
         }
     }
