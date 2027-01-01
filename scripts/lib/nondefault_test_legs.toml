@@ -7961,6 +7961,8 @@
 "wz-capi-pico:--test=session_region_door:f1340a37" = "wz-capi-pico|hook|--test=session_region_door|"
 "wz-capi-pico:--test=session_region_door:f1340a37 app-transport" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 config-drive" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 config-plan" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 log-sink" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 object-pool-region" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 session-step" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 time-base" = ""
