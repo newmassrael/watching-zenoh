@@ -35,7 +35,8 @@
 //! refusal runs its `drop(context)` before the door returns, and so does its drop, once; it hands on
 //! nothing after; each sample it hands on states its own size, flags that are 0 or 1, no node for a
 //! live sample and the far end for a reply; its phase is one the header names, and
-//! `ZEXT_REPLAY_NO_SUBSCRIBER` once dropped.
+//! refused with `ZEXT_ERR_NULL` once dropped. This target is one thread, so no callback runs past a
+//! drop and the closure's drop has run as it returns.
 
 #![no_main]
 
@@ -450,23 +451,20 @@ unsafe extern "C" fn on_replayed(sample: *const Lent, context: *mut c_void) {
         core::mem::size_of_val(verdict),
         "a replayed sample's verdict states a size other than its struct's"
     );
-    let len = usize::from(sample.zid_len);
-    assert!(
-        len <= sample.zid.len(),
-        "a replayed sample's node of {len} bytes"
-    );
-    if sample.from_replay {
-        assert_eq!(
-            &sample.zid[..len],
-            &FIXTURE_LISTENER_ZID[..],
-            "a reply names a node other than the far end"
-        );
+    let node = sample.node.id;
+    let named = if sample.from_replay {
+        &FIXTURE_LISTENER_ZID[..]
     } else {
-        assert_eq!(len, 0, "a live sample names a node");
-    }
+        &[]
+    };
+    assert_eq!(
+        &node[..named.len()],
+        named,
+        "a reply names a node other than the far end"
+    );
     assert!(
-        sample.zid[len..].iter().all(|&b| b == 0),
-        "a replayed sample's node is not zero past its length"
+        node[named.len()..].iter().all(|&b| b == 0),
+        "a replayed sample's node is not zero past its length, or a live sample names one"
     );
     seen.samples.set(seen.samples.get() + 1);
 }
@@ -620,7 +618,12 @@ fn replay_read(replay: &Replay) {
             Z_OK,
             "replay_subscriber_poll"
         );
-        let phase = zext_replay_subscriber_get_phase(loaned);
+        let mut phase = u8::MAX;
+        assert_eq!(
+            zext_replay_subscriber_get_phase(loaned, &mut phase),
+            Z_OK,
+            "replay_subscriber_get_phase"
+        );
         assert!(
             phase <= ZEXT_REPLAY_ROUND_LIVE,
             "a replay subscriber in phase {phase}"
@@ -645,9 +648,10 @@ fn replay_drop(mut replay: Replay) {
             "a replay subscriber's drop did not run its drop(context)"
         );
         let loaned = zext_replay_subscriber_loan(&replay.owned);
+        let mut phase = u8::MAX;
         assert_eq!(
-            zext_replay_subscriber_get_phase(loaned),
-            ZEXT_REPLAY_NO_SUBSCRIBER,
+            zext_replay_subscriber_get_phase(loaned, &mut phase),
+            Z_ERR_NULL,
             "a dropped replay subscriber has a phase"
         );
         assert_eq!(
