@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 6f8812fd0cabdfea593116bdbef942e504024d2d0420377068fe8acdeebdb917
+// source-hash: df4db1a6fc7b580db2b09931c59862558fd073459d270788126457414e65a479
 // source: session_fsm_unicast.scxml
 
 
@@ -2839,6 +2839,8 @@ compile_error!("feature `link-capacity` requires `link-admission`, which this bu
 compile_error!("feature `link-capacity` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-loss-detail", not(feature = "link-loss-count")))]
 compile_error!("feature `link-loss-detail` requires `link-loss-count`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-peer", not(feature = "sample-link-peer")))]
+compile_error!("feature `link-peer` requires `sample-link-peer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-pipeline", not(feature = "alloc")))]
 compile_error!("feature `link-pipeline` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "alloc")))]

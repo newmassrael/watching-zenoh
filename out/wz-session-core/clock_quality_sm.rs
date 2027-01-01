@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8bf046d2e8a207562151aa41063ae624fc860914acfe8482ec9686d11232a3b2
+// source-hash: dc575d794c3d90993a51fbbd901f501eca96a745ee42691c15396c5ee6df5ab8
 // source: clock_quality.scxml
 
 
@@ -1418,6 +1418,8 @@ compile_error!("feature `link-capacity` requires `link-admission`, which this bu
 compile_error!("feature `link-capacity` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-loss-detail", not(feature = "link-loss-count")))]
 compile_error!("feature `link-loss-detail` requires `link-loss-count`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-peer", not(feature = "sample-link-peer")))]
+compile_error!("feature `link-peer` requires `sample-link-peer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-pipeline", not(feature = "alloc")))]
 compile_error!("feature `link-pipeline` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "alloc")))]

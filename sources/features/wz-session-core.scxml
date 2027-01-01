@@ -160,7 +160,7 @@
   <sce:feature name="link-history-gate"/>
   <sce:feature name="link-loss-count"/>
   <sce:feature name="link-loss-detail" requires="link-loss-count"/>
-  <sce:feature name="link-peer"/>
+  <sce:feature name="link-peer" requires="sample-link-peer"/>
   <sce:feature name="link-pipeline" requires="alloc"/>
   <sce:feature name="link-quic-datagram"/>
   <sce:feature name="link-report"/>
@@ -243,6 +243,7 @@
   <sce:feature name="rx-request"/>
   <sce:feature name="rx-response"/>
   <sce:feature name="rx-shared-bytes" requires="alloc"/>
+  <sce:feature name="sample-link-peer"/>
   <sce:feature name="sample-verdict"/>
   <sce:feature name="scout-rx-verdicts"/>
   <sce:feature name="scouting-active"/>
