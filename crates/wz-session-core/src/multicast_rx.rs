@@ -528,6 +528,15 @@ where
     R: MulticastStatsRecorder + ?Sized,
 {
     let GroupDatagram { bytes, src, now_ms } = datagram;
+    // The Close a session begins with says whose life begins by the JOIN behind it, so the two are one
+    // message: apart, a Close that came late would end the life it begins.
+    let begun = bytes
+        .strip_prefix(&crate::handshake_encode::MULTICAST_FORMER_CLOSE)
+        .filter(|join| join.first().map(|h| h & 0x1f) == Some(wire_const::T_MID_JOIN));
+    if begun.is_some() {
+        stats.transport_message_received();
+    }
+    let (bytes, whole) = (begun.unwrap_or(bytes), bytes);
     match bytes.first().map(|h| h & 0x1f) {
         Some(wire_const::T_MID_JOIN) => {
             // A JOIN announces its zid; validate (§3.2 rejection rules), then
@@ -538,11 +547,10 @@ where
             let joined = read_join(bytes);
             let done = MessageRead {
                 next: MulticastRxNext::Done,
-                read: Some(
-                    joined
-                        .as_ref()
-                        .and_then(|(_, consumed)| followed(bytes, *consumed)),
-                ),
+                read: Some(joined.as_ref().and_then(|(_, consumed)| {
+                    let ahead = whole.len().saturating_sub(bytes.len());
+                    followed(whole, ahead.saturating_add(*consumed))
+                })),
             };
             let read = joined.and_then(|(view, _)| {
                 let named = named_body(&view)?;
@@ -600,6 +608,7 @@ where
                         src,
                         terms,
                         judges_rejoin: !pico,
+                        begins: begun.is_some(),
                         // R2417 — the member's protocol PATCH level, off the SAME beacon: the
                         // level is the sole gate on reading its fragment chains under the
                         // `0x2 First` / `0x3 Drop` rules, and both references read it from
@@ -692,20 +701,7 @@ where
         }
         Some(wire_const::T_MID_CLOSE) => {
             stats.transport_message_received();
-            if bytes.get(1) != Some(&crate::handshake_encode::MULTICAST_FORMER_REASON) {
-                return MessageRead::unread(MulticastRxNext::Close);
-            }
-            // The Close a node begins with. Heard behind the JOIN it was sent ahead of, the life it
-            // ends is over by that JOIN, and the one that JOIN began goes on.
-            if !dispatcher.get(on_event.hold()).begins_at(src) {
-                let lost = dispatcher
-                    .exclusive(on_event.hold())
-                    .ends_former(src, &mut *on_evict);
-                if let Some(lost) = lost {
-                    on_event.event(IterationEvent::MulticastPeerLost(lost));
-                }
-            }
-            MessageRead::unread(MulticastRxNext::Done)
+            MessageRead::unread(MulticastRxNext::Close)
         }
         _ => MessageRead::unread(MulticastRxNext::Done),
     }
@@ -1017,9 +1013,8 @@ fn hand_unmet<M, F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
         return;
     };
     let node = crate::unmet::UnmetFrame::node(src);
-    unmet.let_go(now_ms, None);
     {
-        let mut kept = unmet.of(&node);
+        let mut kept = unmet.of(&node, now_ms);
         loop {
             let mut held = Held::of(&mut *on_event);
             let Some((frame, records)) = kept.next() else {
@@ -3454,41 +3449,54 @@ mod batch_walk_tests {
         assert_eq!(again.len(), 1, "a readmission is an arrival, not a refresh");
     }
 
-    /// The Close a node begins with ends no life but one before: heard behind the node's first JOIN it
-    /// is stepped over, and once the member sent anything it ends the member, told as a node that says
-    /// it goes is, and the node is met again at its next JOIN. The CONTROLs are the Close of a node that
-    /// goes, which the walk hands back at any time, and either from an address no member is at. Turned
-    /// red by a first Close read as a departure whatever it is heard behind
-    /// (`MulticastDispatcher::begins_at`), or by one that ends nothing
-    /// (`MulticastDispatcher::ends_former`).
+    /// The Close a node begins with is read with the JOIN behind it, as one message: it ends the member of
+    /// another node at the address, told as one that said it goes, and none of the JOIN's own node, however
+    /// much was heard of it; and what follows the JOIN in the datagram is read. The CONTROLs are that Close
+    /// alone and a node's that goes ahead of a JOIN, which the walk hands back. Turned red by a Close read
+    /// apart from its JOIN (`group_control`), by the JOIN's node let go of for it, or by a walk that goes
+    /// on from the JOIN's end as if no Close were ahead of it.
     #[test]
-    fn the_close_a_node_begins_with_ends_no_member_its_join_began() {
+    fn the_close_a_node_begins_with_is_read_with_its_join() {
+        const NODE: [u8; 4] = [0x22; 4];
         let local = params(&[0x11; 4]);
-        let former = crate::handshake_encode::multicast_close_of_former();
-        let mut goes = [0u8; 2];
-        crate::handshake_encode::encode_multicast_close_into_slice(&mut goes).expect("it fits");
-        for (joined, sent, ends) in [(false, false, 0), (true, false, 0), (true, true, 1)] {
+        let former = crate::handshake_encode::MULTICAST_FORMER_CLOSE;
+        let begins = [&former[..], &peer_join(&NODE), &frame_at(0, true)].concat();
+        for (stood, sent, ends) in [
+            (None, false, 0),
+            (Some(NODE), false, 0),
+            (Some(NODE), true, 0),
+            (Some([0x33; 4]), false, 1),
+            (Some([0x33; 4]), true, 1),
+        ] {
             let mut d = running::<4>();
-            if joined {
-                heard_of(&mut d, &local, &peer_join(&[0x22; 4]), 1_000);
+            if let Some(stood) = stood {
+                heard_of(&mut d, &local, &peer_join(&stood), 1_000);
             }
             if sent {
                 heard_of(&mut d, &local, &frame_at(0, true), 1_000);
             }
+            let heard = heard_of(&mut d, &local, &begins, 1_000);
+            let right = Heard {
+                polls: 1,
+                lost: alloc::vec![MulticastPeerLostReason::Closed; ends],
+                arrived: usize::from(stood != Some(NODE)),
+            };
+            assert_eq!(heard, right, "{stood:?}, {sent}");
+            assert_eq!(d.active_peers(), 1, "{stood:?}, {sent}");
+        }
+        let mut goes = [0u8; 2];
+        crate::handshake_encode::encode_multicast_close_into_slice(&mut goes).expect("it fits");
+        let ahead = [&goes[..], &peer_join(&NODE)].concat();
+        for goes in [&former[..], &goes, &ahead] {
+            let mut d = running::<4>();
+            heard_of(&mut d, &local, &peer_join(&NODE), 1_000);
             let next =
-                dispatch_multicast_inbound(&mut d, &local, &goes, PEER, 1_000, &mut |_| {}, &());
-            assert_eq!(next, MulticastRxNext::Close, "CONTROL: {joined}, {sent}");
-            let heard = heard_of(&mut d, &local, &former, 1_000);
-            let lost = alloc::vec![MulticastPeerLostReason::Closed; ends];
-            assert_eq!(heard.lost, lost, "{joined}, {sent}");
-            let stands = usize::from(joined) - ends;
-            assert_eq!(d.active_peers(), stands, "{joined}, {sent}");
-            let again = heard_of(&mut d, &local, &peer_join(&[0x22; 4]), 1_001);
-            assert_eq!(again.arrived, 1 - stands, "{joined}, {sent}");
+                dispatch_multicast_inbound(&mut d, &local, goes, PEER, 1_000, &mut |_| {}, &());
+            assert_eq!(next, MulticastRxNext::Close, "CONTROL: {goes:02x?}");
         }
     }
 
-    /// One empty `Frame` at `sn` (below 0x80, one byte on the wire) on the reliable or the
+    /// One empty `Frame` at `sn` (below 0x80, one byte on the wire)    /// One empty `Frame` at `sn` (below 0x80, one byte on the wire) on the reliable or the
     /// best-effort channel.
     fn frame_at(sn: u8, reliable: bool) -> Vec<u8> {
         let channel = if reliable {

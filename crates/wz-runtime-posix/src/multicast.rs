@@ -796,6 +796,9 @@ impl<'a> Plan<'a> {
 
     /// Read `cfg` into this unpinned plan as a link's ([`Self::of_link`]), where its caller holds it:
     /// the hop limit of what the link sends, none for the system's.
+    // Out of line, as the joining and the reading of what the link stands on are: what each asks the
+    // host with lies under no socket the link is made of.
+    #[inline(never)]
     fn link_into(&mut self, cfg: &SocketConfig<'a>) -> Result<Option<u8>, PlanError> {
         self.resolve_into(cfg)?;
         // A build without `multicast-locator-keys` states no hop limit and no send address, so the
@@ -965,16 +968,13 @@ impl<S> OwnSockets<S> {
             len: 0,
             next: 0,
         };
-        let mut row = kept::try_box(row).map_err(|_| MulticastError::NoMemory)?;
-        for group in groups {
-            let socket = lay(*group)?;
-            let at = row.len;
-            if let Some(place) = row.sockets.get_mut(at) {
-                *place = Some(socket);
-                row.len += 1;
-            }
+        let mut laid = kept::try_box(row).map_err(|_| MulticastError::NoMemory)?;
+        let row = &mut *laid;
+        for (place, group) in row.sockets.iter_mut().zip(groups) {
+            *place = Some(lay(*group)?);
+            row.len += 1;
         }
-        Ok(Self(Some(row)))
+        Ok(Self(Some(laid)))
     }
 
     /// Whether the sockets of `by`, the link laid again, each took the place of one of these, which
@@ -984,12 +984,21 @@ impl<S> OwnSockets<S> {
     where
         S: MulticastSocket,
     {
-        let mut laid = by.0.iter_mut().flat_map(|row| row.sockets.iter_mut());
-        let mut next = || laid.next().and_then(Option::take);
-        self.each().all(|old| {
+        if self.len() != by.len() {
+            return false;
+        }
+        let Some(row) = &mut by.0 else {
+            return true;
+        };
+        // Both rows hold their sockets from the first place on.
+        for (old, new) in self.each().zip(&mut row.sockets) {
+            let taken = old.number().zip(new.take());
             // SAFETY: the row holds the old socket open here.
-            (old.number().zip(next())).is_some_and(|(number, new)| unsafe { new.take_number(number) })
-        }) && next().is_none()
+            if !taken.is_some_and(|(number, new)| unsafe { new.take_number(number) }) {
+                return false;
+            }
+        }
+        true
     }
 
     fn is_none(&self) -> bool {
@@ -1001,7 +1010,9 @@ impl<S> OwnSockets<S> {
     }
 
     fn each(&self) -> impl Iterator<Item = &S> {
-        (self.0.iter()).flat_map(|row| row.sockets.iter().flatten())
+        // One slice walked, and not a walk of rows of which there is one.
+        let sockets = self.0.as_ref().map_or(&[][..], |row| &row.sockets);
+        sockets.iter().flatten()
     }
 
     /// Have the reader read the next socket, the one it read taking its place here.
@@ -1110,6 +1121,7 @@ enum Laid {
 impl Stands {
     /// What a link of `plan` stands on; `None` for one the system's routing sends, which stands on
     /// no interface, and one whose interface the system named none of.
+    #[inline(never)]
     fn of(plan: &Plan<'_>, cfg: &SocketConfig<'_>) -> Option<Self> {
         let own = plan.local.ip();
         if own.is_unspecified() {
@@ -1605,17 +1617,18 @@ pub fn lay_link<S: MulticastSocket>(
     port: u16,
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    lay_link_told(group, port, cfg, Told::OwnGroups, 0)
+    lay_link_told(group, port, cfg, Told::OwnGroups, 0, true)
 }
 
 /// [`lay_link`] whose joined sockets tell what `told` says, for a holder that reads those of
-/// `most` groups beside the link's own.
+/// `most` groups beside the link's own, and whose receives wait where it `waits`.
 fn lay_link_told<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     cfg: &SocketConfig<'_>,
     told: Told,
     most: usize,
+    waits: bool,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
@@ -1649,7 +1662,7 @@ fn lay_link_told<S: MulticastSocket>(
             },
         )?;
     }
-    readies_joined(&plan, &read.socket, &write.socket, cfg, told)?;
+    readies_joined(&plan, &read.socket, &write.socket, cfg, told, waits)?;
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
     if let Some(dscp) = cfg.sends.dscp {
@@ -1660,7 +1673,7 @@ fn lay_link_told<S: MulticastSocket>(
         plan.group = group;
         let read = joined_on::<S>(&plan, plan.link_bind_addr(port), false, cfg.loopback, told)
             .map_err(MulticastError::Socket)?;
-        readies_joined(&plan, &read.socket, &write.socket, cfg, told)?;
+        readies_joined(&plan, &read.socket, &write.socket, cfg, told, waits)?;
         Ok(read.socket)
     })?;
     #[cfg(not(feature = "host-multicast"))]
@@ -1680,7 +1693,7 @@ fn lay_link_told<S: MulticastSocket>(
 
 /// Have the joined socket `read` of `plan`'s group take what its link's reader keeps, as much as its
 /// locator states or a group needs: what `write`, the link's send socket, sends comes back to it,
-/// and need not wake its reader.
+/// and need not wake its reader. Its receive waits where that reader `waits` in it.
 // Out of line: the socket of the link's group and those of its `#join=` groups are made ready by it.
 #[inline(never)]
 fn readies_joined<S: MulticastSocket>(
@@ -1689,6 +1702,7 @@ fn readies_joined<S: MulticastSocket>(
     write: &S,
     cfg: &SocketConfig<'_>,
     told: Told,
+    waits: bool,
 ) -> Result<(), MulticastError<S::Error>> {
     #[cfg(feature = "group-own-source-filter")]
     if told == Told::OwnGroups || plan.group.is_ipv6() {
@@ -1709,8 +1723,11 @@ fn readies_joined<S: MulticastSocket>(
     if !states_receive_buffer(cfg) {
         widen_receive(read, write);
     }
-    let _ = (plan, read, write, cfg, told);
-    Ok(())
+    let _ = (plan, write, cfg, told);
+    if waits {
+        return Ok(());
+    }
+    read.make_nonblocking().map_err(MulticastError::Socket)
 }
 
 /// The bytes a group's joined socket is asked to hold where its locator states none: two of the
@@ -1806,11 +1823,7 @@ fn bind_link_told<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
     told: Told,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    let link = lay_link_told::<S>(group, port, cfg, told, Beside::<S>::MOST)?;
-    for read in core::iter::once(&link.read).chain(link.beside.each()) {
-        read.make_nonblocking().map_err(MulticastError::Socket)?;
-    }
-    Ok(link)
+    lay_link_told(group, port, cfg, told, Beside::<S>::MOST, false)
 }
 
 /// The joined socket of `plan` bound shared at `at`: every group of the plan joined
@@ -1819,6 +1832,7 @@ fn bind_link_told<S: MulticastSocket>(
 /// a link's and a scouting window's joined sockets are made by. A link sends nothing on it, so what
 /// shapes a send is a scouting socket's to set ([`scout_joined`]), as zenoh-pico's listening socket
 /// is given no egress.
+#[inline(never)]
 fn joined_on<S: MulticastSocket>(
     plan: &Plan,
     at: SocketAddr,
@@ -5110,6 +5124,34 @@ mod tests {
             let twice = [[IpAddr::V4(GROUP), other], [other, other]];
             for joins in &twice {
                 assert_eq!(link(joins), Some(PlanError::JoinedTwice.into()), "{joins:?}");
+            }
+        }
+
+        /// The sockets of a link laid again take the places of the old ones where there are as many and the
+        /// host puts each there: not where one is over on either side, and not where the host refuses one,
+        /// as this one refuses each. Turned red by a socket left over and told as taken
+        /// (`OwnSockets::is_replaced_by`), or by a refusal passed over.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[test]
+        fn a_link_laid_again_takes_the_place_of_as_many_sockets() {
+            let others = [[224, 0, 0, 233], [224, 0, 0, 234]].map(IpAddr::from);
+            let beside = |count| {
+                let cfg = SocketConfig {
+                    iface: Some(LOOPBACK_IFACE),
+                    extra_joins: &others[..count],
+                    ..SocketConfig::default()
+                };
+                let link = bind_link::<NoHost>(IpAddr::V4(GROUP), 7446, &cfg);
+                link.expect("a link").beside
+            };
+            for (old, new, taken) in [
+                (0, 0, true),
+                (0, 1, false),
+                (1, 0, false),
+                (1, 1, false),
+                (1, 2, false),
+            ] {
+                assert_eq!(beside(old).is_replaced_by(beside(new)), taken, "{old} {new}");
             }
         }
 

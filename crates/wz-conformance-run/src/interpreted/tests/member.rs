@@ -175,35 +175,53 @@ impl Member {
 }
 
 impl SystemAdapter for Member {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+    fn start(&mut self) -> Result<RunsOn, TestSystemFailure> {
+        self.writer.start()
+    }
+
+    fn send(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+        now: Instant,
+    ) -> Result<(), TestSystemFailure> {
         let Crossing::Octets { octets, .. } = crossing else {
             panic!("a message of a codec crosses as its octets");
         };
         if system_port == LINK {
-            return self.receives(octets, now);
+            self.receives(octets, now);
+            return Ok(());
         }
         let opened = self.writer.listens;
         let opens = octets.windows(9).any(|at| at == b"listen_on");
         if opens && self.writer.fault == Fault::Silent {
-            return;
+            return Ok(());
         }
-        self.writer.send(system_port, crossing, now);
+        let sent = self.writer.send(system_port, crossing, now);
         if self.writer.listens && !opened {
             self.joins(now);
         }
+        sent
     }
 
-    fn next_input(&self) -> Option<Instant> {
-        self.writer.next_input()
+    fn next_input(&mut self, until: Option<Instant>) -> Result<Option<Instant>, TestSystemFailure> {
+        self.writer.next_input(until)
     }
 
-    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
-        let mut due = self.writer.take_inputs_due(now);
+    fn take_inputs_due(
+        &mut self,
+        now: Instant,
+    ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
+        let mut due = self.writer.take_inputs_due(now)?;
         for (port, crossing) in &mut due {
             if let (LINK, Crossing::Octets { type_name, .. }) = (port.as_str(), crossing) {
                 *type_name = "batch".to_string();
             }
         }
-        due
+        Ok(due)
+    }
+
+    fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+        Ok(())
     }
 }

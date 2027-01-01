@@ -69,7 +69,11 @@ extern "C" {
  * sent before it; the program's log says when it first happens, and at each
  * doubling of the count. Only then may a program that answers from what its
  * subscriber was handed answer with a value the asking node wrote after it
- * asked. While the session is open the query is late and not lost. A node
+ * asked. While its link is up the query is late and not lost, however long the
+ * link has no room. Two sessions that ask each other more queries than that
+ * place keeps, with no room left on the link either way, both stand still: the
+ * link between them ends then, by its lease within two of them at the latest,
+ * and every get that waited on it ends with it. A node
  * whose next write must never reach the answer writes once every reply of its
  * get has come. The queries of a group do not wait so.
  *

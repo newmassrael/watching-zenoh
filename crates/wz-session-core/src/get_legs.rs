@@ -36,7 +36,7 @@ use crate::bounded::{room, rows_of, rows_of_mut};
 pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
     owed: LegPlaces<WORDS>,
     /// Ahead, the debt of each group the get was asked of (`GroupDebt`); behind, in the words those
-    /// leave, which members owe it (`member_bit`).
+    /// leave, which members owe it (`member_word`).
     groups: [u32; GROUPS],
 }
 
@@ -89,88 +89,109 @@ fn asks_group(groups: &[u32]) -> bool {
 }
 
 /// How many of the words of `groups` are debts: the first ones.
+// The walks of a column's debts are the rare get's, one asked of a group, and each is one body out of
+// line: written into the bodies that end a leg, they would lie in every other get's.
+#[cold]
+#[inline(never)]
 fn debts(groups: &[u32]) -> usize {
-    if !asks_group(groups) {
-        return 0;
-    }
-    let last = groups
-        .iter()
-        .position(|debt| debt & GroupDebt::FOLLOWED == 0);
-    last.map_or(groups.len(), |last| last.saturating_add(1))
-}
-
-/// The debt of the group at place `at`, and which of them it is.
-fn debt_of(groups: &[u32], at: usize) -> Option<(usize, GroupDebt)> {
-    (groups.iter().map(|debt| GroupDebt(*debt)))
-        .enumerate()
-        .take(debts(groups))
-        .find(|(_, debt)| debt.place() == at)
-}
-
-/// How many of the words of `groups` each of `debts` debts has for its members' bits.
-fn share(groups: &[u32], debts: usize) -> usize {
-    groups
-        .len()
-        .saturating_sub(debts)
-        .checked_div(debts)
-        .unwrap_or(0)
-}
-
-/// Where the word `word` of the `nth` debt's `share` lies: from the back, so the first group's bits stay
-/// where they are as another group is asked.
-fn bits_at(groups: &[u32], nth: usize, share: usize, word: usize) -> usize {
-    let behind = nth.saturating_mul(share).saturating_add(word);
-    groups.len().saturating_sub(behind.saturating_add(1))
-}
-
-/// Make the word past the `held` debts one more of them, as no debt yet: the shares of the bits narrow,
-/// and a member whose bit goes with that is told apart from none since.
-fn hold_another(groups: &mut [u32], held: usize) {
-    let (had, has) = (share(groups, held), share(groups, held.saturating_add(1)));
-    for nth in 1..held {
-        for word in 0..has {
-            let from = bits_at(groups, nth, had, word);
-            let to = bits_at(groups, nth, has, word);
-            let bits = groups.get(from).copied();
-            if let (Some(bits), Some(into)) = (bits, groups.get_mut(to)) {
-                *into = bits;
-            }
+    let mut held = 0usize;
+    while let Some(debt) = groups.get(held).filter(|debt| **debt != 0) {
+        held = held.wrapping_add(1);
+        if debt & GroupDebt::FOLLOWED == 0 {
+            break;
         }
     }
-    if let Some(debt) = groups.get_mut(held) {
-        *debt = 0;
+    held
+}
+
+/// Which of the words of `groups` is the debt of the group at place `at`, past them all where none is.
+#[cold]
+#[inline(never)]
+fn debt_of(groups: &[u32], at: usize) -> usize {
+    let mut nth = 0usize;
+    while let Some(debt) = groups.get(nth) {
+        if GroupDebt(*debt).place() == at {
+            return nth;
+        }
+        if debt & GroupDebt::FOLLOWED == 0 {
+            break;
+        }
+        nth = nth.wrapping_add(1);
     }
-    if let Some(last) = held.checked_sub(1).and_then(|last| groups.get_mut(last)) {
-        *last |= GroupDebt::FOLLOWED;
+    groups.len()
+}
+
+/// The Finals of the debt of the group at place `at`, 0 where there is none.
+fn finals_of(groups: &[u32], at: usize) -> u16 {
+    let debt = groups.get(debt_of(groups, at));
+    debt.map_or(0, |debt| GroupDebt(*debt).finals())
+}
+
+/// How many of `words` words each of `debts` debts has for its members' bits, beside its own.
+fn share(words: usize, debts: usize) -> usize {
+    words
+        .checked_div(debts)
+        .map_or(0, |each| each.saturating_sub(1))
+}
+
+/// Where of `words` words the word `word` of the `nth` debt's `share` lies: from the back, so the first
+/// group's bits stay where they are as another group is asked.
+fn bits_at(words: usize, nth: usize, share: usize, word: usize) -> usize {
+    // The shares of the debts lie in the words, so none of it wraps.
+    let behind = nth.wrapping_mul(share).wrapping_add(word);
+    words.wrapping_sub(behind).wrapping_sub(1)
+}
+
+/// The word `to` of `groups` made what the word `from` is, or 0 for one past them.
+// Out of line: the walk that moves the bits word by word is then no vector of either.
+#[cold]
+#[inline(never)]
+fn move_word(groups: &mut [u32], from: usize, to: usize) {
+    let bits = groups.get(from).copied().unwrap_or(0);
+    if let Some(into) = groups.get_mut(to) {
+        *into = bits;
     }
 }
 
 /// Hold `debt` in the first word whose debt has ended, its place one whose bit `owed` does not set, or
-/// in one more, no member owing it yet: whether there was one.
-// Out of line, as is the count below: a get asked of groups is the rare one, and the body that ends a
-// leg of any other holds neither.
+/// in one more, no member owing it yet: whether there was one. One more narrows the shares of the bits,
+/// and a member whose bit goes with that is told apart from none since.
 #[cold]
 #[inline(never)]
 fn hold_group(groups: &mut [u32], owed: &[u64], debt: GroupDebt) -> bool {
-    let held = debts(groups);
-    let ended =
-        (groups.iter().take(held)).position(|debt| !bit_set(owed, GroupDebt(*debt).place()));
-    let nth = ended.unwrap_or(held);
-    if nth >= groups.len() {
+    let (words, held) = (groups.len(), debts(groups));
+    let mut nth = 0usize;
+    while nth < held
+        && (groups.get(nth)).is_some_and(|debt| bit_set(owed, GroupDebt(*debt).place()))
+    {
+        nth = nth.wrapping_add(1);
+    }
+    if nth >= words {
         return false;
     }
-    if ended.is_none() {
-        hold_another(groups, held);
+    let holds = held.max(nth.wrapping_add(1));
+    let (had, has) = (share(words, held), share(words, holds));
+    // In the order of the debts, each share lies at or past where it lay and so clear of those after it.
+    for group in 0..nth.wrapping_add(1) {
+        for word in 0..has {
+            let from = if group < nth {
+                bits_at(words, group, had, word)
+            } else {
+                words
+            };
+            move_word(groups, from, bits_at(words, group, has, word));
+        }
+    }
+    if let Some(ahead) = groups.get_mut(nth.wrapping_sub(1)) {
+        *ahead |= GroupDebt::FOLLOWED;
     }
     if let Some(word) = groups.get_mut(nth) {
-        *word = *word & GroupDebt::FOLLOWED | debt.0;
-    }
-    let share = share(groups, debts(groups));
-    for word in 0..share {
-        let at = bits_at(groups, nth, share, word);
-        if let Some(bits) = groups.get_mut(at) {
-            *bits = 0;
-        }
+        let followed = if nth < held {
+            *word & GroupDebt::FOLLOWED
+        } else {
+            0
+        };
+        *word = debt.0 | followed;
     }
     true
 }
@@ -180,29 +201,42 @@ fn hold_group(groups: &mut [u32], owed: &[u64], debt: GroupDebt) -> bool {
 #[cold]
 #[inline(never)]
 fn group_owes_on(groups: &mut [u32], at: usize) -> bool {
-    let Some((nth, debt)) = debt_of(groups, at) else {
+    let nth = debt_of(groups, at);
+    let Some(word) = groups.get_mut(nth) else {
         return false;
     };
+    let debt = GroupDebt(*word);
     let finals = debt.finals().saturating_sub(1);
-    if let Some(word) = groups.get_mut(nth) {
-        *word = debt.owing(finals);
-    }
+    *word = debt.owing(finals);
     finals > 0
 }
 
-/// Where the bit of the member of the group at place `at` whose records are handed under the tag
-/// `sender` lies: its word, and the bit there. `None` for a link's peer, tagged 0, a member of a row
-/// past the group's bits, and a group the get was not asked of.
+/// The row of the group's member table the tag `sender` names, past every row for a link's peer, tagged 0.
+#[cfg(feature = "session-multicast")]
+fn member_row(sender: u64) -> u64 {
+    crate::wire_id::sender_tag(sender).wrapping_sub(1)
+}
+
+/// The bit of the member tagged `sender` in its word ([`member_word`]).
+#[cfg(feature = "session-multicast")]
+fn member_bit(sender: u64) -> u32 {
+    1u32.wrapping_shl(member_row(sender) as u32)
+}
+
+/// Which word holds the bit of the member of the group at place `at` whose records are handed under the
+/// tag `sender`: past them all for a link's peer, a member of a row past the group's bits, and a group the
+/// get was not asked of.
 #[cfg(feature = "session-multicast")]
 #[cold]
 #[inline(never)]
-fn member_bit(groups: &[u32], at: usize, sender: u64) -> Option<(usize, u32)> {
-    let (nth, _) = debt_of(groups, at)?;
-    let row = crate::wire_id::sender_tag(sender).checked_sub(1)?;
-    let word = usize::try_from(row >> u32::BITS.trailing_zeros()).ok()?;
-    let share = share(groups, debts(groups));
-    let bit = 1u32.wrapping_shl(row as u32);
-    (word < share).then(|| (bits_at(groups, nth, share, word), bit))
+fn member_word(groups: &[u32], at: usize, sender: u64) -> usize {
+    let (words, nth) = (groups.len(), debt_of(groups, at));
+    let word = member_row(sender) >> u32::BITS.trailing_zeros();
+    let share = share(words, debts(groups));
+    if nth >= words || word >= share as u64 {
+        return words;
+    }
+    bits_at(words, nth, share, word as usize)
 }
 
 /// The words of a set of `WORDS`: one where a word names every face, and read as data past that
@@ -362,9 +396,11 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
     /// is no group's the get was asked of.
     pub fn group_finals(&self, at: usize) -> u16 {
-        debt_of(rows_of(&self.groups), at)
-            .filter(|_| self.owes(at))
-            .map_or(0, |(_, debt)| debt.finals())
+        let groups = rows_of(&self.groups);
+        if !asks_group(groups) || !self.owes(at) {
+            return 0;
+        }
+        finals_of(groups, at)
     }
 
     /// The words of the column's places, a bit for each place owing.
@@ -725,15 +761,15 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     #[cfg(feature = "session-multicast")]
     fn member_owes(&self, at: usize, sender: u64) -> Option<bool> {
         let groups = rows_of(&self.groups);
-        let (word, bit) = member_bit(groups, at, sender)?;
-        Some(groups.get(word)? & bit != 0)
+        let bits = groups.get(member_word(groups, at, sender))?;
+        Some(bits & member_bit(sender) != 0)
     }
 
     #[cfg(feature = "session-multicast")]
     fn set_member(&mut self, at: usize, sender: u64, owes: bool) -> Option<bool> {
         let groups = rows_of_mut(&mut self.groups);
-        let (word, bit) = member_bit(groups, at, sender)?;
-        let bits = groups.get_mut(word)?;
+        let word = member_word(groups, at, sender);
+        let (bits, bit) = (groups.get_mut(word)?, member_bit(sender));
         let owed = *bits & bit != 0;
         *bits = if owes { *bits | bit } else { *bits & !bit };
         Some(owed)
@@ -803,15 +839,14 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     fn at_most(&mut self, at: usize, most: u16) -> bool {
         let owed = words_of_mut(&mut self.owed.0);
         let groups = rows_of_mut(&mut self.groups);
-        let Some((nth, debt)) = debt_of(groups, at)
-            .filter(|(_, debt)| debt.finals() > most)
+        let nth = debt_of(groups, at);
+        let Some(debt) = (groups.get_mut(nth))
+            .filter(|debt| GroupDebt(**debt).finals() > most)
             .filter(|_| bit_set(owed, at))
         else {
             return false;
         };
-        if let Some(word) = groups.get_mut(nth) {
-            *word = debt.owing(most);
-        }
+        *debt = GroupDebt(*debt).owing(most);
         if most == 0 {
             clear_bit(owed, at);
         }

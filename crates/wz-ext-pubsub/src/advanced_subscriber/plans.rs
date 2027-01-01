@@ -320,6 +320,18 @@ impl GetParameters {
         parameters
     }
 
+    /// Have the get, one of a history asked for again, ask from the sample `word` names too
+    /// ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)): the bounds stay for a cache that holds
+    /// none of those named. One that does not fit is not named, and its publisher answers with all it has:
+    /// four fit where nothing bounds the history, and none beside a depth and an age of the most digits.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn go_on_from(&mut self, word: u64) {
+        use wz_session_core::text_out::TextOut as _;
+        let mut from = wz_session_core::text_out::FixedText::<16>::new();
+        from.push_hex_u128(u128::from(word));
+        self.push(&["_from=", from.prefix()]);
+    }
+
     /// The parameters of a history's get up to its age: at most `sample_depth` samples of each source.
     // Out of line: the get of a history and that of its rest are asked for by one body, which had this
     // laid out for each.
@@ -386,7 +398,8 @@ impl GetParameters {
 
     /// Write one parameter, the text of `pieces` in order, after the separator when one precedes
     /// it. A parameter that does not fit is left out whole, so what is written stays a list of
-    /// whole parameters; the bound above leaves none out.
+    /// whole parameters; the bound above leaves none out but of those
+    /// [`Self::go_on_from`] adds.
     // Out of line: the flag a get opens with and each parameter a walk writes go through this one
     // body.
     #[inline(never)]

@@ -385,7 +385,7 @@ fn a_set_is_narrowed_to_the_places_kept_or_to_the_first_alone() {
 /// kept as another group is asked. A row past them is told apart from none, as is each of a column whose
 /// words the debts fill, and a word a debt that ended leaves is taken with no member owing. Turned red by
 /// a share that covers a debt or another group's bits (`bits_at`), or by bits left where they lay as the
-/// shares narrow (`hold_another`).
+/// shares narrow (`hold_group`).
 #[cfg(feature = "session-multicast")]
 #[test]
 fn the_members_that_owe_are_kept_beside_the_debts() {

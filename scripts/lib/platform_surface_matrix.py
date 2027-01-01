@@ -142,7 +142,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping, Sequence, TextIO
 
@@ -1920,11 +1919,13 @@ def run_bounded(
     ambient: Mapping[str, str],
     deadline_s: float | None,
     out: TextIO,
+    timer_of: Callable[[float, Callable[[], None]], threading.Timer] = threading.Timer,
 ) -> tuple[list[str], int, bool]:
     """Run `cmd`, relaying its output, and end its whole tree at the deadline.
 
     Returns (lines, return code, whether the deadline ended it). `None` is no
     deadline, for a build whose length is the job's concern, not this leg's.
+    `timer_of` makes what calls at the deadline: the machine's clock, or a test's.
 
     A leg that is one process makes one stalled test erase what every later target
     would have said: the first hosted macOS leg printed nothing for the whole job,
@@ -1943,7 +1944,7 @@ def run_bounded(
             out.write(f"  (stall diagnostics failed: {e})\n")
         kill_tree(proc)
 
-    timer = threading.Timer(deadline_s, expire) if deadline_s is not None else None
+    timer = timer_of(deadline_s, expire) if deadline_s is not None else None
     if timer is not None:
         timer.daemon = True
         timer.start()
@@ -3030,20 +3031,33 @@ def selftest() -> int:
     if os.name != "nt":
         py = sys.executable
         STALL_SAMPLE_S = 1  # a real observation window would only slow the fixture
-        tree = (
-            "import subprocess, sys, time\n"
-            "print('before', flush=True)\n"
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(25)'])\n"
-            "time.sleep(25)\n"
-        )
-        began = time.monotonic()
         stall_log = io.StringIO()
-        stalled, _rc, hung = run_bounded([py, "-c", tree], str(ROOT), os.environ, 1.0, stall_log)
-        expect(
-            "a stalled tree is ended at its deadline",
-            (hung, stalled, time.monotonic() - began < 15),
-            (True, ["before"], True),
-        )
+
+        class WhenSaid(threading.Timer):
+            """A deadline that passes once the run said its line, however long it took to."""
+
+            def run(self) -> None:
+                while "before" not in stall_log.getvalue() and not self.finished.wait(0.01):
+                    pass
+                if not self.finished.is_set():
+                    self.function()
+
+        with tempfile.TemporaryDirectory() as made:
+            outlived = os.path.join(made, "outlived")
+            sleeps = f"import time; time.sleep(25); open({outlived!r}, 'w').close()"
+            tree = (
+                "import subprocess, sys, time\n"
+                f"subprocess.Popen([sys.executable, '-c', {sleeps!r}])\n"
+                "print('before', flush=True)\n"
+                "time.sleep(25)\n"
+            )
+            stalled, _rc, hung = run_bounded([py, "-c", tree], str(ROOT), os.environ, 1.0, stall_log, WhenSaid)
+            # Red when the relay waits for the grandchild: it then came to its own end.
+            expect(
+                "a stalled tree is ended at its deadline",
+                (hung, stalled, os.path.exists(outlived)),
+                (True, ["before"], False),
+            )
         # ...and it is LOOKED AT first: the banner is in the log before the tree is gone,
         # and on a unix host the process listing names the stalled interpreter.
         logged = stall_log.getvalue()
@@ -3053,7 +3067,7 @@ def selftest() -> int:
         STALL_SAMPLE_S = sample_window
         done, done_rc, done_hung = run_bounded(
             [py, "-c", "import sys\nprint('a')\nprint('b')\nsys.exit(3)\n"],
-            str(ROOT), os.environ, 30.0, io.StringIO(),
+            str(ROOT), os.environ, 86400.0, io.StringIO(),
         )
         expect("a command that finishes is not marked stalled", (done, done_rc, done_hung), (["a", "b"], 3, False))
 
