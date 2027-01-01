@@ -397,6 +397,7 @@ fn main() {
     // reads, in a build that keeps what a peer was told.
     println!("cargo:rustc-check-cfg=cfg(wz_send_hold)");
     if data_send
+        && unicast_runtime_items
         && (on("CARGO_FEATURE_CODEC_LINKSTATE")
             || (on("CARGO_FEATURE_LIVELINESS_TOKEN") && on("CARGO_FEATURE_TOLD_ROWS")))
     {
