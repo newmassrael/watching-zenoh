@@ -1607,8 +1607,9 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 /// A member whose link is laid again beneath its session is heard from another address, its numbers
 /// going on, and says its tokens again of itself: its peer is told none of them gone with the address it
 /// left. Where what it says first is lost, with its JOIN or without, one told gone meanwhile is told there
-/// again behind its next beacon, and none is told there twice. The CONTROLs are the one join of the
-/// member, and the address its peer knows it by. Turned red by a link laid again that owes no token
+/// again behind its next beacon, and none is told there twice. It is so too where the member hears nothing
+/// of its peer from then on, whose ask for the tokens would make up for a word the member does not say.
+/// The CONTROLs are the one join of the member, and the address its peer knows it by. Turned red by a link laid again that owes no token
 /// (`GroupNotes::owe_tokens`). Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "connectivity",
@@ -1623,7 +1624,7 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
 ))]
 #[test]
 fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
-    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
@@ -1639,8 +1640,12 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
     const ALL_BUT_JOINS: u8 = 2;
 
     each_seed(|seed| {
-        for first in [NOTHING, ALL, ALL_BUT_JOINS] {
-            let case = format!("first {first}, seed {seed:#x}");
+        let ways = [NOTHING, ALL, ALL_BUT_JOINS];
+        for (first, asks_lost) in ways
+            .into_iter()
+            .flat_map(|first| [(first, false), (first, true)])
+        {
+            let case = format!("first {first}, asks lost {asks_lost}, seed {seed:#x}");
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
@@ -1661,7 +1666,12 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             };
             let loses = Arc::new(AtomicU8::new(NOTHING));
             let now = Arc::clone(&loses);
+            let deaf = Arc::new(AtomicBool::new(false));
+            let hears_none = Arc::clone(&deaf);
             sim.carry_by(move |from, bytes| {
+                if hears_none.load(Relaxed) && from.ip() == other {
+                    return Carried::Lost;
+                }
                 let join = bytes.first().map(|head| head & 0x1f) == Some(wire_const::T_MID_JOIN);
                 let lost = match now.load(Relaxed) {
                     ALL => true,
@@ -1694,6 +1704,7 @@ fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
             }
             turns(1_000);
             // Away for less than its lease, and back from another port.
+            deaf.store(asks_lost, Relaxed);
             loses.store(ALL, Relaxed);
             turns(300);
             loses.store(first, Relaxed);

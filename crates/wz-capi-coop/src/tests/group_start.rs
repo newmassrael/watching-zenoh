@@ -2208,7 +2208,9 @@ fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
 /// it had or another: away within its lease none of them is told gone, and past it each is told gone and
 /// there again, whether or not its subscriber asked for history. Where what it says first is lost, a token
 /// told gone meanwhile is told there again behind its next beacon; none is ever told there twice, nor
-/// left told gone while its node holds it. The CONTROL is a node started again under its id with no token,
+/// left told gone while its node holds it. Each is told so as well where the node hears nothing of the
+/// watcher once it is back, as one that asks for nothing would have it: an ask of the watcher answered
+/// makes up for what the node does not say. The CONTROL is a node started again under its id with no token,
 /// whose tokens of before are told gone, once each. Turned red by a join that says no token
 /// (`Groups::ask_group`), or by tokens said behind the first JOIN alone
 /// (`GroupNotes::say_tokens_owed`). Run under each seed of `SEEDS`.
@@ -2224,11 +2226,13 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
         let heard = [50, 100, 300, 900, 1_300].map(|away_ms| (away_ms, Some(First::Heard)));
         let lost = [100, 300, 1_300].map(|away_ms| (away_ms, Some(First::Lost)));
         let ways = (heard.into_iter().chain(lost).chain([(300, None)]))
-            .flat_map(|(away_ms, holds)| [false, true].map(|moves| (away_ms, holds, moves)));
-        for (nth, (away_ms, holds, moves)) in ways.enumerate() {
-            let history = (nth / 2) % 2 == 1;
+            .flat_map(|(away_ms, holds)| [false, true].map(|moves| (away_ms, holds, moves)))
+            .flat_map(|way| [false, true].map(|asks_lost| (way, asks_lost)));
+        for (nth, ((away_ms, holds, moves), asks_lost)) in ways.enumerate() {
+            let history = (nth / 4) % 2 == 1;
             let case = format!(
-                "away {away_ms}, moves {moves}, history {history}, {holds:?}, seed {seed:#x}"
+                "away {away_ms}, moves {moves}, history {history}, {holds:?}, asks lost {asks_lost}, \
+                 seed {seed:#x}"
             );
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
@@ -2249,6 +2253,8 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
             turns.for_ms(4 * LEASE_MS);
             let taken = || told.each_ref().map(|told| told.lock().unwrap().clone());
             assert_eq!(taken(), [[true], [true]], "CONTROL: {case}");
+            let unheard: &[(u8, u8)] = if asks_lost { &[(1, 2)] } else { &[] };
+            network.unheard.lock().unwrap().extend_from_slice(unheard);
 
             if let Some(first) = holds {
                 network.cut_off.lock().unwrap().push(2);
@@ -2263,7 +2269,7 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
                 }
                 network.cut_off.lock().unwrap().clear();
                 turns.for_ms(LOST_MS);
-                network.unheard.lock().unwrap().clear();
+                *network.unheard.lock().unwrap() = unheard.to_vec();
                 assert_eq!(network.joins_of(2), 2, "CONTROL: it joined again, {case}");
             } else {
                 // It says no word of its going, as one killed says none.
@@ -2273,7 +2279,7 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
                 if moves {
                     network.moved.lock().unwrap().push(2);
                 }
-                network.unheard.lock().unwrap().clear();
+                *network.unheard.lock().unwrap() = unheard.to_vec();
                 node = (turns.open_again(&network, 2, stated(2))).expect("the member joins");
             }
             turns.for_ms(SETTLES_MS);
