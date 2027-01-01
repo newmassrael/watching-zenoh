@@ -16809,7 +16809,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             #[cfg(feature = "key-wire-forms")]
             if self.with_facts(|facts| {
-                facts.link_keys.naming() != crate::shared_key_ids::KeyNaming::Declared
+                facts.link_keys.naming()
+                    != crate::shared_key_ids::KeyNaming(crate::policy::KeyWireForm::Declared)
             }) {
                 return false;
             }

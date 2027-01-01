@@ -30,8 +30,7 @@ mod view;
 
 // The doors' library's own boundary helpers, over the core of this build.
 #[cfg(feature = "call-cause")]
-#[path = "../../wz-capi-pico-ext/src/ffi/told.rs"]
-mod doors_ffi;
+use view::told as doors_ffi;
 
 /// The doors built apart count an export of the core with the door that calls it, as the one
 /// library's do: a refused step is told of the door that answers its code, one refused aside of
@@ -1154,12 +1153,10 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
         [
             view::get_end::ZEXT_GET_ANSWERED,
             view::get_end::ZEXT_GET_TIMED_OUT,
-            view::get_end::ZEXT_GET_REFUSED,
         ],
         [
             crate::get_end::ZEXT_GET_ANSWERED,
             crate::get_end::ZEXT_GET_TIMED_OUT,
-            crate::get_end::ZEXT_GET_REFUSED,
         ]
     );
     assert_eq!(

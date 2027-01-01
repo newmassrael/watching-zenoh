@@ -723,7 +723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn lays_at(&mut self, at: usize) -> Result<(), direct::NoPlace> {
+    fn lays_at(&mut self, at: usize) -> Result<(), direct::LegUnplaced> {
         self.session.lay_put(self.legs, at)
     }
 
@@ -4657,6 +4657,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         let keyexpr = record.keyexpr;
+        // Its options are read below where the build has one that asks more of a leg.
+        let _ = put;
         let FacesToSend {
             named: _,
             reached,
@@ -5580,7 +5582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_lays_puts)]
     #[cold]
     #[inline(never)]
-    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> Result<(), direct::NoPlace> {
+    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> Result<(), direct::LegUnplaced> {
         let laid = self.laid_on(at, legs.reached, legs.leg, legs.sender);
         match laid {
             Ok(()) => {
@@ -5590,7 +5592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 legs.wait.answered(LegFate::Took, None, || None);
             }
-            Err(direct::NoPlace::Closing) => {
+            Err(direct::LegUnplaced::Closing) => {
                 #[cfg(wz_write_reports)]
                 if let Some(report) = legs.leg.report() {
                     report.settle(at, link_report::LinkOutcome::Aborted);
