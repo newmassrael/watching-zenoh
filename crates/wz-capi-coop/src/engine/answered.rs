@@ -39,7 +39,9 @@ use core::ptr::{addr_of_mut, NonNull};
 #[cfg(wz_owes_answers)]
 use crate::atomic::AtomicPtr;
 use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
-use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutError, QueryRow};
+#[cfg(wz_owes_answers)]
+use wz_capi_port::FanoutError;
+use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, QueryRow};
 use wz_platform::os::{self, Mutex};
 #[cfg(any(wz_prepared_puts, wz_owes_answers))]
 use wz_session_core::after_answer::LeftPut;
@@ -86,12 +88,9 @@ pub(super) type PutFaces = wz_session_core::handed::FaceSlots<{ crate::arena::FA
 pub(super) enum PutBegins {
     /// It is no put of a run that puts, or one made inside such a put.
     Ordinary,
-    /// It is a put of the run, until [`Answered::end_put`].
+    /// It is a put of the run, until [`Answered::leave_put`]: where that stands for a link
+    /// ([`Answered::link_here`]), it goes there alone.
     OfRun,
-    /// It is a put of a run that stands for a link, and goes there alone, until
-    /// [`Answered::end_put_to_link`].
-    #[cfg(wz_owes_answers)]
-    ToLink,
     /// The run's last put waits for its links, so this one, behind it, is sent nowhere; nor is one past
     /// the count of a run ([`LinkRun::begins`], `PutStands::pauses`).
     #[cfg(wz_owes_answers)]
@@ -120,6 +119,12 @@ fn one_face(place: u32) -> PutFaces {
     let mut one = PutFaces::none(0);
     one.insert(place as usize);
     one
+}
+
+/// The face whose link may keep a chain of a put of `run`, with the name the put was sent by.
+#[cfg(wz_owes_answers)]
+pub(super) fn chain_of(run: &LinkRun) -> (PutFaces, u64) {
+    (one_face(run.at().0), link_sender(run.number()))
 }
 
 /// Whether the link of the generation `generation` stands, whose reader is then among those `leaves`
@@ -655,7 +660,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
 
     /// The run the calling thread is in, where that stands for a link.
     #[cfg(wz_owes_answers)]
-    fn link_here(&self) -> Option<&LinkRun> {
+    pub(super) fn link_here(&self) -> Option<&LinkRun> {
         if !self.runs_here() {
             return None;
         }
@@ -737,13 +742,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             if !run.begins() {
                 return PutBegins::Behind;
             }
-            self.in_put.store(true, Ordering::Relaxed);
-            return PutBegins::ToLink;
-        }
-        #[cfg(not(wz_owes_answers))]
-        let _ = filter;
-        #[cfg(wz_owes_answers)]
-        {
+        } else {
             let counted_out = self.stands.lock().counted_out();
             // Read with nothing taken.
             let up = counted_out.then(a_link).filter(|up| !up.is_empty());
@@ -755,6 +754,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 return PutBegins::Behind;
             }
         }
+        #[cfg(not(wz_owes_answers))]
+        let _ = filter;
         self.in_put.store(true, Ordering::Relaxed);
         PutBegins::OfRun
     }
@@ -819,41 +820,9 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
-    /// The put [`Self::begin_put`] began for the run's link alone came to `sent`, `stands` saying
-    /// whether that link is the one its node stands for still: what its caller is told.
-    #[cfg(wz_owes_answers)]
-    pub(super) fn end_put_to_link(
-        &self,
-        sent: Result<usize, FanoutError>,
-        stands: impl FnOnce(u32, u64) -> bool,
-    ) -> Result<usize, FanoutError> {
-        self.leave_put();
-        let Some(run) = self.link_here() else {
-            return sent;
-        };
-        if run.lacked() {
-            return Err(FanoutError::ComesBack);
-        }
-        if !self.link_stands(stands) {
-            return Err(FanoutError::LinkLost);
-        }
-        if sent.is_ok() {
-            run.made();
-        }
-        sent
-    }
-
-    /// The face whose link may keep a chain of a put for one link that was not made now, with the name
-    /// it was sent by, once.
-    #[cfg(wz_owes_answers)]
-    pub(super) fn chain_left(&self) -> Option<(PutFaces, u64)> {
-        let run = self.link_here().filter(|run| run.take_chain())?;
-        Some((one_face(run.at().0), link_sender(run.number())))
-    }
-
     /// The faces whose links may keep a chain of the put of a run that puts, as it is made again
     /// (`PutStands::stood_on`): none for one of a run that stands for a link, whose chain
-    /// [`Self::chain_left`] says.
+    /// [`chain_of`] says.
     #[cfg(all(wz_owes_answers, feature = "router"))]
     pub(super) fn stood_on(&self) -> Option<PutFaces> {
         match self.link_here() {
@@ -878,33 +847,39 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
-    /// Whether the link of the run the calling thread is in stands still, by `stands`.
-    #[cfg(wz_owes_answers)]
-    pub(super) fn link_stands(&self, stands: impl FnOnce(u32, u64) -> bool) -> bool {
-        self.link_here().is_some_and(|run| {
-            let (place, generation) = run.at();
-            !run.is_last() && stands(place, generation)
-        })
-    }
-
-    /// End the put [`Self::begin_put`] began, which came to `sent`: what its caller is told.
-    pub(super) fn end_put(&self, sent: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        self.in_put.store(false, Ordering::Relaxed);
-        #[cfg(wz_owes_answers)]
-        let sent = self.stands.lock().end_put(sent, FanoutError::ComesBack);
-        sent
-    }
-
-    /// End a put that its door makes again another way.
+    /// The put [`Self::begin_put`] began is over, before what it came to is read.
     pub(super) fn leave_put(&self) {
         self.in_put.store(false, Ordering::Relaxed);
     }
 
-    /// End a put its filter held back: the faces whose links may keep a chain of it.
+    /// What the caller of a put of a run that puts to every link is told, which came to `sent`, `up`
+    /// saying whether a link or a group is up: one that went nowhere (`PutStands::went_nowhere`) is
+    /// lost.
     #[cfg(wz_owes_answers)]
-    pub(super) fn drop_put(&self) -> Option<PutFaces> {
-        self.leave_put();
-        self.stands.lock().drop_put()
+    pub(super) fn end_put(
+        &self,
+        sent: Result<usize, FanoutError>,
+        up: bool,
+    ) -> Result<usize, FanoutError> {
+        let mut stands = self.stands.lock();
+        let sent = if sent == Ok(0) && stands.went_nowhere(up) {
+            Err(FanoutError::LinkLost)
+        } else {
+            sent
+        };
+        stands.end_put(sent, FanoutError::ComesBack)
+    }
+
+    /// End a put its filter held back: whether it is lost and not unwanted, `gone` saying whether a
+    /// link of those it stood on went (`PutStands::lost`), and the faces whose links may keep a chain
+    /// of it.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn drop_put(
+        &self,
+        gone: impl FnOnce(&PutFaces) -> bool,
+    ) -> (bool, Option<PutFaces>) {
+        let mut stands = self.stands.lock();
+        (stands.lost(gone), stands.drop_put())
     }
 
     /// Nothing took the put, though no link refused it.
@@ -915,20 +890,6 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             return;
         }
         self.stands.lock().untaken();
-    }
-
-    /// Whether the put went nowhere, `up` saying whether a link or a group is up
-    /// (`PutStands::went_nowhere`).
-    #[cfg(wz_owes_answers)]
-    pub(super) fn went_nowhere(&self, up: bool) -> bool {
-        self.stands.lock().went_nowhere(up)
-    }
-
-    /// Whether the put its filter held back is lost and not unwanted, `gone` saying whether a link of
-    /// those it stood on went (`PutStands::lost`).
-    #[cfg(wz_owes_answers)]
-    pub(super) fn lost(&self, gone: impl FnOnce(&PutFaces) -> bool) -> bool {
-        self.stands.lock().lost(gone)
     }
 
     /// What the sends of the put on its links came to, as its caller reads on

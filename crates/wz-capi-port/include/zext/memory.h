@@ -844,7 +844,13 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
  * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
  * subscriber's last_sample_miss_detection, or the last sample a publisher
- * puts may be lost untold.
+ * puts may be lost untold. Since revision @abi-revision(heartbeat-on-room) a
+ * heartbeat a link had no room for is sent on it as soon as it has, the
+ * publishers in turn, and a sporadic one counts as sent once each link took
+ * it. A group, and every link in a library built without queryables, is told
+ * again at the heartbeat's period alone. A heartbeat goes behind what its link
+ * still holds to write, so on a link that never rests it waits while samples
+ * are put there, whose own numbers tell a loss before them.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -1150,9 +1156,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
  * back) that comes short too is another, and counts one more. Of publishers
  * that number nothing, one that came whole in parts, each answer having lost
  * some to a link that may lose messages, counts none, as the answers tell
- * where each did. Where its bytes filled meanwhile, or several queries of sub
- * were out, the count is an estimate upward: it may count one for a history
- * that came whole, and never none for one that did not.
+ * where each did. Where its bytes filled meanwhile, several queries of sub
+ * were out, the last of its queries lost some again and brought nothing new, or
+ * a group with more than 16 members carried the answers of several publishers,
+ * the count is an estimate upward: it may count one for a history that came
+ * whole. It counts none for one that did not only where the 64 bits by which a
+ * query asked again names a sample are another's too, one in 2^64.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing.

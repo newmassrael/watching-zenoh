@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The two flags every data send reads before it takes a lock: whether its link takes sends
-//! ([`SendGate`]) and whether a close for congestion was ordered of its session ([`Latch`]).
+//! ([`SendGate`]) and whether a close for congestion was ordered of its session, or its sends are
+//! held back behind what its owner owes the peer first ([`Latch`]).
 //!
 //! Each was a `bool` behind a lock of its own, which a send took twice before it reached its
 //! conduit. Neither flag is ever read and written in one step: a writer stores a value, a reader
@@ -24,8 +25,6 @@ use core::sync::atomic::Ordering;
 #[cfg(feature = "model")]
 use crate::atomic::AtomicBool;
 use crate::runtime_cell::FlagCell;
-#[cfg(feature = "codec-linkstate")]
-use crate::runtime_cell::WordCell;
 
 /// Whether a link takes data sends: open while it is established, closed from the moment the
 /// session lets the link go (or tears it down for a re-dial) until it is established again.
@@ -69,8 +68,9 @@ impl SendGate {
     }
 }
 
-/// A flag raised once and never lowered: a decision taken for good, such as the close of a
-/// session for congestion, which every later send reads to refuse at once.
+/// A flag raised by a decision every later send reads to refuse at once: one taken for good, such
+/// as the close of a session for congestion, or one its maker takes back, such as the hold of a
+/// session's sends, which alone lowers it (`Self::lower`).
 ///
 /// `raise` stores with `Release` and `is_raised` loads with `Acquire`, so a reader that sees
 /// the flag raised also sees what the thread that raised it wrote first. The flag is the
@@ -96,85 +96,16 @@ impl<F: FlagCell> Latch<F> {
         self.0.store(true, Ordering::Release);
     }
 
-    /// Whether the flag was ever raised.
+    /// Lower the flag. The caller writes it under the hold every raise of it is made under.
+    #[cfg(wz_send_hold)]
+    pub(crate) fn lower(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    /// Whether the flag stands raised.
+    #[inline]
     pub fn is_raised(&self) -> bool {
         self.0.load(Ordering::Acquire)
-    }
-}
-
-/// A [`Latch`] whose word also holds a session's data sends back behind a first message its owner
-/// owes the peer: a topology list, by which the peer judges what this session forwards, so nothing
-/// decided after the list may reach the peer before it. One word for both, so a send that asks
-/// whether it may go reads what it read for the latch alone.
-///
-/// Every write is one step on the word, so a hold let go of as the latch is raised loses neither.
-#[cfg(feature = "codec-linkstate")]
-#[derive(Debug)]
-pub struct HoldingLatch<W: WordCell>(W);
-
-/// What a [`HoldingLatch`] said when it was read.
-#[cfg(feature = "codec-linkstate")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Holding {
-    /// Whether the latch was ever raised.
-    pub raised: bool,
-    /// Whether the sends are held back.
-    pub held: bool,
-}
-
-#[cfg(feature = "codec-linkstate")]
-impl<W: WordCell> Default for HoldingLatch<W> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(feature = "codec-linkstate")]
-impl<W: WordCell> HoldingLatch<W> {
-    const RAISED: u64 = 1;
-    const HELD: u64 = 2;
-
-    /// Not raised, and nothing held back.
-    pub fn new() -> Self {
-        Self(W::new(0))
-    }
-
-    /// Raise the latch, as [`Latch::raise`] does.
-    pub fn raise(&self) {
-        self.0.fetch_or(Self::RAISED, Ordering::Release);
-    }
-
-    /// Whether the latch was ever raised.
-    pub fn is_raised(&self) -> bool {
-        self.read().raised
-    }
-
-    /// Hold the sends back, or let them go; a word that says so already is not written.
-    pub fn hold(&self, held: bool) {
-        if self.read().held == held {
-            return;
-        }
-        if held {
-            self.0.fetch_or(Self::HELD, Ordering::Release);
-        } else {
-            self.0.fetch_and(!Self::HELD, Ordering::Release);
-        }
-    }
-
-    /// Whether it says neither: what a send asks first, as cheap as [`Latch::is_raised`].
-    #[inline]
-    pub fn is_clear(&self) -> bool {
-        self.0.load(Ordering::Acquire) == 0
-    }
-
-    /// Both, read once.
-    #[inline]
-    pub fn read(&self) -> Holding {
-        let word = self.0.load(Ordering::Acquire);
-        Holding {
-            raised: word & Self::RAISED != 0,
-            held: word & Self::HELD != 0,
-        }
     }
 }
 
@@ -211,36 +142,6 @@ mod tests {
     #[test]
     fn a_latch_once_raised_stays_raised() {
         latch_round::<AtomicBool>();
-    }
-
-    /// Turned red by a hold that raises the latch or lets go of a raised one, a raise that lets a
-    /// hold go, a let-go that leaves one, or a clear word read as either.
-    #[cfg(feature = "codec-linkstate")]
-    #[test]
-    fn a_hold_and_the_latch_of_one_word_keep_apart() {
-        fn round<W: WordCell>() {
-            let says = |latch: &HoldingLatch<W>| {
-                let read = latch.read();
-                assert_eq!(latch.is_clear(), !read.raised && !read.held);
-                (read.raised, read.held)
-            };
-            let latch = HoldingLatch::<W>::default();
-            assert_eq!(says(&latch), (false, false), "new");
-            latch.hold(true);
-            latch.hold(true);
-            assert_eq!(says(&latch), (false, true), "held");
-            latch.hold(false);
-            latch.hold(false);
-            assert_eq!(says(&latch), (false, false), "let go");
-            latch.hold(true);
-            latch.raise();
-            assert_eq!(says(&latch), (true, true), "raised while held");
-            latch.hold(false);
-            assert_eq!(says(&latch), (true, false), "raised for good");
-            assert!(latch.is_raised());
-        }
-        round::<core::cell::Cell<u64>>();
-        round::<<AtomicBool as crate::runtime_cell::CellFlag>::Word>();
     }
 
     /// The form a runtime of one task binds behaves as the atomic one.

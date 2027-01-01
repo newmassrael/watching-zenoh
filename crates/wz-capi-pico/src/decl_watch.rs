@@ -274,7 +274,7 @@ fn record_of(entity: zext_entity_kind_t, event: &DeclWatchEvent<'_>) -> zext_dec
         None => (core::ptr::null(), 0),
     };
     let (zid, zid_len) = match event.peer_zid() {
-        Some(zid) => (zid.to_padded(), zid.as_slice().len() as u8),
+        Some(zid) => (zid.to_padded(), zid.as_slice_apart().len() as u8),
         None => ([0u8; ZID_MAX], 0),
     };
     zext_declaration_event_t {

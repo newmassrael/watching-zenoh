@@ -1410,6 +1410,115 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     });
 }
 
+/// A put made as a link returns, between its coming up and its replay's first turn, as another
+/// thread's or a callback's is, reaches the new peer after every token the session holds: a
+/// subscriber that learns of a publisher by its token takes what came before the token as a live
+/// value of a publisher it holds no history of, and asks for none. The other declarations, which a
+/// pace may hold for seconds, hold the put back no longer than the token does. Where the link has no
+/// room as it comes up, neither the token nor the put overtakes the other once it has some. The
+/// CONTROLs are that the put was made in that window, and that a session with no token sends it
+/// ahead of every declaration. Turned red by a link shown to the session's sends before the tokens
+/// were told on it (`Replays::owe_tokens_first`).
+#[cfg(all(feature = "push", wz_tokens_first))]
+#[test]
+fn a_put_made_as_a_link_returns_goes_behind_the_tokens_the_session_holds() {
+    use core::sync::atomic::Ordering;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    const LIVE: &str = "car/speed";
+    let paces = [None, ReplayPacing::new(1, 300)];
+    let paces = &paces[..1 + usize::from(ReplayPacing::REACHABLE)];
+    let puts = [CongestionControl::Block, CongestionControl::Drop];
+    let mut cases = Vec::new();
+    for pacing in paces {
+        for congestion in puts {
+            for (token, room) in [(true, true), (true, false), (false, true)] {
+                cases.push((*pacing, congestion, token, room));
+            }
+        }
+    }
+    each_seed(|seed| {
+        for &(pacing, congestion, token, room) in &cases {
+            let case = format!(
+                "{congestion:?}, paced {}, token {token}, room {room}, seed {seed:#x}",
+                pacing.is_some()
+            );
+            let sim = Sim::new(seed);
+            let first = sim.stand_in(CatchAll::Held);
+            let engine = sim.open(redialling(sim.config()));
+            for key in ["e/1", "e/2", "e/3"] {
+                subscribe(&engine, key);
+            }
+            if token {
+                engine
+                    .declare_entity_on_wire(
+                        "car/speed/alive",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the session declares the token");
+            }
+            let held = 3 + usize::from(token);
+            until(&sim, &engine, "the router to be told them all", || {
+                first.seen(|seen| seen.entity_changes.len()) == held
+            });
+            lose(&sim, &engine, first);
+            engine
+                .set_replay_pacing(pacing)
+                .expect("a build that reaches a pace takes one");
+            let put = Arc::new(AtomicBool::new(false));
+            let session = EngineHold::downgrade(&engine);
+            engine.takes.after_bring_up.set(Box::new({
+                let put = put.clone();
+                move || {
+                    if let Some(engine) = session.upgrade() {
+                        if !room {
+                            super::sim::room_gone(STAND_IN_AT);
+                        }
+                        let _ = engine.publish_on_wire_all(
+                            LIVE,
+                            &WireKey::literal(),
+                            b"live",
+                            &PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_congestion_control(congestion),
+                        );
+                        put.store(true, Ordering::SeqCst);
+                    }
+                }
+            }));
+            let second = sim.stand_in(CatchAll::Held);
+            until(&sim, &engine, "the put", || put.load(Ordering::SeqCst));
+            sim.give_room(STAND_IN_AT);
+            until(&sim, &engine, "the replay to end", || {
+                second.seen(|seen| seen.entity_changes.len()) == held
+            });
+            sim.rest(&engine);
+            let (told, heard) =
+                second.seen(|seen| (seen.entity_changes.clone(), seen.samples.clone()));
+            assert!(
+                heard.len() <= 1 && (!room || heard == [(LIVE.to_owned(), b"live".to_vec())]),
+                "{case}: the put arrived once where the link had room, {heard:?}"
+            );
+            let before = |kind: &str| {
+                let told = told.iter().filter(|(told, _)| *told == kind);
+                told.map(|(_, puts)| *puts).collect::<Vec<_>>()
+            };
+            let (subscribers, tokens) = (before("subscriber"), before("token"));
+            assert_eq!(tokens, vec![0; usize::from(token)], "{case}: {told:?}");
+            if !token {
+                assert_eq!(subscribers, [1; 3], "CONTROL: {case}");
+            } else if room && pacing.is_some() {
+                assert_eq!(subscribers.last(), Some(&1), "{case}: {told:?}");
+            }
+        }
+    });
+}
+
 /// A declaration and a retraction made while the session's link is lost fail nothing, and the next
 /// link's lap tells what stands: the declaration once, and not the retraction, whose peer was never
 /// told what it retracts. The CONTROL is the first router, told the first subscriber while its link

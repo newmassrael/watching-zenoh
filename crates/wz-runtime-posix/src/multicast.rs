@@ -908,7 +908,7 @@ pub struct LinkSockets<S> {
     pub read: S,
     /// The sockets joined to the `#join=` groups, on a host that hears each on its own.
     #[cfg(feature = "host-multicast")]
-    beside: Beside<S>,
+    beside: LaidBeside<S>,
     /// The socket this member sends from, on a port of its own.
     pub write: S,
     /// The group and the port its datagrams are written to: the joined socket's port when the
@@ -929,6 +929,20 @@ type Beside<S> = OwnSockets<S>;
 /// See Linux's.
 #[cfg(all(feature = "host-multicast", not(any(target_os = "linux", target_os = "android"))))]
 type Beside<S> = OneSocket<S>;
+
+/// What a link is laid with of [`Beside`], for the half that reads them.
+#[cfg(feature = "host-multicast")]
+type LaidBeside<S> = Beside<S>;
+
+/// A socket for each of `groups`, as `lay` makes one.
+#[cfg(feature = "host-multicast")]
+#[inline(always)]
+fn laid_beside<S, E>(
+    groups: &[IpAddr],
+    lay: impl FnMut(IpAddr) -> Result<S, MulticastError<E>>,
+) -> Result<LaidBeside<S>, MulticastError<E>> {
+    Beside::laid(groups, lay)
+}
 
 /// The joined sockets of a link's `#join=` groups, one for each, on a host that hears each group of a
 /// link on a socket bound to it (`Plan::binds_each_group`): a row the heap holds from the link's
@@ -1032,6 +1046,20 @@ wz_runtime_coop::without_heap_link_seams! {
 /// See the heap profile's form.
 #[cfg(feature = "host-multicast")]
 type Beside<S> = OneSocket<S>;
+
+/// See the heap profile's form: none, in a build that hands a link to no half that receives.
+#[cfg(feature = "host-multicast")]
+type LaidBeside<S> = PhantomData<S>;
+
+/// See the heap profile's form: a link of groups with a socket each was refused before
+/// (`OneSocket::MOST`).
+#[cfg(feature = "host-multicast")]
+fn laid_beside<S, E>(
+    _groups: &[IpAddr],
+    _lay: impl FnMut(IpAddr) -> Result<S, MulticastError<E>>,
+) -> Result<LaidBeside<S>, MulticastError<E>> {
+    Ok(PhantomData)
+}
 }
 
 /// See `OwnSockets`: none, where a link's one joined socket hears every group of it, and in a build
@@ -1669,7 +1697,7 @@ fn lay_link_told<S: MulticastSocket>(
         mark_traffic_class(&write.socket, dscp).map_err(MulticastError::Socket)?;
     }
     #[cfg(feature = "host-multicast")]
-    let beside = Beside::laid(apart, |group| {
+    let beside = laid_beside(apart, |group| {
         plan.group = group;
         let read = joined_on::<S>(&plan, plan.link_bind_addr(port), false, cfg.loopback, told)
             .map_err(MulticastError::Socket)?;

@@ -1677,10 +1677,22 @@ impl AskAgain {
 
     /// When the next is due, `paused_ms` being one beat of the lease `lease_ms` after the
     /// last ask: `u64::MAX` for none.
+    #[inline]
     fn due_ms(&self, paused_ms: u64, lease_ms: u64) -> u64 {
-        let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
         match self.left() {
             0 => u64::MAX,
+            left => Self::due_of(left, paused_ms, lease_ms),
+        }
+    }
+
+    /// [`Self::due_ms`] of one whose count says `left`.
+    // Out of line: each reader of a due laid it out, and a group none of whose members is asked again
+    // reads no more than that none is.
+    #[cold]
+    #[inline(never)]
+    fn due_of(left: u8, paused_ms: u64, lease_ms: u64) -> u64 {
+        let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
+        match left {
             word @ Self::APART_FIRST..=Self::APART => {
                 let times = 1_u64.wrapping_shl(word.saturating_sub(Self::APART_FIRST).into());
                 let apart_ms = lease_ms.max(ASK_APART_MS).saturating_mul(times);
@@ -1827,6 +1839,10 @@ impl NextAsk {
     }
 
     /// The instant the word names, the one nearest `near_ms`.
+    // Out of line: each reader of the next ask's time laid out its two divisions, and the word is read
+    // only while asks go on.
+    #[cold]
+    #[inline(never)]
     fn at_ms(&self, near_ms: u64, lease_ms: u64) -> u64 {
         let part_ms = Self::part_ms(lease_ms);
         let near = near_ms / part_ms;

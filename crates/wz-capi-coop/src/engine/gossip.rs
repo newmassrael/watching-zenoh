@@ -72,7 +72,7 @@ impl GossipFace {
     /// The face as the gossip's table reads it, the zid borrowed.
     pub(super) fn seen(&self) -> FaceSeen<'_> {
         FaceSeen {
-            zid: self.zid.as_ref().map(SessionZid::as_slice),
+            zid: self.zid.as_ref().map(SessionZid::as_slice_apart),
             whatami_wire: self.whatami_wire,
             remote_bound: self.remote_bound,
         }
@@ -259,7 +259,7 @@ impl SessionGossip {
         };
         let told = self
             .table
-            .dial_ended(dial.zid.as_slice(), usize::from(dial.left));
+            .dial_ended(dial.zid.as_slice_apart(), usize::from(dial.left));
         dial.stands = if dial.left == 0 {
             DialStands::Ended
         } else if told {
@@ -284,7 +284,7 @@ impl SessionGossip {
         let named = self
             .dialling
             .iter_mut()
-            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice() == zid);
+            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice_apart() == zid);
         named.is_some_and(|dial| {
             dial.stands = DialStands::Ended;
             true
@@ -451,7 +451,7 @@ impl SessionGossip {
         let dial = self
             .dialling
             .iter_mut()
-            .find(|dial| dial.zid.as_slice() == zid);
+            .find(|dial| dial.zid.as_slice_apart() == zid);
         dial.is_none_or(|dial| {
             // The node named anew is dialled at every locator it is named with.
             #[cfg(feature = "router")]
@@ -749,29 +749,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Write every list owed where one of `faces`, where a send found no room, is owed one
-    /// (`Self::tell_older_lists`): whether any was. A send held behind a list alone finds its room
-    /// once it is written, so it writes it as an operation that stands behind the declarations
-    /// writes those, and waits for no turn of the reader: it may be the reader's own.
-    #[cfg(all(wz_send_waits, not(wz_told_at_once)))]
-    #[inline(never)]
-    pub(super) fn tell_lists(&self, faces: &DroppedOn) -> bool {
-        let mut from = 0;
-        while let Some(at) = faces.next_from(from) {
-            from = at.saturating_add(1);
-            let owes = self
-                .direct
-                .get(at)
-                .is_some_and(direct::DirectRow::owes_told)
-                && self.live().is_some_and(|live| owes_list_at(&live.0, at));
-            if owes {
-                self.tell_older_lists(None);
-                return true;
-            }
-        }
-        false
-    }
-
     /// Write the list each face older than the one at place `than` is owed, or every face where it
     /// is `None`, from the oldest. A new face's sends are held until its own list is written, and
     /// what goes to its node may reach an older face's at once, which carries it on by the lists it
@@ -801,13 +778,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }
-    }
-
-    /// Whether the session gossips, and so holds a face's sends back behind the lists it owes.
-    #[cfg(all(wz_send_waits, not(wz_one_link), not(wz_told_at_once)))]
-    pub(super) fn gossips(&self) -> bool {
-        self.live()
-            .is_some_and(|live| live.0.engine.gossip.is_some())
     }
 
     /// Carry out what the session's gossip answered, with no face's slot held
@@ -926,7 +896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         while let Some((zid, left)) = next() {
             if let Some(router) = self.router() {
-                router.name_rest_to_dial(zid.as_slice(), left);
+                router.name_rest_to_dial(zid.as_slice_apart(), left);
             }
         }
     }
