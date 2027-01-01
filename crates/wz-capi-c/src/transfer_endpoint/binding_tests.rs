@@ -1039,29 +1039,31 @@ fn a_bound_message_moves_with_each_side_driven_only_when_woken() {
         let whole = message();
         sender.send(&whole, &receiver);
         sender.drive();
-        let mut seen = [0, 0];
-        let (mut received, mut over) = (Vec::new(), false);
+        let seen = [Cell::new(0), Cell::new(0)];
+        let (received, over) = (RefCell::new(Vec::new()), Cell::new(false));
         world.turns_until("the message moved by the wakes", || {
             let calls = received_by.calls.load(Ordering::SeqCst);
-            if calls != seen[1] {
-                seen[1] = calls;
+            if calls != seen[1].get() {
+                seen[1].set(calls);
                 receiver.drive();
                 for (event, bytes) in receiver.events() {
                     if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
-                        received.push(bytes);
+                        received.borrow_mut().push(bytes);
                     }
                 }
             }
             let calls = sent.calls.load(Ordering::SeqCst);
-            if calls != seen[0] {
-                seen[0] = calls;
+            if calls != seen[0].get() {
+                seen[0].set(calls);
                 sender.drive();
                 let mut events = sender.events().into_iter();
-                over |= events.any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER);
+                if events.any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER) {
+                    over.set(true);
+                }
             }
-            over && !received.is_empty()
+            over.get() && !received.borrow().is_empty()
         });
-        assert_eq!(received, [whole]);
+        assert_eq!(received.into_inner(), [whole]);
         world.end([sender.unbind(), receiver.unbind()]);
     }
     let drops = |woken: &Woken| woken.drops.load(Ordering::SeqCst);
