@@ -325,9 +325,10 @@ impl BatchUntil {
         }
     }
 
-    /// Whether a batch that finds no room stays open past the offer made of it.
-    const fn keeps(self) -> bool {
-        !self.gives_up || self.wait_us != 0
+    /// Whether a batch that finds no room stays open past the offer made of it, over a link whose offers
+    /// wait (`PlaceWire::offers_wait`) where `offers_wait`.
+    const fn keeps(self, offers_wait: bool) -> bool {
+        !self.gives_up || (self.wait_us != 0 && !offers_wait)
     }
 }
 
@@ -2232,7 +2233,7 @@ impl PlaceState {
             if ahead {
                 let _ = io.wire.let_wait(wait.wait_us);
             }
-            let keeps = ahead && wait.keeps();
+            let keeps = ahead && wait.keeps(io.wire.offers_wait());
             #[cfg(wz_place_keeps)]
             let keeps = keeps || self.keeps_refused;
             let offered = self.offer_batch(io, keeps);
@@ -2266,7 +2267,7 @@ impl PlaceState {
         let mut now = BatchUntil::now();
         let until = until.unwrap_or(&mut now);
         let ahead = self.holds_ahead(own);
-        let may_keep = ahead && until.keeps();
+        let may_keep = ahead && until.keeps(io.wire.offers_wait());
         if ahead {
             if let Some(left_us) = io.wire.let_wait(0) {
                 until.wait_us = left_us;

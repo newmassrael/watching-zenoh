@@ -2435,8 +2435,9 @@ const fn is_close(priority: Priority, len: usize) -> bool {
 struct Handed {
     reliability: Reliability,
     priority: Priority,
-    /// The link's last frame, or its question ahead of it (`StreamFlow::tx_last`).
-    last: bool,
+    /// Whether it is left to the ring and waits for no room: the link's last frame, its question ahead
+    /// of it (`StreamFlow::tx_last`), or one its sender keeps.
+    left: bool,
     /// What the frame carries of its session's.
     carried: Carried,
 }
@@ -5969,7 +5970,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let how = Handed {
             reliability,
             priority,
-            last: is_close(priority, len),
+            left: is_close(priority, len) || keeps,
             carried,
         };
         Some(self.hand_over(slot, start..start.wrapping_add(len), how))
@@ -6101,7 +6102,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let how = Handed {
             reliability,
             priority,
-            last: is_close(priority, len),
+            left: is_close(priority, len),
             carried,
         };
         if cfg!(feature = "quic") {
@@ -6204,7 +6205,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             Handed {
                 reliability: Reliability::Reliable,
                 priority: Priority::Control,
-                last: true,
+                left: true,
                 carried: Carried::NONE,
             },
         )
@@ -6235,7 +6236,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let Handed {
             reliability,
             priority,
-            last,
+            left,
             carried,
         } = how;
         let (start, len) = (at.start, at.end.wrapping_sub(at.start));
