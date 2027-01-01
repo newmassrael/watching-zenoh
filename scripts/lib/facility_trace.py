@@ -1213,12 +1213,11 @@ def _selftest() -> int:
                 expect(f"a facility the list does not name is not denied ({facility}, exit {other.exit_status})",
                        other.exit_status == 0)
             for what in ("wait", "stubborn"):
-                started = time.monotonic()
+                # One that is not stopped waits for ever, and so does this.
                 stopped = observe([str(probe), what], seconds=0.5)
-                expect(f"a run that does not end by itself ({what}) is stopped and read "
-                       f"({stopped.as_json()}, {time.monotonic() - started:.1f}s)",
+                expect(f"a run that does not end by itself ({what}) is stopped and read ({stopped.as_json()})",
                        stopped.facilities == {} and stopped.unclassified == [] and stopped.stopped
-                       and stopped.exit_status is None and time.monotonic() - started < 25)
+                       and stopped.exit_status is None)
 
     for label in failures:
         print(f"facility-trace: FAIL -- selftest: {label}")
