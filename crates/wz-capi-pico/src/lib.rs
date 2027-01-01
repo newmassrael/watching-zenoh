@@ -711,9 +711,14 @@ pub mod get;
 // plane.
 #[cfg(feature = "query")]
 pub mod get_end;
-// What became of each send of a get, link by link, in an array the program owns (the report of
-// `zext_get`'s options).
-#[cfg(feature = "query")]
+// What became of each send of a get or a write, link by link, in an array the program owns (the
+// report of `zext_get`'s options and of a write's).
+#[cfg(any(
+    feature = "query",
+    feature = "publication-options",
+    feature = "publish-retry",
+    feature = "switch-doors"
+))]
 pub mod link_report;
 // The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
 // session's `targeted-query` policy is off.
@@ -758,14 +763,19 @@ mod last_timestamp;
 // door that borrows the program's memory is built.
 #[cfg(any(
     feature = "advanced-lent-storage",
+    feature = "app-transport",
+    feature = "e2e-supervision",
+    feature = "entropy-source",
     feature = "memory-provider",
     feature = "object-pool-region",
     feature = "placed-channels",
     feature = "scout",
     feature = "scout-mcu",
+    feature = "time-base",
     all(
         not(wz_additional_apart),
         any(
+            feature = "instance-key",
             feature = "message-payload",
             feature = "replay-cache",
             feature = "transfer-receiver"
@@ -857,7 +867,10 @@ pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
-// What an open is for: the session it opens, or the plan of one.
+// What an open of a config takes, asked of the open's own path for the doors that answer it.
+#[cfg(wz_open_measured)]
+mod open_measure;
+// What an open is for: the session it opens, or the measure of one.
 mod open_purpose;
 #[cfg(feature = "peer-slots")]
 pub mod peer_slots;
@@ -932,6 +945,9 @@ pub mod qos;
 pub mod querier;
 #[cfg(feature = "queryable")]
 pub mod query;
+// Of the doors compiled into this library alone, which line up the queries they keep.
+#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+mod query_line;
 // The replay cache, the publisher's ring and answer and the subscriber's asking and order: wz
 // doors (`zext.h`) of the unstable surface, over the models of `wz-session-core`.
 #[cfg(test)]
@@ -1177,6 +1193,10 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// The storage of a door as short by a byte, for the tests of the doors that lay an object in one.
+#[cfg(test)]
+#[path = "../tests/support/short_storage.rs"]
+mod short_storage;
 // Why a call of a session of the simulated world failed: a limit, a state, a key, a link lost.
 #[cfg(all(
     test,
@@ -1256,6 +1276,9 @@ mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
 // build has one such door, `zext_version_info`.
 mod sized;
+// The base of each of them and of those read (`sized_in`): the port's table, which the library of the
+// additional features compiles from its file, so a door names it by one path in both.
+use wz_capi_port::struct_bases;
 // The structs the doors read from memory the program sized: each starts with its size. Which
 // features have such a door is the build script's to say (`READS_SIZED`).
 #[cfg(any(

@@ -823,8 +823,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.
 4. A droppable message waits for the transmit lock and for its link's room no longer than
-   `wait_before_drop`, and is dropped and counted. That is one wait for all of its fragments, made
-   where each asks for room: its frame waits for nothing in its write, and what the stream does not
+   `wait_before_drop`, and is dropped and counted. That is one wait for all of its links and all of its
+   fragments, a link after the first asked for what those before it left of the wait
+   (`SendWait::left_in_turn`), made where each asks for room: its frame waits for nothing in its write, and what the stream does not
    take of it is the rest clause 2 speaks of. A get's request that waits with nothing held
    (`wz_request_waits`, `wz-capi-coop`'s `build.rs`) waits no longer than the get's own deadline
    either, in every build: one no link took by then is refused by its call, and its callback is let go

@@ -21,7 +21,6 @@ use std::time::Duration;
 
 use wz_capture::Dissection;
 use wz_codecs::declare::DeclareOwnedVariant;
-use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
 use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     read_captured, wait_for_substring, zenoh_pico_cli_binary, ChildGuard, PortReservation,
@@ -29,6 +28,7 @@ use wz_integration_tests::common::{
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::passive::{Carried, Direction, PassiveFrame};
+use wz_session_core::wireexpr_resolve::id_and_suffix;
 use zenoh::Wait;
 
 use super::router_events::until_said;
@@ -54,17 +54,10 @@ fn node(mode: &str, listen: &str, connect: &str, form: &str) -> zenoh::Config {
     .expect("a configuration the preset reads")
 }
 
-/// The id a key on the wire is named by, 0 for a whole key.
-fn id_of<S: wz_codecs::wireexpr::WireexprStorage>(expr: &WireexprOwned<S>) -> u64 {
-    match &expr.body {
-        WireexprOwnedVariant::WireexprNonlocal(w) => u64::from(w.id),
-        WireexprOwnedVariant::WireexprLocal(w) => u64::from(w.id),
-    }
-}
-
 /// The key expression declarations and puts on the dialler's half of `segments`, in the order
-/// they crossed: `("keyexpr", its id)` and `("push", the id its key is named by)`.
-fn dialler_declarations_and_puts(segments: &[(Side, Vec<u8>)]) -> Vec<(&'static str, u64)> {
+/// they crossed: `("keyexpr", its id, the key)` and `("push", the id its key is named by, the
+/// text after it)`.
+fn dialler_declarations_and_puts(segments: &[(Side, Vec<u8>)]) -> Vec<(&'static str, u64, String)> {
     let pcap = synthesise_pcap(segments, DIALER_PORT, LISTENER_PORT);
     let dissection = Dissection::from_pcap(&pcap).expect("the synthesised pcap parses");
     let flows = dissection.flows();
@@ -83,10 +76,14 @@ fn dialler_declarations_and_puts(segments: &[(Side, Vec<u8>)]) -> Vec<(&'static 
             match message {
                 NetworkMessage::Declare(declare) => {
                     if let DeclareOwnedVariant::CodecZenohDeclKexpr(key) = &declare.body {
-                        crossed.push(("keyexpr", key.id));
+                        let (_, text) = id_and_suffix(&key.keyexpr.body);
+                        crossed.push(("keyexpr", key.id, text.unwrap_or_default().to_owned()));
                     }
                 }
-                NetworkMessage::Push(push) => crossed.push(("push", id_of(&push.keyexpr))),
+                NetworkMessage::Push(push) => {
+                    let (id, text) = id_and_suffix(&push.keyexpr.body);
+                    crossed.push(("push", u64::from(id), text.unwrap_or_default().to_owned()));
+                }
                 _ => {}
             }
         }
@@ -96,42 +93,48 @@ fn dialler_declarations_and_puts(segments: &[(Side, Vec<u8>)]) -> Vec<(&'static 
 
 /// Under `on-use`: one declaration crossed, of the key the first put names by its id, before
 /// that put.
-fn assert_declared_on_use(crossed: &[(&'static str, u64)]) {
+fn assert_declared_on_use(crossed: &[(&'static str, u64, String)]) {
     let first_push = crossed
         .iter()
-        .position(|(kind, _)| *kind == "push")
+        .position(|(kind, ..)| *kind == "push")
         .expect("the put crossed");
     let id = crossed[first_push].1;
     assert_ne!(id, 0, "the put names its key by the declaration");
     let declared: Vec<_> = crossed
         .iter()
-        .filter(|(kind, _)| *kind == "keyexpr")
+        .filter(|(kind, ..)| *kind == "keyexpr")
         .collect();
+    let put_on = ("keyexpr", id, KEY.to_owned());
     assert_eq!(
         declared,
-        [&("keyexpr", id)],
+        [&put_on],
         "only the key put on is declared: {crossed:?}"
     );
     assert!(
-        crossed[..first_push].contains(&("keyexpr", id)),
+        crossed[..first_push].contains(&put_on),
         "its declaration crossed before the first put: {crossed:?}"
     );
 }
 
-/// Under `declared`: both declarations crossed before the first put.
-fn assert_declared_as_made(crossed: &[(&'static str, u64)]) {
+/// Under `declared`: each of the two declarations crossed once before the first put, beside the
+/// prefixes the admin space of the node names its own entities by, as upstream's tables declare
+/// them (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `pub fn decl_key(res: &Arc<Resource>, face: &mut Arc<FaceState>)`).
+fn assert_declared_as_made(crossed: &[(&'static str, u64, String)]) {
     let first_push = crossed
         .iter()
-        .position(|(kind, _)| *kind == "push")
+        .position(|(kind, ..)| *kind == "push")
         .expect("the put crossed");
-    let declared = crossed[..first_push]
-        .iter()
-        .filter(|(kind, _)| *kind == "keyexpr")
-        .count();
-    assert_eq!(
-        declared, 2,
-        "both keys declared before any put: {crossed:?}"
-    );
+    for key in [UNUSED, KEY] {
+        let declared = crossed[..first_push]
+            .iter()
+            .filter(|(kind, _, text)| *kind == "keyexpr" && text == key)
+            .count();
+        assert_eq!(
+            declared, 1,
+            "{key} is declared once before any put: {crossed:?}"
+        );
+    }
 }
 
 /// Declare [`UNUSED`] and [`KEY`] on `session` and, once `routed` returns for the second, put on it

@@ -93,6 +93,7 @@ fn an_offloaded_callback_that_blocks_holds_up_nothing_but_its_own_lane() {
                     std::ptr::null_mut(),
                     &wz_capi_c_offload_options_t {
                         overload: WZ_CAPI_C_OVERLOAD_REJECT,
+                        ..Default::default()
                     },
                 ),
                 Z_OK

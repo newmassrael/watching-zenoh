@@ -48,11 +48,12 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Duration;
 
 use wz_ext_pubsub::group::GroupAggregate;
+use wz_session_core::bounded::CapacityFull;
 use wz_session_core::group_membership::{Member, MemberLiveliness, DEFAULT_LEASE};
 use wz_session_core::group_view::GroupEvent;
 use wz_session_core::qos::Priority;
@@ -65,8 +66,11 @@ use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{priority_of, z_priority_t};
-use crate::result::{ZResult, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_FULL, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK,
+};
 use crate::session::{session_handle, SessionHandle};
+use crate::sized_in::{none_set, read_held};
 use crate::string::{take_moved_string, view_string_over};
 
 // ---------------------------------------------------------------------------
@@ -74,14 +78,14 @@ use crate::string::{take_moved_string, view_string_over};
 // ---------------------------------------------------------------------------
 
 /// zenoh-ext `MemberLiveliness`.
-pub type wz_capi_c_member_liveliness_t = c_int;
+pub type wz_capi_c_member_liveliness_t = u8;
 /// The member announces itself on a timer (upstream's default).
 pub const WZ_CAPI_C_MEMBER_LIVELINESS_AUTO: wz_capi_c_member_liveliness_t = 0;
 /// The member is kept alive by its owner.
 pub const WZ_CAPI_C_MEMBER_LIVELINESS_MANUAL: wz_capi_c_member_liveliness_t = 1;
 
 /// zenoh-ext `GroupEvent`'s variants.
-pub type wz_capi_c_group_event_kind_t = c_int;
+pub type wz_capi_c_group_event_kind_t = u8;
 /// A member joined.
 pub const WZ_CAPI_C_GROUP_EVENT_KIND_JOIN: wz_capi_c_group_event_kind_t = 0;
 /// A member announced it is leaving.
@@ -99,21 +103,58 @@ pub const WZ_CAPI_C_GROUP_EVENT_KIND_NEW_LEADER: wz_capi_c_group_event_kind_t = 
 /// (`zenoh-ext/src/group.rs` @ `const VIEW_REFRESH_LEASE_RATIO: f32 = 0.75f32;`).
 const UPSTREAM_REFRESH_RATIO: f32 = 0.75;
 
-/// zenoh-ext `Member`'s builder, as zenoh-c spells builders.
+/// zenoh-ext `Member`'s builder, as zenoh-c spells builders, sized by the
+/// program (`crate::sized_in`).
 #[repr(C)]
 pub struct wz_capi_c_member_options_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
     /// `Member::info`. NULL for none. Consumed by `wz_capi_c_member_new` on
-    /// every path.
+    /// every path but that of a `struct_size` short of the base.
     pub info: *mut z_moved_string_t,
     /// `Member::lease`, in milliseconds.
     pub lease_ms: u64,
     /// `Member::refresh_ratio`: the keep-alive period as a fraction of the lease.
     pub refresh_ratio: f32,
-    /// `Member::liveliness`.
-    pub liveliness: wz_capi_c_member_liveliness_t,
     /// `Member::priority`: the QoS priority of this member's group events.
     pub priority: z_priority_t,
+    /// `Member::liveliness`.
+    pub liveliness: wz_capi_c_member_liveliness_t,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
+
+impl Default for wz_capi_c_member_options_t {
+    /// What [`wz_capi_c_member_options_default`] writes, in a struct of this build's size.
+    fn default() -> Self {
+        let mut options = Self {
+            struct_size: core::mem::size_of::<Self>(),
+            info: std::ptr::null_mut(),
+            lease_ms: 0,
+            refresh_ratio: 0.0,
+            priority: 0,
+            liveliness: 0,
+            reserved: [0; 7],
+        };
+        // SAFETY: a live local of its `struct_size` bytes.
+        unsafe { wz_capi_c_member_options_default(&mut options) };
+        options
+    }
+}
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_member_options_t, reserved: [reserved]);
+
+// No byte of the struct is padding, and its base ends with a member.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(wz_capi_c_member_options_t, lease_ms) == 2 * WORD);
+    assert!(offset_of!(wz_capi_c_member_options_t, liveliness) == 2 * WORD + 16);
+    assert!(
+        offset_of!(wz_capi_c_member_options_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_member_options_t
+    );
+};
 
 /// The member record behind an owned member, and the priority upstream keeps
 /// on `Member` beside it (wz keeps it off the wire model, so it rides here).
@@ -178,10 +219,12 @@ unsafe fn member_state<'a>(this_: *const wz_capi_c_loaned_member_t) -> Option<&'
 
 /// The builder defaults, which are upstream's `Member::new` defaults
 /// (`zenoh-ext/src/group.rs` @ `lease: DEFAULT_LEASE,`): no info, an 18 s
-/// lease refreshed at 0.75 of it, automatic liveliness, `DataHigh`.
+/// lease refreshed at 0.75 of it, automatic liveliness, `DataHigh`. Written no
+/// further than the `struct_size` the program set, which is kept; nothing where
+/// that is short of the base.
 ///
 /// # Safety
-/// `this_` must be null or writable.
+/// `this_` must be null or writable for its `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_member_options_default(this_: *mut wz_capi_c_member_options_t) {
     // SAFETY: the caller's contract.
@@ -190,7 +233,7 @@ pub unsafe extern "C" fn wz_capi_c_member_options_default(this_: *mut wz_capi_c_
 
 /// The defaults [`wz_capi_c_member_options_default`] writes, a null info beside them.
 const MEMBER_DEFAULTS: Defaults = defaults!(
-    wz_capi_c_member_options_t,
+    sized wz_capi_c_member_options_t,
     &[
         preset!(wz_capi_c_member_options_t, lease_ms: u64 = DEFAULT_LEASE.as_millis() as u64),
         preset!(wz_capi_c_member_options_t, refresh_ratio: f32 = UPSTREAM_REFRESH_RATIO),
@@ -206,16 +249,19 @@ const MEMBER_DEFAULTS: Defaults = defaults!(
 );
 
 /// zenoh-ext `Member::new(mid)` plus the builder. `options` NULL means the
-/// defaults. `options->info` is consumed on every path.
+/// defaults. `options->info` is consumed on every path but that of a
+/// `struct_size` short of the base, which holds no info to read.
 ///
 /// `Z_EINVAL` for a member id with a wildcard, as upstream bails
 /// (`zenoh-ext/src/group.rs` @ `Member ID is not allowed to contain wildcards`),
-/// for an info that is not UTF-8 or that the heap has no room to copy, for an unknown liveliness
-/// value and for a priority outside 1 to 7.
+/// for an info that is not UTF-8, for an unknown liveliness value, for a priority outside 1 to 7
+/// and for a `struct_size` short of the base; `WZ_CAPI_C_E_FULL` when the heap has no room to
+/// copy the info; `WZ_CAPI_C_E_UNSUPPORTED` for a reserved member set or a field this build does
+/// not have.
 ///
 /// # Safety
 /// `this_` must be writable; `id` null or a valid loaned keyexpr; `options`
-/// null or a valid options struct.
+/// null or a struct of its `struct_size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_member_new(
     this_: *mut wz_capi_c_owned_member_t,
@@ -223,18 +269,30 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
     options: *mut wz_capi_c_member_options_t,
 ) -> ZResult {
     guarded(|| {
-        // Consume the moved info FIRST, so an error below cannot leak it.
-        let info = if options.is_null() {
-            Ok(None)
+        let held = if options.is_null() {
+            Ok((wz_capi_c_member_options_t::default(), Z_OK))
         } else {
             // SAFETY: the caller's contract.
-            unsafe { take_moved_string((*options).info) }
+            unsafe { read_held(options) }
         };
+        // Consume the moved info FIRST, so an error below cannot leak it: a struct refused for what
+        // it holds past this build's fields hands its info over all the same.
+        let stated = held.map(|(options, taken)| {
+            // SAFETY: the caller's contract.
+            (unsafe { take_moved_string(options.info) }, options, taken)
+        });
         if this_.is_null() {
             return Z_ENULL;
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = wz_capi_c_owned_member_t::null_value() };
+        let (info, options) = match stated {
+            Ok((info, options, Z_OK)) => (info, options),
+            Ok((_, _, refusal)) | Err(refusal) => return refusal,
+        };
+        if let Err(refusal) = none_set(&options.reserved) {
+            return refusal;
+        }
         // SAFETY: the caller's contract.
         let Some(mid) = (unsafe { keyexpr_str(id) }) else {
             return Z_ENULL;
@@ -242,39 +300,25 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
         if wz_session_core::keyexpr_match::is_wild(mid) {
             return Z_EINVAL;
         }
-        let mut defaults = wz_capi_c_member_options_t {
-            info: std::ptr::null_mut(),
-            lease_ms: 0,
-            refresh_ratio: 0.0,
-            liveliness: 0,
-            priority: 0,
-        };
-        // SAFETY: `defaults` is writable.
-        unsafe { wz_capi_c_member_options_default(&mut defaults) };
-        let opts = if options.is_null() {
-            &defaults
-        } else {
-            // SAFETY: the caller's contract.
-            unsafe { &*options }
-        };
         let info = match info.map(|text| text.map(String::from_utf8)) {
             Ok(None) => None,
             Ok(Some(Ok(text))) => Some(text),
-            Ok(Some(Err(_))) | Err(_) => return Z_EINVAL,
+            Ok(Some(Err(_))) => return Z_EINVAL,
+            Err(CapacityFull(())) => return WZ_CAPI_C_E_FULL,
         };
-        let liveliness = match opts.liveliness {
+        let liveliness = match options.liveliness {
             WZ_CAPI_C_MEMBER_LIVELINESS_AUTO => MemberLiveliness::Auto,
             WZ_CAPI_C_MEMBER_LIVELINESS_MANUAL => MemberLiveliness::Manual,
             _ => return Z_EINVAL,
         };
-        let priority = match priority_of(opts.priority) {
+        let priority = match priority_of(options.priority) {
             Ok(priority) => priority,
             Err(refusal) => return refusal,
         };
         let mut member = Member::new(mid)
-            .lease(Duration::from_millis(opts.lease_ms))
+            .lease(Duration::from_millis(options.lease_ms))
             .liveliness(liveliness)
-            .refresh_ratio(opts.refresh_ratio);
+            .refresh_ratio(options.refresh_ratio);
         if let Some(info) = info {
             member = member.info(info);
         }
@@ -289,7 +333,7 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
 /// # Safety
 /// `this_` null or a valid loaned member; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_id(
+pub unsafe extern "C" fn wz_capi_c_member_get_id(
     this_: *const wz_capi_c_loaned_member_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -315,7 +359,7 @@ pub unsafe extern "C" fn wz_capi_c_member_id(
 /// # Safety
 /// `this_` null or a valid loaned member; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_info(
+pub unsafe extern "C" fn wz_capi_c_member_get_info(
     this_: *const wz_capi_c_loaned_member_t,
     out: *mut z_view_string_t,
 ) -> bool {
@@ -336,7 +380,9 @@ pub unsafe extern "C" fn wz_capi_c_member_info(
 /// # Safety
 /// `this_` null or a valid loaned member.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_lease_ms(this_: *const wz_capi_c_loaned_member_t) -> u64 {
+pub unsafe extern "C" fn wz_capi_c_member_get_lease_ms(
+    this_: *const wz_capi_c_loaned_member_t,
+) -> u64 {
     guard_val(0, || {
         // SAFETY: the caller's contract.
         unsafe { member_state(this_) }.map_or(0, |s| s.member.lease.as_millis() as u64)
@@ -348,7 +394,7 @@ pub unsafe extern "C" fn wz_capi_c_member_lease_ms(this_: *const wz_capi_c_loane
 /// # Safety
 /// `this_` null or a valid loaned member.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_liveliness(
+pub unsafe extern "C" fn wz_capi_c_member_get_liveliness(
     this_: *const wz_capi_c_loaned_member_t,
 ) -> wz_capi_c_member_liveliness_t {
     guard_val(WZ_CAPI_C_MEMBER_LIVELINESS_AUTO, || {
@@ -471,7 +517,7 @@ pub unsafe extern "C" fn wz_capi_c_internal_member_check(
 // closures
 // ---------------------------------------------------------------------------
 
-/// The per-member callback `wz_capi_c_group_view` calls.
+/// The per-member callback `wz_capi_c_group_get_view` calls.
 pub type wz_capi_c_closure_member_callback_t =
     Option<unsafe extern "C" fn(member: *const wz_capi_c_loaned_member_t, context: *mut c_void)>;
 
@@ -839,7 +885,7 @@ unsafe fn event_of<'a>(this_: *const wz_capi_c_loaned_group_event_t) -> Option<&
 /// # Safety
 /// `this_` null or an event lent by the delivery.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_event_kind(
+pub unsafe extern "C" fn wz_capi_c_group_event_get_kind(
     this_: *const wz_capi_c_loaned_group_event_t,
 ) -> wz_capi_c_group_event_kind_t {
     // SAFETY: the caller's contract.
@@ -856,7 +902,7 @@ pub unsafe extern "C" fn wz_capi_c_group_event_kind(
 /// # Safety
 /// `this_` null or an event lent by the delivery; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_event_member_id(
+pub unsafe extern "C" fn wz_capi_c_group_event_get_member_id(
     this_: *const wz_capi_c_loaned_group_event_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -888,7 +934,7 @@ pub unsafe extern "C" fn wz_capi_c_group_event_member_id(
 /// # Safety
 /// `this_` null or an event lent by the delivery.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_event_member(
+pub unsafe extern "C" fn wz_capi_c_group_event_get_member(
     this_: *const wz_capi_c_loaned_group_event_t,
 ) -> *const wz_capi_c_loaned_member_t {
     if this_.is_null() {
@@ -1071,7 +1117,7 @@ unsafe fn write_view(out: *mut z_view_string_t, text: Option<&str>) -> ZResult {
 /// # Safety
 /// `this_` null or a valid loaned group; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_group_id(
+pub unsafe extern "C" fn wz_capi_c_group_get_id(
     this_: *const wz_capi_c_loaned_group_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -1086,7 +1132,7 @@ pub unsafe extern "C" fn wz_capi_c_group_group_id(
 /// # Safety
 /// `this_` null or a valid loaned group; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_local_member_id(
+pub unsafe extern "C" fn wz_capi_c_group_get_local_member_id(
     this_: *const wz_capi_c_loaned_group_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -1102,7 +1148,7 @@ pub unsafe extern "C" fn wz_capi_c_group_local_member_id(
 /// # Safety
 /// `this_` null or a valid loaned group.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_size(this_: *const wz_capi_c_loaned_group_t) -> usize {
+pub unsafe extern "C" fn wz_capi_c_group_get_size(this_: *const wz_capi_c_loaned_group_t) -> usize {
     guard_val(0, || {
         // SAFETY: the caller's contract.
         unsafe { group_state(this_) }.map_or(0, |g| g.agg.size())
@@ -1117,7 +1163,7 @@ pub unsafe extern "C" fn wz_capi_c_group_size(this_: *const wz_capi_c_loaned_gro
 /// `this_` null or a valid loaned group; `callback` null or a valid moved
 /// closure.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_view(
+pub unsafe extern "C" fn wz_capi_c_group_get_view(
     this_: *const wz_capi_c_loaned_group_t,
     callback: *mut wz_capi_c_moved_closure_member_t,
 ) -> ZResult {
@@ -1159,7 +1205,7 @@ pub unsafe extern "C" fn wz_capi_c_group_view(
 /// # Safety
 /// `this_` null or a valid loaned group; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_leader(
+pub unsafe extern "C" fn wz_capi_c_group_get_leader(
     this_: *const wz_capi_c_loaned_group_t,
     out: *mut wz_capi_c_owned_member_t,
 ) -> ZResult {
@@ -1300,4 +1346,29 @@ pub unsafe extern "C" fn wz_capi_c_internal_group_check(
 ) -> bool {
     // SAFETY: the caller's contract.
     !this_.is_null() && !unsafe { (*this_).handle }.is_null()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default options are written no further than the program's struct. Turned red by a door
+    /// that writes this build's struct whatever the program's size.
+    #[test]
+    fn the_default_options_are_the_programs_size() {
+        let fields = |options: &wz_capi_c_member_options_t| {
+            (
+                (options.struct_size, options.info, options.lease_ms),
+                (options.refresh_ratio.to_bits(), options.liveliness),
+                (options.priority, options.reserved),
+            )
+        };
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            MEMBER_DEFAULTS,
+            &wz_capi_c_member_options_t::default(),
+            |got, stated| fields(got) == fields(stated),
+            // SAFETY: the rule hands the door null or a struct of its `struct_size` bytes.
+            |this| unsafe { wz_capi_c_member_options_default(this) },
+        );
+    }
 }

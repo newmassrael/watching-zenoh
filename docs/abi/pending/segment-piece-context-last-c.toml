@@ -1,0 +1,8 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_segment_piece_fn` takes its context last, `(piece, len, context)`, as every other callback of
+this header does. The callback of `wz_capi_c_segment_sender_split` is written again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

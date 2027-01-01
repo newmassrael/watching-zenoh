@@ -801,20 +801,22 @@ mod entries {
         fn unlink(&mut self, at: u8) {
             if let Some(&row) = self.row(at) {
                 self.wipe_row(row);
-                self.name_after(self.named_by(row.key(), at), row.key(), row.before());
+                self.name_instead(row.key(), at, row.before());
             }
         }
 
-        /// The number of the row of the bucket of `key` whose row before is `at`, 0 where the
-        /// bucket's head is `at`.
+        /// Makes `to` what the bucket of `key` reads where it read the row `at`: after the row that
+        /// names `at` as the row before it, or first where the bucket's head is `at`.
+        // Out of line: a value taken out asks it of its own row and of the one moved into its place.
         #[cfg(feature = "config-document")]
-        fn named_by(&self, key: u8, at: u8) -> u8 {
+        #[inline(never)]
+        fn name_instead(&mut self, key: u8, at: u8, to: u8) {
             let (mut after, mut next) = (0, self.heads.of(key));
             while next != at {
                 let Some(row) = self.row(next) else { break };
                 (after, next) = (next, row.before());
             }
-            after
+            self.name_after(after, key, to);
         }
 
         /// Makes `at` the row read after the row `after` of the bucket of `key`, its head where
@@ -942,7 +944,7 @@ mod entries {
             self.unlink(at);
             let last = self.held() as u8;
             if let Some(&moved) = self.row(last).filter(|_| last != at) {
-                self.name_after(self.named_by(moved.key(), last), moved.key(), at);
+                self.name_instead(moved.key(), last, at);
                 self.set_row(at, moved);
             }
             self.filled = Filled::of(self.held().saturating_sub(1), self.end());

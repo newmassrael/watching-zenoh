@@ -780,7 +780,7 @@ pub struct LinkTx<R: SessionRuntime> {
     /// or the reconnect supervisor tears the transport down for re-dial
     /// (`SessionLinkActions::reset_for_reopen`), `true` again when Established
     /// (re-)enters (`SessionLinkActions::enter_established`). The
-    /// `SessionLinkActions::dispatch_network_message_at` chokepoint gates on it
+    /// `SessionLinkActions::dispatch_network_message_of` chokepoint gates on it
     /// so a data send inside the RECONNECTING window rejects typed
     /// ([`crate::send_wire_error::SendWireError::TransportUnavailable`]) instead of silently
     /// vanishing into a dead writer channel — zenoh-pico's tx path fails
@@ -3577,16 +3577,18 @@ pub struct Outbound {
 
 #[cfg(wz_data_send)]
 impl Outbound {
-    /// A publication: on the band its publisher chose, on its channel, by its own QoS.
+    /// A publication: on the band and the channel `send` says, by its own QoS. Whether it is express is
+    /// its sender's word (`send`): the QoS it is written with may not say it, as in a build whose
+    /// publications carry none (`pubsub-qos`), and one left in a window its sender asked it past would be
+    /// answered as sent with nothing to send it.
     pub fn publication(
-        priority: Priority,
-        reliable: bool,
+        send: crate::publish_options::SendAs,
         qos: crate::sample::QosLevel,
         size: SizeHint,
     ) -> Self {
         Self {
-            conduit: Conduit::new(priority, reliable),
-            qos,
+            conduit: Conduit::new(send.priority, send.reliable),
+            qos: qos.with_express(send.express),
             size,
         }
     }
@@ -3735,17 +3737,16 @@ impl<'a> OutboundMessage<'a> {
         }
     }
 
-    /// A publication: on the band its publisher chose and its channel, by its own QoS.
+    /// A publication, sent as `send` says and by its own QoS ([`Outbound::publication`]).
     pub fn publication(
-        priority: Priority,
-        reliable: bool,
+        send: crate::publish_options::SendAs,
         qos: crate::sample::QosLevel,
         size: SizeHint,
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::made(
-            Outbound::publication(priority, reliable, qos, size),
+            Outbound::publication(send, qos, size),
             class,
             LossAnswer::ByPolicy,
             body,
@@ -5292,7 +5293,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     ///
     /// Without `transport-qos` there is one conduit and every priority indexes
     /// it. The same holds inside a `transport-qos` build on a session that did
-    /// NOT negotiate QoS, because `SessionLinkActions::dispatch_network_message_at`
+    /// NOT negotiate QoS, because `SessionLinkActions::dispatch_network_message_of`
     /// forces `Priority::DEFAULT` there before reaching this seam.
     ///
     /// Read by every build: a group's JOIN reads each conduit under its lock
@@ -6468,7 +6469,8 @@ mod group_conduit_tests {
 
 #[cfg(all(test, feature = "transport-stats", feature = "codec-push"))]
 mod outbound_message_tests {
-    use super::{size_hint, Outbound, OutboundMessage, Priority};
+    use super::{size_hint, Conduit, Outbound, OutboundMessage, Priority};
+    use crate::publish_options::SendAs;
     use crate::sample::QosLevel;
     use crate::stats::{MessageLabel, NetworkStatsClass};
 
@@ -6484,8 +6486,7 @@ mod outbound_message_tests {
         for outbound in [
             Outbound::control(QosLevel::DEFAULT, true, size_hint(|| 0)),
             Outbound::publication(
-                Priority::DataHigh,
-                false,
+                SendAs::by_qos(QosLevel::DEFAULT, false, Priority::DataHigh),
                 QosLevel::DEFAULT,
                 size_hint(|| 0),
             ),
@@ -6496,6 +6497,25 @@ mod outbound_message_tests {
             assert_eq!(*message.count.class(), class);
         }
     }
+
+    /// A publication is express as its sender says, whatever the QoS it is written with says, and keeps
+    /// the rest of that QoS. Turned red by a constructor that keeps the QoS's own flag.
+    #[test]
+    fn a_publication_is_express_as_its_sender_says() {
+        for written in [QosLevel::DEFAULT, QosLevel::DEFAULT.with_express(true)] {
+            for express in [false, true] {
+                let send = SendAs {
+                    reliable: true,
+                    express,
+                    priority: Priority::DEFAULT,
+                };
+                let outbound = Outbound::publication(send, written, size_hint(|| 0));
+                assert_eq!(outbound.express(), express);
+                assert_eq!(outbound.qos.with_express(false), QosLevel::DEFAULT);
+            }
+        }
+    }
+
     /// Each kind of message is framed and labelled by its one constructor, whichever transport
     /// sends it: a declaration, an interest and an OAM on the Control band with their control
     /// class, a query, a reply and a final on the band of their own QoS, a publication on its
@@ -6544,17 +6564,18 @@ mod outbound_message_tests {
             *last.count.class(),
             NetworkStatsClass::control(MessageLabel::ResponseFinal)
         );
+        let send = SendAs::by_qos(qos, false, Priority::Background);
         let put = OutboundMessage::publication(
-            Priority::Background,
-            false,
+            send,
             qos,
             none,
             data,
             crate::tx_buf::WireWriter::new(&body),
         );
+        assert_eq!(put.outbound, Outbound::publication(send, qos, none));
         assert_eq!(
-            put.outbound,
-            Outbound::publication(Priority::Background, false, qos, none)
+            put.outbound.conduit,
+            Conduit::new(Priority::Background, false)
         );
         assert_eq!(*put.count.class(), data);
     }

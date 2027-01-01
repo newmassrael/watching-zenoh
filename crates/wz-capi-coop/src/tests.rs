@@ -6595,11 +6595,11 @@ impl LinkWaits for WatchedWaits {
         self.0.wait_room(on, timeout_us)
     }
 
-    fn wake(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
+    fn wake(&self) -> Result<Option<Self::Wake>, wz_runtime_coop::session_drive::WakeRefused> {
         self.0.wake()
     }
 
-    fn bell(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
+    fn bell(&self) -> Result<Option<Self::Wake>, wz_runtime_coop::session_drive::WakeRefused> {
         self.0.bell()
     }
 

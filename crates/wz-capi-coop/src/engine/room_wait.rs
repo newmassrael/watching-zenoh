@@ -195,7 +195,7 @@ pub(super) struct SendWait {
     #[cfg(wz_windows_wait)]
     until_us: core::cell::Cell<u64>,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
-    #[cfg(all(feature = "push", wz_send_waits))]
+    #[cfg(any(all(feature = "push", wz_send_waits), wz_waits_in_turn))]
     began: DropWait,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
@@ -287,14 +287,16 @@ pub(super) struct SendWait {
 }
 
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
-/// however often it is asked: when it began, on the session's clock, zero before it did. A turn on a
+/// however often it is asked: when it began, on the session's clock. A turn on a
 /// held send place, or on the send lock the faces share, is of it too (`Session::place_in_turn`,
 /// `Session::send_to_publish`), so all a put is held for is one wait.
 #[cfg(all(
-    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
     not(wz_one_link)
 ))]
 pub(super) struct DropWait {
+    /// Zero before the wait began, and one more than the clock read then once it did: the clock may
+    /// read zero.
     began_us: core::cell::Cell<u64>,
     /// The bytes the message carries ([`SendWait::carrying`]), zero where its sender names none.
     #[cfg(wz_drop_marks)]
@@ -306,7 +308,7 @@ pub(super) struct DropWait {
 pub(super) type Drops<'w> = Option<&'w DropWait>;
 
 #[cfg(all(
-    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
     not(wz_one_link)
 ))]
 impl DropWait {
@@ -333,12 +335,19 @@ impl DropWait {
     }
 
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(any(wz_behind_waiters, wz_waits_in_turn))]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
+        whole_us.saturating_sub(now_us.saturating_sub(self.start_us(now_us)))
+    }
+
+    /// When the wait began, which it does at `now_us` where it had not: a wait for the links' room
+    /// (`Spending`) goes on from there, and every turn and wait of the message after it from there too.
+    #[cfg(any(wz_behind_waiters, wz_send_waits, wz_waits_in_turn))]
+    fn start_us(&self, now_us: u64) -> u64 {
         if self.began_us.get() == 0 {
-            self.began_us.set(now_us.max(1));
+            self.began_us.set(now_us.saturating_add(1));
         }
-        whole_us.saturating_sub(now_us.saturating_sub(self.began_us.get()))
+        self.began_us.get().saturating_sub(1).min(now_us)
     }
 
     /// What of `whole_us` a turn on a held send place, or on the held send lock, may take at
@@ -352,16 +361,6 @@ impl DropWait {
     fn turn_us(&self, whole_us: u64, now_us: u64) -> u64 {
         let look_us = wz_runtime_coop::session_drive::LOOK_US.min(whole_us);
         self.left_us(whole_us, now_us).max(look_us)
-    }
-
-    /// When the wait began, or `now_us` where it has not: asked once, as the wait goes on by a
-    /// deadline of its own (`Spending`), which is made whole again from the time it is.
-    #[cfg(wz_send_waits)]
-    fn goes_on_from_us(&self, now_us: u64) -> u64 {
-        match self.began_us.replace(0) {
-            0 => now_us,
-            from_us => from_us.min(now_us),
-        }
     }
 }
 
@@ -524,7 +523,7 @@ impl SendWait {
             droppable: core::cell::Cell::new(droppable),
             #[cfg(wz_windows_wait)]
             until_us: core::cell::Cell::new(u64::MAX),
-            #[cfg(all(feature = "push", wz_send_waits))]
+            #[cfg(any(all(feature = "push", wz_send_waits), wz_waits_in_turn))]
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
@@ -611,8 +610,8 @@ impl SendWait {
         }
     }
 
-    /// The wait of a put its groups had no room for on a first pass made with no wait: `began` is that
-    /// pass's own where the put may be dropped, `took` says whether a group took the put, and `chain`
+    /// The wait of a put its groups had no room for on a first pass made with no wait: `began` is the
+    /// put's own where it may be dropped, `took` says whether a group took the put, and `chain`
     /// how many fragments left of the furthest chain a group keeps for it, `None` where none does.
     #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
     pub(super) fn after_first(self, began: Drops<'_>, took: bool, chain: Option<usize>) -> Self {
@@ -960,6 +959,35 @@ impl SendWait {
         self.droppable.get()
     }
 
+    /// When the wait for the links' room a hold of the session at `now_us` makes the deadline of began:
+    /// where the one wait of a message that may be dropped did, whatever of it went by on a turn, behind
+    /// another's wait or on other links before ([`DropWait`]), and now for any other.
+    #[cfg(wz_send_waits)]
+    fn start_us(&self, now_us: u64) -> u64 {
+        #[cfg(feature = "push")]
+        if self.droppable() {
+            return self.began.start_us(now_us);
+        }
+        now_us
+    }
+
+    /// None of what the wait spent is the message's: it is whole again from its next hold of the session
+    /// on.
+    #[cfg(wz_send_waits)]
+    fn begins_anew(&self, spending: &mut Option<Spending>) {
+        #[cfg(feature = "push")]
+        if spending.is_some() {
+            self.began.began_us.set(0);
+        }
+        *spending = None;
+    }
+
+    /// Whether a link keeps a chain of the message, whose next fragment only its sender sends.
+    #[cfg(wz_lays_puts)]
+    pub(super) fn has_begun(&self) -> bool {
+        self.sent.get() != 0
+    }
+
     /// The message may be dropped, as its sender finds only once it waits: a get's request, whose
     /// first pass goes out without asking.
     #[cfg(all(feature = "push", wz_request_waits))]
@@ -1070,6 +1098,13 @@ impl SendWait {
         self.lost.get().is_some() && !self.took.get()
     }
 
+    /// Whether such a link is gone ([`Self::gone`]) and no other took the message, which then went to
+    /// nobody.
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    pub(super) fn gone_untaken(&self) -> bool {
+        self.gone() && !self.took.get()
+    }
+
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
     /// its leg, by its link taking it (`Self::answered`) or refusing it (`Self::failed_on`), or by
     /// being found with no room again. One that says none of it is gone (`Self::left_by`).
@@ -1134,6 +1169,14 @@ impl SendWait {
         self.legs.get() > no_room.len()
     }
 
+    /// What the message has left of its one wait of `whole_us` at `now_us` for the link or group it is
+    /// sent on next, each waiting for its room in the send itself: the wait begins at the first. `None`
+    /// for one that may not be dropped, whose wait is each link's.
+    #[cfg(wz_waits_in_turn)]
+    pub(super) fn left_in_turn(&self, whole_us: u64, now_us: impl FnOnce() -> u64) -> Option<u64> {
+        (!self.owes).then(|| self.began.left_us(whole_us, now_us()))
+    }
+
     /// What a face's link made of a send of the message that waited for its room in place
     /// (`LegFate`): whether it took it.
     #[cfg(all(wz_send_legs, wz_in_place, not(wz_dial_alone)))]
@@ -1144,7 +1187,11 @@ impl SendWait {
     }
 
     /// Whether the message may not be dropped, as its sender said of it.
-    #[cfg(all(feature = "push", wz_send_lock, wz_peer_puts_go_on))]
+    #[cfg(all(
+        feature = "push",
+        any(wz_send_lock, wz_face_places),
+        wz_peer_puts_go_on
+    ))]
     pub(super) fn may_not_drop(&self) -> bool {
         self.owes
     }
@@ -2167,7 +2214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     == 0;
                 #[cfg(not(wz_transmit_hold))]
                 let wait = true;
-                let _ = self.write_told_of(at, wait, None);
+                let _ = self.write_told_of(at, wait, None, None);
             }
             #[cfg(all(wz_tokens_first, not(wz_plans)))]
             self.write_told_at(at);
@@ -2431,7 +2478,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = core.0.now_us();
         let config = &core.0.engine.config;
         if wait.turned_to_the_end() {
-            *spending = None;
+            wait.begins_anew(spending);
         }
         #[cfg(wz_holds_chains)]
         if wait.waits_out_declarations()
@@ -2441,7 +2488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 spending.as_ref().map(|spent| spent.from_us),
             )
         {
-            *spending = None;
+            wait.begins_anew(spending);
         }
         // A lowlatency transport has no block-first
         // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) fn send(`): its links
@@ -2453,10 +2500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_drop_marks)]
         let begins = spending.is_none();
         let spending = spending.get_or_insert_with(|| {
-            #[cfg(feature = "push")]
-            let from_us = wait.began.goes_on_from_us(now_us);
-            #[cfg(not(feature = "push"))]
-            let from_us = now_us;
+            let from_us = wait.start_us(now_us);
             Spending::new(
                 wait.deadline(
                     &config.tx_queue,
@@ -2626,7 +2670,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of its `wait_before_drop` where that wait has not begun, which begins it, and none on a closed
     /// session.
     #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
-    fn drop_left_us(&self, wait: &DropWait) -> u64 {
+    pub(super) fn drop_left_us(&self, wait: &DropWait) -> u64 {
         self.wait_clock_us()
             .map_or(0, |now_us| wait.left_us(self.wait_before_drop_us, now_us))
     }
@@ -3123,8 +3167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let named = match self.room_named(&core.0, at, &mut held) {
                     RoomOwed::Written => return true,
                     RoomOwed::On(room) => {
-                        self.rooms.waits().parks_for_room(room)
-                            && names(&mut on, LinkWait::room(room))
+                        self.rooms.parks_for_room(room) && names(&mut on, LinkWait::room(room))
                     }
                     RoomOwed::Unnamed => false,
                 };
@@ -3728,7 +3771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let _ = core;
-        let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.waits().parks_for_room(on));
+        let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.parks_for_room(on));
         room.is_some_and(|room| names(on, wz_runtime_coop::session_drive::LinkWait::room(room)))
     }
 
@@ -3906,12 +3949,8 @@ mod tests {
         let wait = super::DropWait::new();
         assert_eq!(wait.left_us(100, 1_000), 100, "it begins");
         assert_eq!(wait.left_us(100, 1_060), 40);
-        assert_eq!(wait.goes_on_from_us(1_070), 1_000, "of its own room next");
-        assert_eq!(
-            wait.goes_on_from_us(2_000),
-            2_000,
-            "and whole once made anew"
-        );
+        assert_eq!(wait.start_us(1_070), 1_000, "of its own room next");
+        assert_eq!(wait.left_us(100, 1_080), 20, "and of a turn after it");
         let spent = super::DropWait::new();
         assert_eq!(spent.left_us(100, 0), 100, "at the clock's start too");
         assert_eq!(spent.left_us(100, 101), 0);

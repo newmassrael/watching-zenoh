@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The allocator of this crate's unit tests: the system's, counting the allocations of a thread
-//! that asks ([`allocations`]) and refusing every allocation of a thread that asks
-//! ([`refused`]), as a full heap would, or one of them ([`refused_at`]), or each in turn
+//! that asks ([`allocations`]) or their bytes (`bytes_taken`), and refusing every allocation of a
+//! thread that asks ([`refused`]), as a full heap would, or one of them ([`refused_at`]), or each in turn
 //! ([`each_refused`]). One for the whole test binary, which has one allocator; every other test runs
 //! through it uncounted and unrefused.
 
@@ -17,6 +17,8 @@ use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 std::thread_local! {
     /// The allocations this thread made since it began counting, while it counts.
     static COUNTING: Cell<Option<usize>> = const { Cell::new(None) };
+    /// The bytes of the allocations this thread asked for since it began adding them, while it does.
+    static ADDING: Cell<Option<usize>> = const { Cell::new(None) };
     /// Whether every allocation this thread asks for is refused.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
     /// The allocations this thread is still given before one is refused, while it asks for that.
@@ -63,6 +65,25 @@ pub(crate) fn allocations(run: impl FnOnce()) -> usize {
     COUNTING.with(Cell::take).unwrap_or(0)
 }
 
+/// `run`'s answer, and the bytes of every allocation the calling thread asks for while it runs, those
+/// it gives back meanwhile too: read by the tests of a replay subscriber's making.
+#[cfg(all(
+    not(wz_additional_library),
+    feature = "replay-cache",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+pub(crate) fn bytes_taken<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    ADDING.with(|bytes| bytes.set(Some(0)));
+    let answer = run();
+    (answer, ADDING.with(Cell::take).unwrap_or(0))
+}
+
 /// `run`'s answer, every allocation the calling thread asks for while it runs refused: what a
 /// door does when the heap is full, with nothing taken from it.
 pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
@@ -77,10 +98,12 @@ pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
 pub(crate) fn uncounted<R>(run: impl FnOnce() -> R) -> R {
     let was_refusing = REFUSING.with(|refusing| refusing.replace(false));
     let was_counting = COUNTING.with(Cell::take);
+    let was_adding = ADDING.with(Cell::take);
     let was_given = GIVEN_BEFORE_ONE_REFUSED.with(Cell::take);
     let answer = run();
     GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(was_given));
     COUNTING.with(|count| count.set(was_counting));
+    ADDING.with(|bytes| bytes.set(was_adding));
     REFUSING.with(|refusing| refusing.set(was_refusing));
     answer
 }
@@ -95,6 +118,11 @@ unsafe impl GlobalAlloc for TestHeap {
         let _ = COUNTING.try_with(|count| {
             if let Some(seen) = count.get() {
                 count.set(Some(seen.saturating_add(1)));
+            }
+        });
+        let _ = ADDING.try_with(|bytes| {
+            if let Some(seen) = bytes.get() {
+                bytes.set(Some(seen.saturating_add(layout.size())));
             }
         });
         if REFUSING.try_with(Cell::get).unwrap_or(false) {

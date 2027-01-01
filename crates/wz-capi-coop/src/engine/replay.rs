@@ -3552,6 +3552,7 @@ fn goes_beside<C: ClockSource + 'static, D: ?Sized + DynSink>(
         Delta::Filter {
             links: Some(links), ..
         } => rest(links.suffix),
+        #[cfg(feature = "declare")]
         Delta::EntityGone { kind, names, .. } => actions.retraction_text(*kind, *names),
         Delta::InterestEnds { .. } => 0,
         _ => return false,
@@ -5754,7 +5755,7 @@ pub(super) type Made =
 
 /// The send of what a link's other sends are held behind ([`Reach::send_ahead`]): whether the
 /// session took it.
-#[cfg(feature = "gossip")]
+#[cfg(all(feature = "gossip", not(wz_told_at_once)))]
 type SayAhead<'s, C, L> = dyn Fn(&LinkActions<C, SinkOf<L>>) -> bool + 's;
 
 /// One message told to a face ([`Offer::change`]), and whether an Interest of its peer asks for it or
@@ -6190,6 +6191,16 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     #[cfg(not(wz_told_at_once))]
     pub(super) fn says_place(&mut self) -> Option<&mut Option<MadeSays>> {
         self.made.as_deref_mut().map(|made| &mut made.says)
+    }
+
+    /// The operation takes back what a link refused at its write ([`Self::unsaid`]), and what its going
+    /// tells is no answer of the operation's.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    pub(super) fn takes_back(&mut self) {
+        self.unsaid();
+        if let Some(made) = self.made.as_deref_mut() {
+            made.whole = None;
+        }
     }
 
     /// The operation takes back what it declared: each of its rows is read where it is told, which

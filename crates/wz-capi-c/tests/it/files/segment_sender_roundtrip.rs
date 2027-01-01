@@ -111,7 +111,7 @@ fn make(values: &str, first: u64) -> Result<wz_capi_c_owned_segment_sender_t, (Z
 
 fn next(sender: &wz_capi_c_owned_segment_sender_t) -> Option<u64> {
     let mut value = 0u64;
-    unsafe { wz_capi_c_segment_sender_next(wz_capi_c_segment_sender_loan(sender), &mut value) }
+    unsafe { wz_capi_c_segment_sender_get_next(wz_capi_c_segment_sender_loan(sender), &mut value) }
         .then_some(value)
 }
 
@@ -128,7 +128,7 @@ struct Collect {
     stop_at: Option<(usize, ZResult)>,
 }
 
-unsafe extern "C" fn collect(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
     let ctx = &mut *(context as *mut Collect);
     if let Some((at, code)) = ctx.stop_at {
         if ctx.pieces.len() == at {
@@ -161,6 +161,7 @@ fn split(
         transfer: 99,
         pieces: 99,
         sent: 99,
+        ..Default::default()
     };
     let mut refusal = text_slot();
     let rc = unsafe {

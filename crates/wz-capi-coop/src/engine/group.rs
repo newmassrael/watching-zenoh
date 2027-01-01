@@ -3564,12 +3564,18 @@ impl<
         self.table().map_or(0, MemberTable::rows)
     }
 
-    /// The tag past `after` of another address the node of the member tagged `sender` stands at
-    /// (`MulticastDispatcher::row_beside`).
+    /// The tag of the node the member tagged `sender` is, which a get's debt is kept by
+    /// (`MulticastDispatcher::node_tag`).
     #[cfg(feature = "query")]
-    pub(super) fn tag_beside(&self, sender: u64, after: Option<u64>) -> Option<u64> {
-        let row = member_row(sender)?;
-        member_tag(self.table()?.row_beside(row, after.and_then(member_row))?)
+    pub(super) fn node_tag(&self, sender: u64) -> Option<u64> {
+        self.table()?.node_tag(member_row(sender)?)
+    }
+
+    /// The tag of each node that stands in the group (`Self::node_tag`), once for each address it stands at.
+    #[cfg(feature = "query")]
+    pub(super) fn nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        let node = |row| self.table()?.node_tag(row);
+        (0..self.member_rows()).filter_map(node)
     }
 
     /// The member that stands at row `row` of the group's member table.
@@ -4270,6 +4276,14 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
     #[cfg(feature = "group-key-form")]
     fn naming(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
         self.facts().list.as_ref()?.naming()
+    }
+
+    /// The list a reply names its key by now: [`Self::naming`], while every member has shown that it
+    /// holds the list (`RowCells::names_by_number`). Every reply reads it here, as one that leaves
+    /// under a number a member lacks is unread there, and a zenoh-pico opens its transport anew at it.
+    #[cfg(feature = "group-key-form")]
+    fn names_replies_by(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
+        self.naming().filter(|_| self.cells().names_by_number())
     }
 }
 
@@ -5034,6 +5048,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Answer `send`, a send on the group whose message waits for its room for `left_us` at most, as on
+    /// a link (`SessionLinkActions::with_wait_left`).
+    #[cfg(any(wz_one_send_place, wz_send_lock))]
+    #[inline(always)]
+    pub(super) fn with_wait_left<T>(&self, left_us: Option<u64>, send: impl FnOnce() -> T) -> T {
+        self.actions.with_wait_left(left_us, send)
+    }
+
     /// Write `put` on the group's open link ([`Self::publish`]).
     #[inline]
     fn write_put(&self, put: &GroupPut<'_>, ask: RoomAsk) -> Option<Result<usize, FanoutError>> {
@@ -5418,20 +5440,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.actions.kept_chain_sent(sender)
     }
 
-    /// Whether the group's link keeps a chain under the name of a send whose call waits itself. Built
-    /// where its reader is (`group_congested::refused::host`).
+    /// Whether the group's link keeps a chain under a name `of` answers for. Built where its reader is
+    /// (`Session::keeps_chain_of`).
     #[cfg(all(
         test,
-        wz_face_places,
-        wz_send_waits,
-        feature = "push",
-        feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        feature = "std",
+        any(
+            wz_request_waits,
+            all(
+                wz_owes_answers,
+                any(
+                    wz_runtime_link_owes,
+                    all(feature = "replay-cache", feature = "link-facts")
+                )
+            )
+        )
     ))]
-    pub(super) fn keeps_a_calls_chain(&self) -> bool {
-        self.actions.keeps_chain_of(&super::room_wait::waits_itself)
+    pub(super) fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        self.actions.keeps_chain_of(of)
     }
 
     /// Whether the group's link keeps a chain of the send `sender` names, which it goes on with.
@@ -6187,7 +6213,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return None;
         }
         #[cfg(feature = "group-key-form")]
-        let list = (self.facts().list.as_ref()).and_then(GroupList::naming);
+        let list = self.names_replies_by();
         let encoded = |parts: &ReplyParts<'_>, out: &mut Layout<'_>| {
             #[cfg(feature = "group-key-form")]
             let writer = match list {
@@ -6313,9 +6339,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
             }
         }
         #[cfg(feature = "group-key-form")]
-        let list = self.0.naming();
-        #[cfg(feature = "group-key-form")]
-        if list.is_some() && reply.declares_keyexpr() {
+        if self.0.naming().is_some() && reply.declares_keyexpr() {
             self.1.set(Ok(()));
             return ReplyOffer::Taken;
         }
@@ -6327,7 +6351,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
             self.0.send(message, RoomAsk::Tries)
         };
         #[cfg(feature = "group-key-form")]
-        let sent = match list.filter(|_| self.0.cells().names_by_number()) {
+        let sent = match self.0.names_replies_by() {
             Some(ids) => reply.encoded_by(ids, send),
             None => reply.encoded(send),
         };
@@ -7294,17 +7318,14 @@ impl<
         let Some(table) = self.member_table() else {
             return 0;
         };
-        let owes = |row: usize| {
-            let node = table.member_at(row)?;
-            let next = |after: Option<usize>| table.row_beside(row, after);
-            let mut beside = core::iter::successors(next(None), |after| next(Some(*after)));
-            let first = beside.clone().all(|other| other > row);
-            let mut owes = core::iter::once(row).chain(beside.by_ref()).filter(|at| {
-                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice_apart()))
-            });
-            (first && owes.next().is_some()).then_some(())
+        let owes = |row: &usize| {
+            let first = table
+                .row_beside(*row, None)
+                .is_none_or(|other| other > *row);
+            let node = table.node_tag(*row).zip(table.member_at(*row));
+            first && node.is_some_and(|(tag, node)| !over(tag, node.zid.as_slice_apart()))
         };
-        (0..table.rows()).filter_map(owes).count()
+        (0..table.rows()).filter(owes).count()
     }
 
     /// The tags of the member that sends from `addr` and of the other address its node stands at,
@@ -7336,6 +7357,14 @@ impl<
     pub(super) fn is_met_last(&self, sender: u64) -> bool {
         self.member_of(sender)
             .is_none_or(|(row, table)| table.is_met_last(row))
+    }
+
+    /// The tag of the node of the member tagged `sender`, which a get's debt is kept by
+    /// (`MulticastDispatcher::node_tag`). Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn node_tag(&self, sender: u64) -> Option<u64> {
+        let (row, table) = self.member_of(sender)?;
+        table.node_tag(row)
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.

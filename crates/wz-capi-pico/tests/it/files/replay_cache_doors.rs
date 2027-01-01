@@ -46,15 +46,17 @@ use wz_capi_pico::closures::{
 use wz_capi_pico::e2e_receiver::{
     zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
 };
-use wz_capi_pico::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_OK};
+use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK};
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
+use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
+use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
     z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t, z_publisher_loan,
     z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
     z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_session_core::policy::SessionPolicy;
 
 use crate::streams::Streams;
@@ -107,7 +109,7 @@ struct Got {
     judged: bool,
     counter: u64,
     status: u8,
-    zid_len: u8,
+    node: [u8; 16],
 }
 
 type Seen = Arc<Mutex<Vec<Got>>>;
@@ -120,12 +122,21 @@ unsafe extern "C" fn on_sample(sample: *const SampleEvent, context: *mut c_void)
         sample.struct_size,
         std::mem::size_of::<zext_replay_sample_t>()
     );
+    // Never null, judged or not, and it states its own size.
+    let verdict = sample
+        .verdict
+        .as_ref()
+        .expect("a sample points at its verdict");
+    assert_eq!(
+        verdict.struct_size,
+        std::mem::size_of::<zext_e2e_verdict_t>()
+    );
     seen.lock().unwrap().push(Got {
         from_replay: sample.from_replay,
         judged: sample.judged,
-        counter: sample.verdict.counter,
-        status: sample.verdict.status,
-        zid_len: sample.zid_len,
+        counter: verdict.counter,
+        status: verdict.status,
+        node: sample.node.id,
     });
 }
 
@@ -202,14 +213,14 @@ impl Peer {
         let mut storage = vec![0u8; size];
         let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut cache,
+                storage.as_mut_ptr().cast(),
+                storage.len(),
                 z_session_loan(&*session),
                 z_publisher_loan(&publisher),
-                storage.as_mut_ptr(),
-                storage.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK
         );
@@ -284,8 +295,7 @@ struct Listener {
     session: Node,
     subscriber: zext_owned_replay_subscriber_t,
     seen: Seen,
-    _slots: Vec<zext_replay_publisher_slot_t>,
-    _held: Vec<u8>,
+    _storage: ProgramStorage,
 }
 
 impl Listener {
@@ -307,22 +317,23 @@ impl Listener {
             ),
             Z_OK
         );
-        let mut slots: Vec<zext_replay_publisher_slot_t> = vec![std::mem::zeroed(); 4];
-        let held_cell = 64;
-        let mut held = vec![0u8; 8 * (4 + held_cell)];
         let mut options: zext_replay_subscriber_options_t = std::mem::zeroed();
         options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
         zext_replay_subscriber_options_default(&mut options);
-        options.slots = slots.as_mut_ptr();
-        options.slot_count = slots.len();
-        options.held = held.as_mut_ptr();
-        options.held_len = held.len();
-        options.held_cell = held_cell;
+        options.slot_count = 4;
+        options.held_count = 8;
+        options.held_cell = 64;
         options.depth = DEPTH as usize;
         options.progress_ms = 3000;
         options.round_ms = 9000;
         let segments = CString::new(SEGMENTS).unwrap();
         options.segment_profile = segments.as_ptr();
+        let mut len = 0;
+        assert_eq!(
+            zext_replay_subscriber_storage_size(&options, &mut len),
+            Z_OK
+        );
+        let storage = ProgramStorage::holding(len, 1);
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let context = Box::into_raw(Box::new(seen.clone())).cast::<c_void>();
         let ke = view(KEY);
@@ -337,14 +348,16 @@ impl Listener {
         );
         let mut subscriber: zext_owned_replay_subscriber_t = std::mem::zeroed();
         assert_eq!(
-            zext_replay_subscriber_new(
+            zext_replay_subscriber_new_in(
                 &mut subscriber,
+                storage.at(),
+                storage.bytes(),
                 z_session_loan(&*session),
                 z_view_keyexpr_loan(&ke),
                 SUFFIX.as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
                 zext_closure_replay_sample_move(&mut callback),
-                &options,
+                &options
             ),
             Z_OK
         );
@@ -353,13 +366,20 @@ impl Listener {
             session,
             subscriber,
             seen,
-            _slots: slots,
-            _held: held,
+            _storage: storage,
         }
     }
 
     unsafe fn phase(&self) -> u8 {
-        zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&self.subscriber))
+        let mut phase = u8::MAX;
+        assert_eq!(
+            zext_replay_subscriber_get_phase(
+                zext_replay_subscriber_loan(&self.subscriber),
+                &mut phase
+            ),
+            Z_OK
+        );
+        phase
     }
 
     unsafe fn counts(&self) -> zext_replay_subscriber_counts_t {
@@ -393,6 +413,13 @@ impl Listener {
     }
 }
 
+/// Where the cache stands, as the door writes it.
+unsafe fn publisher_phase(cache: *const zext_loaned_replay_publisher_t) -> u8 {
+    let mut phase = u8::MAX;
+    assert_eq!(zext_replay_publisher_get_phase(cache, &mut phase), Z_OK);
+    phase
+}
+
 fn replays(got: &[Got]) -> Vec<u64> {
     got.iter()
         .filter(|g| g.from_replay)
@@ -421,7 +448,9 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
         first.serve();
         let got = listener.wait(&world, "the first ring", |got| replays(got).len() >= 3);
         assert_eq!(replays(&got), vec![1, 2, 3], "oldest first");
-        assert!(got.iter().all(|g| g.judged && g.zid_len > 0));
+        let node = z_info_zid(z_session_loan(&*first.session));
+        assert_ne!(node.id, [0; 16]);
+        assert!(got.iter().all(|g| g.judged && g.node == node.id));
         assert_eq!(got[0].status, ZEXT_E2E_FIRST);
         assert_eq!(got[1].status, ZEXT_E2E_OK);
         assert_eq!(got[2].status, ZEXT_E2E_OK);
@@ -453,7 +482,7 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
                 judged: true,
                 counter: 4,
                 status: ZEXT_E2E_OK,
-                zid_len: 0,
+                node: [0; 16],
             }
         );
 
@@ -554,7 +583,7 @@ fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
         });
         assert!(listener.seen.lock().unwrap().is_empty());
         assert_eq!(
-            zext_replay_publisher_get_phase(zext_replay_publisher_loan(&only.cache)),
+            publisher_phase(zext_replay_publisher_loan(&only.cache)),
             ZEXT_REPLAY_SERVING_IDLE,
             "the answer is over and nothing was held"
         );
@@ -603,6 +632,28 @@ fn the_publisher_doors_refuse_by_name() {
             Z_EINVAL,
             "an empty chunk is no key expression: the session's gate refuses it, or else the view"
         );
+        // The options are judged whatever shape the cache serves under, read or not.
+        let own = core::mem::size_of::<zext_replay_serve_options_t>();
+        let word = core::mem::size_of::<usize>();
+        let sized = |struct_size: usize, past: usize| {
+            let mut words = [0usize; 16];
+            words[0] = struct_size;
+            words[own / word] = past;
+            zext_replay_publisher_serve(
+                loan,
+                z_view_keyexpr_loan(&ke),
+                SUFFIX.as_ptr(),
+                words.as_ptr().cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(sized(0, 0), Z_EINVAL, "a struct_size of 0");
+        assert_eq!(sized(own - 1, 0), Z_EINVAL, "short of the base");
+        assert_eq!(
+            sized(own + word, 1),
+            ZEXT_ERR_UNSUPPORTED,
+            "a member this library does not have"
+        );
         peer.serve();
         assert_eq!(
             zext_replay_publisher_serve(
@@ -627,16 +678,16 @@ fn the_publisher_doors_refuse_by_name() {
         let mut short = vec![0u8; size - 1];
         let mut refused: zext_owned_replay_publisher_t = std::mem::zeroed();
         assert_eq!(
-            zext_replay_publisher_new(
+            zext_replay_publisher_new_in(
                 &mut refused,
+                short.as_mut_ptr().cast(),
+                short.len(),
                 z_session_loan(&*peer.session),
                 z_publisher_loan(&peer.publisher),
-                short.as_mut_ptr(),
-                short.len(),
                 &shape,
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
-            Z_ERR_CONFIG_INVALID_VALUE
+            Z_EINVAL
         );
         assert!(!zext_internal_replay_publisher_check(&refused));
 

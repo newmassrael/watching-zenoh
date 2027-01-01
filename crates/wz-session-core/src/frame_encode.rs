@@ -166,7 +166,7 @@ const fn chained(header: u8, more: bool) -> u8 {
 ///
 /// R311y215 — `ext_qos` carries the Frame's QoS priority (`Some` iff a QoS
 /// session sends a non-DEFAULT priority; see
-/// [`crate::session_actions::SessionLinkActions::dispatch_network_message_at`]).
+/// [`crate::session_actions::SessionLinkActions::dispatch_network_message_of`]).
 /// When present the header gains `FLAG_T_Z` and a single z64 ext_qos
 /// (`[0x31][VLE(priority)]`, `qos_entry`) is written between `VLE(sn)` and
 /// the payload — zenoh `frame::ext::QoS`, written only when `!= DEFAULT`
@@ -421,7 +421,7 @@ pub(crate) fn push_capacity_hint(push: &PushOwned) -> usize {
 
 /// The `OAM_LINKSTATE` body encoder — the linkstate-peer routing TX path
 /// (c3d) floods a self-built OAM carrier through the same
-/// `dispatch_network_message_at` chokepoint as the data-plane senders. It
+/// `dispatch_network_message_of` chokepoint as the data-plane senders. It
 /// encodes the owned message as [`push_body`] does. Co-gated on
 /// `codec-push` (the send path it feeds), so an encode-only `codec-linkstate`
 /// build does not compile this orphaned.

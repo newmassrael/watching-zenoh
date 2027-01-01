@@ -211,6 +211,10 @@
     {
       "name": "LentSet",
       "at": "crates/wz-capi-coop/src/engine/leader_seat.rs"
+    },
+    {
+      "name": "RowStorage",
+      "at": "crates/wz-capi-pico/src/config_e2e.rs"
     }
   ],
   "facts": [
@@ -262,6 +266,7 @@
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::HeldLinks",
         "wz-capi-coop::engine::link_report::ReportedLegs.waits",
+        "wz-capi-coop::engine::IssueKept.after",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
         "wz-capi-coop::engine::Line",
@@ -495,7 +500,7 @@
         "wz-capi-pico::log_sink",
         "wz-capi-pico::session_places",
         "wz-capi-pico::handlers",
-        "wz-capi-pico::replay_subscriber::AskPlaces",
+        "wz-capi-pico::replay_subscriber::RowQueries",
         "wz-capi-c::string_array",
         "wz-capi-c::transfer_endpoint",
         "wz-capi-c::shm",
@@ -691,7 +696,7 @@
       "sites": [
         "SessionE2e.receives",
         "SessionE2e.sends",
-        "Supervision._slots"
+        "Supervision.storage"
       ]
     },
     {
@@ -1064,6 +1069,7 @@
         "wz-capi-pico::session::EngineRoom",
         "wz-capi-pico::session::OpenRoom",
         "wz-capi-pico::session::OpenStated",
+        "wz-capi-pico::session::OpenStatement",
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session_ext::PicoSessionExt",
         "wz-capi-pico::session_places::PicoPlaces",

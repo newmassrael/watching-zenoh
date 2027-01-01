@@ -3,12 +3,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- zenoh-c's headers in an ABI arm no package installs.
 
-A C program is compiled against an arm by three things of zenoh-c's headers: the `Z_FEATURE_*`
-switches `zenoh_configure.h` defines, the declarations the other headers put under them, and the
-size and alignment `zenoh_opaque.h` gives each opaque type. The published package has them for one
-arm. Building zenoh-c for another costs its whole dependency graph, and gives the same declarations:
-only the switches and the opaque sizes differ, and upstream's own generator prints the sizes of
-every arm (the `zenoh-c-opaque-tables` test fixture), which
+A C program is compiled against an arm by four things of zenoh-c's headers: the `Z_FEATURE_*`
+switches `zenoh_configure.h` defines, the declarations the other headers put under them, the
+generic macros `zenoh_macros.h` has for what those declare, and the size and alignment
+`zenoh_opaque.h` gives each opaque type. The published package has them for one arm. Building
+zenoh-c for another costs its whole dependency graph, and gives the same declarations: only the
+switches, the macros and the opaque sizes differ. The macros are under no switch: upstream writes
+them for the arm it builds, a line of each for a function that arm declares
+(`buildrs/cbindgen_generator.rs`, `create_generics_header`), so the lines of a function the arm
+lacks are taken out here. Upstream's own generator prints the sizes of every arm (the `zenoh-c-opaque-tables` test fixture), which
 scripts/check-capi-c-opaque-arms.sh holds to the installed header on the arm that is installed.
 
     python3 scripts/lib/zenoh_c_arm_headers.py --from <include dir> --table <arm>.stderr \
@@ -37,8 +40,20 @@ import zenoh_c_archive_arm  # noqa: E402
 
 CONFIGURE = "zenoh_configure.h"
 OPAQUE = "zenoh_opaque.h"
+MACROS = "zenoh_macros.h"
 OPAQUE_TYPE = re.compile(
     r"typedef struct ALIGN\(\d+\) (?P<name>\w+) \{\s*uint8_t _0\[\d+\];\s*\} (?P=name);")
+COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+CONDITIONAL = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|else|endif)\b(.*)")
+ASKED = re.compile(r"defined\(Z_FEATURE_\w+\)|&&|\|\||[!()]|[^\s!()&|]+")
+NAME = re.compile(r"\b[A-Za-z_]\w*\b")
+# A definition of `zenoh_macros.h`: one line, but for a C++ overload whose body has lines of its own.
+DEFINITION = re.compile(
+    r"^(?:static inline |typedef |template<> |extern \"C\" using )[^\n]*\n"
+    r"|^inline [^\n]*(?:\n[ \t]+[^\n]*)*(?:\n\};)?\n", re.M)
+CASE = re.compile(r"^        [^\n:]+ : \w+(?:,)? \\\n", re.M)
+GENERIC_END = re.compile(r", \\\n(    \))")
+NO_CASE = re.compile(r"_Generic\(\(\w+\) \\\n")
 
 
 class Refused(Exception):
@@ -75,17 +90,94 @@ def sized(text: str, sizes: dict[str, tuple[int, int]]) -> str:
     return out
 
 
+def holds(condition: str, axes: dict[str, bool]) -> bool:
+    """Whether `#if condition` is taken in an arm of `axes`. One that asks for more than the axes is
+    the same in every arm, and is taken."""
+    left = ASKED.findall(condition)
+
+    def one() -> bool:
+        asked = left.pop(0)
+        if asked == "!":
+            return not one()
+        if asked == "(":
+            value = either()
+            left.pop(0)
+            return value
+        return axes[asked.removeprefix("defined(Z_FEATURE_").removesuffix(")")]
+
+    def both() -> bool:
+        value = one()
+        while left[:1] == ["&&"]:
+            left.pop(0)
+            value = one() and value
+        return value
+
+    def either() -> bool:
+        value = both()
+        while left[:1] == ["||"]:
+            left.pop(0)
+            value = both() or value
+        return value
+
+    try:
+        return either()
+    except KeyError:
+        return True
+
+
+def declared(text: str, axes: dict[str, bool]) -> set[str]:
+    """The names a header says in an arm of `axes`, outside its comments."""
+    names: set[str] = set()
+    taken: list[bool] = []
+    for line in COMMENT.sub(" ", text).splitlines():
+        conditional = CONDITIONAL.match(line)
+        if not conditional:
+            if all(taken):
+                names.update(NAME.findall(line))
+        elif conditional.group(1) == "endif":
+            taken.pop()
+        elif conditional.group(1) == "else":
+            taken[-1] = not taken[-1]
+        else:
+            taken.append(conditional.group(1) != "if" or holds(conditional.group(2), axes))
+    return names
+
+
+def generic(text: str, gone: set[str]) -> str:
+    """`zenoh_macros.h` for an arm without `gone`, which the installed one declares."""
+    # Upstream moves and takes what has a drop.
+    lacks = gone | {name.removesuffix("_drop") + does for name in gone if name.endswith("_drop")
+                    for does in ("_move", "_take")}
+
+    def unless_lacking(found: re.Match[str]) -> str:
+        return "" if lacks.intersection(NAME.findall(found.group(0))) else found.group(0)
+
+    text = GENERIC_END.sub(r" \\\n\1", CASE.sub(unless_lacking, DEFINITION.sub(unless_lacking, text)))
+    if NO_CASE.search(text):
+        raise Refused("a generic macro of the installed headers has no case left in the arm")
+    return text
+
+
 def write(installed: pathlib.Path, table: pathlib.Path, arm: str, out: pathlib.Path) -> None:
     sizes = capi_c_opaque_arms.upstream_sizes(table)
     if not sizes:
         raise Refused(f"{table} holds no size record")
-    configure = configured((installed / CONFIGURE).read_text(), arm)
+    package = (installed / CONFIGURE).read_text()
+    configure = configured(package, arm)
     opaque = sized((installed / OPAQUE).read_text(), sizes)
+    headers = sorted(installed.glob("zenoh*.h"))
+    wanted = zenoh_c_archive_arm.arm_axes(arm)
+    here = {axis: f"Z_FEATURE_{axis}" in NAME.findall(package) for axis in wanted}
+    texts = [header.read_text() for header in headers if header.name not in (CONFIGURE, MACROS)]
+    gone = (set().union(*(declared(text, here) for text in texts))
+            - set().union(*(declared(text, wanted) for text in texts)))
+    macros = generic((installed / MACROS).read_text(), gone)
     out.mkdir(parents=True)
-    for header in sorted(installed.glob("zenoh*.h")):
+    for header in headers:
         shutil.copyfile(header, out / header.name)
     (out / CONFIGURE).write_text(configure)
     (out / OPAQUE).write_text(opaque)
+    (out / MACROS).write_text(macros)
 
 
 def selftest() -> int:
@@ -108,12 +200,50 @@ def selftest() -> int:
                  "#define Z_FEATURE_TRANSPORT_WS\n#define Z_FEATURE_UNSTABLE_API\n")
     opaque = ("typedef struct ALIGN(8) z_owned_bytes_t {\n  uint8_t _0[40];\n} z_owned_bytes_t;\n"
               "typedef struct ALIGN(8) z_owned_other_t {\n  uint8_t _0[24];\n} z_owned_other_t;\n")
+    unstable, shm = "defined(Z_FEATURE_UNSTABLE_API)", "defined(Z_FEATURE_SHARED_MEMORY)"
+    alone = {"UNSTABLE_API": True, "SHARED_MEMORY": False}
+    for condition, want in ((f"({shm} && {unstable})", False), (f"({unstable} && !{shm})", True),
+                            (f"!{unstable}", False), (f"({shm} || {unstable}) && {shm}", False),
+                            (f"{unstable} || {shm} && {shm}", True), ("defined(_MSC_VER)", True),
+                            ("defined(Z_FEATURE_TRANSPORT_WS)", True)):
+        expect(f"#if {condition} in the unstable arm", holds(condition, alone), want)
+
+    commons = ("void z_bytes_drop(struct z_moved_bytes_t *this_);\n"
+               "const struct z_loaned_bytes_t *z_bytes_loan(const struct z_owned_bytes_t *this_);\n"
+               "typedef struct z_moved_token_t { int _this; } z_moved_token_t; /* z_token_drop */\n"
+               "#ifdef DOCS\n#define ALIGN(n)\n#endif\n"
+               f"#if {unstable}\nvoid z_token_drop(struct z_moved_token_t *this_);\n"
+               "const struct z_loaned_token_t *z_token_loan(const struct z_owned_token_t *this_);\n"
+               "#endif\n")
+
+    def macro_header(names: tuple[str, ...]) -> str:
+        def each(line: str) -> str:
+            return "".join(line.replace("@", name) for name in names)
+
+        def cases(line: str) -> str:
+            return ", \\\n".join(line.replace("@", name) for name in names)
+
+        return ("#pragma once\n\n#ifndef __cplusplus\n\n"
+                + each("static inline z_moved_@_t* z_@_move(z_owned_@_t* x) { return x; }\n")
+                + "\n\n#define z_loan(this_) \\\n    _Generic((this_), \\\n"
+                + cases("        z_owned_@_t : z_@_loan") + " \\\n    )(&this_)\n\n"
+                + "#define z_move(this_) \\\n    _Generic((this_), \\\n"
+                + cases("        z_owned_@_t : z_@_move") + " \\\n    )(&this_)\n"
+                + "\n#else\n\n"
+                + each("\ninline void z_drop(z_moved_@_t* this_) { z_@_drop(this_) };")
+                + "\n\n"
+                + each("\ninline void z_closure(z_owned_@_t* this_,\n"
+                       "    void* context) {\n    z_@_loan(this_, context);\n};")
+                + "\n\n#endif\n")
+
     with tempfile.TemporaryDirectory() as scratch:
         root = pathlib.Path(scratch)
         installed = root / "include"
         installed.mkdir()
         (installed / CONFIGURE).write_text(configure)
         (installed / OPAQUE).write_text(opaque)
+        (installed / "zenoh_commons.h").write_text(commons)
+        (installed / MACROS).write_text(macro_header(("token", "bytes")))
         (installed / "zenoh.h").write_text("whole\n")
         table = root / "arm.stderr"
         table.write_text("error: type: z_owned_bytes_t, align: 4, size: 32\n")
@@ -126,6 +256,8 @@ def selftest() -> int:
                read[OPAQUE], opaque.replace("ALIGN(8) z_owned_bytes_t", "ALIGN(4) z_owned_bytes_t")
                .replace("_0[40]", "_0[32]"))
         expect("any other header is copied as it is", read["zenoh.h"], "whole\n")
+        expect("a macro has a case for what the arm declares alone", read[MACROS],
+               macro_header(("bytes",)))
 
         write(installed, table, "unstable", root / "unstable")
         expect("an axis the arm has stays", "Z_FEATURE_UNSTABLE_API" in
@@ -139,6 +271,8 @@ def selftest() -> int:
         refused("a table of no installed type", installed, other, "nounstable", root / "b")
         refused("an arm with an axis the package lacks", root / "stable", table, "unstable",
                 root / "c")
+        (installed / MACROS).write_text(macro_header(("token",)))
+        refused("a macro with no case in the arm", installed, table, "nounstable", root / "d")
     for line in failures:
         print(f"zenoh_c_arm_headers selftest FAIL: {line}", file=sys.stderr)
     if not failures:

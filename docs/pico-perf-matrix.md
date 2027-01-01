@@ -528,7 +528,9 @@ A program that steps its session pays for each turn, so a pair of a package also
 with nothing to read, and `put-step`, a put and the turn after it (`op_probe.c`, THE STEP). With
 `PICO_CMP_TRANSPORT=program` its links go over a transport the bench programs supply
 (`scripts/host-bench/program_transport.h`), where a put hands its bytes to a call of the program's and not to a socket
-of the library's; the operations there are `put,put-step,step,none`. A library of threads sends on the program's
+of the library's; the operations there are `put,put-step,step,none`, and where named `pair-put,pair-steps`: a put of a
+publisher that waits for room and the two turns after it, each counted alone, between two sessions of one process on
+one thread, over a stream and a time the program keeps in memory (`scripts/host-bench/node_pair.h`). A library of threads sends on the program's
 thread and works on its own: `PICO_CMP_SEPARATE_THREADS=1` gives the line by thread beside the sum.
 
 Each cell is then judged against

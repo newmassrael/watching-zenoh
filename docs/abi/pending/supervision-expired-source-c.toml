@@ -1,0 +1,10 @@
+family = "capi-c"
+summary = '''
+`WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED` is 0xFF00, the number the library has always written an
+expired checkpoint with. The header said 0xFF01, which is the number of a TLS connection ended before a
+stream, so a program that compared an event's `source` with the constant took no expiry for one. The library
+is as it was. A program that reads the constant is built again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

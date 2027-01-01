@@ -170,7 +170,7 @@ pub(crate) fn scan(text: &str) -> Scan {
 
 /// The keys a body's SCHEMA is given by, wherever it is given: the wrap door's
 /// `@body` member (beside `values`) and the open door's body description
-/// ([`crate::e2e_json::open_body_document`]), which is these keys alone.
+/// ([`crate::e2e_json::open_document`]), which is these keys alone.
 /// Written as a key list is ([`crate::e2e_profile::key_names`]).
 pub const SCHEMA_KEYS: &str = "files, root_file, message";
 

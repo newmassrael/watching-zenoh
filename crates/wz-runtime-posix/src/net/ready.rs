@@ -24,8 +24,11 @@ wz_runtime_coop::with_heap_link_seams! {
     }
 
     impl SetWake {
+        /// None where the host made none, whatever it said: a thread with no set gathers its links'
+        /// waits beside the session's wake, which the open was given.
         fn open() -> Option<Self> {
-            FdWake::open().map(|wake| Self {
+            let wake = FdWake::open().ok()?;
+            Some(Self {
                 wake,
                 written: AtomicBool::new(false),
             })

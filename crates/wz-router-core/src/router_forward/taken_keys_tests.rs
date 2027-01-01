@@ -15,7 +15,7 @@ const OTHER: &str = "lab/ks/out";
 /// A set of one key, [`TAKEN`], on which no entity is declared: a key's cells are one more than the
 /// kinds an entity is of.
 const SET: KeyCatalogue<'static> =
-    match KeyCatalogue::try_new(TAKEN, &[TAKEN.len() as u16], &[0; 6], &[], &[]) {
+    match KeyCatalogue::try_new(TAKEN, &[TAKEN.len() as u32], &[0; 6], &[], &[]) {
         Ok(set) => set,
         Err(_) => panic!("the set is a table"),
     };

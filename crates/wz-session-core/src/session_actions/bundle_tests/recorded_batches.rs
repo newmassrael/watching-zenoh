@@ -141,6 +141,9 @@ mod window {
     use super::*;
     #[cfg(feature = "transport-qos")]
     use crate::session_actions::bundle_tests::recorded_sends::holds;
+    use crate::session_actions::bundle_tests::{PlainRuntime, StillClock};
+
+    type TestActions = crate::session_actions::SessionLinkActions<PlainRuntime, StillClock>;
 
     /// A session whose window is open, of a conduit for each priority where `qos`.
     fn opened(qos: bool) -> Recorded {
@@ -222,6 +225,60 @@ mod window {
             .expect("sent");
         assert_eq!(link.count(), 1);
         assert_eq!(read(&link.frames()[0].0).2, 2);
+    }
+
+    /// A Push its sender calls express leaves at once by each way a session is handed one, though the
+    /// QoS it is written with does not say it, as no QoS of a build without `pubsub-qos` does. Turned
+    /// red by a send that reads the flag off the message alone: answered as sent, it waits for a flush.
+    #[test]
+    fn a_push_its_sender_calls_express_leaves_whatever_its_own_qos_says() {
+        use crate::network_message::NetworkMessage;
+        use crate::session_actions::SendAs;
+        let push = || {
+            crate::push_build::build_push_literal("home/batch", b"urgent").expect("a Push is built")
+        };
+        let message = || NetworkMessage::Push(alloc::boxed::Box::new(push()));
+        type Way<'a> = &'a dyn Fn(&TestActions, bool);
+        let plain: Way<'_> = &|actions, express| {
+            let key = crate::named_key::NamedKey::literal("home/batch").expect("a key");
+            let send = SendAs {
+                reliable: true,
+                express,
+                priority: Priority::DEFAULT,
+            };
+            let sent = actions.send_plain_put_qos(key, b"urgent", None, send);
+            assert_eq!(sent, Some(Ok(())));
+        };
+        let waiting: Way<'_> = &|actions, express| {
+            actions
+                .send_network_message_qos(message(), true, express, Priority::DEFAULT)
+                .expect("sent");
+        };
+        let asked_once: Way<'_> = &|actions, express| {
+            actions
+                .try_send_network_message_qos(&message(), true, express, Priority::DEFAULT)
+                .expect("sent");
+        };
+        let promised: Way<'_> = &|actions, express| {
+            let room = actions
+                .try_reserve_wire_room(true, Priority::DEFAULT)
+                .expect("the session sends")
+                .expect("the link has room");
+            actions
+                .send_network_message_reserved(message(), true, express, Priority::DEFAULT, room)
+                .expect("sent");
+        };
+        for (way, send) in [plain, waiting, asked_once, promised]
+            .into_iter()
+            .enumerate()
+        {
+            let (actions, link) = opened(false);
+            send(&actions, false);
+            assert_eq!(link.count(), 0, "CONTROL: way {way} waits in the window");
+            send(&actions, true);
+            assert_eq!(link.count(), 1, "way {way}");
+            assert_eq!(read(&link.frames()[0].0).2, 2, "way {way}");
+        }
     }
 
     /// A put past the batch sends the open frame and then goes in fragments, so the order is the

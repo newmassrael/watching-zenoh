@@ -5578,8 +5578,10 @@ mod asked {
     /// owe the read no send, so no step waits for the place. Turned red by a Final sent past the
     /// held place, or one dropped or left in its row once the place is free (`keep_final`,
     /// `Session::write_owed`), or by a step that waits for the place once a member's JOIN re-armed
-    /// its due (`GroupPump::owes_sends`). Run under each seed of `SEEDS`, both members stepped by
-    /// the test's turns; the other thread only holds the place.
+    /// its due (`GroupPump::owes_sends`) or ended the last ask (`GroupNotes::end_ask`), which the
+    /// other thread, holding it no longer than `HELD_NS`, lets go of so the test says it. Run under
+    /// each seed of `SEEDS`, both members stepped by the test's turns; the other thread only holds
+    /// the place.
     #[cfg(all(
         feature = "threads",
         feature = "std",
@@ -5591,6 +5593,9 @@ mod asked {
         use std::sync::atomic::Ordering::Relaxed;
 
         use wz_host_sync::Parker;
+
+        /// The most the place is held, of the host's time: past any run in which no step waits.
+        const HELD_NS: u64 = 60_000_000_000;
 
         /// Lets go of the place as it is dropped, however the closure that holds it ends, so the
         /// thread that holds the place never outlives it.
@@ -5619,13 +5624,14 @@ mod asked {
             members_know_each_other(&turns, &first, &second);
 
             let (held, released) = (Parker::new(), Parker::new());
+            let waited_out = core::sync::atomic::AtomicBool::new(false);
             let seen = std::thread::scope(|threads| {
                 let let_go = LetsGo(&released);
                 let engine: &WorldMember = &second;
                 let holder = threads.spawn(|| {
                     let answer = engine.holding_the_group_place(|| {
                         held.unpark();
-                        released.park();
+                        waited_out.store(!released.park_timeout_ns(HELD_NS), Relaxed);
                     });
                     // Woken too where there was no place to hold, which the join below tells.
                     held.unpark();
@@ -5640,6 +5646,10 @@ mod asked {
                 turns.until("two beacons of the first", || {
                     network.beacons_of(1) >= beacons + 2
                 });
+                assert!(
+                    !waited_out.load(Relaxed),
+                    "seed {seed:#x}: a step stood behind the thread that held the place"
+                );
                 let tries = second.takes.owed_place_waits.load(Relaxed);
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
@@ -6824,6 +6834,28 @@ mod alive {
         ids
     }
 
+    /// The Interests `member` sent on the group in turn that ask each member to say its tokens again
+    /// (`wz_session_core::interest_build::TOKENS_AGAIN`), each by its id.
+    fn asks_to_say_again(network: &Network, member: u8) -> Vec<u64> {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        let mut ids = Vec::new();
+        for (from, datagram) in &*network.datagrams.lock().unwrap() {
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Interest(asked)) = message {
+                    let of_every_token = interest_body(&asked.header_c_or_f)
+                        .is_some_and(|body| body.to() && body.keyexpr.as_option().is_none());
+                    let again = !asked.c() && asked.f() && of_every_token;
+                    ids.extend(again.then_some(asked.interest_id));
+                }
+            });
+        }
+        ids
+    }
+
     /// The Interests `member` sent on the group in turn that ask for the tokens held in a form a node
     /// that names keys by a list it was given leaves the group for (`wz_session_core::group_ask`): on no
     /// key, on one spelt, or on one by the number `listed` of that list. Each by its id.
@@ -7260,8 +7292,9 @@ mod alive {
     /// JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
     /// declared, made in each case. Turned red by an ask for tokens in another form
-    /// (`GroupAsk::Tokens`), or by one held back beside a node that said nothing it holds
-    /// (`MulticastDispatcher::asks_tokens_again`). Run under each seed of `SEEDS`.
+    /// (`GroupAsk::Tokens`), by one held back beside a node that said nothing it holds
+    /// (`MulticastDispatcher::asks_tokens_again`), or by one made of a member in another life than the one
+    /// it was let go of in (`NodeDebt::says_again`). Run under each seed of `SEEDS`.
     #[test]
     fn a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7363,6 +7396,7 @@ mod alive {
                 }
                 assert_eq!(of_shared(), [Delete], "CONTROL: {case}");
                 let before = token_asks_of(&network, 1).len();
+                let again = asks_to_say_again(&network, 1);
                 let asked = asks_of(&network, 1, true).len();
 
                 let next = match lost {
@@ -7397,13 +7431,20 @@ mod alive {
                     let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
                     answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
                 } else {
+                    // A node beside it was silent as long, and is asked for as one that goes on.
+                    if other == Other::Absent {
+                        let of_tokens = token_asks_of(&network, 1).len();
+                        assert_eq!(of_tokens, before, "its own word is waited for, {case}");
+                        let since = asks_to_say_again(&network, 1);
+                        assert_eq!(since, again, "its own word is waited for, {case}");
+                    }
                     let says = frame(next, holds(4, 0, Some(SHARED)));
                     hand_in(&network, 1, MEMBER, &says);
                 }
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), of_life(!goes_on), "by its word, {case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -7572,7 +7613,7 @@ mod alive {
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), once(Put), "{case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });

@@ -485,6 +485,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_many_faces");
     }
 
+    // Whether a link keeps a word its session's owner says of the sender of its messages: the name of
+    // one that comes back for a chain, or, in a session of several links whose sends end in their call,
+    // what a droppable message has left of its one wait (`SessionLinkActions::with_wait_left`).
+    println!("cargo:rustc-check-cfg=cfg(wz_sender_word)");
+    if on("CARGO_FEATURE_TX_KEPT_CHAIN") || (many_faces && on("CARGO_FEATURE_ALLOC")) {
+        println!("cargo:rustc-cfg=wz_sender_word");
+    }
+
     // Whether a session's owner may hold back the messages past one frame until its peer was told
     // the end of the declarations of a new link (`SessionLinkActions::hold_chains`): one that
     // keeps what a peer was told and tells some peer that end, and whose sends come back for what
@@ -735,9 +743,10 @@ fn main() {
     // Whether a session asks the peer of a link it closes what it read (`close_confirm`): one that
     // accepts links, says a Close at their ends, writes a query and reads its Final. The link half
     // keeps the question with the Close, so only a build whose links keep one asks
-    // (`carries-close-tells-peers`).
+    // (`carries-close-tells-peers`). Said to the runtime crates (`links`) too, whose tests of a link
+    // that was asked through are of such a build.
     println!("cargo:rustc-check-cfg=cfg(wz_close_asks)");
-    if unicast_runtime_items
+    let close_asks = unicast_runtime_items
         && data_send
         && on("CARGO_FEATURE_ALLOC")
         && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT")
@@ -745,10 +754,11 @@ fn main() {
         && on("CARGO_FEATURE_CODEC_CLOSE")
         && on("CARGO_FEATURE_CODEC_FRAME")
         && on("CARGO_FEATURE_REQUEST_QUERY")
-        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL")
-    {
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL");
+    if close_asks {
         println!("cargo:rustc-cfg=wz_close_asks");
     }
+    println!("cargo:close_asks={}", u8::from(close_asks));
 
     // Whether a link counts the frames that carried what its session says of its own, apart from the
     // program's messages (`SessionLinkActions::carried_for_the_program`): in the bits a build with an

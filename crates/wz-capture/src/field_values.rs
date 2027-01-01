@@ -75,8 +75,8 @@
 //!
 //! # A question names its key
 //!
-//! A path is asked of every message the selector picks ([`Asked::Paths`]), or of
-//! the messages of one key expression ([`Question`]). The key is the one the
+//! A path is asked of every message the selector picks, or of the messages of one
+//! key expression ([`Question`]). The key is the one the
 //! payload is READ under, so a message that came in pieces is asked about by its
 //! own key, which stands on the piece that completed it. A message no question
 //! is of is not decoded and has no record. The two records written whatever was
@@ -110,7 +110,7 @@ use crate::payload_decode::{
 };
 use crate::payload_run::{PayloadPieces, PayloadRun, RowEnd};
 
-/// The longest path list a call takes, in paths. A plot draws a few fields;
+/// The most questions a call takes. A plot draws a few fields;
 /// the bound keeps a mistaken list (a whole schema's paths) from making every
 /// record a full listing again, which is the document this one exists to avoid.
 pub const MAX_PATHS: usize = 64;
@@ -118,9 +118,9 @@ pub const MAX_PATHS: usize = 64;
 /// Why a call's arguments were refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValuesRefusal {
-    /// The path list names no path.
+    /// No question was asked.
     NoPaths,
-    /// The path list names more than [`MAX_PATHS`].
+    /// More questions than [`MAX_PATHS`].
     TooManyPaths(usize),
     /// A path is empty or carries a character no decoded path has.
     BadPath(String),
@@ -131,15 +131,14 @@ pub enum ValuesRefusal {
 impl core::fmt::Display for ValuesRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::NoPaths => f.write_str("the path list names no path"),
+            Self::NoPaths => f.write_str("no question was asked"),
             Self::TooManyPaths(n) => write!(
                 f,
-                "the path list names {n} paths and a call takes at most {MAX_PATHS}"
+                "{n} questions were asked and a call takes at most {MAX_PATHS}"
             ),
             Self::BadPath(path) => write!(
                 f,
-                "`{path}` is not a payload field path (one per line, as a decoded field's \
-                 `path` writes it)"
+                "`{path}` is not a payload field path, as a decoded field's `path` writes it"
             ),
             Self::BadKeyexpr(keyexpr) => {
                 write!(f, "`{keyexpr}` is not a key expression this build matches")
@@ -158,21 +157,6 @@ pub struct Question<'a> {
     pub keyexpr: Option<&'a str>,
 }
 
-/// The values a call asks for.
-#[derive(Debug, Clone, Copy)]
-pub enum Asked<'a> {
-    /// A path list's text, one path per line, each asked of every message.
-    Paths(&'a str),
-    /// Questions, each with the key it is asked about.
-    Questions(&'a [Question<'a>]),
-}
-
-impl<'a> From<&'a str> for Asked<'a> {
-    fn from(paths: &'a str) -> Self {
-        Self::Paths(paths)
-    }
-}
-
 /// What a call asks for, read: each path once, with the keys it is asked of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Questions {
@@ -184,15 +168,7 @@ struct Questions {
 }
 
 impl Questions {
-    fn read(asked: Asked<'_>) -> Result<Self, ValuesRefusal> {
-        let questions = match asked {
-            Asked::Paths(text) => {
-                let paths = read_paths(text)?;
-                let asked = (0..paths.len()).map(|at| (at, None)).collect();
-                return Ok(Self { paths, asked });
-            }
-            Asked::Questions(questions) => questions,
-        };
+    fn read(questions: &[Question<'_>]) -> Result<Self, ValuesRefusal> {
         if questions.is_empty() {
             return Err(ValuesRefusal::NoPaths);
         }
@@ -251,29 +227,16 @@ fn is_a_path(path: &str) -> bool {
     !path.chars().any(|c| c.is_control()) && path.trim() == path
 }
 
-/// Read a path list: one path per line, as a decoded field's `path` is written
-/// (`1`, `4.1`, `$.pose.x`). Blank lines are skipped; a path written twice is
-/// kept once, in the order first written.
-pub fn read_paths(text: &str) -> Result<Vec<String>, ValuesRefusal> {
-    let mut paths: Vec<String> = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        if !is_a_path(line) {
-            return Err(ValuesRefusal::BadPath(String::from(line)));
-        }
-        if !paths.iter().any(|p| p == line) {
-            paths.push(String::from(line));
-        }
-    }
-    if paths.is_empty() {
-        return Err(ValuesRefusal::NoPaths);
-    }
-    if paths.len() > MAX_PATHS {
-        return Err(ValuesRefusal::TooManyPaths(paths.len()));
-    }
-    Ok(paths)
+/// Each line of `paths` as a question of every message.
+#[cfg(test)]
+pub(crate) fn of_every_message(paths: &str) -> Vec<Question<'_>> {
+    paths
+        .lines()
+        .map(|path| Question {
+            path,
+            keyexpr: None,
+        })
+        .collect()
 }
 
 /// A declared encoding held past the walk that read it.
@@ -1123,7 +1086,7 @@ pub struct ValuesAsk<'a> {
     /// The selector, parsed.
     pub filter: &'a crate::filter::Filter,
     /// What is asked for: a path list, or questions that name their keys.
-    pub asked: Asked<'a>,
+    pub asked: &'a [Question<'a>],
     /// How much of one string or byte string is written, each value then with
     /// its size ([`crate::value_limit`]).
     pub limit: crate::value_limit::ValueLimit,

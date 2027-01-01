@@ -629,7 +629,7 @@ SESSIONS_DOCUMENT = """{
 
 PICO_DRIVER = Driver("pico_session.c", ("crates/wz-capi-pico/include", wz_config.ZEXT_INCLUDE),
                      door="device-requires", door_call="zext_config_get_device_requires")
-C_DRIVER = Driver("c_session.c", door="config-verdict", door_call="wz_capi_c_config_device_requires")
+C_DRIVER = Driver("c_session.c", door="config-verdict", door_call="wz_capi_c_config_get_device_requires")
 
 SCENARIOS = {
     "capi-pico": library_scenarios(PICO_DRIVER) + denial_corpus(PICO_DRIVER),
@@ -1121,6 +1121,13 @@ def _selftest() -> int:
         expect(f"{drv.source} calls its door {drv.door_call} only under {DOOR_MACRO}",
                drv.door_call is not None and f"{drv.door_call}(" in source
                and unguarded_door_calls(source, drv.door_call) == [])
+        if shutil.which("cc") is not None:
+            for states in (False, True):
+                argv = driver_argv(drv, library, pathlib.Path("/w/d"), states)
+                read = subprocess.run([*argv[:argv.index(str(DRIVERS / drv.source)) + 1], "-fsyntax-only"],
+                                      capture_output=True, text=True)
+                expect(f"{drv.source} compiles against the tree's headers {'with' if states else 'without'} its door: "
+                       f"{read.stderr[:300]}", read.returncode == 0)
     expect("only what the shim brackets or a capability grants can be denied, and each is a facility",
            set(DENIABLE) <= set(wz_config.OS_FACILITIES)
            and not set(SHIM_DENIABLE) & set(CAPABILITY_DENIABLE))

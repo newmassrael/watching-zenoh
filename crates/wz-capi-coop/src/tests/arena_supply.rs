@@ -19,6 +19,7 @@
 use core::ops::RangeInclusive;
 
 use wz_capi_port::WireKey;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::link::QueueAllocation;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -113,6 +114,7 @@ fn put(engine: &EngineHold<IpEngine>) {
 /// Droppable puts into a stream that takes nothing, so the first batch is still the link's when
 /// the next put wants one, then the room for what the link owes.
 fn stalled_puts(sim: &Sim, _peer: &StandIn, engine: &EngineHold<IpEngine>) {
+    let from_us = sim.clock().now_us();
     sim.withhold_room(STAND_IN_AT);
     for _ in 0..PUTS {
         put(engine);

@@ -213,6 +213,10 @@ _add("bubblewrap", "Layer C1st's facility oracle runs a raw Ethernet group on a 
 _add("bubblewrap", "Layer C1ob builds every consumer bundle in a bwrap sandbox with a network "
      "namespace of its own, no home and the checkout covered, so a build script that fetches "
      "or reads .git fails (scripts/lib/offline_build.py --build).", ["offline-build"])
+_add("bubblewrap", "Layer M's tests of a group's devices make, take and address a device in the network "
+     "they enter (crates/wz-capi-pico/tests/system/files/group_device_returns.rs, scout_device_down.rs). "
+     "A bwrap sandbox gives the test the right to; a namespace made with `sudo` is entered as the "
+     "tree's owner, which has none (scripts/lib/netns-topology.sh netns_fixture_exec).", ["interop"])
 _add("locales", "The sources `localedef` makes de_DE.UTF-8 from: the pico C ABI's advanced cache "
      "reads a time in the C locale whatever locale the program set, and its tests read under "
      "a comma-radix locale, which the runner image does not have.", ["nondefault-legs"])

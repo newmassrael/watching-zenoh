@@ -762,6 +762,16 @@ fn main() {
     if one_link || in_place {
         println!("cargo:rustc-cfg=wz_links_wait");
     }
+    // Where a put's sends end in their call on more than one link, each waits for its link's room in
+    // turn, and one that may be dropped has for the next what is left of its one wait
+    // (`SendWait::left_in_turn`).
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_in_turn)");
+    if pushes
+        && in_place
+        && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST"))
+    {
+        println!("cargo:rustc-cfg=wz_waits_in_turn");
+    }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: a read task beside the program's calls, in every form of
@@ -1447,7 +1457,9 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
-    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
+    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1")
+        && set("CARGO_FEATURE_DECLARE")
+    {
         println!("cargo:rustc-cfg=wz_interest_future");
     }
     for statement in &STATEMENTS {

@@ -481,12 +481,23 @@ const AHEAD: MarkWord = 16;
 /// `OWES`: it is no answer, and waits for the read alone.
 #[cfg(wz_reads_on)]
 const INPUT: usize = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
+/// The bit of a face's mark set while the rest of a frame stands first in its link, whose writes each
+/// end in their call (`OwesMark::tell_rest`). Apart from `OWES`: it is no answer. It lies where [`INPUT`]
+/// does in a build whose links are read on, which leaves a write owed and no rest.
+#[cfg(all(not(wz_runtime_link_owes), wz_owes_answers))]
+const REST: MarkWord = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(not(wz_runtime_link_owes), not(wz_owes_answers)))]
+const REST: MarkWord = 1 << if cfg!(wz_told_at_once) { 2 } else { 8 };
+/// Whether the build has the bit past the two that order the links of one peer: [`INPUT`] or [`REST`].
+#[cfg(wz_owes_answers)]
+const PAST_LINKS: u32 = cfg!(any(wz_reads_on, not(wz_runtime_link_owes))) as u32;
 /// The bit of a face's mark set while a put lies in its place's ring ([`OwedAnswers::lay`]): set by who
 /// laid one, once it is published, and cleared under the place's send place by who finds none left. No
 /// bit in a build whose places have no ring.
 #[cfg(wz_owes_answers)]
 const LAID: usize = if cfg!(wz_put_rings) {
-    1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + cfg!(wz_reads_on) as u32)
+    1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + PAST_LINKS)
 } else {
     0
 };
@@ -495,7 +506,7 @@ const LAID: usize = if cfg!(wz_put_rings) {
 const LOOKED: usize = OWES | LATE | PUTS;
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
 /// its read owes, the record it left in the link's stream, the end of the declarations it
-/// owes its peer, and the write of its read a send kept out.
+/// owes its peer, the write of its read a send kept out, and the rest of a frame a send left in it.
 const LINKS_OWN: MarkWord = {
     let own = OVER;
     #[cfg(feature = "interest-answer")]
@@ -512,19 +523,22 @@ const LINKS_OWN: MarkWord = {
     let own = own | BEHIND_OLDER | AHEAD;
     #[cfg(wz_reads_on)]
     let own = own | INPUT;
+    #[cfg(not(wz_runtime_link_owes))]
+    let own = own | REST;
     #[cfg(wz_replies_paced)]
     let own = own | TURN;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
 /// declarations it is owed, the Requests kept or left, the rest of an Interest's answer, a wait
-/// for room to end, and the write another send kept out. A build in which a face can owe none of them has no such bits.
+/// for room to end, the write another send kept out, and the rest of a frame. A build in which a face can owe none of them has no such bits.
 #[cfg(any(
     wz_owes_answers,
     not(wz_told_at_once),
     feature = "interest-answer",
     wz_leaves_answers,
     wz_close_waits_place,
+    not(wz_runtime_link_owes),
     feature = "listen"
 ))]
 const SERVED: MarkWord = {
@@ -543,6 +557,8 @@ const SERVED: MarkWord = {
     let served = served | BEHIND_OLDER | AHEAD;
     #[cfg(wz_reads_on)]
     let served = served | INPUT;
+    #[cfg(not(wz_runtime_link_owes))]
+    let served = served | REST;
     served
 };
 /// Every bit that says the face owes answers.
@@ -560,12 +576,10 @@ const fn owes_in(word: MarkWord) -> bool {
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = LINKS_SHIFT
-    + 2 * cfg!(feature = "listen") as u32
-    + cfg!(wz_reads_on) as u32
-    + cfg!(wz_put_rings) as u32;
-/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`), `INPUT` and
-/// `LAID` past them.
+const HEAD_SHIFT: u32 =
+    LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32 + PAST_LINKS + cfg!(wz_put_rings) as u32;
+/// Where the two bits lie that order the links of one peer (`BEHIND_OLDER`, `AHEAD`), `INPUT` or
+/// `REST`, and `LAID` past them.
 #[cfg(wz_owes_answers)]
 const LINKS_SHIFT: u32 = AMID_SHIFT
     + cfg!(wz_holds_chains) as u32
@@ -632,6 +646,7 @@ impl Debts {
             feature = "interest-answer",
             wz_leaves_answers,
             wz_close_waits_place,
+            not(wz_runtime_link_owes),
             feature = "listen"
         ))]
         {
@@ -643,6 +658,7 @@ impl Debts {
             feature = "interest-answer",
             wz_leaves_answers,
             wz_close_waits_place,
+            not(wz_runtime_link_owes),
             feature = "listen"
         )))]
         {
@@ -663,6 +679,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn kept_out(self) -> bool {
         self.0 & KEPT_OUT != 0
+    }
+
+    /// Whether the rest of a frame stands first in the face's link ([`OwesMark::tell_rest`]).
+    #[cfg(not(wz_runtime_link_owes))]
+    #[inline(always)]
+    pub(super) fn leaves_rest(self) -> bool {
+        self.0 & REST != 0
     }
 
     /// Whether the face's link is read behind an older one of its peer
@@ -954,6 +977,18 @@ impl OwesMark {
             self.note(ANSWER);
         } else {
             self.take(ANSWER);
+        }
+    }
+
+    /// Say whether the rest of a frame stands first in the face's link, by the holder of its send place
+    /// as it lets go, where the word says otherwise.
+    #[cfg(not(wz_runtime_link_owes))]
+    #[cold]
+    pub(super) fn tell_rest(&self, left: bool) {
+        if left {
+            self.note(REST);
+        } else {
+            self.take(REST);
         }
     }
 
@@ -1825,6 +1860,40 @@ impl OwedAnswers {
     #[cfg(all(test, feature = "std"))]
     pub(super) fn expired(&self) -> u64 {
         self.held.lock().expired
+    }
+}
+
+/// The mark of a frame's rest, in every build whose links' writes each end in their call: most of those
+/// owe no answer, and have none of `tests`.
+#[cfg(all(test, feature = "std", not(wz_runtime_link_owes)))]
+mod rest_mark {
+    use super::*;
+
+    /// The rest of a frame is a debt of the link alone: its bit stands alone, has the row served, and
+    /// goes with the link. The CONTROL is a new mark. Turned red by `REST` laid over another bit, or left
+    /// out of `SERVED` or `LINKS_OWN`.
+    #[test]
+    fn the_rest_of_a_frame_is_a_bit_of_its_own_and_its_links() {
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().leaves_rest() && !mark.word().serves(),
+            "CONTROL"
+        );
+        mark.tell_rest(true);
+        assert_eq!(mark.word.load(Ordering::Relaxed), REST, "no other bit");
+        let word = mark.word();
+        assert!(word.leaves_rest() && word.serves() && !word.link_over());
+        #[cfg(wz_owes_answers)]
+        assert!(!word.owes() && !word.looked_for() && !word.leaves_one());
+        #[cfg(feature = "listen")]
+        assert!(!word.ahead() && !word.behind_older());
+        mark.tell_rest(false);
+        assert!(!mark.word().leaves_rest(), "written on");
+        mark.ask_end();
+        mark.tell_rest(true);
+        assert_ne!(mark.word.load(Ordering::Relaxed), REST, "CONTROL");
+        mark.ready_link();
+        assert_eq!(mark.word.load(Ordering::Relaxed), 0, "gone with its link");
     }
 }
 

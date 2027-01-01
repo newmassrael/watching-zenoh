@@ -3533,7 +3533,7 @@ fn a_listeners_declarations_lost_with_their_datagram_are_told_again_on_their_lin
 /// answered as sent under `send-without-link = accept` and counted lost to the link, whichever code
 /// told the end. The CONTROLs are the put before, which is heard and counted by none, and that the
 /// end met a datagram. Turned red by a message to a closed send gate that its link does not count
-/// (`SessionLinkActions::dispatch_network_message_at`), or by a code of an ended socket read as one
+/// (`SessionLinkActions::dispatch_network_message_of`), or by a code of an ended socket read as one
 /// datagram's refusal (`LossRows::lost`), after which the second put is sent. Run under each seed of
 /// `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
@@ -3605,7 +3605,7 @@ fn a_datagram_the_ended_socket_takes_no_more_is_counted_lost_to_its_link() {
 /// the link does not keep (`StreamFlow::send_datagram`), whose session waits out its peer's lease,
 /// by a wait that reads the link's due over its end (`TransportTimers::read_due`), or by a message
 /// to a closed send gate that its link does not count
-/// (`SessionLinkActions::dispatch_network_message_at`). Run under each seed of `SEEDS`.
+/// (`SessionLinkActions::dispatch_network_message_of`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
 #[test]
 fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() {

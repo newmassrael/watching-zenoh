@@ -371,10 +371,11 @@ mod wait_parked {
     unsafe fn wake_word_by_ref(word: *const ()) {
         // SAFETY: the waker's count holds the wake for this call.
         let wake = unsafe { wake_at(word).as_ref() };
+        // A waker is of one kind (`waker_of`), so the stack's, which every move of the session's
+        // clock wakes, is not asked whether it is the bell's.
         if word.addr() & STACK_BIT != 0 {
             wake.woken.store(true, Ordering::Release);
-        }
-        if word.addr() & BELL_BIT != 0 {
+        } else if word.addr() & BELL_BIT != 0 {
             wake.gate.ring();
         }
         wake.wake();
@@ -1005,9 +1006,9 @@ impl<F: FnMut(Option<&core::task::Waker>) -> bool> Look for F {
 /// waited for is given up when the program says its time passed the bound, and not when the wall
 /// clock's does.
 ///
-/// A copy that holds none of the time base, keyed by the lease of the session's hold of it: once
-/// that hold is gone it reads past every bound, and the time base lies in the program's storage,
-/// so a link of the session's that outlives its hold reads no memory let go of. Each move of the
+/// A copy that holds none of the time base: the session's state lets go of its links before its hold
+/// of the time base, whose memory is the program's again once the last hold went, so no link reads
+/// the time after it. Each move of the
 /// time wakes the links' waits through the session's one watch of it, which wakes their wake, so
 /// no open of the links (a dial again, a group joined again) takes memory or a watch of its own.
 #[cfg(any(feature = "time-base", test))]
@@ -1763,7 +1764,7 @@ impl LinkWaits for AppWaits {
 
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
-    fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn wake(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
         let waker = self.wake.stack_waker();
         Ok(waker.map(|waker| StackWake {
             on: WaitOn::Wake(WAKE),
@@ -1773,7 +1774,7 @@ impl LinkWaits for AppWaits {
 
     // A mark of its own on the transport's one wake, as every wait on its links parks there: the
     // sends that wait beside the session's reader take no wake of the reader's.
-    fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn bell(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
         let waker = self.wake.bell_waker();
         Ok(waker.map(|waker| StackWake {
             on: WaitOn::Wake(BELL),
@@ -1783,7 +1784,7 @@ impl LinkWaits for AppWaits {
 
     // The program's word that a link takes bytes again wakes every wait on it. An image parks no
     // wait, and one of a session the program drives is a look.
-    fn parks_for_room(&self, on: WaitOn) -> bool {
+    fn parks_for_room(&self, on: WaitOn, _apart: bool) -> bool {
         cfg!(any(unix, windows)) && !self.looks && matches!(on, WaitOn::AppLink(_))
     }
 
@@ -7036,7 +7037,7 @@ mod tests {
                 true
             }
 
-            fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
                 Ok(Some(StackWake {
                     on: PARKED,
                     waker: core::task::Waker::from(Arc::clone(&self.0)),
@@ -7170,6 +7171,115 @@ mod tests {
         #[should_panic(expected = "a wait slept past a link that came")]
         fn a_mark_whose_write_is_left_out_loses_a_wake() {
             search_two_links_over_both(true);
+        }
+
+        /// The system's waits of a session whose sends wait beside its reader: the reader's wake and the
+        /// bell of the sends, each wait parked on the one of the two it names.
+        #[cfg(feature = "link-settings")]
+        struct ParkedApart(Parked, Arc<ParkedWake>);
+
+        #[cfg(feature = "link-settings")]
+        const RUNG: WaitOn = WaitOn::Wake(42);
+
+        #[cfg(feature = "link-settings")]
+        impl LinkWaits for ParkedApart {
+            type Wake = StackWake;
+
+            fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+                match on.contains(&LinkWait::input(RUNG)) {
+                    true => {
+                        Parked(Arc::clone(&self.1)).wait(&[LinkWait::input(PARKED)], timeout_us)
+                    }
+                    false => self.0.wait(on, timeout_us),
+                }
+            }
+
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+
+            fn wake(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
+                self.0.wake()
+            }
+
+            fn bell(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
+                Ok(Some(StackWake {
+                    on: RUNG,
+                    waker: core::task::Waker::from(Arc::clone(&self.1)),
+                }))
+            }
+        }
+
+        /// `sends` sends that wait for the room of a link of the program's, and the session's reader for
+        /// the input of another where `reads`, over both stacks at once, while the program brings both, in
+        /// every schedule: none of them sleeps past what it waits for.
+        #[cfg(feature = "link-settings")]
+        fn search_sends_over_both(sends: usize, reads: bool) {
+            check(move || {
+                use crate::either_links::JoinedWaits;
+                let (script, transport) = transport();
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                let waits = AppWaits::new(transport.clone());
+                let blocked = AppStreamSocket::dial(&session(&transport, 4), &waits, PEER).unwrap();
+                assert_eq!(blocked.write(b"ab"), Ok(0), "CONTROL: blocked");
+                let mut read =
+                    AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
+                // The open's answer marks the link until a read finds it empty.
+                let unread = read.try_recv(&mut [0u8; 8]);
+                assert!(matches!(unread, Ok(None)), "nothing came yet");
+                let system = ParkedApart(Parked(ParkedWake::new(false)), ParkedWake::new(false));
+                let both = JoinedWaits::joined(system, waits.clone());
+                let bell = both.bell().ok().flatten().expect("the system's bell");
+                let room = LinkWait::room(WaitOn::AppLink(blocked.held.handle));
+                assert!(both.parks_for_room(room.on, true), "apart from the reader");
+                assert!(!both.parks_for_room(room.on, false), "in its place");
+                let input = LinkWait::input(read.input_wait().expect("a wait for the owner"));
+                let until = |on: LinkWait, beside: Option<LinkWait>| {
+                    let named = [on, beside.unwrap_or(on)];
+                    let named = named.get(..1 + usize::from(beside.is_some())).unwrap();
+                    loop {
+                        let mut set = named.to_vec();
+                        let found = both.wait_ready(&mut set, 10_000_000);
+                        if set[..found].contains(&on) {
+                            return;
+                        }
+                    }
+                };
+                let spent = spent_ms(|| {
+                    scope(|threads| {
+                        for _ in 0..sends {
+                            threads.spawn(|| until(room, Some(LinkWait::input(bell.on))));
+                        }
+                        if reads {
+                            threads.spawn(|| until(input, None));
+                        }
+                        let from = Some("udp/198.51.100.3:50000");
+                        transport.received(read.held.handle, b"d", from).unwrap();
+                        transport
+                            .event(blocked.held.handle, ProgramEvent::Writable)
+                            .unwrap();
+                    });
+                });
+                assert_eq!(spent, 0, "a wait slept past what it waits for");
+            });
+        }
+
+        /// A send that waits for the room of a link of the program's beside the system's sockets takes
+        /// nothing the session's reader is woken by, and the reader nothing of its. Turned red by a send
+        /// that parks on the session's wake (`JoinedWaits::park`), by one counted asleep after the mark of
+        /// the wake beside the links is lowered, and by a wake that rings no bell.
+        #[cfg(feature = "link-settings")]
+        #[test]
+        fn no_schedule_of_a_send_beside_the_reader_over_both_sleeps_past_either() {
+            search_sends_over_both(1, true);
+        }
+
+        /// Two sends that wait for the one room, woken by one bell, which the first to find takes. Turned
+        /// red by a send that wakes and rings it for no other (`BellSleepers::wakes`).
+        #[cfg(feature = "link-settings")]
+        #[test]
+        fn no_schedule_of_two_sends_over_both_leaves_one_asleep() {
+            search_sends_over_both(2, false);
         }
 
         /// A handle of another stack's is not this transport's to wait on: the wait ends within a
@@ -7412,7 +7522,7 @@ mod tests {
                     let handle = stream.held.handle;
                     assert_eq!(stream.write(b"ab"), Ok(0), "CONTROL: blocked");
                     let room = LinkWait::room(WaitOn::AppLink(handle));
-                    assert!(waits.parks_for_room(room.on));
+                    assert!(waits.parks_for_room(room.on, true));
                     let wake = waits.wake().unwrap().expect("a wake of the heap");
                     let bell = waits.bell().unwrap().expect("a bell of the heap");
                     let rung = LinkWait::input(bell.on);

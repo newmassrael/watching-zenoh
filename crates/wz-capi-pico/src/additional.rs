@@ -10,17 +10,18 @@
 //! from different builds, so a program can ask the doors which interface they need: this door
 //! writes it and compares it with what the core answers (`zext_interface_version`). The same
 //! comparison is made by the system's loader for the major version, because this door calls the
-//! function named by it (`zext_interface_major_2`), so a library built apart is not loaded
+//! function named by it (`zext_interface_major_3`), so a library built apart is not loaded
 //! over a core of another major version at all.
 
 use core::mem::size_of;
 
 use crate::ext_interface::{
-    zext_interface_major_2, zext_interface_version, zext_interface_version_t, ZEXT_INTERFACE_MAJOR,
+    zext_interface_major_3, zext_interface_version, zext_interface_version_t, ZEXT_INTERFACE_MAJOR,
     ZEXT_INTERFACE_MINOR,
 };
 use crate::ffi::guarded;
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_OK};
+use crate::sized::Out;
 
 /// Write the version of the extension interface the doors of the additional features were built
 /// against into `out`, whose `struct_size` the caller has set, and compare it with the core's.
@@ -28,38 +29,36 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 /// Returns `Z_OK` when the core answers the same major version and the same or a later minor
 /// one; `ZEXT_ERR_UNSUPPORTED` when it does not, with `out` written all the same, so the
 /// program can say which version was needed. `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when
-/// `struct_size` is smaller than the struct of this version, and nothing is written.
+/// `struct_size` is short of the struct's base, and nothing is written.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_additional_interface(out: *mut zext_interface_version_t) -> ZResult {
     guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(refused) => return refused,
+        };
         let size = size_of::<zext_interface_version_t>();
-        if (*out).struct_size < size {
-            return Z_EINVAL;
-        }
-        *out = zext_interface_version_t {
+        out.put(&zext_interface_version_t {
             struct_size: size,
             major: ZEXT_INTERFACE_MAJOR,
             minor: ZEXT_INTERFACE_MINOR,
-            reserved: 0,
-        };
+            reserved: [0; core::mem::size_of::<usize>() - 4],
+        });
         let mut answered = zext_interface_version_t {
             struct_size: size,
             major: 0,
             minor: 0,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 4],
         };
         let code = crate::ffi::step(|| zext_interface_version(&mut answered));
         if code != Z_OK {
             return code;
         }
         let needed = (ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR);
-        if zext_interface_major_2() != ZEXT_INTERFACE_MAJOR
+        if zext_interface_major_3() != ZEXT_INTERFACE_MAJOR
             || !runs_on(needed, (answered.major, answered.minor))
         {
             return ZEXT_ERR_UNSUPPORTED;
@@ -77,6 +76,7 @@ fn runs_on(needed: (u16, u16), answered: (u16, u16)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
 
     #[test]
     #[cfg_attr(
@@ -89,7 +89,7 @@ mod tests {
             struct_size: size_of::<zext_interface_version_t>(),
             major: 9,
             minor: 9,
-            reserved: 9,
+            reserved: [9; core::mem::size_of::<usize>() - 4],
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_additional_interface(&mut needed) }, Z_OK);
@@ -99,7 +99,7 @@ mod tests {
                 struct_size: size_of::<zext_interface_version_t>(),
                 major: ZEXT_INTERFACE_MAJOR,
                 minor: ZEXT_INTERFACE_MINOR,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             }
         );
     }
@@ -125,7 +125,7 @@ mod tests {
             struct_size: size_of::<zext_interface_version_t>() - 1,
             major: 9,
             minor: 9,
-            reserved: 9,
+            reserved: [9; core::mem::size_of::<usize>() - 4],
         };
         let mut needed = stale;
         // SAFETY: a local the door may write, and a null pointer.
@@ -153,7 +153,7 @@ mod tests {
                 struct_size: size_of::<Later>(),
                 major: 0,
                 minor: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             },
             added: 0x5eed_5eed,
         };

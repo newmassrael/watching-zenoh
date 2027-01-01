@@ -248,7 +248,7 @@ unsafe fn subscribed_with_history(
             release: Some(count_release),
             release_context: released as *const AtomicUsize as *mut c_void,
             overflow,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         },
         ..zext_advanced_subscriber_options_t::DEFAULT
     };
