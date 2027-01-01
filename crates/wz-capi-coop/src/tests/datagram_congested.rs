@@ -170,9 +170,14 @@ fn a_put_on_a_datagram_socket_that_takes_nothing_ends_with_its_own_wait() {
     }
 }
 
+/// Whether a put of the build counts itself the links that refused it past its wait.
+#[cfg(feature = "session-counts")]
+const PUTS_COUNT_THEIR_REFUSALS: bool = cfg!(all(wz_face_places, wz_send_waits, wz_counts_refused));
+
 /// A put whose datagram the socket had no room for is sent within its wait, and counted by none, or is
 /// given up as that ends: a droppable one is counted once, and one that may not be dropped is its
-/// caller's, counted by none. The count is the session's sum of each link's
+/// caller's, counted by none, where the put counts its refusals itself (`counts_refused_itself`), the
+/// forms whose links do not count it for it. The count is the session's sum of each link's
 /// (`zext_link_facts_t`'s `messages_lost_this_life`). Turned red by a datagram counted at the
 /// socket's first refusal and sent after it, or by one let go of and counted by none.
 #[cfg(feature = "session-counts")]
@@ -198,6 +203,10 @@ fn a_put_refused_for_room_is_sent_or_counted_once() {
             sim.rest(&client);
             assert_eq!(heard(&router).len(), usize::from(PUTS), "each went");
             assert_eq!(lost(), before, "{congestion:?}: none counted");
+            if congestion == CongestionControl::Block && !PUTS_COUNT_THEIR_REFUSALS {
+                SessionDrive::close(&*client);
+                return;
+            }
 
             sim.fill_datagrams_of(SESSION_HOST);
             let mut callers = 0;
