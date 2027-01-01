@@ -443,6 +443,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_told_window");
     }
 
+    // Whether a message to a group may leave in one datagram with the JOIN ahead of it
+    // (`SessionLinkActions::lay_join_of_list`): a build whose sessions name a group's keys by a list,
+    // the members of which have a node beside them open its transport anew.
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_ahead)");
+    if data_send
+        && on("CARGO_FEATURE_GROUP_KEY_FORM")
+        && on("CARGO_FEATURE_CODEC_JOIN")
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_lays_ahead");
+    }
+
     // Whether a link keeps its block-first messages for its room, one a priority
     // (`session_actions/first_waits.rs`): a build whose links take their buffers of their
     // pipeline, as upstream's do, and whose send places keep a chain for the sender that comes back

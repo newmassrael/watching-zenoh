@@ -1,7 +1,0 @@
-summary = '''
-The reserved bytes of `zext_supervision_expiry_t` are as many as the pointer width leaves: it is 8 bytes
-on a 32-bit target, where it was 12, and 16 on a 64-bit one as before.
-'''
-change = "break"
-reason = '''decided under the owner's standing instruction of 2026-12-31'''
-approved_by = "the owner's delegate, 2026-12-31"

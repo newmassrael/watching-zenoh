@@ -57,6 +57,11 @@ pub const NOT_MOVED: &str =
 /// A read of a moved limit that may stay a read of the build. One line per allowed site.
 pub const ALLOWED: &[Site] = &[
     Site::new(
+        "crates/wz-session-core/src/filter_verdicts.rs",
+        "HAS_FAR",
+        "a constant that sizes the storage of the filters' words, near or apart, from the build's rows of each kind of filter; the session's limits hold the filters it admits to fewer",
+    ),
+    Site::new(
         "crates/wz-session-core/src/pubsub.rs",
         "_",
         "a build-time assertion on the storage the constant sizes: a fixed table's rows fit the u16 positions of the match cache",

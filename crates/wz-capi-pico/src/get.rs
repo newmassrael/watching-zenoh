@@ -343,7 +343,7 @@ impl ReplyMarshal {
         sample.source_info = view.source_info;
         #[cfg(feature = "link-peer")]
         {
-            sample.link_peer = view.link_peer;
+            sample = sample.stating_link_peer(view.link_peer);
         }
         sample
     }

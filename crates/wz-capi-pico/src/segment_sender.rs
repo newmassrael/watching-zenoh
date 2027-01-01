@@ -554,7 +554,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_segment_sender_get_next(
+pub unsafe extern "C" fn zext_segment_sender_get_next_number(
     this_: *const zext_loaned_segment_sender_t,
     out: *mut u64,
 ) -> ZResult {

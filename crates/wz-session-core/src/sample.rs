@@ -990,7 +990,7 @@ impl Sample {
             #[cfg(feature = "pubsub-ts-stack")]
             routed: self.routed,
             #[cfg(feature = "link-peer")]
-            link_peer: self.link_peer,
+            link_peer: self.link_peer.map(crate::sink::LinkPeer::told),
             payload_shared: Some(&self.payload),
             attachment_shared: self.attachment.as_ref(),
             ..crate::sink::SampleRef::new(&self.keyexpr, &self.payload, self.kind, self.reliability)
@@ -1028,7 +1028,7 @@ impl Sample {
         }
         #[cfg(feature = "link-peer")]
         {
-            sample.link_peer = record.link_peer;
+            sample.link_peer = record.stated_link_peer();
         }
         sample
     }

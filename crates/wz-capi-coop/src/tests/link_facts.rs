@@ -383,6 +383,268 @@ fn a_client_knows_the_one_queryable_that_answers_of_a_peer_that_ended_its_declar
     }
 }
 
+/// Word of what a node declared may still be on its way where the node's own link has not ended it, whatever
+/// the link of another has: a peer's until its end, and to a client, whom no end may be sent, where the link
+/// came up since the asker looked. A router's word is never waited for. Turned red by a node held for
+/// another's link, or by a client that waits for none (`Session::may_declare`).
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[test]
+fn a_node_may_declare_until_its_own_link_ended_it() {
+    use wz_capi_port::SessionApi;
+    use WhatAmI::{Client, Peer, Router};
+    for (whatami, of, ends, may) in [
+        (Peer, Peer, false, true),
+        (Peer, Peer, true, false),
+        (Client, Peer, false, true),
+        (Client, Peer, true, false),
+        (Client, Router, false, false),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let listener = listening(&sim, |config| {
+                config.whatami = of;
+                config.initial_final = match ends {
+                    true => crate::InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+                    false => crate::InitialFinal::NO_LINK,
+                };
+            });
+            let dialler = dialling(&sim, 0xc1, |config| config.whatami = whatami);
+            sim.turns_to_rest();
+            let declares = |node: u8, since: u64| {
+                let node = config_zid(node).expect("a zid of the world");
+                SessionApi::may_declare(&*dialler, node.as_slice(), since)
+            };
+            let now = SessionApi::links_moved(&*dialler);
+            let case = format!("seed {seed:#x}, {whatami:?} of {of:?}, ends {ends}");
+            assert_eq!(declares(0xa1, 0), may, "{case}: its link came since");
+            let still = may && whatami == Peer;
+            assert_eq!(declares(0xa1, now), still, "{case}: none came since");
+            assert_eq!(declares(0xa2, now), still, "{case}: a node no link reaches");
+            drop(listener);
+        });
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |config| config.max_faces = 2);
+        let _dialled = [(0xc1, true), (0xc2, false)].map(|(id, ends)| {
+            dialling(&sim, id, |config| {
+                config.whatami = Peer;
+                config.initial_final = match ends {
+                    true => crate::InitialFinal::EVERY_PEER_LINK,
+                    false => crate::InitialFinal::NO_LINK,
+                };
+            })
+        });
+        sim.turns_to_rest();
+        for (node, may) in [(0xc1, false), (0xc2, true), (0xc3, true)] {
+            let node = config_zid(node).expect("a zid of the world");
+            let declares = SessionApi::may_declare(&*listener, node.as_slice(), 0);
+            assert_eq!(declares, may, "seed {seed:#x}: {node:?}");
+        }
+    });
+}
+
+/// A token another node told stands until it is taken back or the link it was told over is lost, and is
+/// found by every key that meets its own. Turned red by a token read where the session does not hold it, or
+/// by one of a link that is gone (`Session::token_stands`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "liveliness",
+    feature = "declare"
+))]
+#[test]
+fn a_token_stands_until_it_is_taken_back_or_its_link_is_lost() {
+    a_token_stands_while_it_is_told(|_| {});
+}
+
+/// As above, of a session that routes its links, whose router holds what they tell.
+#[cfg(all(
+    feature = "router",
+    feature = "advanced",
+    feature = "query",
+    feature = "liveliness",
+    feature = "declare"
+))]
+#[test]
+fn a_routing_listener_holds_a_token_until_it_is_taken_back_or_its_link_is_lost() {
+    a_token_stands_while_it_is_told(|listener| {
+        listener.route_faces();
+    });
+}
+
+/// What a listener made ready by `readies` says of a token one client tells it and takes back.
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "liveliness",
+    feature = "declare"
+))]
+fn a_token_stands_while_it_is_told(readies: fn(&HandedSession)) {
+    use super::Command;
+    use wz_capi_port::SessionApi;
+
+    each_seed(|seed| {
+        let case = format!("seed {seed:#x}");
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        readies(&listener);
+        let node = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0x03, WhatAmI::Client);
+        sim.turns_to_rest();
+        let stands = |keyexpr| SessionApi::token_stands(&*listener, keyexpr);
+        let of_node = || stands("demo/**/@adv/*/3030303/**");
+        assert!(!of_node(), "CONTROL, {case}");
+        node.send(Command::DeclareToken(
+            1,
+            "demo/data/@adv/pub/3030303/uhlc/_",
+        ));
+        node.send(Command::DeclareToken(2, "demo/other"));
+        sim.turns_to_rest();
+        assert!(of_node() && stands("demo/other"), "{case}");
+        assert!(!stands("demo/data/@adv/*/2/**"), "{case}: another node's");
+        node.send(Command::UndeclareToken(1));
+        sim.turns_to_rest();
+        assert!(!of_node() && stands("demo/other"), "{case}: taken back");
+        node.send(Command::Close);
+        sim.turns_to_rest();
+        assert!(!stands("demo/other"), "{case}: its link lost");
+    });
+}
+
+/// A subscriber of late publishers on `demo/data` of `listener`, and the first byte of each value it is
+/// handed.
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
+fn detects(
+    listener: &HandedSession,
+) -> (
+    wz_ext_pubsub::advanced_subscriber::EngineSubscriber<crate::EngineHold<IpEngine>>,
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    use wz_ext_pubsub::advanced_subscriber::{
+        AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+    };
+    let handed = std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default();
+    let into = handed.clone();
+    let subscriber = EngineSubscriber::declare(
+        listener.holder(),
+        "demo/data",
+        AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers()),
+        move |sample| {
+            let value = sample.with_view(|view| view.payload[0]);
+            into.lock().unwrap().push(value);
+        },
+    )
+    .expect("the subscriber declares");
+    (subscriber, handed)
+}
+
+/// The first value of a peer still telling what it declares waits for the peer's cache where the session
+/// that stamped it is known by what came over another's link. Turned red by a wait for the history of a
+/// session that is new alone, past which the older one is late.
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare",
+    feature = "link-peer"
+))]
+#[test]
+fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_cache() {
+    use super::Command;
+
+    const TOKEN: &str = "demo/data/@adv/pub/3030303/uhlc/_";
+
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Peer, WhatAmI::Client] {
+            let case = format!("seed {seed:#x}, {whatami:?}");
+            let sim = Sim::new(seed);
+            let listener = listening(&sim, |config| config.max_faces = 2);
+            let dials = |host: u8, zid, whatami| {
+                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, host));
+                let node = sim.tcp_stand_in_dialling(host, LISTENER_AT, zid, whatami);
+                sim.turns_to_rest();
+                node
+            };
+            let told = dials(3, 0x04, WhatAmI::Peer);
+            told.send(Command::FinishInitial);
+            let (_subscriber, handed) = detects(&listener);
+            sim.turns_to_rest();
+            told.send(Command::PushStampedBy("demo/data", &[1], 101, 0x02));
+            sim.turns_to_rest();
+            assert_eq!(*handed.lock().unwrap(), [1], "CONTROL, {case}");
+            let telling = dials(4, 0x03, whatami);
+            telling.send(Command::HoldUnnumberedCache(TOKEN, &[2]));
+            telling.send(Command::PushStampedBy("demo/data", &[3], 103, 0x02));
+            telling.send(Command::DeclareToken(1, TOKEN));
+            sim.turns_to_rest();
+            assert_eq!(*handed.lock().unwrap(), [1, 2, 3], "{case}");
+            assert_eq!(telling.seen(|s| s.queries), 1, "{case}: asked once");
+        }
+    });
+}
+
+/// A value a peer sends ahead of its token, while it still tells what it declares, waits for the peer's
+/// cache and no older one is lost. One of a peer that keeps no cache waits for the one answer that says so
+/// and for no time, which the clock that stands still tells, and the next goes on at once. The CONTROL is a
+/// peer that told all, whose value asks nothing. Turned red by a value that goes on past the cached one, or
+/// one that waits out the get.
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
+#[test]
+fn a_value_ahead_of_its_token_waits_for_the_cache_of_a_peer_still_telling() {
+    use super::Command;
+
+    each_seed(|seed| {
+        for (told, kept, expected, asked) in [
+            (false, true, &[2, 3, 4][..], 2),
+            (false, false, &[3, 4], 2),
+            (true, false, &[3, 4], 1),
+        ] {
+            let case = format!("seed {seed:#x}, told {told}, kept {kept}");
+            let sim = Sim::new(seed);
+            let listener = listening(&sim, |_| {});
+            let peer = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0x02, WhatAmI::Peer);
+            sim.turns_until("the peer's link to come up", || facts(&listener).is_some());
+            let (_subscriber, handed) = detects(&listener);
+            sim.turns_to_rest();
+            assert_eq!(peer.seen(|s| s.queries), 1, "{case}: the startup get");
+            if told {
+                peer.send(Command::FinishInitial);
+            }
+            if kept {
+                peer.send(Command::HoldCache(&[2]));
+            }
+            let stood = sim.clock_moved_us();
+            peer.send(Command::PushSequenced("demo/data", &[3], 3));
+            if kept {
+                peer.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/7/_"));
+            }
+            sim.turns_to_rest();
+            peer.send(Command::PushSequenced("demo/data", &[4], 4));
+            sim.turns_to_rest();
+            assert_eq!(*handed.lock().unwrap(), expected, "{case}");
+            assert_eq!(peer.seen(|s| s.queries), asked, "{case}");
+            assert_eq!(sim.clock_moved_us(), stood, "{case}: no time waited out");
+        }
+    });
+}
+
 /// Two peers end their declarations with the `DeclareFinal` of the initial interest, so each reads
 /// its link synced only once the other's arrived: a listener whose config sends none leaves the
 /// dialling peer unsynced once the world rests, while the listener, which the dialler sent its

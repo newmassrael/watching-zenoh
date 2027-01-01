@@ -62,7 +62,13 @@ fn the_binding_options_are_the_programs_size() {
     crate::sized_options::the_default_writes_no_further_than_its_size(
         BINDING_DEFAULTS,
         &defaults,
-        |a, b| a == b,
+        |a, b| {
+            a.struct_size == b.struct_size
+                && a.time_base == b.time_base
+                && a.wake.is_none() == b.wake.is_none()
+                && a.wake_drop.is_none() == b.wake_drop.is_none()
+                && a.wake_context == b.wake_context
+        },
         // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
         |at| unsafe { zext_transfer_binding_options_default(at) },
     );
@@ -268,6 +274,50 @@ unsafe fn bind(
     (code, take_text(&mut refusal))
 }
 
+/// The binding's options of the world's time base.
+fn timed(world: &World) -> zext_transfer_binding_options_t {
+    zext_transfer_binding_options_t {
+        time_base: world.time_base(),
+        ..zext_transfer_binding_options_t::default()
+    }
+}
+
+/// What a wake of these tests counts: its calls, and the runs of its drop.
+#[derive(Default)]
+struct Woken {
+    calls: AtomicUsize,
+    drops: AtomicUsize,
+}
+
+unsafe extern "C" fn on_wake(context: *mut c_void) {
+    let woken = &*context.cast_const().cast::<Woken>();
+    woken.calls.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn on_wake_drop(context: *mut c_void) {
+    let woken = &*context.cast_const().cast::<Woken>();
+    woken.drops.fetch_add(1, Ordering::SeqCst);
+}
+
+impl Woken {
+    fn options(&self, world: &World) -> zext_transfer_binding_options_t {
+        zext_transfer_binding_options_t {
+            wake: Some(on_wake),
+            wake_drop: Some(on_wake_drop),
+            wake_context: core::ptr::from_ref(self).cast_mut().cast(),
+            ..timed(world)
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn drops(&self) -> usize {
+        self.drops.load(Ordering::SeqCst)
+    }
+}
+
 /// A node of the world with an endpoint bound to its session on the world's time base.
 struct End {
     /// Where the session lies.
@@ -297,14 +347,27 @@ impl End {
         session: *const z_owned_session_t,
         me: u64,
     ) -> Self {
+        Self::beside_with(kind, session, me, &timed(world))
+    }
+
+    /// [`Self::bound`], its wake counted by `woken`, which outlives the endpoint.
+    unsafe fn waking(world: &World, session: Node, me: u64, woken: &Woken) -> Self {
+        let mut end = Self::beside_with(&ASKED, session.place(), me, &woken.options(world));
+        end.node = Some(session);
+        end
+    }
+
+    /// [`Self::beside`], bound as `options` say.
+    unsafe fn beside_with(
+        kind: &Kind,
+        session: *const z_owned_session_t,
+        me: u64,
+        options: &zext_transfer_binding_options_t,
+    ) -> Self {
         let mut storage = vec![0u8; kind.place_bytes];
         let this = endpoint_of(kind, me, &mut storage);
         let keys: Vec<*const c_char> = kind.keys.iter().map(|key| key.as_ptr()).collect();
-        let options = zext_transfer_binding_options_t {
-            time_base: world.time_base(),
-            ..zext_transfer_binding_options_t::default()
-        };
-        let (code, said) = bind(&this, z_session_loan(session), &keys, &options);
+        let (code, said) = bind(&this, z_session_loan(session), &keys, options);
         assert_eq!(code, Z_OK, "{said}");
         Self {
             session,
@@ -1318,5 +1381,161 @@ fn a_binding_is_refused_what_it_cannot_carry() {
         assert_eq!(code, Z_OK, "the drop gave the subscribers back: {said}");
         zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut again));
         world.end([on, off]);
+    }
+}
+
+/// A bound endpoint tells its program by the wake that what its callbacks were handed left it
+/// something: a message moves to the end with each side driven only after its wake, and after
+/// its own send, with no drive on a tick. Each wake's drop runs once, as the endpoint goes.
+/// Turned red by a wake never made, or one not made again once a drive has begun.
+#[test]
+fn a_bound_message_moves_with_each_side_driven_only_when_woken() {
+    let world = World::new();
+    let (sent, received_by) = (Woken::default(), Woken::default());
+    // SAFETY: every endpoint and session is let go of before the world ends, and what the wakes
+    // count in outlives them.
+    unsafe {
+        let sender = End::waking(&world, open(&world, true, c"on", 4), 1, &sent);
+        let receiver = End::waking(&world, open(&world, false, c"on", 4), 2, &received_by);
+        ready(&world, &sender, &receiver);
+        let whole = message(50);
+        sender.send(&whole, &receiver);
+        sender.drive();
+        let mut seen = [0, 0];
+        let (mut received, mut over) = (Vec::new(), false);
+        world.turns_until("the message moved by the wakes", || {
+            if received_by.calls() != seen[1] {
+                seen[1] = received_by.calls();
+                receiver.drive();
+                for (event, bytes) in receiver.events() {
+                    if event.kind == ZEXT_TRANSFER_EVENT_RECEIVED {
+                        received.push(bytes);
+                    }
+                }
+            }
+            if sent.calls() != seen[0] {
+                seen[0] = sent.calls();
+                sender.drive();
+                let mut events = sender.events().into_iter();
+                over |= events.any(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_OVER);
+            }
+            over && !received.is_empty()
+        });
+        assert_eq!(received, [whole]);
+        assert_eq!((sent.drops(), received_by.drops()), (0, 0));
+        sender.end(&world);
+        receiver.end(&world);
+    }
+    assert_eq!((sent.drops(), received_by.drops()), (1, 1));
+}
+
+/// The wake is made once until the next drive begins: offers that come while the program has not
+/// driven make it once, and one that comes after a drive makes it again; a transport closed makes
+/// it too. Turned red by a wake made for each sample, one never made again, or one a closed
+/// transport does not make.
+#[test]
+fn a_wake_is_made_once_until_the_next_drive() {
+    let world = World::new();
+    let woken = Woken::default();
+    // SAFETY: every endpoint and session is let go of before the world ends, and what the wake
+    // counts in outlives them.
+    unsafe {
+        let sender = End::bound(&world, open(&world, true, c"on", 4), 1);
+        let receiver = End::waking(&world, open(&world, false, c"on", 4), 2, &woken);
+        ready(&world, &sender, &receiver);
+        let own = z_session_loan(sender.session);
+        receiver.drive();
+        assert_eq!(woken.calls(), 0, "CONTROL: nothing was handed to it");
+        assert_eq!(put_bytes(own, CONTROL, &offer(1)), Z_OK);
+        assert_eq!(put_bytes(own, CONTROL, &offer(2)), Z_OK);
+        // The link keeps the order, so both offers were heard once this one is.
+        ready(&world, &sender, &receiver);
+        assert_eq!(woken.calls(), 1);
+        receiver.drive();
+        receiver.events();
+        assert_eq!(put_bytes(own, CONTROL, &offer(3)), Z_OK);
+        ready(&world, &sender, &receiver);
+        assert_eq!(woken.calls(), 2);
+        receiver.drive();
+        receiver.events();
+        assert_eq!(world.close(sender.node()), Z_OK);
+        world.turns_until("the closed transport", || woken.calls() == 3);
+        sender.end(&world);
+        receiver.end(&world);
+    }
+}
+
+/// A bind that keeps no wake runs its drop before it returns: one refused for a null endpoint or
+/// session, a count of keys the protocol has not, or an endpoint bound already, and one whose
+/// options name a drop and no wake. The CONTROL bind that keeps its wake runs no drop until the
+/// endpoint goes. Turned red by a refusal that leaves the context the program's unsaid, or a drop
+/// run while the binding holds the wake.
+#[test]
+fn a_bind_that_keeps_no_wake_runs_its_drop() {
+    let world = World::new();
+    let woken = Woken::default();
+    // SAFETY: every endpoint and session is let go of before the world ends, and what the wake
+    // counts in outlives them.
+    unsafe {
+        let session = open(&world, true, c"on", 4);
+        let loan = z_session_loan(session.place());
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let mut this = endpoint(1, &mut storage);
+        let keys = [CONTROL.as_ptr(), PIECES.as_ptr()];
+        let options = woken.options(&world);
+        let mut gone: zext_owned_transfer_endpoint_t = core::mem::zeroed();
+        assert_eq!(bind(&gone, loan, &keys, &options).0, Z_ERR_NULL);
+        assert_eq!(
+            bind(&this, core::ptr::null(), &keys, &options).0,
+            Z_ERR_NULL
+        );
+        assert_eq!(bind(&this, loan, &keys[..1], &options).0, Z_EINVAL);
+        assert_eq!(woken.drops(), 3);
+        let unheard = zext_transfer_binding_options_t {
+            wake: None,
+            ..options
+        };
+        assert_eq!(bind(&this, loan, &keys, &unheard).0, Z_OK);
+        assert_eq!(
+            woken.drops(),
+            4,
+            "a drop with no wake has nothing to wait for"
+        );
+        assert_eq!(bind(&this, loan, &keys, &options).0, Z_EINVAL);
+        assert_eq!(woken.drops(), 5);
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut this));
+        let mut this = endpoint(1, &mut storage);
+        assert_eq!(bind(&this, loan, &keys, &options).0, Z_OK);
+        assert_eq!(woken.drops(), 5, "CONTROL: the wake is held");
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut this));
+        assert_eq!(woken.drops(), 6);
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut gone));
+        world.end(Some(session));
+    }
+}
+
+/// A program built before the wake states the struct up to its time base, the base of this major:
+/// it is bound as before, and what lies past its size is not read, whatever it holds. Turned red by a
+/// base raised to the whole struct, or by a read past the program's `struct_size`.
+#[test]
+fn a_program_of_the_base_is_bound_and_no_wake_is_read_of_it() {
+    let world = World::new();
+    let woken = Woken::default();
+    // SAFETY: every endpoint and session is let go of before the world ends, and what the wake
+    // counts in outlives them.
+    unsafe {
+        let session = open(&world, true, c"on", 4);
+        let loan = z_session_loan(session.place());
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let mut this = endpoint(1, &mut storage);
+        let keys = [CONTROL.as_ptr(), PIECES.as_ptr()];
+        let options = zext_transfer_binding_options_t {
+            struct_size: core::mem::offset_of!(zext_transfer_binding_options_t, wake),
+            ..woken.options(&world)
+        };
+        assert_eq!(bind(&this, loan, &keys, &options).0, Z_OK);
+        zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut this));
+        assert_eq!((woken.calls(), woken.drops()), (0, 0));
+        world.end(Some(session));
     }
 }

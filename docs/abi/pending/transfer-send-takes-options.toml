@@ -1,8 +1,0 @@
-summary = '''
-`zext_transfer_endpoint_send` takes a `zext_transfer_send_options_t`, NULL for the defaults that
-`zext_transfer_send_options_default` writes: the key of the message, read where `has_key` is true. It takes the
-place of `zext_transfer_endpoint_send_keyed`, whose answers and samples it gives for the same key.
-'''
-change = "break"
-reason = '''the owner approved this function on 2026-12-31'''
-approved_by = "the owner, 2026-12-31"

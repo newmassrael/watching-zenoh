@@ -97,9 +97,9 @@ use super::plans::{
 #[cfg(any(test, feature = "cache-heap"))]
 use super::state::PendingSpan;
 use super::state::{
-    place_of, rows_of, AskedMore, Came, CameOf, Delivery, Drain, EverySilent, HoldBack, HoldFrom,
-    HoldIn, Holed, HostOut, Miss, OnSample, Owed, RecoveryRequest, RoomWord, Run,
-    SampleMissListener, SourceKey, SourceTag, State, BLOCKS, NEED_BITS, OWN_ROWS,
+    node_beside, ordered_by, place_of, rows_of, AskedMore, Came, CameOf, Delivery, Drain,
+    EverySilent, HoldBack, HoldFrom, HoldIn, Holed, HostOut, Miss, OnSample, Owed, RecoveryRequest,
+    RoomWord, Run, SampleMissListener, SourceKey, SourceTag, State, BLOCKS, NEED_BITS, OWN_ROWS,
 };
 use crate::advanced_cache::records::late_table;
 #[cfg(any(test, feature = "cache-heap"))]
@@ -2595,6 +2595,28 @@ unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
     }
 }
 
+/// Whether the node of `source`, ordered by time and a token of which was told gone, holds another: it is
+/// reached still, and what it declares anew is told ahead of what it puts. One with numbers is a source of
+/// its own, whatever else its node declares.
+#[cold]
+#[inline(never)]
+fn declares_still<E: SubscriberHost>(shared: &Shared<E>, source: &SourceKey) -> bool {
+    if !matches!(source, SourceKey::Timestamped(_)) {
+        return false;
+    }
+    let mut key = FixedKey::new();
+    let every = GetOn::Of {
+        source,
+        token: None,
+        whole: true,
+        to: None,
+        within: 0,
+    };
+    let every = get_key(&mut key, shared.contract, shared.base(), every);
+    let engine = E::upgrade(&shared.engine);
+    every.is_ok_and(|key| engine.is_some_and(|engine| engine.token_stands(key)))
+}
+
 /// A late publisher's liveliness token, walked: on a `Put`, open a slot for the detected publisher
 /// and ask its history get; on a `Delete`, only mark it gone. The token's key is read once, by
 /// the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it refuses asks
@@ -2619,6 +2641,8 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
         return;
     };
     let key = SourceKey::of_publisher(&source);
+    let declares_still = token.kind != LivelinessSampleKind::Put
+        && (key.as_ref()).is_some_and(|key| declares_still(shared, key));
     // SAFETY: the caller's.
     let links = unsafe { decide(shared, |state| state.links_at_first()) };
     let nodes = E::upgrade(&shared.engine).and_then(|engine| {
@@ -2642,9 +2666,13 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
                 // A departed publisher has nothing to recover, but its retention flag is how the
                 // sweep learns it is not alive any more.
                 mark_alive(state, &source, false);
+                if let Some(key) = &key {
+                    state.token_gone(key, !declares_still);
+                }
                 return None;
             }
             let finish = match &key {
+                Some(key) if state.is_asked_by_sample(key) => None,
                 Some(key) if nodes.is_some_and(|nodes| state.joins_every(key, nodes, now)) => None,
                 Some(key) => {
                     let row = state.late_source(key, now);
@@ -2727,11 +2755,11 @@ unsafe fn step_of<E: SubscriberHost>(
     }
 }
 
-/// Admit `view`, the first live sample of a numbered source nothing was asked of. Where word of what
-/// its node declared may still be on its way, the source's publisher may have declared its token and
-/// its cache earlier than the sample, so its history is asked for here, as its token would have it
-/// asked ([`walk_late_publisher`]), and the sample is held for it. A publisher of this session told
-/// both as it declared them.
+/// Admit `view`, the first live sample of a source nothing was asked of, or of one whose token was told
+/// gone. Where its publisher may have declared its token and its cache earlier than the sample, word of
+/// which is still on its way, its history is asked for here, as its token would have it asked
+/// ([`walk_late_publisher`]), and the sample is held for it. A publisher of this session told both as it
+/// declared them.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2743,18 +2771,9 @@ unsafe fn admit_first<E: SubscriberHost>(
     now: u64,
 ) -> Run {
     // SAFETY: the caller's.
-    let links = unsafe { decide(shared, |state| state.links_at_first()) };
-    let source = view.source_info.map(|info| info.source_id());
-    let engine = E::upgrade(&shared.engine);
-    if let Some(source) = source.filter(|source| {
-        let node = source.zid();
-        engine.is_some_and(|engine| {
-            node != engine.session_zid().as_slice() && engine.may_declare(node, links)
-        })
-    }) {
-        let key = SourceKey::Sequenced(source);
+    if let Some(key) = unsafe { ahead_of_its_token(shared, view) } {
         // SAFETY: the caller's.
-        if let Some(tag) = unsafe { decide(shared, |state| state.late_source(&key, now)) } {
+        if let Some(tag) = unsafe { decide(shared, |state| state.first_source(&key, now)) } {
             // SAFETY: the caller's.
             unsafe {
                 ask_begun(shared, &key, Finish::Source(tag), shared.timeout_ms);
@@ -2765,6 +2784,51 @@ unsafe fn admit_first<E: SubscriberHost>(
     }
     // SAFETY: the caller's.
     unsafe { decide(shared, |state| state.admit_first(Delivery::of(view), now)) }
+}
+
+/// The source whose history `view`, a live sample that stopped, waits for: a publisher's whose token may
+/// still be on its way. A numbered one's whose token was told gone is back. One ordered by time shares
+/// its source with every publisher of its node, so there the node itself is to have more to tell, but
+/// where it is reached through another, which says nothing of it. Where another session stamped the
+/// sample, the node its link reaches is the one that keeps it, and the stamper where that is no publisher
+/// that came back.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn ahead_of_its_token<E: SubscriberHost>(
+    shared: &Shared<E>,
+    view: &SampleRef<'_>,
+) -> Option<SourceKey> {
+    let engine = E::upgrade(&shared.engine)?;
+    // SAFETY: the caller's.
+    let links = unsafe { decide(shared, |state| state.links_at_first()) };
+    let own = engine.session_zid();
+    // Of the node the link reaches, where the sample says it: what lies behind another is told by that.
+    let teller = view.stated_link_peer();
+    let tells = |key: &SourceKey| {
+        let node = teller.as_ref().map_or(key.node(), SessionZid::as_slice);
+        !names_node(key.node(), own.as_slice()) && engine.may_declare(node, links)
+    };
+    // SAFETY: the caller's.
+    let is_back = |key: &SourceKey| unsafe { decide(shared, |state| state.is_back(key)) };
+    let sample = Delivery::of(view);
+    let (source, _) = ordered_by(&sample)?;
+    let beside = node_beside(&source, &sample);
+    if let Some(node) = beside.as_ref() {
+        let _ = is_back(node);
+        if tells(node) {
+            return beside;
+        }
+    }
+    let back = is_back(&source);
+    let asks = match &source {
+        _ if names_node(source.node(), own.as_slice()) => false,
+        SourceKey::Timestamped(_) if beside.is_some() => back,
+        SourceKey::Timestamped(_) if view.stated_link_peer().is_some() => tells(&source),
+        // A group's member is at the far end of no link, and never says that it told all.
+        _ => back || tells(&source),
+    };
+    asks.then_some(source)
 }
 
 /// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
@@ -3356,8 +3420,18 @@ unsafe fn get_ended<E: SubscriberHost>(
     let left = !finish.is_of_link();
     let short = end.short();
     let (mut cut, unasked) = (short.has(ShortOf::CUT), short.has(ShortOf::UNASKED));
-    let timed_out = short.has(ShortOf::TIMED_OUT);
-    let read = if of_every {
+    // One of a history whose answer came on is asked for what it left, which is for its legs to say once
+    // that one is over.
+    // SAFETY: the caller's.
+    let goes_on = short.has(ShortOf::TIMED_OUT)
+        && !matches!(finish, Finish::Again(_))
+        && unsafe {
+            decide(shared, |state| {
+                state.goes_on_past_its_time(finish.of(), now)
+            })
+        };
+    let timed_out = short.has(ShortOf::TIMED_OUT) && !goes_on;
+    let read = if of_every && !goes_on {
         // SAFETY: the caller's.
         unsafe { read_left(shared, finish, timed_out, legs) }
     } else {
@@ -3377,7 +3451,7 @@ unsafe fn get_ended<E: SubscriberHost>(
     // What a get out of its time left is asked for by its second, and what a link's own did with the
     // rest of it. Before a node is waited for: the counts of the gets given up for the one asked now
     // hold none of that wait's yet.
-    let holed = short.has(ShortOf::HOLED) && !timed_out && (left || !cut && !unasked);
+    let holed = goes_on || short.has(ShortOf::HOLED) && !timed_out && (left || !cut && !unasked);
     // SAFETY: the caller's.
     if holed && unsafe { ask_holed(shared, finish, now) } && !cut {
         return false;

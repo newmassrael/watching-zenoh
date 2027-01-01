@@ -1,0 +1,10 @@
+summary = '''
+`zext_transfer_binding_options_t` takes a wake of the endpoint's program: `wake`, `wake_drop` and
+`wake_context`, added after `time_base` and read as far as the program's `struct_size`. The wake, of
+type `zext_transfer_wake_callback_t`, is called once until the next
+`zext_transfer_endpoint_drive` when a sample or a closed transport leaves the endpoint something to
+put, an event to read or an earlier time to be driven at; `wake_drop` runs once when no wake is to come. A
+program built before states a struct that ends at `wake`, is bound as before and is told nothing; one
+that names no wake is bound the same way.
+'''
+change = "addition"

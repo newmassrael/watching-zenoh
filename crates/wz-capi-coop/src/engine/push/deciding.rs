@@ -16,9 +16,11 @@
 //! there is nothing left to decide by.
 
 use super::*;
+#[cfg(wz_session_turns)]
+use crate::engine::room_wait::{Drops, NoTake};
 
 /// A take of the session that has read and written nothing of it yet: made only by a take of its
-/// own ([`Self::to_publish`], and [`Self::live`] where a put is decided apart from its legs), and
+/// own ([`Self::to_publish`] or [`Self::in_turn`], and [`Self::live`] where a put is decided apart from its legs), and
 /// read only by the decision ([`Session::decide_put`]).
 pub(in crate::engine) struct Fresh<
     'a,
@@ -31,6 +33,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     Fresh<'a, L, C, Abi>
 {
     /// [`Session::live`], for a put decided before anything else reads it.
+    #[cfg(not(wz_session_turns))]
     #[inline(always)]
     pub(in crate::engine) fn live(session: &'a Session<L, C, Abi>) -> Option<Self> {
         session.live().map(Self)
@@ -39,8 +42,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// [`Session::live_to_publish`], for a put decided before anything else reads it: the take is
     /// made one where it is taken, so the answer is the one that function builds. Where the faces
     /// share a send lock, and where one thread runs the one link, the put holds that first, and
-    /// takes the session after it ([`Self::live`]).
-    #[cfg(not(any(wz_send_lock, wz_one_link)))]
+    /// takes the session after it ([`Self::live`]). Where the put waits for its turn on the session
+    /// within its one wait, [`Self::in_turn`] is the take.
+    #[cfg(not(any(wz_send_lock, wz_one_link, wz_session_turns)))]
     #[inline(always)]
     pub(in crate::engine) fn to_publish(
         session: &'a Session<L, C, Abi>,
@@ -48,6 +52,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         leg: Option<usize>,
     ) -> ToPublish<Self> {
         session.live_to_publish(droppable, leg, Self)
+    }
+
+    /// [`Session::live_in_turn`], for a put decided before anything else reads it.
+    #[cfg(wz_session_turns)]
+    #[inline(always)]
+    pub(in crate::engine) fn in_turn(
+        session: &'a Session<L, C, Abi>,
+        drops: Drops<'_>,
+    ) -> Result<Self, NoTake> {
+        session.live_in_turn(drops).map(Self)
     }
 
     /// The put decided by `decide`, which reads the session's state through this take alone. Its
@@ -98,18 +112,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A put the session's own links carry (`to_links`) is refused here where the session holds
     /// no transport and its policy refuses such a write (`Answer::Unlinked`), read under the take
     /// every put's form makes, so the answer costs no take of its own.
+    ///
+    /// The record of a put it sends is made in `record`, in the frame its legs are sent from.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
     // carry it whole. Where every face shares the send lock one leg alone calls it
     // (`Self::put_on_faces`), whose body written with it came out larger than the two apart.
     #[inline(never)]
-    pub(in crate::engine) fn decide_put<'p>(
+    pub(in crate::engine) fn decide_put<'p, 't>(
         fresh: FreshState<'_, L, C, Abi>,
         put: &PutOn<'p>,
+        record: &'t mut Option<Publication<'p>>,
         to_links: bool,
         #[cfg(feature = "publish-targets")] own: OwnNode<'_>,
-    ) -> PutGoes<'p> {
+    ) -> PutGoes<'p, 't> {
         let core = fresh.0;
         let row = Self::filter_row(core, put.filter());
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
@@ -229,6 +246,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => Self::put_match(core, row, key.keyexpr, put.destination()),
         };
         let plans = plans && (cfg!(wz_prepared_puts) || matching.is_none());
-        PutGoes::Sent(put.decided(key, matching, facts, planned, plans))
+        PutGoes::Sent(put.decided(record, key, matching, facts, planned, plans))
     }
 }

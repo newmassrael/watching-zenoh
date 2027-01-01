@@ -487,10 +487,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_protect_cell(
 /* The counter the stream's next frame carries, written to out (zeroed on every
  * error). Z_OK; ZEXT_ERR_NOT_FOUND when the stream is spent; Z_EINVAL for no
  * such stream; ZEXT_ERR_NULL for a NULL argument or a dropped sender. Since
- * revision @abi-revision(one-value-by-its-code). */
+ * revision @abi-revision(renamed-past-a-changed-answer). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_e2e_sender_get_next(const zext_loaned_e2e_sender_t *this_, size_t stream,
-                         uint64_t *out);
+zext_e2e_sender_get_next_counter(const zext_loaned_e2e_sender_t *this_,
+                                 size_t stream, uint64_t *out);
 
 /* Make value the stream's next counter. Z_OK; Z_EINVAL for a value the counter
  * field cannot hold or no such stream; ZEXT_ERR_NULL. */
@@ -664,14 +664,14 @@ zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_,
  * sender a slot holds, written to out and zeroed on every error (Z_OK;
  * ZEXT_ERR_NOT_FOUND when no sender holds it, a free slot or no such slot;
  * ZEXT_ERR_NULL for a NULL argument or a dropped receiver). The second since
- * revision @abi-revision(one-value-by-its-code). */
+ * revision @abi-revision(renamed-past-a-changed-answer). */
 #if defined(ZEXT_FEATURE_E2E_SENDER_DEMUX) && ZEXT_FEATURE_E2E_SENDER_DEMUX == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_get_counts(const zext_loaned_e2e_receiver_t *this_,
                              zext_e2e_receiver_counts_t *out);
 ZEXT_API z_result_t ZEXT_CALL
-zext_e2e_receiver_get_slot_sender(const zext_loaned_e2e_receiver_t *this_,
-                                  size_t slot, uint64_t *out);
+zext_e2e_receiver_get_slot_sender_id(const zext_loaned_e2e_receiver_t *this_,
+                                     size_t slot, uint64_t *out);
 #endif
 
 ZEXT_API const zext_loaned_e2e_receiver_t *ZEXT_CALL
@@ -786,7 +786,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_protect_cell_t)(
     const zext_e2e_cell_t *cell, const uint8_t *payload, size_t len,
     uint8_t *out, size_t capacity, size_t *written, uint64_t *counter,
     z_owned_string_t *refusal);
-typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_get_next_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_get_next_counter_t)(
     const zext_loaned_e2e_sender_t *this_, size_t stream, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_set_next_t)(
     zext_loaned_e2e_sender_t *this_, size_t stream, uint64_t value);
@@ -823,7 +823,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_preset_counter_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t counter);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_get_counts_t)(
     const zext_loaned_e2e_receiver_t *this_, zext_e2e_receiver_counts_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_get_slot_sender_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_get_slot_sender_id_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t slot, uint64_t *out);
 typedef const zext_loaned_e2e_receiver_t *(
     ZEXT_CALL *zext_pfn_e2e_receiver_loan_t)(

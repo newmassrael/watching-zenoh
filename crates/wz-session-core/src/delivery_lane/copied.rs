@@ -62,7 +62,7 @@ pub struct SampleMeta {
     #[cfg(feature = "pubsub-ts-stack")]
     ts_stack: Option<crate::ts_stack::TsStack>,
     #[cfg(feature = "link-peer")]
-    link_peer: Option<crate::session_zid::SessionZid>,
+    link_peer: Option<crate::sink::LinkPeer>,
 }
 
 /// A sample the lane had no room for under `block`: its four parts in one buffer, cut by the lengths
@@ -1102,7 +1102,10 @@ mod tests {
         let stack = crate::ts_stack::TsStack::new(0b11);
         let sample = SampleRef {
             #[cfg(feature = "link-peer")]
-            link_peer: Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
+            link_peer: Some(crate::sink::LinkPeer {
+                zid: crate::session_zid::SessionZid::from_array([0x42; 4]),
+                untold: true,
+            }),
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1121,7 +1124,10 @@ mod tests {
         #[cfg(feature = "link-peer")]
         assert_eq!(
             record.link_peer,
-            Some(crate::session_zid::SessionZid::from_array([0x42; 4]))
+            Some(crate::sink::LinkPeer {
+                zid: crate::session_zid::SessionZid::from_array([0x42; 4]),
+                untold: true,
+            })
         );
         #[cfg(feature = "pubsub-ts-stack")]
         {

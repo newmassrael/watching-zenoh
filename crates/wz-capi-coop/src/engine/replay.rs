@@ -229,6 +229,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     /// with its sends ended ([`ended_stream`]): nothing more is told over it, and its receive ends it.
     /// A change `owed` still then is no loss of the link's (`LinkTx::owes_still`).
     // Out of line: the end of a transfer and what a peer is told as it asks are sent by this one body.
+    #[cfg(any(wz_initial_final, feature = "interest-answer"))]
     #[inline(never)]
     fn send<Abi: EngineCallbacks>(
         &self,
@@ -3372,14 +3373,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_holds_sends)]
     fn sends_first_at(&self, at: usize) -> bool {
         #[cfg(feature = "gossip")]
-        if super::gossip::owes_list_at(self, at) {
-            return true;
-        }
+        let list = super::gossip::owes_list_at(self, at);
         #[cfg(wz_tokens_first)]
-        if let Some(face) = self.faces.face(at) {
-            return face.replay.tokens_first != TokensFirst::Told;
+        let tokens =
+            (self.faces.face(at)).is_some_and(|face| face.replay.tokens_first != TokensFirst::Told);
+        #[cfg(all(feature = "gossip", wz_tokens_first))]
+        {
+            list || tokens
         }
-        false
+        #[cfg(not(wz_tokens_first))]
+        {
+            list
+        }
+        #[cfg(not(feature = "gossip"))]
+        {
+            tokens
+        }
     }
 
     #[cfg(wz_holds_sends)]
@@ -4312,6 +4321,31 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
         }
         None => true,
     }
+}
+
+/// Whether the group `group` is told a subscriber or a queryable of the session's on a key no wildcard
+/// stands for (`super::names_verbatim`), which an ask on `super::group::EVERY_KEY` is not for.
+#[cfg(all(feature = "group", feature = "interest-answer"))]
+#[cold]
+pub(super) fn tells_a_verbatim<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    group: super::group::NthGroup,
+) -> bool {
+    let read = ToldPasses::NONE
+        .with(DeclaredTable::Subscribers, true)
+        .with(DeclaredTable::Queryables, true);
+    let (reach, mut from, mut said) = (AnswerReach::Group(group), 0, None);
+    while reach
+        .next_told(tables, &mut from, read, &mut said)
+        .is_some()
+    {
+        if let Some(Delta::Entity { key, .. }) = &said {
+            if super::names_verbatim(key.text()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What a walk tells a group again ([`tell_group_again`]).

@@ -206,10 +206,10 @@ zext_instance_keyer_index(const zext_loaned_instance_keyer_t *this_,
  * ZEXT_ERR_NOT_FOUND when none is due, and ZEXT_ERR_NULL for a NULL or dropped
  * keyer, out zeroed then; ZEXT_ERR_NULL for a NULL out and Z_EINVAL for a
  * struct_size short of the base, nothing written then. Since revision
- * @abi-revision(one-value-by-its-code). */
+ * @abi-revision(renamed-past-a-changed-answer). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_instance_keyer_flush(const zext_loaned_instance_keyer_t *this_,
-                          uint64_t now_ms, zext_instance_key_t *out);
+zext_instance_keyer_flush_report(const zext_loaned_instance_keyer_t *this_,
+                                 uint64_t now_ms, zext_instance_key_t *out);
 /* The drops by reason, into out. ZEXT_ERR_NULL for a NULL argument; Z_EINVAL
  * for a struct_size short of the base, nothing written then. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -551,7 +551,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_get_instances_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_index_t)(
     const zext_loaned_instance_keyer_t *this_, const uint8_t *payload,
     size_t len, uint64_t now_ms, zext_instance_key_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_flush_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_flush_report_t)(
     const zext_loaned_instance_keyer_t *this_, uint64_t now_ms,
     zext_instance_key_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_get_counts_t)(

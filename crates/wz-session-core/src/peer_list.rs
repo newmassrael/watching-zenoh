@@ -154,6 +154,52 @@ impl Evidence {
 #[derive(Debug, Default)]
 pub struct PeerList(AtomicU8);
 
+/// What one look at a peer's word ([`PeerList`]) says: all that is asked of the peer at once is asked of
+/// this, so no write between two looks tells one answer two things, and the word is read once.
+#[derive(Clone, Copy)]
+pub struct PeerWord(u8);
+
+impl PeerWord {
+    /// What its last JOIN or Init said.
+    #[inline]
+    pub fn said(self) -> Said {
+        match self.0 & PeerList::SAID {
+            0 => Said::Unheard,
+            1 => Said::Silent,
+            2 => Said::Same,
+            _ => Said::Other,
+        }
+    }
+
+    #[inline]
+    fn known(self) -> u8 {
+        self.0 & PeerList::KNOWN
+    }
+
+    /// Whether the deployment states that the peer holds the list.
+    #[inline]
+    fn is_stated(self) -> bool {
+        self.0 & PeerList::STATED != 0
+    }
+
+    /// Whether it is named every key in full for its life by what it declared.
+    #[inline]
+    fn lacks(self) -> bool {
+        self.known() == PeerList::OWN || self.0 & PeerList::IN_FULL != 0
+    }
+
+    /// Whether it has shown that it holds the list ([`PeerList::shown`]): what each message to the peer
+    /// of a link asks.
+    #[inline]
+    pub fn holds(self) -> bool {
+        match self.said() {
+            Said::Same => true,
+            Said::Silent => !self.lacks() && (self.known() == PeerList::HELD || self.is_stated()),
+            Said::Unheard | Said::Other => false,
+        }
+    }
+}
+
 impl Clone for PeerList {
     fn clone(&self) -> Self {
         Self(AtomicU8::new(self.bits()))
@@ -213,13 +259,19 @@ impl PeerList {
         self.0.load(Ordering::Relaxed)
     }
 
+    /// The word as it stands.
+    #[inline]
+    pub fn word(&self) -> PeerWord {
+        PeerWord(self.bits())
+    }
+
     fn put(&self, bits: u8) {
         self.0.store(bits, Ordering::Relaxed);
     }
 
     #[inline]
     fn known(&self) -> u8 {
-        self.bits() & Self::KNOWN
+        self.word().known()
     }
 
     fn knows(&self, known: u8) {
@@ -250,18 +302,13 @@ impl PeerList {
     /// Whether the deployment states that the peer holds the list.
     #[inline]
     pub fn is_stated(&self) -> bool {
-        self.bits() & Self::STATED != 0
+        self.word().is_stated()
     }
 
     /// What its last JOIN or Init said.
     #[inline]
     pub fn said(&self) -> Said {
-        match self.bits() & Self::SAID {
-            0 => Said::Unheard,
-            1 => Said::Silent,
-            2 => Said::Same,
-            _ => Said::Other,
-        }
+        self.word().said()
     }
 
     /// Its JOIN said `said`: whether that is not what the last one said. A node says one thing of
@@ -362,27 +409,16 @@ impl PeerList {
             Said::Same => Shown::Holds,
             Said::Other => Shown::Lacks,
             Said::Unheard => Shown::Unknown,
-            Said::Silent if self.lacks() => Shown::Lacks,
+            Said::Silent if self.word().lacks() => Shown::Lacks,
             Said::Silent if self.holds() => Shown::Holds,
             Said::Silent => Shown::Unknown,
         }
     }
 
-    /// Whether it is named every key in full for its life by what it declared.
-    #[inline]
-    fn lacks(&self) -> bool {
-        self.numbers_own() || self.bits() & Self::IN_FULL != 0
-    }
-
-    /// Whether it has shown that it holds the list ([`Self::shown`]): what each message to the peer of a
-    /// link asks.
+    /// Whether it has shown that it holds the list ([`PeerWord::holds`]).
     #[inline]
     pub fn holds(&self) -> bool {
-        match self.said() {
-            Said::Same => true,
-            Said::Silent => !self.lacks() && (self.known() == Self::HELD || self.is_stated()),
-            Said::Unheard | Said::Other => false,
-        }
+        self.word().holds()
     }
 
     /// Whether nothing it said on its reliable channel was missed since it began, or since it said again

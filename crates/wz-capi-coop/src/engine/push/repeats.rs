@@ -193,7 +193,7 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     )>,
     /// The node at the link's far end, read with the key.
     #[cfg(feature = "link-peer")]
-    link_peer: Option<SessionZid>,
+    link_peer: Option<wz_session_core::sink::LinkPeer>,
     push: KeptPush,
     /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
     row: Option<NonNull<EntityLatched<Abi>>>,
@@ -606,7 +606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "link-peer")]
         {
-            repeats.link_peer = link_peer_of(&live.0.faces, of.0);
+            repeats.link_peer = link_told_of(&live.0, of.0);
         }
         #[cfg(wz_pushes_apart)]
         {
@@ -944,7 +944,7 @@ mod tests {
         #[cfg(not(feature = "link-peer"))]
         let peer = 0;
         #[cfg(feature = "link-peer")]
-        let peer = size_of::<Option<SessionZid>>().next_multiple_of(word);
+        let peer = size_of::<Option<wz_session_core::sink::LinkPeer>>().next_multiple_of(word);
         assert!(all <= push.next_multiple_of(word) + 2 * word + joins + names + heard + peer);
         #[cfg(all(wz_names_kept, not(wz_pushes_apart), target_pointer_width = "64"))]
         assert_eq!(all, 128 + joins + peer);

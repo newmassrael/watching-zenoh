@@ -561,7 +561,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_get_counts(
 /// `this_` is null or a loaned receiver; `out` is null or writable.
 #[cfg(feature = "e2e-sender-demux")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_receiver_get_slot_sender(
+pub unsafe extern "C" fn zext_e2e_receiver_get_slot_sender_id(
     this_: *const zext_loaned_e2e_receiver_t,
     slot: usize,
     out: *mut u64,

@@ -1,9 +1,0 @@
-summary = '''
-A liveliness get asks a multicast group once more, by the same Interest, where a member that owes it its answer
-is met anew: as it began again, or opened its transport anew. The ask goes behind the next JOIN of the session.
-What a member that answered before says again is not handed. Before, such a get handed no token of that member and
-ended at its deadline with the error "Timeout". A query is asked once as before.
-'''
-change = "meaning"
-reason = '''a member that opened its transport anew drops what it is sent until it hears a JOIN, so the ask it was sent before reaches no one; a query asked again would run its queryable twice; decided under the owner's standing instruction of 2026-12-31.'''
-approved_by = "the owner's delegate, 2027-01-01"

@@ -28,8 +28,8 @@ fn number(nth: usize) -> ExprId {
 enum Kind {
     /// It holds the list and declares nothing. It ends an answer to an ask for tokens on a key alone.
     Listed,
-    /// It holds the list and declares a subscriber by a number of it. It answers an ask for the keys
-    /// members number on every key alone.
+    /// It holds the list and declares a subscriber by a number of it, unasked and at an ask for those on
+    /// every key. It ends an answer to an ask for the keys members number on every key alone.
     ListedDeclares,
     /// It numbers its keys itself, and says each that stands ahead of the end of an answer to an ask for
     /// them.
@@ -179,7 +179,7 @@ impl<'w> Silent<'w> {
                 continue;
             }
             answered += 1;
-            if self.kind == Kind::ListedDeclares {
+            if self.kind == Kind::ListedDeclares && ask.entities {
                 let subscriber = fx::declare(fx::decl_subscriber(1, number(1), None));
                 let arrives = arrives();
                 self.named += usize::from(arrives);
@@ -246,7 +246,7 @@ impl<'w> Silent<'w> {
 /// kind of those asks or the other, and however many of its answers were lost; its best-effort values from
 /// its next reliable one on, and through any loss after that. Until then each value is counted, for good
 /// where every answer is lost. Turned red by an ask that such a node ends no answer to
-/// (`MulticastDispatcher::asks_keys_ahead`), by a value read ahead of the answer (`PeerList::is_read`),
+/// (`MulticastDispatcher::asks_keys_beside_tokens`), by a value read ahead of the answer (`PeerList::is_read`),
 /// or by one that is neither handed on nor counted.
 #[test]
 fn a_member_that_names_by_the_list_is_heard_past_an_answer_with_no_key() {
