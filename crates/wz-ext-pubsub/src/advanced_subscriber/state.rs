@@ -1365,8 +1365,9 @@ impl SourceState {
     /// a sample that comes ahead of the token of a publisher that is back is the first word of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const GONE: Marks = Marks(1);
-    /// An answer brought a new sample of this timestamped source, older than the live ones that wait, since
-    /// its history was asked for last ([`Self::waits_anew`]).
+    /// An answer brought a sample of this timestamped source, older than the live ones that wait, since its
+    /// history was asked for last ([`Self::waits_anew`]): one held already too, as a cache asked again begins
+    /// with what it gave before.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const BRINGS_OLDER: Marks = Marks(1 << 4);
     /// A get of the source's history that a sample of it asked ahead of its token
@@ -5043,7 +5044,7 @@ impl State {
             if !live {
                 brings = matches!(hold, Hold::Held | Hold::First);
                 #[cfg(feature = "advanced-history")]
-                if brings
+                if (brings || matches!(hold, Hold::Again))
                     && matches!(source, SourceKey::Timestamped(_))
                     && !state.delivers()
                     && key < state.last

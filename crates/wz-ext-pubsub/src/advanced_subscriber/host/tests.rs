@@ -12159,13 +12159,12 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     };
     let limit = 10 * get_timeout();
     for (live, numbered) in [(sample(5, LIVE), true), (timed, false)] {
-        let slowest = (!numbered).then_some((get_timeout() - 1_000, SILENCE as u32));
-        let paces = [
+        for (every_ms, silence) in [
             (get_timeout() / 4, 0),
             (500, SILENCE as u32),
             (2 * SILENCE, SILENCE as u32),
-        ];
-        for (every_ms, silence) in paces.into_iter().chain(slowest) {
+            (3 * SILENCE, SILENCE as u32),
+        ] {
             let run = format!("numbered {numbered}, every {every_ms} ms, silence {silence}");
             let ((waited, asked_ms), handed, lost) =
                 waits_for_an_answer(&live, every_ms, silence, None);
