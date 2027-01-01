@@ -1492,14 +1492,14 @@ def token_findings(path: str, text: str, numbers: dict[str, int], family: Family
 
 
 def record_numbers(root: Path, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict[str, int]]:
-    """The revision of each record of the checkout at 'root', by family: the registers' records and
-    the pending records numbered as a landing on this tree would number them."""
-    read = read_fs(root)
-    trees = _trees(read, families)
-    records = pending_records(read, pending_fs(root), trees)
-    return {family.name: record_revisions(assign(trees[family.name]["register"],
-                                                 [r for r in records if r["family"] == family.name], family))
-            for family in families}
+    """The revision of each record of the checkout at 'root', by family, as its generated files state it
+    (stated_registers), which a library built of the tree says of itself: a pending record 'generate' has
+    not numbered is there with the last revision they state, and never with one past it."""
+    numbers = {}
+    for name, (preview, stated) in stated_registers(root, families).items():
+        last = stated["revisions"][-1]["revision"]
+        numbers[name] = {record: min(revision, last) for record, revision in record_revisions(preview).items()}
+    return numbers
 
 
 def generated(register: dict, family: Family | None = None) -> dict[Path, str]:
@@ -1984,23 +1984,20 @@ def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
 
 
 def corrected_register(root: Path, family: Family | None = None) -> dict:
-    """The register of 'family' (the pico one by default) in the checkout at 'root' with its pending
-    corrections filed: what a reader of it is told on this tree (a manual built from it). The other
-    pending records number nothing here; they are the landing's to number."""
+    """The register of 'family' (the pico one by default) as the generated files of the checkout at
+    'root' state it (stated_registers), with its pending corrections filed: what a reader of it is told
+    on this tree (a manual built from it). Of the other pending records it says what `generate` has
+    numbered; the rest are the landing's to number."""
     family = family or PICO
-    read = read_fs(root)
-    text = read(family.register)
-    if text is None:
-        raise Refusal(f"{family.register}: no register")
-    register = read_register(text, family)
-    trees = {family.name: {"family": family, "register": register, "catalog": []}}
-    fixes = []
-    for name in pending_fs(root):
-        body = read(PENDING / f"{name}.toml") or ""
-        data = _toml(body, (PENDING / f"{name}.toml").as_posix())
-        if data.get("change") == CORRECTION and data.get("family", DEFAULT_FAMILY) == family.name:
-            fixes.append(read_record(body, name, trees))
-    return assign(register, fixes, family)
+    if not pending_fs(root):
+        text = read_fs(root)(family.register)
+        if text is None:
+            raise Refusal(f"{family.register}: no register")
+        return read_register(text, family)
+    numbered, stated = stated_registers(root, (family,))[family.name]
+    if stated is numbered:
+        return numbered
+    return dict(stated, corrections=numbered.get("corrections", []))
 
 
 def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, str | None],
@@ -2183,18 +2180,31 @@ def records_fs(root: Path, family: str = DEFAULT_FAMILY,
             if record["family"] == family]
 
 
-def stated_register(root: Path, family: str) -> dict:
-    """The register of 'family' as the generated files of the checkout at 'root' state it: with the
-    family's pending records numbered when `generate` has numbered them (a verification tree,
-    section 6.1 of the design), else as filed. What a gate of the built library pins."""
+def stated_registers(root: Path, families: tuple[Family, ...] = FAMILIES) -> dict[str, tuple[dict, dict]]:
+    """Of each of 'families', by its name, the register with the pending records of the checkout at
+    'root' numbered as a landing on it would number them, and the register as the checkout's generated
+    files state it: that one when `generate` has numbered them (a verification tree, section 6.1 of
+    the design), else as filed."""
     read = read_fs(root)
-    trees = _trees(read)
-    chosen = BY_NAME[family]
-    register = trees[family]["register"]
-    preview = assign(register, pending_records(read, pending_fs(root), trees), chosen)
-    if preview is not register and all(read(path) == text for path, text in generated(preview, chosen).items()):
-        return preview
-    return register
+    trees = _trees(read, families)
+    beside = {family.name for family in FAMILIES if family not in families}
+    names = [name for name in pending_fs(root)
+             if not beside or _toml(read(PENDING / f"{name}.toml") or "", f"{name}.toml").get(
+                 "family", DEFAULT_FAMILY) not in beside]
+    records = pending_records(read, names, trees)
+    out = {}
+    for family in families:
+        filed = trees[family.name]["register"]
+        preview = assign(filed, records, family)
+        numbered = all(read(path) == text for path, text in generated(preview, family).items())
+        out[family.name] = (preview, preview if numbered else filed)
+    return out
+
+
+def stated_register(root: Path, family: str, families: tuple[Family, ...] = FAMILIES) -> dict:
+    """The register of 'family' as the generated files of the checkout at 'root' state it
+    (stated_registers). What a gate of the built library pins."""
+    return stated_registers(root, families)[family][1]
 
 
 def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES,
@@ -3151,6 +3161,15 @@ def correction_arms(arm, base: dict, text: str) -> None:
         told = corrected_register(root)
         arm("correction: the register a reader is told on the tree has the pending correction filed",
             shown_summary(told, 1) == "What it does.\n" and told["revisions"] == named["revisions"], told)
+        # Red where a manual of a tree says another revision than its headers and its library do.
+        lay(named_text, ("fix", fix()), ("lane", record_text(adds=["delta"])), catalog=CATALOG_FIXTURE)
+        before = corrected_register(root)["revisions"][-1]["revision"], stated_register(root, PICO.name, (PICO,))
+        generate(root, (PICO,))
+        told = corrected_register(root)
+        arm("correction: the register a reader is told says the revision the tree's generated files state",
+            before[0] == before[1]["revisions"][-1]["revision"] == 2 and told["revisions"][-1]["revision"] == 3
+            and told == stated_register(root, PICO.name, (PICO,)) and shown_summary(told, 1) == "What it does.\n",
+            (before, told))
         lay(named_text, ("fix", fix()), token=True)
         arm("correction: a token naming a pending correction of a revision that lists no record "
             "takes that revision", findings() == [], findings())

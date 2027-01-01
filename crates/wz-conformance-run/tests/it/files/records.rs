@@ -5,7 +5,9 @@
 //! two implementations whose answers select it, replayed with no implementation: each ends with the
 //! verdict `conformance/suite/ats/expected` says of the implementation, which is the one its run
 //! ended with. A directory is named by the upper tester the run was above. Where neither of the two
-//! passes a test case, another implementation that does has a record of it too.
+//! passes a test case, another implementation that does has a record of it too. Upstream zenoh, the
+//! release the suite's requirements are written from, has one of every test case its answers
+//! select, so what it is said to do in each is held by a run of it and not by the expectation alone.
 //!
 //! `wz-integration-tests` prints the record of every run it makes
 //! (`tests/system/files/conformance_cases_netns.rs`), which is what a file here holds. A test case whose
@@ -19,7 +21,7 @@ use std::time::Duration;
 use sce_rust_runtime::test::Trace;
 use wz_codegen_build::data_dir;
 use wz_conformance_run::{
-    cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Verdict,
+    cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Selected, Verdict,
     MOST_LOG_OCTETS,
 };
 use wz_conformance_suite::expected;
@@ -164,6 +166,25 @@ fn every_case_has_a_record_that_passes() {
         let mut of_case = records.iter().filter(|of| of.case == case.id);
         assert!(of_case.any(|of| of.expected == "pass"), "{}", case.id);
     }
+}
+
+/// The runs above the library of the upstream release itself: a test case with no record of one is
+/// expected to end some way that no run of zenoh has been held to.
+#[test]
+fn every_case_upstream_zenoh_selects_has_a_record_on_it() {
+    let records = records();
+    let listed = cases(&answers("zenoh")).expect("the cases of the suite");
+    let missing: Vec<_> = listed
+        .into_iter()
+        .filter(|case| matches!(case.selected, Selected::Yes))
+        .filter(|case| {
+            !records
+                .iter()
+                .any(|of| of.tester == "zenoh" && of.case == case.id)
+        })
+        .map(|case| case.id)
+        .collect();
+    assert!(missing.is_empty(), "no record of {}", missing.join(" "));
 }
 
 /// The verdict is read off what the implementation sent: without its Close, the run that passed
