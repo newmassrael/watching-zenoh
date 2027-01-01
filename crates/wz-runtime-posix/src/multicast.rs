@@ -4888,8 +4888,8 @@ mod tests {
             receives: core::cell::Cell<Option<u32>>,
             /// The most it holds of what it is asked for, `None` for a host that refuses.
             allows: Option<u32>,
-            /// Whether it has no room for a datagram, now or within any wait.
-            full: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
+            /// The code a send is refused with, 0 for none.
+            refuses_sends: alloc::sync::Arc<core::sync::atomic::AtomicI32>,
         }
 
         std::thread_local! {
@@ -4926,10 +4926,10 @@ mod tests {
             }
 
             fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), PosixNetError> {
-                if self.full.load(core::sync::atomic::Ordering::Relaxed) {
-                    return Err(PosixNetError::Send(-1, libc::EAGAIN));
+                match self.refuses_sends.load(core::sync::atomic::Ordering::Relaxed) {
+                    0 => Ok(()),
+                    code => Err(PosixNetError::Send(-1, code)),
                 }
-                Ok(())
             }
 
             fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -4964,8 +4964,10 @@ mod tests {
                 None
             }
 
-            fn lost_datagram(_: &PosixNetError) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
-                None
+            fn lost_datagram(
+                error: &PosixNetError,
+            ) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+                PosixUdpSocket::lost_datagram(error)
             }
 
             fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
@@ -4985,7 +4987,7 @@ mod tests {
                     egress: core::cell::Cell::new(None),
                     receives: core::cell::Cell::new(None),
                     allows: None,
-                    full: alloc::sync::Arc::default(),
+                    refuses_sends: alloc::sync::Arc::default(),
                 })
             }
 
@@ -5059,8 +5061,10 @@ mod tests {
                 PosixUdpSocket::found_no_room(error)
             }
 
+            // As a host's poll answers: a socket whose own buffer is full is not writable, and one the
+            // host has no buffer for is.
             fn wait_writable(&self, _timeout_us: u64) -> bool {
-                !self.full.load(core::sync::atomic::Ordering::Relaxed)
+                self.refuses_sends.load(core::sync::atomic::Ordering::Relaxed) != libc::EAGAIN
             }
 
             fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
@@ -5155,17 +5159,46 @@ mod tests {
             }
         }
 
+        /// What a group's `transport` tells its sender of each refusal of its socket, which the test
+        /// states in `refuses`: no room, by either of the host's codes for it, is a datagram to
+        /// offer again, any other refusal of the datagram loses it, and the link stands through
+        /// both; a socket that has ended ends the link.
+        fn assert_each_refusal_told(
+            transport: &mut impl GroupTransport,
+            refuses: &core::sync::atomic::AtomicI32,
+        ) {
+            let refuse = |code| refuses.store(code, core::sync::atomic::Ordering::Relaxed);
+            for (code, made, waits) in [
+                (libc::EAGAIN, GroupSend::Full, true),
+                (libc::ENOBUFS, GroupSend::Full, false),
+                (libc::EMSGSIZE, GroupSend::Failed, false),
+                (libc::EPERM, GroupSend::Failed, false),
+            ] {
+                refuse(code);
+                assert_eq!(transport.try_send_to_group(b"datagram"), made, "{code}");
+                assert_eq!(transport.wait_for_room(1_000), !waits, "{code}");
+                assert!(transport.carrier_up(), "{code}");
+                refuse(0);
+                assert!(transport.wait_for_room(1_000));
+                assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Sent);
+            }
+            refuse(libc::EBADF);
+            assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Lost);
+            assert!(!transport.carrier_up());
+            transport.close();
+            assert_eq!(transport.try_send_to_group(b"left"), GroupSend::Failed);
+        }
+
         /// The fixed-memory node's transport tells its sender a socket with no room apart from a
-        /// datagram sent, by its send and by its wait, and the link stands; the same datagram goes
-        /// once there is room. Turned red by a refusal for room answered as sent, as lost or as
-        /// the link's end, or by a wait answered with room there is not.
+        /// datagram sent, lost or the link's end, by the one table of refused datagram sends. Turned
+        /// red by a refusal for room answered as any other, either code of it among them, or by a
+        /// wait answered with room there is not.
         #[test]
         fn a_laid_transport_tells_a_socket_with_no_room() {
-            use core::sync::atomic::Ordering;
             let group = SocketAddr::from((GROUP, 7446));
             let socket = || <NoHost as MulticastSocket>::bind_shared(group).expect("a socket");
             let write = socket();
-            let full = write.full.clone();
+            let refuses = write.refuses_sends.clone();
             let mut transport = crate::group::GroupSockets::<NoHost, 64>::laid(LinkSockets {
                 read: socket(),
                 beside: Beside::NONE,
@@ -5174,15 +5207,32 @@ mod tests {
                 destinations: Destinations::unjudged(),
                 stands: None,
             });
-            full.store(true, Ordering::Relaxed);
-            assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Full);
-            assert!(!transport.wait_for_room(1_000));
-            assert!(transport.carrier_up() && transport.failure().is_none());
-            full.store(false, Ordering::Relaxed);
-            assert!(transport.wait_for_room(1_000));
-            assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Sent);
-            transport.close();
-            assert_eq!(transport.try_send_to_group(b"left"), GroupSend::Failed);
+            assert_each_refusal_told(&mut transport, &refuses);
+            assert_eq!(
+                transport.failure(),
+                Some(PosixNetError::Send(-1, libc::EBADF))
+            );
+        }
+
+        /// The send half of a heap node's group tells the same of each refusal. Turned red as the
+        /// fixed-memory node's is.
+        #[test]
+        fn a_halved_transport_tells_a_socket_with_no_room() {
+            let group = SocketAddr::from((GROUP, 7446));
+            let socket = || <NoHost as MulticastSocket>::bind_shared(group).expect("a socket");
+            let write = socket();
+            let refuses = write.refuses_sends.clone();
+            let rx = GroupRx::lent_or_own(None, || alloc::vec![0; 64]);
+            let mut halves = HostGroupTransport::<NoHost>::halves(
+                socket(),
+                write,
+                group,
+                rx,
+                1,
+                Destinations::unjudged(),
+            )
+            .expect("the host has room");
+            assert_each_refusal_told(&mut halves.transport, &refuses);
         }
 
         /// A link whose interface returned is in each group of its locator again by the sockets it
