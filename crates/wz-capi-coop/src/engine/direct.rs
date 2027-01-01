@@ -4472,7 +4472,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
         if owes {
             #[cfg(wz_plans)]
-            let _ = engine.write_told_of(at, false, None);
+            let _ = engine.write_told_of(at, false, None, None);
             #[cfg(not(wz_plans))]
             engine.write_told_at(at);
         }
@@ -24659,7 +24659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(face.words.row, false, None);
+            let _ = self.write_told_of(face.words.row, false, None, None);
             #[cfg(not(wz_plans))]
             self.write_told();
         }
@@ -25406,7 +25406,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = untold.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(at, false, None);
+            let _ = self.write_told_of(at, false, None, None);
             #[cfg(not(wz_plans))]
             self.write_told_at(at);
         }
@@ -25423,10 +25423,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
     /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
     /// for (`Self::waits_holder`). Whether the link refused `whole`, the change whose refusal is the
-    /// operation's answer.
+    /// operation's answer, which it `takes_back` in the same take.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<Owed>) -> bool {
+    pub(super) fn write_told_of(
+        &self,
+        at: usize,
+        wait: bool,
+        whole: Option<Owed>,
+        takes_back: super::TakesBack<'_, (), L, C, Abi>,
+    ) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -25438,7 +25444,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_holds_sends))]
             let first = false;
             if first || !self.passes_over(at, None, false, || false) {
-                refused = self.tell_owed_on(at, actions, whole).whole_refused;
+                refused = self
+                    .tell_owed_on(at, actions, whole, takes_back)
+                    .whole_refused;
             }
             if face.words.owes.owes_told() {
                 self.note_chain_ahead(face, actions);
@@ -26535,7 +26543,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_plans)]
         {
-            face.words.owes.owes_told() && self.tell_owed_on(at, actions, None).owes
+            face.words.owes.owes_told() && self.tell_owed_on(at, actions, None, None).owes
         }
         #[cfg(not(wz_plans))]
         {
@@ -29587,14 +29595,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (core, mut legs) = planning.parts();
             decide(core, &mut legs)
         };
-        self.finish_plan(planning, None, "", own);
+        self.finish_plan(planning, None, "", own, None);
         Some(decided)
     }
 
     /// [`Self::planned_with`] of an operation whose declaration fails whole where a link refuses it
-    /// (`Replays::announce`), and what its write after the lock came to: one refused there, or that the
-    /// session's close came before, is the operation's to take back, as it does one refused under the
-    /// lock.
+    /// (`Replays::announce`), and what its write came to: one refused there, which it `takes_back` in the
+    /// take that read the refusal, or that the session's close came before, which is the operation's to
+    /// undeclare.
     #[cfg(wz_plans)]
     #[inline(always)]
     pub(super) fn planned_in<U>(
@@ -29602,6 +29610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key: &str,
         made: &mut super::replay::Made,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+        mut takes_back: super::TakesBack<'_, U, L, C, Abi>,
     ) -> Option<(U, super::AtWrite)> {
         let mut planning = self.begin_plan()?;
         let decided = {
@@ -29610,7 +29619,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             legs.make_in(made);
             decide(core, &mut legs)
         };
-        let written = self.finish_plan(planning, Some(made), key, None);
+        let takes = takes_back.is_some();
+        let mut take_back =
+            |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
+                if let Some(take_back) = takes_back.as_mut() {
+                    take_back(&decided, core, legs);
+                }
+            };
+        let take_back: super::TakesBack<'_, (), L, C, Abi> = match takes {
+            true => Some(&mut take_back),
+            false => None,
+        };
+        let written = self.finish_plan(planning, Some(made), key, None, take_back);
         Some((decided, written))
     }
 
@@ -29649,6 +29669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         made: Option<&mut super::replay::Made>,
         key: &str,
         own: Option<&OwnMsg<'_, L, C, Abi>>,
+        mut takes_back: super::TakesBack<'_, (), L, C, Abi>,
     ) -> super::AtWrite {
         let Planning { slot, mut held, .. } = planning;
         // What the decision declares and what it left the faces owed is written before its legs,
@@ -29664,13 +29685,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_groups_ends(core);
         #[cfg(test)]
         core.assert_goings_handed();
-        if !self.owes_no_face(core) {
+        let mut owes = !self.owes_no_face(core);
+        if owes && !refused {
             cold_path();
-            // The operation takes back a declaration a link refused, so what it left owed is not
-            // written, and the reader writes what is left after a refused retraction.
-            if !refused {
-                (waits, refused) = self.write_told_decided(core, whole);
-            }
+            (waits, refused) = self.write_told_decided(core, whole);
+        }
+        // A declaration a link refused is taken back before the take is let go of, past which
+        // another thread writes what the faces are owed. The reader writes what is left after a
+        // refused retraction.
+        if let Some(take_back) = takes_back.as_mut().filter(|_| refused) {
+            cold_path();
+            take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
+            (waits, _) = self.write_told_decided(core, None);
+            owes = true;
+        }
+        // Each face's word says what it owes still, one whose last change was written among them.
+        if owes {
             owing = self.note_owing(core);
         }
         drop(held);
@@ -29679,7 +29709,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_older_lists(None);
         }
         for at in waits.places() {
-            refused |= self.write_told_of(at, true, whole);
+            // One taken back is the answer of no write after it.
+            let whole = whole.filter(|_| !refused);
+            let take_back: super::TakesBack<'_, (), L, C, Abi> = match &mut takes_back {
+                Some(take_back) => Some(&mut **take_back),
+                None => None,
+            };
+            refused |= self.write_told_of(at, true, whole, take_back);
         }
         let written = if refused {
             super::AtWrite::Refused
@@ -30017,7 +30053,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // them leaves.
                 || (self.told_owes(at)
                     && !wire.actions.keeps_chain_for(sender)
-                    && self.tell_owed_on(at, &wire.actions, None).owes
+                    && self.tell_owed_on(at, &wire.actions, None, None).owes
                     && !ahead)
             {
                 #[cfg(feature = "queryable")]

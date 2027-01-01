@@ -448,7 +448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_plans)]
         for (at, face) in self.owed_rows() {
             if face.words.owes.owes_told() {
-                let _ = self.write_told_of(at, self.program_drives(), None);
+                let _ = self.write_told_of(at, self.program_drives(), None, None);
             }
         }
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
