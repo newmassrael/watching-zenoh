@@ -11202,6 +11202,37 @@ mod tests {
         assert_eq!(named(false, room, &mute), (vec![], true));
     }
 
+    /// The close of a session's one face is drained by turns in a build whose session is closed beside
+    /// other threads: its link writes on between two waits the caller makes, and is ended once it owes
+    /// nothing. Turned red by a table of one face whose link drains its close whole in one call
+    /// (`FacePlaces::closes_side_by_side`): no turn is made and no wait either.
+    #[cfg(feature = "closes-by-turns")]
+    #[test]
+    fn the_close_of_a_sessions_one_face_is_drained_by_turns() {
+        const { assert!(!<TestTable<DrainFace, 1> as FacePlaces<DrainFace>>::TAKES) };
+        let link = DrainWire::new(30_000, Some(WaitOn::Socket(3)));
+        let seen = link.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(link),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace, 1> =
+            Supervised::new(Net, dial, 1, 1).expect("the heap holds a wait");
+        let stack = RoomAt::times(&[(3, 30_000)]);
+        faces.end(
+            CloseDrain {
+                waits: &stack,
+                sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
+                clock: RestClock::begun_at(0, || None),
+            },
+            || stack.now_us(),
+        );
+        assert_eq!(seen.told.get(), 1, "told ahead of its turns");
+        assert_eq!(seen.ended_at_us.get(), Some(30_000));
+        assert!(stack.waits.load(Ordering::SeqCst) > 0);
+    }
+
     /// A link whose place another thread holds as the drain begins is looked at again while
     /// another link still owes, and drained beside it once the place comes free: the link held
     /// until 20 ms and done at 30 ms ends at 30 ms, inside the 50 ms the slower link takes. Turned
