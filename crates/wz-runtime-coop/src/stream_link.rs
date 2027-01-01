@@ -13761,6 +13761,72 @@ mod tests {
             );
         }
 
+        /// A frame that may not be dropped and that its stream took nothing of for its whole wait goes
+        /// alone: the one published behind it was answered sent, and the peer reads it once it reads again.
+        /// Turned red by a let-go of every record the ring has published (`StreamFlow::not_handed`).
+        #[cfg(wz_many_records)]
+        #[test]
+        fn a_frame_let_go_for_room_spares_the_one_behind_it() {
+            let link = shaped(WAIT_US);
+            let first = lend(&link, b"first");
+            assert_eq!(
+                send_lent(&link, b"second", Some(0)),
+                LinkSendOutcome::Sent,
+                "CONTROL: behind it"
+            );
+            let (lane, channel) = (Priority::DEFAULT, Reliability::Reliable);
+            let sent = link.tx_slot_send(first.slot, first.headroom, 5, channel, lane);
+            assert_eq!(sent, LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
+            assert_eq!(link.pipe().room_waits.borrow()[0], WAIT_US, "CONTROL");
+            assert!(link.leaves_rest(), "the one behind it stands");
+            assert_eq!(send_lent(&link, b"third", None), LinkSendOutcome::Sent);
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                [batch(b"second"), batch(b"third")].concat()
+            );
+            assert!(ring_is_free(&link));
+        }
+
+        /// A batch left in the ring that takes the room past what the link promised is waited for as its
+        /// asker may wait. CONTROL: the ring without it has that room. Turned red by an ask told there is
+        /// no room at once, or by one that waits the link's own wait for the batch.
+        #[cfg(all(
+            wz_room_promises,
+            wz_many_records,
+            not(any(feature = "quic", feature = "posted-writes"))
+        ))]
+        #[test]
+        fn a_batch_that_takes_the_room_past_a_promise_is_waited_for_as_its_asker_may() {
+            const DROP_US: u64 = 5 * SERVICE_WAIT_US;
+            for wait in [
+                RoomWait::Drop { wait_us: DROP_US },
+                RoomWait::Block { wait_us: WAIT_US },
+            ] {
+                let word = wz_session_core::promise_word::PromiseWord::new();
+                let link = shaped(WAIT_US);
+                // SAFETY: the word is declared before the link, so it stands for as long as the link
+                // and the permit below.
+                link.lend_promises(unsafe {
+                    wz_session_core::promise_word::PromiseLend::new(&word)
+                });
+                let (lane, channel) = (Priority::DEFAULT, Reliability::Reliable);
+                let permit = link.try_reserve_rooms_for(channel, lane, 1).expect("room");
+                let asked = || link.room_for(false, TxLane::of(lane), wait).0;
+                assert_eq!(asked().room, LinkRoom::Free, "CONTROL");
+                assert_eq!(park_lent(&link, b"left"), LinkSendOutcome::Sent);
+                assert!(link.pipe().writes.borrow().is_empty(), "CONTROL: left");
+                link.pipe().takes.set(Some(0));
+                link.pipe().room_waits.borrow_mut().clear();
+                link.pipe().room_after_wait.set(Some(usize::MAX));
+                assert_eq!(asked().room, LinkRoom::Free, "{wait:?}");
+                let waits = link.pipe().room_waits.borrow().clone();
+                assert!(waits.contains(&wait.wait_us()), "{wait:?}: {waits:?}");
+                assert!(waits.iter().all(|us| *us <= wait.wait_us()), "{waits:?}");
+                assert_eq!(link.pipe().writes.borrow().concat(), batch(b"left"));
+                drop(permit);
+            }
+        }
+
         /// The Close of a link goes behind the rest of a frame, and never into it: written once the
         /// stream takes the rest, and not at all while it takes none. Turned red by a Close whose
         /// bytes the peer reads as the frame's.
