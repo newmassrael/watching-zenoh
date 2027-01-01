@@ -124,7 +124,7 @@ use crate::get::{
 };
 use crate::get_end::{
     zext_get, zext_get_end_t, zext_get_options_default, zext_get_options_t, ZEXT_GET_ANSWERED,
-    ZEXT_GET_REFUSED, ZEXT_GET_TIMED_OUT,
+    ZEXT_GET_TIMED_OUT,
 };
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::lent::Lent;
@@ -461,22 +461,22 @@ struct Shared {
     /// ones asked before it returns.
     no_room: AtomicBool,
     /// What every query is asked under, which ends them all as the subscriber goes.
-    queries: OwnToken,
-    places: AskPlaces,
+    queries: QueriesToken,
+    places: RowQueries,
 }
 
 /// A cancellation token of the subscriber's own, none of those the program states for itself: reached
 /// through the core's C doors alone, so the library that holds the subscriber's doors apart from the core
 /// ends its queries as the one library does.
-struct OwnToken(z_owned_cancellation_token_t);
+struct QueriesToken(z_owned_cancellation_token_t);
 
 // SAFETY: the handle is a count of a token the core shares, read through the core's doors, which any
 // thread may call.
-unsafe impl Send for OwnToken {}
+unsafe impl Send for QueriesToken {}
 // SAFETY: as `Send`; the handle itself is written as it is made and as it goes, and at no other time.
-unsafe impl Sync for OwnToken {}
+unsafe impl Sync for QueriesToken {}
 
-impl OwnToken {
+impl QueriesToken {
     /// One no get is asked under yet, or `None` where the heap has no room for it.
     fn new() -> Option<Self> {
         // SAFETY: two pointers, null as the core's null token holds them.
@@ -515,7 +515,7 @@ impl OwnToken {
     }
 }
 
-impl Drop for OwnToken {
+impl Drop for QueriesToken {
     fn drop(&mut self) {
         // SAFETY: the token made with this, let go of once.
         unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut self.0)) };
@@ -525,14 +525,14 @@ impl Drop for OwnToken {
 /// The place of each row's query, made with the subscriber, so asking takes no memory for it. Of the
 /// library's memory and not the program's storage: a callback of a query reads its place without the
 /// lock, and one under way as the subscriber is dropped does so after the drop returned.
-struct AskPlaces(Vec<AskPlace>);
+struct RowQueries(Vec<RowQuery>);
 
-impl AskPlaces {
+impl RowQueries {
     /// Those of a table of `rows` rows; `None` where the heap has no room for them.
     fn new(rows: usize) -> Option<Self> {
         let mut places = heap_rows(rows).ok()?;
         // Within the room taken above.
-        places.extend((0..rows).map(|slot| AskPlace {
+        places.extend((0..rows).map(|slot| RowQuery {
             share: AtomicPtr::new(core::ptr::null_mut()),
             slot,
             calling: AtomicBool::new(false),
@@ -543,7 +543,7 @@ impl AskPlaces {
 
 /// The place of one row's query, the context of its get's reply closure. A row has one query in flight at
 /// most: its publisher is asked again only once the one before ended.
-struct AskPlace {
+struct RowQuery {
     /// The share of [`Shared`], which holds this place, that the get in flight holds; null for none.
     share: AtomicPtr<c_void>,
     /// The row.
@@ -1029,7 +1029,7 @@ unsafe fn ask(shared: &Counted<Shared>, mut ask: Ask) {
 ///
 /// # Safety
 /// As [`ask`]; no query of the row is in flight.
-unsafe fn query(shared: &Counted<Shared>, ask: &Ask, place: &AskPlace) -> ZResult {
+unsafe fn query(shared: &Counted<Shared>, ask: &Ask, place: &RowQuery) -> ZResult {
     // The loan is held under its lock for the call, which hands the program nothing. A session that
     // tells nothing ahead tells its declarations as it does, and is asked all the same.
     if let Some(subscriber) = locked(&shared.told_first).as_ref() {
@@ -1046,7 +1046,7 @@ unsafe fn query(shared: &Counted<Shared>, ask: &Ask, place: &AskPlace) -> ZResul
     });
     if viewed != Z_OK {
         // The key was checked when the subscriber was made; a query that cannot be asked is refused.
-        on_reply_end(ZEXT_GET_REFUSED, context);
+        shared.reply_failed(place.slot);
         on_reply_drop(context);
         return viewed;
     }
@@ -1088,8 +1088,8 @@ unsafe fn query(shared: &Counted<Shared>, ask: &Ask, place: &AskPlace) -> ZResul
 ///
 /// # Safety
 /// `context` is the place [`query`] made the closure over, whose drop has not run.
-unsafe fn asked_at<'a>(context: *mut c_void) -> (&'a AskPlace, &'a Shared) {
-    let place = &*context.cast_const().cast::<AskPlace>();
+unsafe fn asked_at<'a>(context: *mut c_void) -> (&'a RowQuery, &'a Shared) {
+    let place = &*context.cast_const().cast::<RowQuery>();
     let shared = place.share.load(Ordering::Acquire);
     (place, &*shared.cast_const().cast::<Shared>())
 }
@@ -1125,7 +1125,7 @@ unsafe extern "C" fn on_reply_end(end: zext_get_end_t, context: *mut c_void) {
 /// A get is over: tell the round, and ask the publisher that waited for its room, or leave both to the
 /// call that asked the get where it is still under way.
 unsafe extern "C" fn on_reply_drop(context: *mut c_void) {
-    let place = &*context.cast_const().cast::<AskPlace>();
+    let place = &*context.cast_const().cast::<RowQuery>();
     // Held to the end of this call, as the place lies in what it shares.
     let shared = share_of::<Shared>(place.share.swap(core::ptr::null_mut(), Ordering::AcqRel));
     if place.calling.swap(false, Ordering::AcqRel) {
@@ -1465,8 +1465,8 @@ unsafe fn undeclared(
         Ok(round) => Some(round),
         Err(why) => return Err(create_code(why)),
     };
-    let places = AskPlaces::new(options.slot_count).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    let queries = OwnToken::new().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let places = RowQueries::new(options.slot_count).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let queries = QueriesToken::new().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let mut room = Counted::<Shared>::try_room().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     write_fields!(room.place().as_mut_ptr(), Shared {
         // The loan's words, copied as a C program copies the struct its header declares.

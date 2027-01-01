@@ -6387,6 +6387,61 @@ mod node_shared_key_ids {
         });
     }
 
+    /// A number of its reliable messages that a peer left out may have declared a key of its own, so the
+    /// node's router reads none of the peer's undeclared numbers in the dictionary from there on, as a
+    /// session that routes nothing does. It reads them still where a number showed before the loss that
+    /// the peer holds the dictionary, and where the link's form says so. The CONTROLs are the put with no
+    /// number left out, and the literal put behind each. Turned red by a router that reads its face's link
+    /// once alone (`FaceRead::event`), or that hears no number (`OnTables::hear_number`).
+    #[test]
+    fn a_number_a_peer_left_out_ends_what_the_router_reads_of_its_numbers() {
+        use crate::tests::sim::STAND_IN_AT;
+        use crate::tests::{CatchAll, Command, ROUTER_ZID};
+        each_seed(|seed| {
+            let mut wrong = Vec::new();
+            for (form, shows, left_out, named) in [
+                (KeyWireForm::Declared, false, false, true),
+                (KeyWireForm::Declared, false, true, false),
+                (KeyWireForm::Declared, true, true, true),
+                (KeyWireForm::Shared, false, true, true),
+            ] {
+                let sim = Sim::new(seed);
+                let role = WhatAmI::Peer;
+                let peer =
+                    sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
+                let dials = vec![format!("tcp/{STAND_IN_AT}")];
+                let (node, _) = peer_node_under(&sim, form, true, dials);
+                sim.turns_until("the node to hold its face", || node.faces_up() == 1);
+                let at_node = hearing(&node, "lab/**");
+                sim.turns_to_rest();
+                let mut expected = Vec::new();
+                if shows {
+                    peer.send(Command::PushById(41, None, b"shows"));
+                    expected.push(b"shows".to_vec());
+                }
+                if left_out {
+                    peer.send(Command::SkipReliable);
+                }
+                if named {
+                    expected.push(b"by a number".to_vec());
+                }
+                expected.push(b"mark".to_vec());
+                peer.send(Command::PushById(41, None, b"by a number"));
+                peer.push("lab/mark", b"mark");
+                sim.turns_until("the node to hear the mark", || {
+                    heard(&at_node).iter().any(|got| got == b"mark")
+                });
+                if heard(&at_node) != expected {
+                    wrong.push((form, shows, left_out, heard(&at_node)));
+                }
+            }
+            assert!(
+                wrong.is_empty(),
+                "the form, whether a number showed first, whether one was left out, what was heard: {wrong:?}"
+            );
+        });
+    }
+
     /// A node of role peer under `form` with the dictionary, and B and C, clients under `shared`
     /// with it, dialling the node, once it holds both faces.
     fn node_with_b_and_c(sim: &Sim, form: KeyWireForm) -> [HandedSession; 3] {

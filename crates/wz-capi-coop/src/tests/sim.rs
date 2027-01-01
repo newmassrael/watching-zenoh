@@ -247,7 +247,8 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
 }
 
 /// [`in_one_order_of`] the first seed's world.
-/// Built where its users are (`close_told::calls::orders`, `local_query::searches`).
+/// Built where its users are (`close_told::calls::orders`, `local_query::searches`,
+/// `group_congested::laid`).
 #[cfg(all(
     feature = "listen",
     feature = "model",
@@ -256,6 +257,15 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     feature = "threads",
     any(
         feature = "local-queryable",
+        all(
+            wz_lays_on_groups,
+            not(wz_put_marks),
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push"
+        ),
         all(
             feature = "app-transport",
             feature = "declare",
@@ -280,6 +290,16 @@ pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Sen
     feature = "threads",
     any(
         all(feature = "query", feature = "local-queryable"),
+        all(
+            wz_lays_on_groups,
+            not(wz_put_marks),
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query"
+        ),
         all(
             feature = "app-transport",
             feature = "declare",

@@ -704,8 +704,9 @@ pub fn wait_bound(
 /// name nothing: how many entries of `rows`, from the first, the wait found ready. A build with
 /// ports or groups, the only one that reads them, has the stack move those to the front
 /// (`LinkWaits::wait_ready`); one without has every entry read as found. No wait (`None`), and a
-/// sleep, find nothing. Out of line: a session's open and each of its reads wait.
-#[inline(never)]
+/// sleep, find nothing.
+// A part of the one body that gathers a wait and judges what it found, of each form.
+#[inline]
 pub fn wait_rows(
     waits: &impl LinkWaits,
     rows: &mut WaitRows,

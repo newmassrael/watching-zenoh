@@ -62,7 +62,7 @@ called_while_held!(FrameEnds);
 
 /// A walk's ender of a test: it notes how each get it marks stood.
 #[derive(Default)]
-struct Ender {
+pub(super) struct Ender {
     marks: Vec<GetFate>,
     /// What the answer of each was short of, in the order of the marks.
     short: Vec<ShortOf>,
@@ -101,7 +101,7 @@ fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
 
 /// A standing query asked for the owner `owner` names, its row filled as an engine fills one
 /// (`GetSlot::fill`), its callback `owner` too.
-fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
+pub(super) fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
     tables
         .reserve_get(&PendingGetAsk {
             kind: GetKind::Query,
@@ -7062,29 +7062,6 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
     }
 }
 
-/// A get is taken where its taker lent the place, and nothing is written there where none is left to
-/// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
-#[cfg(feature = "storage-profile")]
-#[test]
-fn a_get_is_taken_at_the_place_its_taker_lent() {
-    let mut tables = keys_open(of_build::<Calls>());
-    let get = begin_owned(&mut tables, 7);
-    let mut ender = Ender::default();
-    let (mut cursor, mut place) = (0, MaybeUninit::uninit());
-    let lent = NonNull::from(&mut place).cast();
-    let into = ValuePlace::new(&mut place);
-    let mut taken = (tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into))
-        .expect("the one that stands");
-    assert_eq!((taken.lies_at(), taken.handle), (lent, get));
-    assert_eq!(taken.end, GetFate::Closed);
-    assert!(!taken.more, "no other stands");
-    assert!(taken.callback.take().is_some(), "no call of it runs");
-    drop(taken);
-    let into = ValuePlace::new(&mut place);
-    let none = tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into);
-    assert!(none.is_none(), "taken once");
-}
-
 /// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
 /// Final of it is to come, and one that took it before it filled up keeps it as any other does. Turned red
 /// by the leg of a link never asked counted (`SessionTables::retire_entry`), or by one that was asked
@@ -7745,6 +7722,57 @@ fn a_node_that_goes_on_at_another_address_owes_its_final_there() {
     assert_eq!(ended, Some(GetFate::Lost), "and nowhere now");
 }
 
+/// A liveliness get goes on owed by a member that began again where it stood, or was met at another
+/// address, and is asked of its group once more; a query is owed nothing by one that began again, but
+/// where it may have gone on, as it would be answered twice. The member that said its end before says
+/// nothing new from there on, and one that owes says all of it. The CONTROL is the get before the member
+/// comes again: not asked again, and no token of it one said already. Turned red by a query asked again,
+/// or by a snapshot that lets go of a member that began again (`SessionTables::member_began_anew`).
+#[cfg(all(feature = "session-multicast", feature = "liveliness-get"))]
+#[test]
+fn a_snapshot_is_asked_once_more_of_a_member_that_came_again() {
+    const OVER: u64 = 1;
+    const OWES: u64 = 2;
+    const TO: u64 = 3;
+    /// How the member that owes comes again.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Comes {
+        Moved,
+        Anew,
+        MayGoOn,
+    }
+    for comes in [Comes::Moved, Comes::Anew, Comes::MayGoOn] {
+        for kind in [GetKind::Query, GetKind::Snapshot] {
+            let mut tables = keys_open(latched_tables());
+            let get = asked_of_members(&mut tables, kind, ASKED_AT, &[OVER, OWES]);
+            assert!(tables.end_member(get, ASKED_AT, OVER));
+            assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+            let asked = |tables: &LatchedTables| {
+                let again = tables.next_asked_again(ASKED_AT, &mut 0);
+                again.map(|row| row.interest())
+            };
+            assert_eq!(asked(&tables), None, "CONTROL: it came no second time");
+            assert!(!tables.said_already(get, ASKED_AT, OVER), "CONTROL");
+            let snapshot = kind == GetKind::Snapshot;
+            let (asks, at) = match comes {
+                Comes::Moved => (tables.member_goes_on(ASKED_AT, OWES, TO), TO),
+                Comes::Anew => (tables.member_began_anew(ASKED_AT, OWES, false), OWES),
+                Comes::MayGoOn => (tables.member_began_anew(ASKED_AT, OWES, true), OWES),
+            };
+            assert_eq!(asks, snapshot, "{comes:?} {kind:?}");
+            assert_eq!(asked(&tables), tables.snapshot_interest(get), "{comes:?}");
+            assert_eq!(asked(&tables).is_some(), snapshot, "{comes:?} {kind:?}");
+            assert_eq!(tables.said_already(get, ASKED_AT, OVER), snapshot);
+            assert!(
+                !tables.said_already(get, ASKED_AT, at),
+                "{comes:?}: it owes"
+            );
+            let owes = tables.end_member(get, ASKED_AT, at);
+            assert_eq!(owes, snapshot || comes != Comes::Anew, "{comes:?} {kind:?}");
+        }
+    }
+}
+
 /// A member of a row past those the get tells apart may owe it while it stands, and no longer: once none
 /// of its group stands the get ends. A link that owes the get is no group's, and is waited for. Turned
 /// red by a member untold apart taken as one that said its Final.
@@ -8315,7 +8343,11 @@ const ASKED_AT: usize = 0;
 /// `tables` under a gate that takes every key: what the admission tests read a Response through, so
 /// a build whose key set is closed admits their keys all the same.
 #[cfg(feature = "storage-profile")]
-fn keys_open<F: RowCallbacks, P: Storage, T: core::borrow::BorrowMut<SessionTables<F, P>>>(
+pub(super) fn keys_open<
+    F: RowCallbacks,
+    P: Storage,
+    T: core::borrow::BorrowMut<SessionTables<F, P>>,
+>(
     mut tables: T,
 ) -> T {
     tables.borrow_mut().set_key_gate(KeyGate::open());

@@ -247,8 +247,9 @@ fn a_scout_leaves_with_the_ttl_the_config_names_and_with_one_when_it_names_none(
     }
 }
 
-/// The entries of a peer that listens on the loopback and scouts a group no Linux host binds: a
-/// link-local IPv6 one that names no interface.
+/// The entries of a peer that listens on the loopback and scouts a group its host refuses in the
+/// `isolated` network: an IPv6 one of a link's own scope, which a host binds in the zone of an
+/// interface alone, where the one interface is the loopback, by which no group is scouted.
 #[cfg(target_os = "linux")]
 fn on_a_group_the_host_refuses() -> Vec<(&'static str, String)> {
     vec![
@@ -265,7 +266,16 @@ fn on_a_group_the_host_refuses() -> Vec<(&'static str, String)> {
 #[test]
 fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
     use wz_capi_c::result::Z_ENETWORK;
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
+    if enter_network(
+        "isolated",
+        &libtest_name!(a_peer_whose_scouting_group_the_host_refuses_could_not_be_established),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let mut entries = on_a_group_the_host_refuses();
     entries.push(("mode", "\"peer\"".to_owned()));
     entries.push(("listen/endpoints", "[\"tcp/127.0.0.1:0\"]".to_owned()));
@@ -284,7 +294,16 @@ fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
 #[test]
 fn a_peer_without_its_scouting_binds_no_group() {
     use crate::session::{dialled, listening, port_of};
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
+    if enter_network(
+        "isolated",
+        &libtest_name!(a_peer_without_its_scouting_binds_no_group),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let peer = listening("tcp/127.0.0.1:0", &on_a_group_the_host_refuses());
     let client = dialled(&format!("tcp/127.0.0.1:{}", port_of(&peer)), &[]);
     a_put_crosses(&client, &peer, "wz/groups/unscouted", 9);

@@ -16,6 +16,8 @@ pub fn wipe(bytes: &mut [u8]) {
 
 /// Overwrite `room` with zeros, whatever of it was ever written: a word at a time but for the bytes
 /// before the first whole one and past the last.
+// One body for every secret's last holder: a wipe is no step of a message's.
+#[inline(never)]
 pub fn wipe_room(room: &mut [MaybeUninit<u8>]) {
     // SAFETY: bytes that promise no value, seen as words that promise none.
     let (before, words, after) = unsafe { room.align_to_mut::<MaybeUninit<usize>>() };

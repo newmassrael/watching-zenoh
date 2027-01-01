@@ -744,8 +744,8 @@ fn asking_the_publishers_that_stand_takes_no_memory() {
 /// as it admits, the next refused as one there is no memory for: the token that ends them all. The next
 /// batch of the world is lost too, the refused get having sent none.
 #[cfg(feature = "config-policy")]
-fn fill_gets(world: &World, node: &Node) -> OwnToken {
-    let token = OwnToken::new().expect("a token's room");
+fn fill_gets(world: &World, node: &Node) -> QueriesToken {
+    let token = QueriesToken::new().expect("a token's room");
     let mut waiting = 0;
     loop {
         world.lose_batch(0);

@@ -10,8 +10,8 @@
 //!
 //! Each module has the name of the core module the doors name it by (`crate::bytes`,
 //! `crate::ext_interface`, ...), so the doors' sources compile unchanged over it. Nothing here is
-//! defined: a function is an import, and a type is one the core writes and reads, the program's
-//! storage of the core's size. A type the doors only point at is a type of no size here, and a
+//! defined but the helpers that run a call through one import (`told`): a function is an import, and
+//! a type is one the core writes and reads, the program's storage of the core's size. A type the doors only point at is a type of no size here, and a
 //! type they allocate, or keep a copy of as a C program copies the struct its header declares, is
 //! as many words as the core's, so the doors hold the core's values as the program does and never
 //! look inside them; the fields of a type are declared only where the doors read or write them, as
@@ -407,6 +407,62 @@ pub mod ext_interface {
                 subscriber: *const super::pubsub::z_loaned_subscriber_t,
             ) -> crate::result::ZResult;
         }
+    }
+}
+
+/// The boundary helpers of the doors that tell why a call failed (`crate::ffi`), beside the import
+/// each of them runs a call in.
+///
+/// The record of why a call failed is the core's, one a thread, and it counts a call as its export
+/// ends. A door built apart is an export of this library, and what it calls of the core is an export
+/// of the core: so each door's body, and each call a door makes of the core as a step of its own or
+/// aside from it, runs inside `zext_interface_call`, by which the core counts it as it counts a door
+/// of its own.
+#[cfg(feature = "call-cause")]
+pub(crate) mod told {
+    use core::ffi::c_void;
+    use core::ptr::addr_of_mut;
+
+    use super::ext_interface::{
+        zext_interface_call, ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM,
+        ZEXT_INTERFACE_CALL_STEP,
+    };
+    use crate::result::{ZResult, Z_EINVAL};
+
+    /// Run an export body that returns a status code, its failure told to the calling thread's
+    /// record of why a call failed.
+    #[inline(always)]
+    pub(crate) fn guarded(body: impl FnOnce() -> ZResult) -> ZResult {
+        run_as(ZEXT_INTERFACE_CALL_PROGRAM, body)
+    }
+
+    /// Call an export as a step of another call, whose refusal is the thread's failure where the
+    /// step's ends it.
+    #[inline(always)]
+    pub(crate) fn step(call: impl FnOnce() -> ZResult) -> ZResult {
+        run_as(ZEXT_INTERFACE_CALL_STEP, call)
+    }
+
+    /// Call an export whose answer is not the program's: its failure is not the thread's.
+    #[inline(always)]
+    pub(crate) fn aside(call: impl FnOnce() -> ZResult) -> ZResult {
+        run_as(ZEXT_INTERFACE_CALL_ASIDE, call)
+    }
+
+    /// Run `call` in the core as `role` and answer what it answered.
+    fn run_as<F: FnOnce() -> ZResult>(role: u8, call: F) -> ZResult {
+        /// Runs the closure in the `Option` its context points at.
+        unsafe extern "C" fn run<F: FnOnce() -> ZResult>(context: *mut c_void) -> ZResult {
+            // SAFETY: `run_as` hands the place of its own closure, which outlives the call.
+            match unsafe { (*context.cast::<Option<F>>()).take() } {
+                Some(call) => call(),
+                // The core runs a body once.
+                None => Z_EINVAL,
+            }
+        }
+        let mut call = Some(call);
+        // SAFETY: `run` is instantiated for the closure whose place it is handed.
+        unsafe { zext_interface_call(role, Some(run::<F>), addr_of_mut!(call).cast()) }
     }
 }
 
@@ -1096,8 +1152,6 @@ pub mod get_end {
     pub const ZEXT_GET_ANSWERED: zext_get_end_t = 0;
     /// Its deadline passed first.
     pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
-    /// The call refused it.
-    pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
     /// A set of the session's links (pico-side `zext_link_set_t`).
     #[repr(C)]

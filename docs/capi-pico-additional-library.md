@@ -63,7 +63,7 @@ again, by path, with the same cfgs, and gives them what they name:
 - `crate::ffi`: the core's `ffi/boundary.rs`, the panic guard and the thread-crossing pointer,
   which hold no state and which each library compiles for itself; with `call-cause`, the guard of an
   export and the calls a door makes of the core go through `zext_interface_call`, since the record
-  of why a call failed is the core's (`crates/wz-capi-pico-ext/src/ffi/told.rs`; section 3, 5);
+  of why a call failed is the core's (`crates/wz-capi-pico-ext/src/core_view.rs`, `told`; section 3, 5);
 - `crate::door_reads` and `crate::e2e_verdict`: the runtime's rows and the program's time base
   held as a clock, each read through the extension interface, and a judge's verdict as C reads it
   with its writer, which hold no state either and which each library compiles for itself;
@@ -136,7 +136,7 @@ state, allocator and runtime.
   alignment and field offsets of each type, the value of each constant, and the signature of each
   imported function, type for type. A declaration that drifts fails the core's build.
 - **A door's calls are counted alike.** The same tests run the doors' boundary helpers
-  (`wz-capi-pico-ext/src/ffi/told.rs`) over the core and hold them to the one rule the core's own are
+  (`wz-capi-pico-ext/src/core_view.rs`, `told`) over the core and hold them to the one rule the core's own are
   held to.
 - **The doors keep to the interface.** `layer_direction_gate.py`, as above; a door that named a
   core item the view does not declare would not compile in the doors' library.
@@ -181,7 +181,7 @@ No door called either. Both left with `std`.
 
 ### What `std` gave the doors: nothing they name
 
-The files the crate root compiles (the doors, `result.rs`, `ffi.rs`, `ffi/told.rs`, `ffi/boundary.rs`, `sized*.rs`,
+The files the crate root compiles (the doors, `result.rs`, `ffi.rs`, `ffi/boundary.rs`, `sized*.rs`,
 `option_defaults.rs`, `core_view.rs`) name no `std` path outside their tests: the doors are
 written over `alloc`, `wz-host-sync` and the stateless libraries, as the core is. The crates of
 the library's graph have no `std` feature on either. So `wz-capi-pico-ext` has no `std` feature,
