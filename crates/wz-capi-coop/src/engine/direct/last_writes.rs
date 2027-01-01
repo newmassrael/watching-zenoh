@@ -862,7 +862,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let links = &mut core.engine.transport.links;
                         links.retire_lost(messages.into());
                         core.leave_behind(wz_session_core::link::NeverLeft {
-                            messages: messages.into(),
+                            messages,
                             ..Default::default()
                         });
                         continue;

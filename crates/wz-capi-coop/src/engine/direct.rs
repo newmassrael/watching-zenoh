@@ -7049,7 +7049,7 @@ fn retire_laid<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
     (messages, bytes): (u32, u64),
 ) {
     core.leave_behind(wz_session_core::link::NeverLeft {
-        messages: messages.into(),
+        messages,
         bytes,
         ..Default::default()
     });

@@ -341,11 +341,11 @@ impl zext_close_report_t {
                 ..Self::NONE
             },
             CloseReport::Over(left) => Self {
-                messages_never_left: left.messages,
+                messages_never_left: left.messages.into(),
                 bytes_never_left: left.bytes,
-                bytes_unacknowledged: left.unacknowledged.bytes.into(),
+                bytes_unacknowledged: left.unacknowledged.bytes().into(),
                 state: ZEXT_CLOSE_REPORT_OVER,
-                unacknowledged_untold: left.unacknowledged.untold,
+                unacknowledged_untold: left.unacknowledged.untold(),
                 ..Self::NONE
             },
         }
@@ -1568,11 +1568,11 @@ pub(crate) mod tests {
     fn a_closes_report_tells_each_number_by_its_own_member() {
         use wz_capi_coop::CloseReport;
         use wz_session_core::link::{NeverLeft, Unacknowledged};
-        let told = |bytes, untold| {
+        let told = |unacknowledged| {
             zext_close_report_t::of(CloseReport::Over(NeverLeft {
                 messages: 3,
                 bytes: 2_100,
-                unacknowledged: Unacknowledged { bytes, untold },
+                unacknowledged,
             }))
         };
         let over = zext_close_report_t {
@@ -1582,9 +1582,9 @@ pub(crate) mod tests {
             state: ZEXT_CLOSE_REPORT_OVER,
             ..zext_close_report_t::NONE
         };
-        assert_eq!(told(700, false), over);
+        assert_eq!(told(Unacknowledged::of(700)), over);
         assert_eq!(
-            told(0, true),
+            told(Unacknowledged::UNTOLD),
             zext_close_report_t {
                 bytes_unacknowledged: 0,
                 unacknowledged_untold: true,

@@ -138,7 +138,10 @@ pub enum CloseTurn {
 /// ([`SessionDatagramLink::close_turn`]), past every due a link keeps: a peer that lived then and had
 /// not ended its stream did not read it to the end. `u64::MAX` ends one that waits for nothing, or
 /// for nothing more, which says nothing of its peer.
-pub const CLOSE_OVER_US: u64 = u64::MAX - 2;
+///
+/// What a link keeps of a close that ended lies above it, in the low half of its word
+/// (`StreamState::end_unacknowledged`).
+pub const CLOSE_OVER_US: u64 = !(u32::MAX as u64) - 1;
 
 /// How long a turn that reads a closing link's peer out waits for its input at most
 /// ([`SessionDatagramLink::read_out_turn`]), in microseconds: what its caller counts for one where

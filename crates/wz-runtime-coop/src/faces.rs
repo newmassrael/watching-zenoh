@@ -5011,6 +5011,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     /// ([`Self::take_never_left`]).
     #[cfg(feature = "link-loss-count")]
     never_left: wz_session_core::link::NeverLeft,
+    /// `link-loss-count` — the bytes the streams of the links let go of took and their peers' hosts had
+    /// not acknowledged as they ended, saturating at the top, which stands for a stack that counts none
+    /// ([`Self::bytes_unacknowledged`]).
+    #[cfg(feature = "link-loss-count")]
+    ended_unacknowledged: u64,
 }
 
 impl<L: SessionLinks<N>, K, N: CountKind, S: Storage> LinkSupervisor<L, K, N, S> {
@@ -5081,6 +5086,8 @@ impl<
                          ended_messages_lost: _,
                      #[cfg(feature = "link-loss-count")]
                          never_left: _,
+                     #[cfg(feature = "link-loss-count")]
+                         ended_unacknowledged: _,
                  }: &Self| {};
         // SAFETY: the caller's contract: each write is of one part of the place beside the links,
         // aligned and valid for it, written once; the two markers hold no byte.
@@ -5111,6 +5118,8 @@ impl<
             addr_of_mut!((*place).ended_messages_lost).write(core::cell::Cell::new(0));
             #[cfg(feature = "link-loss-count")]
             addr_of_mut!((*place).never_left).write(wz_session_core::link::NeverLeft::default());
+            #[cfg(feature = "link-loss-count")]
+            addr_of_mut!((*place).ended_unacknowledged).write(0);
         }
     }
 
@@ -5290,6 +5299,27 @@ impl<
         self.never_left.add(left);
     }
 
+    /// `link-loss-count` — [`Self::retire_never_left`] of a link let go of, whose stream's bytes its
+    /// peer's host had not acknowledged are kept in [`Self::bytes_unacknowledged`] too.
+    #[cfg(feature = "link-loss-count")]
+    fn retire_ended(&mut self, left: wz_session_core::link::NeverLeft) {
+        let bytes = if left.unacknowledged.uncounted() {
+            u64::MAX
+        } else {
+            left.unacknowledged.bytes().into()
+        };
+        self.ended_unacknowledged = self.ended_unacknowledged.saturating_add(bytes);
+        self.retire_never_left(left);
+    }
+
+    /// `link-loss-count` — the bytes the streams of the links let go of took and their peers' hosts had
+    /// not acknowledged as they ended, since the session began; `u64::MAX` once the stack of one of them
+    /// counted none.
+    #[cfg(feature = "link-loss-count")]
+    pub fn bytes_unacknowledged(&self) -> u64 {
+        self.ended_unacknowledged
+    }
+
     /// `link-loss-count` — what [`Self::take_never_left`] would answer, which it still does.
     #[cfg(feature = "link-loss-count")]
     pub fn never_left(&self) -> wz_session_core::link::NeverLeft {
@@ -5400,7 +5430,7 @@ impl<
         #[cfg(feature = "link-loss-count")]
         if let Some((lost, left)) = gone_lost.filter(|_| freed) {
             self.retire_lost(lost);
-            self.retire_never_left(left);
+            self.retire_ended(left);
         }
         freed.then_some(id)
     }
@@ -6040,7 +6070,7 @@ impl<
         }
         #[cfg(feature = "link-loss-count")]
         if let Some(gone) = place.link.placed() {
-            self.retire_never_left(gone.take_never_left());
+            self.retire_ended(gone.take_never_left());
         }
         place.link = link;
     }

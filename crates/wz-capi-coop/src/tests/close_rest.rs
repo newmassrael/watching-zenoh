@@ -1034,7 +1034,7 @@ fn reports_as_told(engine: &IpEngine, told: &[String]) {
         panic!("{report:?} once the close is over: {told:?}");
     };
     let line = wz_session_core::link::CloseLeft {
-        never_left: left.messages,
+        never_left: left.messages.into(),
         of: "messages",
         bytes: left.bytes,
         unacknowledged: left.unacknowledged,
