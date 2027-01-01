@@ -163,7 +163,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 use wz_session_core::atomic_tx::LegRoom;
-#[cfg(any(feature = "liveliness", feature = "group"))]
+#[cfg(any(feature = "group", feature = "interest-answer", feature = "liveliness"))]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "declare")]
