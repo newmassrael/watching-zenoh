@@ -12944,10 +12944,9 @@ impl BatchSteps {
             }
         }
         // One held past the step is late and not lost: it leaves ahead of the next message of its conduit.
-        #[cfg(wz_windows_wait)]
         let waits = held.keeps();
         #[cfg(not(wz_windows_wait))]
-        let (_, waits) = (at, false);
+        let _ = at;
         if lost {
             self.lost.set(true);
         } else if sent.is_some() && !waits {
