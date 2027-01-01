@@ -1115,7 +1115,12 @@ impl WindowsWaits {
             reads |= wait.input;
         }
         for socket in fresh.iter().take(fresh_count) {
-            look |= !port.hold(*socket);
+            // One an owner's port holds tells its room there ([`posted::Asked::room`]).
+            let held = port.hold(*socket);
+            look |= !held
+                && on
+                    .iter()
+                    .any(|wait| wait.input && wait.on == WaitOn::Socket(*socket));
         }
         let deadline = posted::deadline(if look {
             timeout_us.min(LOOK_US)
@@ -1178,13 +1183,15 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
                 if wait.on == WaitOn::Wake(port.bell_id()) {
                     return asked.heard();
                 }
-                let Some(key) = Self::key_of(port, wait) else {
-                    return true;
+                // Input the port's completions cannot tell of is looked at by its read.
+                let input = || Self::key_of(port, wait).is_none_or(|key| port.ready(state, key));
+                let room = || match wait.on {
+                    WaitOn::Socket(socket) => {
+                        asked.found(socket).unwrap_or_else(|| poll_writable(socket, 0))
+                    }
+                    WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => true,
                 };
-                (wait.input && port.ready(state, key))
-                    || (wait.room
-                        && matches!(wait.on, WaitOn::Socket(socket)
-                            if asked.found(socket).unwrap_or_else(|| poll_writable(socket, 0))))
+                (wait.input && input()) || (wait.room && room())
             });
             if on
                 .iter()

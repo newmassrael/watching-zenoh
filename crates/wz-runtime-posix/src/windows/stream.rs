@@ -1242,7 +1242,8 @@ mod tests {
         /// The room of a stream an owner's set holds is told to the owner's wait and to a send's of its
         /// session, each on the port the stream is on now, and to the send again once the stream is
         /// back. CONTROL: full, neither is told. Turned red by a send that waits on its session's
-        /// port alone, or by a move that leaves the stream telling the port it left.
+        /// port alone, by a move that leaves the stream telling the port it left, or, as a hang, by a
+        /// wait that answers a stream its own port does not hold with no look at it.
         #[cfg(feature = "owner-ports")]
         #[test]
         fn a_stream_an_owner_holds_tells_the_owner_and_the_sends_of_its_room() {
