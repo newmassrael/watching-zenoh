@@ -488,6 +488,51 @@ fn a_history_asked_for_again_names_what_fits_beside_its_bounds() {
     }
 }
 
+/// A get that has no room to name each source names those that lack something before the whole ones,
+/// whichever comes first. Turned red by a whole one that keeps one that lacks something out, or that takes
+/// its place.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_source_that_lacks_something_is_named_before_a_whole_one() {
+    for (named, words) in [
+        (&[][..], [0; 4]),
+        (&[(1, true), (2, false)], [2, 0, 0, 1]),
+        (
+            &[(1, true), (2, true), (3, true), (4, true), (5, true)],
+            [5, 3, 2, 1],
+        ),
+        (
+            &[(1, true), (2, true), (3, true), (4, false), (5, false)],
+            [4, 5, 2, 1],
+        ),
+        (
+            &[(1, false), (2, false), (3, false), (4, true), (5, true)],
+            [1, 2, 3, 5],
+        ),
+        (
+            &[(1, false), (2, true), (3, false), (4, false), (5, false)],
+            [1, 3, 4, 5],
+        ),
+        (
+            &[
+                (1, false),
+                (2, false),
+                (3, false),
+                (4, false),
+                (5, true),
+                (6, false),
+            ],
+            [1, 2, 3, 4],
+        ),
+    ] {
+        let mut from = AsksFrom::default();
+        for (word, whole) in named {
+            from.name(*word, *whole);
+        }
+        assert_eq!(from.words, words, "{named:?}");
+    }
+}
+
 /// The rest of a history is asked for from a time in both texts a cache may read: the word itself, and
 /// the instant, which is no later than the word's and within a nanosecond of it, whatever the day. Turned
 /// red by a leap day misplaced, an instant past the word's, or a longest text cut.

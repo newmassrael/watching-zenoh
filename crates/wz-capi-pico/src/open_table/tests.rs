@@ -194,6 +194,31 @@ fn a_name_this_library_does_not_have_is_refused() {
         (7, [word(9), word(1), word(0)].to_vec()),
         (9, [word(1), text("no-such-guard")].to_vec()),
         (9, [word(9), text("access_control")].to_vec()),
+        #[cfg(feature = "gossip")]
+        (8, [word(9), word(0), word(1)].to_vec()),
+        #[cfg(feature = "gossip")]
+        (8, [word(3), word(2), word(8)].to_vec()),
+        #[cfg(feature = "key-wire-forms")]
+        (12, named(&["tcp/192.0.2.1:7447", "no-such-form"])),
+        #[cfg(feature = "link-settings")]
+        (
+            13,
+            [
+                text("tcp/192.0.2.1:7447"),
+                counted(&joined(&[word(99), word(5), word(0)])),
+            ]
+            .to_vec(),
+        ),
+        #[cfg(feature = "link-settings")]
+        (
+            15,
+            [text("a"), counted(&[]), counted(&[]), word(4)].to_vec(),
+        ),
+        #[cfg(feature = "session-groups")]
+        (
+            16,
+            [word(9), text(""), text("udp/224.0.0.224:7447#iface=lo")].to_vec(),
+        ),
     ] {
         let refused = refusal(&[part(number, &[joined(&row)])]);
         assert_eq!(refused, ZEXT_ERR_UNSUPPORTED, "the part {number}");
@@ -926,6 +951,33 @@ mod made {
                 "{key:#x}"
             );
             let table = table_with(&brought).expect("a value the device brings");
+            assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
+        }
+    }
+
+    /// A link's own row and a text within a path's own rows are looked over as a key's value is. Turned
+    /// red by one written without it.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_secret_within_a_row_makes_no_table() {
+        use wz_session_core::link_settings::{LinkSettings, PathTasks};
+        let lease = LinkSettings::default().with_lease_ms(Some(7_000));
+        for of_path in [false, true] {
+            let made = |value: &str| {
+                let locator = format!("tcp/192.0.2.1:7447#connect_private_key_base64={value}");
+                let mut config = Config::new();
+                let links = &mut config.state_mut().beside_mut().link_settings;
+                if of_path {
+                    links
+                        .state_path("cell", &[&locator], lease, PathTasks::NONE)
+                        .expect("a path");
+                } else {
+                    links.state(&locator, lease).expect("a link's own");
+                }
+                table_from(config.state())
+            };
+            assert_eq!(made("QUJD"), Err(Z_ERR_CONFIG_INVALID_VALUE), "{of_path}");
+            let table = made("${device:key}").expect("a value the device brings");
             assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
         }
     }

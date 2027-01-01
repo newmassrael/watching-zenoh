@@ -46,9 +46,8 @@ pub(super) struct FaceKeyForm {
     /// Whether the peer may hold the dictionary for all it said (`LinkKeys::may_hold`), which its
     /// declarations may show wrong.
     may_hold: bool,
-    /// Whether they did, or a loss nothing tells the face of may hide that they would
-    /// (`LinkKeys::reads_while_whole`): no id of the peer's is read in the dictionary. Set by the face's
-    /// declarations, read by every key it sends.
+    /// Whether they did, or may have on a link that loses one, which nothing tells the face of: no id of
+    /// the peer's is read in the dictionary. Set by the face's declarations, read by every key it sends.
     numbers_own: AtomicBool,
 }
 
@@ -60,7 +59,10 @@ impl FaceKeyForm {
             .as_ref()
             .is_some_and(|keys| keys.naming() == KeyNaming::Shared);
         let may_hold = keys.as_ref().is_some_and(LinkKeys::may_hold);
-        let unheard = keys.as_ref().is_some_and(LinkKeys::reads_while_whole);
+        // A peer no one vouches for is read on what it was heard to declare: all of it where the link
+        // loses nothing (`LinkKeys::reads_by_ids`).
+        let unheard =
+            (keys.as_ref()).is_some_and(|keys| keys.reads_while_whole() && !keys.reads_by_ids());
         let ids = keys.and_then(|keys| keys.ids().cloned());
         Self {
             names_by_ids: shared && !may_hold && !peer_is_router && ids.is_some(),

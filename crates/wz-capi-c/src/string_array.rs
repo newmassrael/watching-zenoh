@@ -106,7 +106,7 @@ impl StringArrayState {
         self.entries.try_reserve(1).map_err(|_| CapacityFull(()))?;
         let mut place = heap_box(null_string)?;
         *place = entry()?;
-        push_heap_row(&mut self.entries, place).map_err(|_| CapacityFull(()))
+        push_heap_row(&mut self.entries, place)
     }
 
     /// [`Self::push`] answered as upstream's two push functions are: the length the array has

@@ -103,7 +103,7 @@ mod table {
     use wz_router_core::gossip::AutoConnectStrategy;
 
     use super::{AutoConnectStrategies, ByMode, DocumentGossip, WhatAmI, WhatAmIMatcher};
-    use crate::open_table::frame::{absent, Row};
+    use crate::open_table::frame::{Row, ABSENT};
     use crate::result::ZResult;
 
     const ENABLED: u32 = 1;
@@ -143,29 +143,25 @@ mod table {
     }
 
     impl DocumentGossip {
-        /// What `row` states.
+        /// What `row` states, [`ABSENT`] for a key, a role or a value this library does not have.
         pub(crate) fn state_row(&mut self, row: &Row<'_>) -> Result<(), ZResult> {
             let (key, role, value) = (row.word(0), row.word(1), row.word(2));
-            let refused = || {
-                absent(format_args!(
-                    "the gossip key {key} as {value} of role {role}"
-                ))
-            };
             let mode = ROLES
                 .into_iter()
                 .find(|mode| u32::from(mode.to_api()) == role);
             let flag = (value <= 1 && role == 0).then_some(value == 1);
             match (key, mode) {
-                (ENABLED, None) => self.enabled = Some(flag.ok_or_else(refused)?),
-                (MULTIHOP, None) => self.multihop = Some(flag.ok_or_else(refused)?),
-                (TARGET, Some(mode)) => {
-                    *self.target.row_mut(mode) = Some(roles_of(value).ok_or_else(refused)?);
-                }
-                (AUTOCONNECT, Some(mode)) => {
-                    *self.autoconnect.row_mut(mode) = Some(roles_of(value).ok_or_else(refused)?);
+                (ENABLED, None) => self.enabled = Some(flag.ok_or(ABSENT)?),
+                (MULTIHOP, None) => self.multihop = Some(flag.ok_or(ABSENT)?),
+                (TARGET | AUTOCONNECT, Some(mode)) => {
+                    let roles = match key {
+                        TARGET => &mut self.target,
+                        _ => &mut self.autoconnect,
+                    };
+                    *roles.row_mut(mode) = Some(roles_of(value).ok_or(ABSENT)?);
                 }
                 (STRATEGY, Some(mode)) => {
-                    let of = |at: usize| strategy_of(row.word(at)).ok_or_else(refused);
+                    let of = |at: usize| strategy_of(row.word(at)).ok_or(ABSENT);
                     let stated = match of(2)? {
                         Some(every) => AutoConnectStrategies::Unique(every),
                         None => AutoConnectStrategies::PerTarget {
@@ -176,7 +172,7 @@ mod table {
                     };
                     *self.autoconnect_strategy.row_mut(mode) = Some(stated);
                 }
-                _ => return Err(refused()),
+                _ => return Err(ABSENT),
             }
             Ok(())
         }
