@@ -2808,7 +2808,11 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
             let value = said.iter().position(|said| said == "value");
             let ahead = said[..value.unwrap_or(said.len())].iter();
             let ahead = ahead.map(String::as_str).filter(|said| *said != "join");
-            assert!(ahead.eq(KEYS), "{said:?}: {case}");
+            // Where no value leaves, what follows is the same tokens said once more, as at any coming.
+            let times = if value.is_some() { 1 } else { 2 };
+            let keys = KEYS.into_iter().cycle().take(times * KEYS.len());
+            assert!(ahead.eq(keys), "{said:?}: {case}");
+            assert_eq!(value.is_some(), lays || room, "{said:?}: {case}");
             let expected = [(0, lays), (1, room)].into_iter().filter(|(_, goes)| *goes);
             let expected: Vec<u8> = expected.map(|(value, _)| value).collect();
             assert_eq!(*heard.lock().unwrap(), expected, "{said:?}: {case}");
