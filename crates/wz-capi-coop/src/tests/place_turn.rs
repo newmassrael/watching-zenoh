@@ -775,6 +775,132 @@ mod searches {
         });
     }
 
+    /// What a run of [`a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it`]
+    /// came to: whether the put's thread stood back, how many points it passed where its world asked,
+    /// how long the put took, what it was answered, and whether its client heard it.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    type KeptFrom = (bool, usize, u64, Result<usize, FanoutError>, bool);
+
+    /// One droppable put on a link that has room, or after `ahead` puts left it none, while another
+    /// thread takes the session after the put passed `points` and runs no more until it answered, or for
+    /// a hundred milliseconds: what it came to ([`KeptFrom`]). `None` for `points` has nothing take the
+    /// session, and says after how many puts the link has none.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    fn kept_from_the_session(points: Option<usize>, ahead: Option<usize>) -> KeptFrom {
+        use wz_runtime_coop::ClockSource;
+
+        const WAIT_US: u64 = 10_000;
+        const STILL_MS: u64 = 100;
+        const MS_NS: u64 = 1_000_000;
+        in_one_order(move |sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                config.tx_queue.wait_before_drop_us = WAIT_US;
+                config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+            });
+            let listener: &IpEngine = &world.listener;
+            let clock = sim.clock();
+            let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+            let client = sim
+                .dialled_from(super::super::sim::host(3), port)
+                .expect("the client dialled");
+            let droppable = || put_of(listener, &LONG[..BATCH / 2], CongestionControl::Drop);
+            let waited = Arc::new(AtomicUsize::new(0));
+            let mut puts = 0;
+            if ahead.is_some() {
+                sim.withhold_room(client);
+                let waited = Arc::clone(&waited);
+                sim.beside_withheld_room(move || {
+                    waited.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+            for _ in 0..ahead.unwrap_or(0) {
+                if waited.load(Ordering::SeqCst) != 0 {
+                    break;
+                }
+                assert_eq!(droppable(), Ok(0), "put {puts}");
+                puts += 1;
+            }
+            let Some(points) = points else {
+                sim.room_again_at(client, clock.now_us());
+                sim.turns_to_rest();
+                return (false, puts, 0, Ok(0), false);
+            };
+            let answered = Parker::new();
+            let (stood, took_ns, own) = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    listener.holding_as_a_step(|| {
+                        // The session's clock goes by as the host's does.
+                        for _ in 0..STILL_MS {
+                            if answered.park_timeout_ns(MS_NS) {
+                                break;
+                            }
+                            clock.advance_ms(1);
+                        }
+                    });
+                });
+                stand_back_after(points, 0);
+                let from_ns = wz_host_sync::monotonic_ns();
+                let own = droppable();
+                let took_ns = wz_host_sync::monotonic_ns() - from_ns;
+                let stood = stood_back();
+                answered.unpark();
+                holder.join();
+                (stood, took_ns, own)
+            });
+            if ahead.is_some() {
+                sim.room_again_at(client, clock.now_us());
+            }
+            let heard = world.heard(sim)[0];
+            let lost = listener.messages_lost().expect("no call of the session's");
+            let lost = usize::try_from(lost).expect("one put is lost once");
+            assert_eq!(
+                heard + lost,
+                puts + 1,
+                "{points} {ahead:?}: {heard} heard, {lost} lost, {own:?}"
+            );
+            (stood, puts, took_ns, own, lost == 0)
+        })
+    }
+
+    /// A droppable put is answered within its one wait before a drop, and a look beside it, wherever it
+    /// stood as another thread took the session and runs no more: as it begins, where a full link has it
+    /// wait, and as it is counted. It is heard, or counted lost once. CONTROL: in some order it was not
+    /// heard, and on a link that has room in some it was. Turned red by a take of the session that no time bounds on the
+    /// put's way (`Session::live_to_publish`, `Session::count_dropped_on`).
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    #[test]
+    fn a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {
+        /// The put's wait, a look, and the two turns of the clock a wait may end within.
+        const MOST_NS: u64 = 13_000_000;
+        // The put the link has no room for is the one after those it took.
+        let took = kept_from_the_session(None, Some(64)).1;
+        assert!((1..64).contains(&took), "CONTROL: {took} puts were taken");
+        let (mut late, mut runs) = (Vec::new(), Vec::new());
+        for ahead in [None, Some(took - 1)] {
+            let mut came_to = [0; 2];
+            for points in 0.. {
+                let (stood, _, took_ns, own, heard) = kept_from_the_session(Some(points), ahead);
+                came_to[usize::from(heard)] += 1;
+                if took_ns > MOST_NS {
+                    late.push((ahead, points, took_ns / 1_000, own));
+                }
+                if !stood {
+                    break;
+                }
+            }
+            runs.push((came_to, ahead));
+        }
+        assert!(
+            late.is_empty(),
+            "answered late (puts ahead, points, us, answer): {late:?}"
+        );
+        for ([unheard, heard], ahead) in runs {
+            let sent = ahead.is_some() || heard > 0;
+            assert!(unheard > 0 && sent, "CONTROL: {ahead:?}: {heard} heard");
+        }
+    }
+
     /// A droppable put that waited for its link's room, and finds the link's place held by a thread
     /// that runs no more once it comes back to it, is answered within what is left of its one wait, laid for
     /// the link and heard there once, whether its link keeps the rest of its fragments or none left.
