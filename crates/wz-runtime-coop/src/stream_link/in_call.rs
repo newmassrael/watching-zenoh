@@ -5,7 +5,7 @@
 //! session encoded it, and what it did not take is handed to it again once it has room, as
 //! zenoh-pico's send does in its socket's write under its transmit lock
 //! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`). No read and no service
-//! of the link writes.
+//! of the link writes, but for the rest of a frame the stream took in part.
 //!
 //! A send waits for a stream that takes nothing as long as a message that may not be dropped does,
 //! or for as long as its lease leaves where that is shorter; each byte the stream takes gives it the
@@ -15,12 +15,15 @@
 //! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A frame the stream took no
 //! byte of is let go, for the session's expiry policy to settle. One it took in part was sent, and
 //! its rest stays first in the ring (`RoomFound::rest_left`), as a peer that reads again reads it where
-//! it stopped: the next send of the link, its KeepAlive or its close writes the rest on before
+//! it stopped: the session's read writes the rest on as the stream takes it
+//! (`BoxedLinkDriver::leaves_rest`), and the next send of the link, its KeepAlive or its close before
 //! anything of its own, and until it is written the link has no room. The rest is not waited for
 //! under the lease, as the wait is made under what the send holds, a transmit lock its session's
 //! other sends wait behind, so the session's other peers would miss its KeepAlives. A stream that
 //! took nothing for a whole wait is asked once for each frame behind and waited for by none, for the
-//! same reason. The wait never holds what the link's reader steps under. The Close of a link waits
+//! same reason. A frame that may be dropped waits for nothing in its write: its message waited what
+//! it may, once in all, as it asked for the link's room. The wait never holds what the link's reader
+//! steps under. The Close of a link waits
 //! for nothing in its call: who closes a session tells every link its end first, holding the
 //! session, and waits for all of them side by side after it ([`StreamFlow::close_turn`]).
 //!
@@ -40,6 +43,10 @@ use super::*;
 /// Whether the ring may hold a record behind the one written: frames published out of the order
 /// they were lent in, or left for a later write.
 const MANY: bool = wz_session_core::tx_ring::RING_RECORDS > 1;
+
+/// The bit of a lent slot's name that says the frame it is for may be dropped
+/// ([`StreamFlow::room_for`]). The ring's records are numbered from zero, far below it.
+const DROPPABLE: u32 = 1 << 31;
 
 /// What a turn of a wait for the stream's room that a close may cut short came to
 /// ([`StreamFlow::wait_turn`]).
@@ -64,8 +71,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Whether the rest of a frame leads the ring, which any step of the link that may write
     /// writes on.
-    pub(crate) fn leaves_rest(&self) -> bool {
+    pub(super) fn rest_leads(&self) -> bool {
         self.found().rest_left()
+    }
+
+    /// [`Self::rest_leads`] of a link that writes on: none that writes nothing more has a rest whose
+    /// room is waited for.
+    pub(crate) fn leaves_rest(&self) -> bool {
+        self.rest_leads() && !self.unwritable()
     }
 
     /// What the last frame found of the stream's room (`RoomFound`).
@@ -293,15 +306,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// ([`Self::hand_over`] then lets it go). The link's `last` frame, its Close, waits for no
     /// room here: what the stream does not take of it stays first in the ring, for the turns of the
     /// link's close to write. A link that writes nothing more waits with it, as none of its turns
-    /// writes.
+    /// writes. Nor does a frame that may be dropped, whose sender waited what it may as it asked for
+    /// the frame's room: what the stream does not take stays there too, answered sent, as a batch
+    /// pushed to upstream's queue is
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `self.s_out.move_batch(batch);`), for
+    /// whoever writes the link's rest next. Either is `left`.
     pub(super) fn write_frame(
         &self,
         _tx: &TxHold<'_, C>,
         frame: &[u8],
         mark: u8,
-        last: bool,
+        left: bool,
     ) -> Result<usize, SocketFault> {
-        let left = last && !self.unwritable();
+        let left = left && !self.unwritable();
         let taken = self.write_whole(frame, false, left, mark)?;
         // Nothing makes room for a peer told gone.
         if left && taken == 0 && !self.stream().is_some_and(StreamState::waits_no_more) {
@@ -470,21 +487,34 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         false
     }
 
+    /// The record `slot` names, and whether the frame lent in it may be dropped ([`DROPPABLE`]).
+    #[inline(always)]
+    pub(super) fn record_of(slot: TxSlot) -> (TxSlot, bool) {
+        (TxSlot(slot.0 & !DROPPABLE), slot.0 & DROPPABLE != 0)
+    }
+
     /// Write on the rest that leads the ring for a sender that asks for the room it holds: free once
-    /// it is written or the link has ended, congested once the stream took none of it for `wait_us`,
-    /// each byte it takes giving the sender that wait again.
+    /// it is written or the link has ended, congested once the stream took none of it for `wait`.
+    /// Each byte it takes gives a sender of what may not be dropped that wait again; one of what may
+    /// waits no longer than that in all.
     #[cold]
     #[inline(never)]
-    fn write_rest_within(&self, wait_us: u64) -> RoomAnswer {
+    fn write_rest_within(&self, wait: RoomWait) -> RoomAnswer {
         let mut answer = RoomAnswer::at_once(LinkRoom::Free);
-        let mut left_us = wait_us;
+        let mut left_us = wait.wait_us();
         let mut asked = false;
         while self.found().rest_left() && !self.unwritable() {
             if self.write_owed(&self.tx.hold()).took {
-                left_us = wait_us;
+                if let RoomWait::Block { wait_us } = wait {
+                    left_us = wait_us;
+                }
                 asked = false;
             }
             if !self.found().rest_left() || self.unwritable() {
+                // The peer's leaving ends the wait as room does, and the write behind it says which.
+                if asked && self.unwritable() {
+                    self.found().note_ended_a_wait();
+                }
                 break;
             }
             if asked && left_us == 0 {
@@ -522,7 +552,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// stream says. One that may not be dropped and is lent its room asks nothing: it waits in
     /// its write, as zenoh-pico's waits. The link's send half is not held across the wait, which is a
     /// write's ([`Self::wait_room`]). The rest of a frame the stream took in part goes first, and
-    /// the link has no room until it is written ([`Self::write_rest_within`]). A link that writes
+    /// the link has no room until it is written ([`Self::write_rest_within`]). The slot lent for a
+    /// frame that may be dropped says so ([`DROPPABLE`]): this was the one wait of it. A link that writes
     /// nothing more, one that failed in this question among them, answers so ([`LinkRoom::Gone`]): a
     /// frame built for it would be one its link did not write.
     pub(super) fn room_for(
@@ -532,7 +563,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
         let mut answer = match self.found().rest_left() {
-            true => self.write_rest_within(wait.wait_us()),
+            true => self.write_rest_within(wait),
             false => RoomAnswer::at_once(LinkRoom::Free),
         };
         if answer.room == LinkRoom::Congested {
@@ -545,7 +576,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             && !waits_in_write()
             && !self.unwritable()
         {
-            let (room, waited_us) = self.wait_room(&mut wait.wait_us());
+            let mut left_us = match wait {
+                RoomWait::Drop { wait_us } => wait_us.saturating_sub(answer.waited_us),
+                RoomWait::Block { wait_us } => wait_us,
+            };
+            let (room, waited_us) = self.wait_room(&mut left_us);
             answer.waited_us = answer.waited_us.saturating_add(waited_us);
             match room {
                 Ok(true) => self.found().note_full(false),
@@ -583,6 +618,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 true => LinkRoom::Gone,
                 false => LinkRoom::Congested,
             };
+        }
+        if let (Some(lent), RoomWait::Drop { .. }) = (&mut lent, wait) {
+            lent.grant.slot.0 |= DROPPABLE;
         }
         (answer, lent)
     }

@@ -11728,6 +11728,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.keeps_chain_of(&room_wait::waits_itself)
     }
 
+    #[cfg(not(wz_runtime_link_owes))]
+    fn leaves_rest(&self) -> bool {
+        self.actions.leaves_rest()
+    }
+
     // Read off the due by a step's door alone, which only the program's transport has.
     #[cfg(all(feature = "app-transport", any(feature = "listen", feature = "group")))]
     fn begins_to_owe(&self) {
@@ -23686,6 +23691,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(
             feature = "push",
             not(wz_in_place),
+            not(wz_runtime_link_owes),
             wz_runtime_link_steps,
             feature = "app-transport",
             all(
