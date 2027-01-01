@@ -192,11 +192,8 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
         wz_session_core::link_restriction::FaceLink,
     )>,
     /// The node at the link's far end, read with the key.
-    #[cfg(feature = "link-peer")]
-    link_peer: Option<SessionZid>,
-    /// Whether that node was still to end its initial declarations (`SampleRef::link_untold`).
-    #[cfg(feature = "link-peer")]
-    link_untold: bool,
+    #[cfg(wz_samples_say_peer)]
+    link_peer: Option<wz_session_core::sink::LinkPeer>,
     push: KeptPush,
     /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
     row: Option<NonNull<EntityLatched<Abi>>>,
@@ -220,10 +217,8 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             reached_at: 0,
             #[cfg(wz_pushes_apart)]
             names: KeptNames::new(),
-            #[cfg(feature = "link-peer")]
+            #[cfg(wz_samples_say_peer)]
             link_peer: None,
-            #[cfg(feature = "link-peer")]
-            link_untold: false,
             #[cfg(wz_pushes_apart)]
             heard: None,
             #[cfg(wz_face_joins)]
@@ -609,9 +604,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !live.0.hand().push_key(of.0, parts, &mut came, told)? {
             return None;
         }
-        #[cfg(feature = "link-peer")]
+        #[cfg(wz_samples_say_peer)]
         {
-            (repeats.link_peer, repeats.link_untold) = link_told_of(&live.0, of.0);
+            repeats.link_peer = link_told_of(&live.0, of.0);
         }
         #[cfg(wz_pushes_apart)]
         {
@@ -713,9 +708,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<&'f [u8]> {
         let push = &repeats.push;
         let mut sample = push.sample();
-        #[cfg(feature = "link-peer")]
+        #[cfg(wz_samples_say_peer)]
         {
-            (sample.link_peer, sample.link_untold) = (repeats.link_peer, repeats.link_untold);
+            sample.link_peer = repeats.link_peer;
         }
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = match held {
@@ -788,9 +783,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
         let mut sample = repeats.push.sample();
-        #[cfg(feature = "link-peer")]
+        #[cfg(wz_samples_say_peer)]
         {
-            (sample.link_peer, sample.link_untold) = (repeats.link_peer, repeats.link_untold);
+            sample.link_peer = repeats.link_peer;
         }
         let read = repeats.push.reads(left, frame, &mut sample);
         #[cfg(feature = "gossip")]
@@ -946,10 +941,10 @@ mod tests {
         #[cfg(wz_pushes_apart)]
         let names = size_of::<KeptNames>().next_multiple_of(word);
         let heard = if cfg!(wz_pushes_apart) { 2 * word } else { 0 };
-        #[cfg(not(feature = "link-peer"))]
+        #[cfg(not(wz_samples_say_peer))]
         let peer = 0;
-        #[cfg(feature = "link-peer")]
-        let peer = size_of::<Option<SessionZid>>().next_multiple_of(word);
+        #[cfg(wz_samples_say_peer)]
+        let peer = size_of::<Option<wz_session_core::sink::LinkPeer>>().next_multiple_of(word);
         assert!(all <= push.next_multiple_of(word) + 2 * word + joins + names + heard + peer);
         #[cfg(all(wz_names_kept, not(wz_pushes_apart), target_pointer_width = "64"))]
         assert_eq!(all, 128 + joins + peer);

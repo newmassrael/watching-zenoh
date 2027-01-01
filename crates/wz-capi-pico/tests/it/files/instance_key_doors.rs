@@ -325,16 +325,16 @@ fn a_sample_of_no_instance_is_dropped_counted_and_reported_once_per_interval() {
 
         let mut report = zext_instance_key_t::default();
         assert_eq!(
-            zext_instance_keyer_flush(zext_instance_keyer_loan(&k), 5_999, &mut report),
+            zext_instance_keyer_flush_report(zext_instance_keyer_loan(&k), 5_999, &mut report),
             ZEXT_ERR_NOT_FOUND,
             "a millisecond short of the interval"
         );
         assert_eq!(
-            zext_instance_keyer_flush(std::ptr::null(), 6_000, &mut report),
+            zext_instance_keyer_flush_report(std::ptr::null(), 6_000, &mut report),
             Z_ERR_NULL
         );
         assert_eq!(
-            zext_instance_keyer_flush(zext_instance_keyer_loan(&k), 6_000, &mut report),
+            zext_instance_keyer_flush_report(zext_instance_keyer_loan(&k), 6_000, &mut report),
             Z_OK
         );
         assert_eq!(

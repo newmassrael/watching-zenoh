@@ -1003,6 +1003,39 @@ fn what_a_peer_has_still_to_take_is_what_was_written_and_not_acknowledged() {
     });
 }
 
+/// What a stream took behind the end of its peer, whose host answers it with a reset, stays counted as what
+/// that peer has still to acknowledge, and the end alone of a stream reset since is none. CONTROL: the
+/// stream took the bytes, and takes none once the reset came. Turned red by a count that a reset clears, or
+/// that takes the end of the stream for a byte (`StreamSocket::peer_counts`).
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_stream_took_past_its_peers_end_stays_unacknowledged() {
+    for shuts in [false, true] {
+        let (near, far) = pair();
+        let held = || near.peer_counts().expect("the system counts it").held;
+        if shuts {
+            // Its peer lets go of what it did not read, which resets the stream behind its end.
+            near.write_all(b"unread").expect("CONTROL: it stands");
+            until("every byte in the peer's stack", || held() == 0);
+            near.shutdown();
+        }
+        drop(far);
+        if !shuts {
+            near.wait_readable(-1);
+            near.write_all(b"behind")
+                .expect("CONTROL: the stack takes it");
+        }
+        let reset = || {
+            let state = tcp_info(raw(near.input_wait()))
+                .expect("a stream")
+                .tcpi_state;
+            state == 7
+        };
+        until("the reset", reset);
+        assert_eq!(held(), if shuts { 0 } else { 6 }, "shuts {shuts}");
+    }
+}
+
 /// The end of a stream is no byte its peer has still to take: a stream shut while the peer reads none
 /// and both stacks are full says as many as before, and one whose peer reads on comes to none. The
 /// CONTROL is that it holds some as it is shut. Turned red by a count that takes the end for one

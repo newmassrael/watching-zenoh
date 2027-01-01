@@ -444,6 +444,73 @@ fn a_node_may_declare_until_its_own_link_ended_it() {
     });
 }
 
+/// A token another node told stands until it is taken back or the link it was told over is lost, and is
+/// found by every key that meets its own. Turned red by a token read where the session does not hold it, or
+/// by one of a link that is gone (`Session::token_stands`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "liveliness",
+    feature = "declare"
+))]
+#[test]
+fn a_token_stands_until_it_is_taken_back_or_its_link_is_lost() {
+    a_token_stands_while_it_is_told(|_| {});
+}
+
+/// As above, of a session that routes its links, whose router holds what they tell.
+#[cfg(all(
+    feature = "router",
+    feature = "advanced",
+    feature = "query",
+    feature = "liveliness",
+    feature = "declare"
+))]
+#[test]
+fn a_routing_listener_holds_a_token_until_it_is_taken_back_or_its_link_is_lost() {
+    a_token_stands_while_it_is_told(|listener| {
+        listener.route_faces();
+    });
+}
+
+/// What a listener made ready by `readies` says of a token one client tells it and takes back.
+#[cfg(all(
+    feature = "advanced",
+    feature = "query",
+    feature = "liveliness",
+    feature = "declare"
+))]
+fn a_token_stands_while_it_is_told(readies: fn(&HandedSession)) {
+    use super::Command;
+    use wz_capi_port::SessionApi;
+
+    each_seed(|seed| {
+        let case = format!("seed {seed:#x}");
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        readies(&listener);
+        let node = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0x03, WhatAmI::Client);
+        sim.turns_to_rest();
+        let stands = |keyexpr| SessionApi::token_stands(&*listener, keyexpr);
+        let of_node = || stands("demo/**/@adv/*/3030303/**");
+        assert!(!of_node(), "CONTROL, {case}");
+        node.send(Command::DeclareToken(
+            1,
+            "demo/data/@adv/pub/3030303/uhlc/_",
+        ));
+        node.send(Command::DeclareToken(2, "demo/other"));
+        sim.turns_to_rest();
+        assert!(of_node() && stands("demo/other"), "{case}");
+        assert!(!stands("demo/data/@adv/*/2/**"), "{case}: another node's");
+        node.send(Command::UndeclareToken(1));
+        sim.turns_to_rest();
+        assert!(!of_node() && stands("demo/other"), "{case}: taken back");
+        node.send(Command::Close);
+        sim.turns_to_rest();
+        assert!(!stands("demo/other"), "{case}: its link lost");
+    });
+}
+
 /// A subscriber of late publishers on `demo/data` of `listener`, and the first byte of each value it is
 /// handed.
 #[cfg(all(
@@ -488,8 +555,7 @@ fn detects(
     feature = "query",
     feature = "liveliness",
     feature = "push",
-    feature = "declare",
-    feature = "link-peer"
+    feature = "declare"
 ))]
 #[test]
 fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_cache() {

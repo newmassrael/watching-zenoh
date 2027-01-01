@@ -813,7 +813,7 @@ impl SampleMarshal {
     /// sample's own, which a kept sample copied with its parts.
     #[cfg(feature = "link-peer")]
     pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
-        self.parts().link_peer
+        self.parts().stated_link_peer()
     }
 
     /// The verdict the session's judge gave the sample (`crate::config_e2e`), which a sample is
@@ -9671,7 +9671,7 @@ mod tests {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };
         let sample = SampleRef {
-            link_peer: Some(node),
+            link_peer: Some(wz_session_core::sink::LinkPeer::told(node)),
             ..SampleRef::new("demo/peer", b"p", SampleKind::Put, Reliability::Reliable)
         };
         // SAFETY: the marshal is let go before `sample`.

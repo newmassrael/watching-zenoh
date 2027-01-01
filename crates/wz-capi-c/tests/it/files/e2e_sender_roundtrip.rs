@@ -109,8 +109,9 @@ fn wrap(sender: &wz_capi_c_owned_e2e_sender_t, values: &str, payload: &[u8]) -> 
 
 fn next(sender: &wz_capi_c_owned_e2e_sender_t) -> Option<u64> {
     let mut value = 77u64;
-    let rc =
-        unsafe { wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(sender), &mut value) };
+    let rc = unsafe {
+        wz_capi_c_e2e_sender_get_next_counter(wz_capi_c_e2e_sender_loan(sender), &mut value)
+    };
     if rc == Z_OK {
         return Some(value);
     }
@@ -312,7 +313,7 @@ fn the_arguments_a_caller_can_get_wrong_are_refused_by_code() {
     );
     let mut value = 77u64;
     assert_eq!(
-        unsafe { wz_capi_c_e2e_sender_get_next(std::ptr::null(), &mut value) },
+        unsafe { wz_capi_c_e2e_sender_get_next_counter(std::ptr::null(), &mut value) },
         Z_ENULL
     );
     assert_eq!(value, 0, "a refused read writes zero");

@@ -2377,17 +2377,18 @@ const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 const CLOSE_BEGINS_AT: u64 = 1 << 31;
 
 /// Tell the library's log what a close that gave up on its link's peer left: `unwritten` of what the link
-/// was handed, and `unacknowledged` of what its stream took, the close's limit being `limit_us`. In a
+/// was handed, and `unacknowledged` of what its stream took, where the peer `lives` or ended first. In a
 /// build whose links count what they lose (`link-loss-count`) the link's owner says it instead, once for
 /// all its links and by the number of the messages.
 #[cfg(not(feature = "link-loss-count"))]
-fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, limit_us: u64) {
+fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, lives: bool) {
     let left = wz_session_core::link::CloseLeft {
         never_left: unwritten.frames as u64,
         of: "frames",
         bytes: unwritten.bytes as u64,
+        // A link whose peer lived ended by its session's close and by nothing else.
+        session_closed: lives,
         unacknowledged,
-        limit_us,
     };
     if !left.is_none() {
         wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
@@ -2408,6 +2409,18 @@ const CLOSE_READS_PER_TURN: usize = 256;
 /// the turn's bound is in its reads (`CLOSE_READS_PER_TURN`).
 const CLOSE_SCRATCH_BYTES: usize = 16;
 
+/// What a turn of a link's reader comes to at `now_us` where another thread is in a send on the link,
+/// which may be stopped there: it reads on, and is tried again, until the close gives up, whose last
+/// turn leaves the link to that thread. Ended sooner, a link whose send returned at once would be let
+/// go of with its peer still to read what it was sent.
+fn beside_a_holder(now_us: u64) -> CloseTurn {
+    if now_us < CLOSE_OVER_US {
+        CloseTurn::Reads { due_us: now_us }
+    } else {
+        CloseTurn::Held
+    }
+}
+
 /// What the reads one turn of a link's close makes of its peer came to (`StreamFlow::read_peer`,
 /// `StreamFlow::read_answer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2424,9 +2437,12 @@ enum PeerRead {
 }
 
 /// Whether a frame of `len` bytes at `priority` is the session's Close, which alone is as long as
-/// one ([`is_close_len`]) at `Priority::Control` (`StreamFlow::tx_last`).
+/// one ([`is_close_len`]) at either priority a Close is handed over at: `Priority::Control` by the
+/// link's last write (`StreamFlow::tx_last`), and `Priority::Background` where the session writes it
+/// in a record the link lends (`TxRoute::send_unframed`). A data frame at that priority states it in
+/// an extension, which alone makes it longer.
 const fn is_close(priority: Priority, len: usize) -> bool {
-    matches!(priority, Priority::Control) && is_close_len(len)
+    matches!(priority, Priority::Control | Priority::Background) && is_close_len(len)
 }
 
 /// How a frame is handed over (`StreamFlow::hand_over`): a word of a few bytes, so that a call made
@@ -2958,6 +2974,14 @@ mod stream_state {
                 #[cfg(not(feature = "keeps-rest"))]
                 waits => waits >> 32,
             }
+        }
+
+        /// Whether a session told the link how long it waits, be it for nothing: one that came to none has
+        /// its handshake alone to lose.
+        pub(in crate::stream_link) fn served_a_session(&self) -> bool {
+            self.close_wait_us
+                .load(core::sync::atomic::Ordering::Relaxed)
+                != 0
         }
 
         /// How long a write waits for a stream that takes nothing: zenoh's `wait_before_close` as its
@@ -3682,7 +3706,7 @@ mod tx_half {
     /// A close that has ended its stream's sending half (`StreamState::close_due_us`).
     pub(super) const CLOSE_ENDED: u64 = u64::MAX;
 
-    /// One that has, at its limit, with a peer that lived and whose host had not acknowledged every
+    /// One that has, whose peer's host had not acknowledged every
     /// byte, as far as this end can tell (`StreamState::end_unacknowledged`).
     pub(super) const CLOSE_ENDED_UNACKNOWLEDGED: u64 = CLOSE_ENDED - 1;
 
@@ -3829,6 +3853,13 @@ mod tx_half {
                 #[cfg(not(any(unix, windows)))]
                 core::hint::spin_loop();
             }
+        }
+
+        /// [`Self::hold`], which no holder is beside.
+        #[cfg(not(feature = "keeps-rest"))]
+        #[inline(always)]
+        pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
+            Some(self.hold())
         }
 
         /// The half, held: the session that sends on the link sends one frame at a time
@@ -6068,10 +6099,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The frames answered sent that the link dropped unwritten since this was last asked
     /// ([`BoxedLinkDriver::take_unwritten`]). A link that writes still may write what it holds, so
     /// it is asked for nothing and its send half is not reached for: one that writes nothing more
-    /// drops what it holds first, as its next step would.
+    /// drops what it holds first, as its next step would. So does one its session has `given_up`: a
+    /// link the program's thread alone writes may hold frames at its session's close, which that thread
+    /// has no step left for.
     #[cfg(feature = "link-loss-count")]
-    pub(crate) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
-        let ended = self.unwritable();
+    pub(crate) fn take_unwritten(&self, given_up: bool) -> wz_session_core::link::LostFrames {
+        let ended = given_up || self.unwritable();
         #[cfg(feature = "fragment-pacing")]
         let ended = ended || self.datagram().is_some_and(|peer| peer.paced.gone());
         if !ended {
@@ -6089,8 +6122,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_unwritten()
     }
 
-    /// What the peer's host had not acknowledged as the link's close came to its limit with that peer
-    /// living, since this was last asked ([`BoxedLinkDriver::take_unacknowledged`]).
+    /// What the peer's host had not acknowledged as the link closed, since this was last asked ([`BoxedLinkDriver::take_unacknowledged`]).
     #[cfg(feature = "link-loss-count")]
     pub(crate) fn take_unacknowledged(&self) -> Unacknowledged {
         (self.stream()).map_or(Unacknowledged::NONE, |state| state.take_unacknowledged())
@@ -6449,7 +6481,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let last = loop {
             let now_us = clock.at(stack_us);
             let mut took = false;
-            let due_us = match self.close_turn_by(None, None, None, now_us, &mut took) {
+            let due_us = match self.close_turn_by(None, None, None, None, now_us, &mut took) {
                 CloseTurn::Owes { due_us } => due_us,
                 turn => break turn,
             };
@@ -6524,7 +6556,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: the close's loop and the driver's turn of a closing link call it.
     #[inline(never)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
-        self.close_turn_by(None, None, None, now_us, &mut false)
+        self.close_turn_by(None, None, None, None, now_us, &mut false)
     }
 
     // `Self::close_turn`, or, where it hears, `Self::read_out_turn`, of a link whose session asks
@@ -6533,20 +6565,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // all the link was handed, as its end of the stream does.
     pub(crate) fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
         let CloseAsks::Hears(answer) = asks else {
-            return self.close_turn_by(None, None, Some(asks), now_us, &mut false);
+            return self.close_turn_by(None, None, None, Some(asks), now_us, &mut false);
         };
         if self.free_reading().is_none() {
             return CloseTurn::Held;
         }
+        // One hold for the answer's read and the turn that ends on it, which a thread in between would
+        // keep from what was heard.
+        let tx = self.tx.try_hold();
+        if tx.is_none() {
+            return beside_a_holder(now_us);
+        }
         #[cfg(feature = "close-tells-peers")]
-        let read = self.read_answer(answer);
+        let read = tx.as_ref().and_then(|tx| self.read_answer(tx, answer));
         #[cfg(not(feature = "close-tells-peers"))]
         let (_, read) = (answer, None);
         let Some(mut reading) = self.free_reading() else {
             return CloseTurn::Held;
         };
         let right = Some(reading.right.lend());
-        self.close_turn_by(right, read, Some(asks), now_us, &mut false)
+        self.close_turn_by(tx, right, read, Some(asks), now_us, &mut false)
     }
 
     // One turn of the close by the link's reader, which alone may read the peer to its end: the
@@ -6559,7 +6597,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return CloseTurn::Held;
         };
         let right = Some(reading.right.lend());
-        self.close_turn_by(right, None, None, now_us, &mut false)
+        self.close_turn_by(None, right, None, None, now_us, &mut false)
     }
 
     // A tick's wait for the peer's input between two turns of `Self::read_out_turn`, which the
@@ -6573,11 +6611,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // `Self::close_turn`, or, with the `right` to read the socket, `Self::read_out_turn`; `took` is
     // told where the stream took bytes in the turn. With `asks`, `Self::asking_turn`, whose reads of
-    // the peer came to `read` where it scanned them.
+    // the peer came to `read` where it scanned them under `held`, the send half it goes on with.
     // Out of line: one body for all.
     #[inline(never)]
     fn close_turn_by(
         &self,
+        held: Option<TxHold<'_, C>>,
         right: Option<ReadRight<'_>>,
         read: Option<PeerRead>,
         asks: Option<CloseAsks<'_>>,
@@ -6592,7 +6631,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             return CloseTurn::Ended;
         };
-        let tx = self.tx.hold();
+        // The writer's turn is made under the place the link's sends are; the reader's is under none
+        // of theirs, and the thread it finds in a send may be stopped there.
+        let held = held.or_else(|| match right {
+            Some(_) => self.tx.try_hold(),
+            None => Some(self.tx.hold()),
+        });
+        let Some(tx) = held else {
+            return beside_a_holder(now_us);
+        };
         let due_us = state.close_due_us(&tx);
         let ended = close_ended(due_us);
         if ended || (right.is_some() && due_us == CLOSE_UNTIMED) {
@@ -6681,20 +6728,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let limit = now_us <= CLOSE_OVER_US;
         // Asked of the stream only where it is told: to the log, or to who counts what links lose.
         let told = cfg!(feature = "link-loss-count") || wz_session_core::diag::WRITES;
-        let left = if told && shaped && lives && limit && !self.error.held() {
+        let mut left = if told && state.served_a_session() {
             self.unacknowledged(undelivered)
         } else {
             Unacknowledged::NONE
         };
+        // A peer that ended the stream, fell silent or was given no time is told of by its count
+        // alone: a stack that counts nothing would say of each such link that nothing tells.
+        left.untold &= shaped && lives && limit && !self.error.held();
         #[cfg(not(feature = "link-loss-count"))]
         {
             if gave_up {
-                let limit_us = if CLOSE_LINGER_US != 0 {
-                    CLOSE_LINGER_US
-                } else {
-                    wait_us
-                };
-                tell_close_left(unwritten, left, limit_us);
+                tell_close_left(unwritten, left, lives);
             }
             state.set_close_due_us(&tx, CLOSE_ENDED);
         }
@@ -6866,18 +6911,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // held, by values the program keeps or by parts of other peers' batches, it reads into a scratch. A
     // turn's reads are bounded as `Self::read_peer`'s are.
     #[cfg(feature = "close-tells-peers")]
-    fn read_answer(&self, answer: &CloseAnswer) -> Option<PeerRead> {
+    fn read_answer(&self, tx: &TxHold<'_, C>, answer: &CloseAnswer) -> Option<PeerRead> {
         let state = self.stream()?;
         let mut reading = self.free_reading()?;
         let Reading { buf, right } = &mut *reading;
-        let tx = self.tx.hold();
-        let due_us = state.close_due_us(&tx);
+        let due_us = state.close_due_us(tx);
         if due_us == CLOSE_UNTIMED || close_ended(due_us) || self.unwritable() {
             return None;
         }
         let begun = state.close_marked(CloseMark::Scans);
-        state.mark_close(&tx, CloseMark::Scans);
-        drop(tx);
+        state.mark_close(tx, CloseMark::Scans);
         let mut scan = AnswerScan::at(self.rx.spent.get());
         let mut heard = false;
         if !begun {
@@ -6984,8 +7027,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if state.was_asked() {
             state.unask(&self.tx.hold());
         }
-        while self.close_turn_by(Some(right.lend()), None, None, clock.at(0), &mut false)
-            != CloseTurn::Ended
+        while self.close_turn_by(
+            None,
+            Some(right.lend()),
+            None,
+            None,
+            clock.at(0),
+            &mut false,
+        ) != CloseTurn::Ended
         {
             self.stream_socket()
                 .wait_readable_by(right.lend(), SERVICE_WAIT_MS);
@@ -15021,13 +15070,13 @@ mod tests {
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.
-    #[cfg(wz_close_asks)]
+    #[cfg(any(wz_close_asks, feature = "model"))]
     fn waiting() -> Trying {
         waiting_over(buffer())
     }
 
     /// [`waiting`], its receive buffer `rx`.
-    #[cfg(wz_close_asks)]
+    #[cfg(any(wz_close_asks, feature = "model"))]
     fn waiting_over(rx: RxRegion<Cell<bool>>) -> Trying {
         let link: Trying = StreamFlow::over(Pipe::<true>::default(), rx, slots())
             .expect("the place holds the socket's type");
@@ -15038,7 +15087,7 @@ mod tests {
         link
     }
 
-    #[cfg(wz_close_asks)]
+    #[cfg(any(wz_close_asks, feature = "model"))]
     const CLOSE: [u8; CLOSE_BYTES] = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
 
     /// A link asked and told its end reads its peer until the peer answers, past what the peer sent
@@ -15423,16 +15472,16 @@ mod tests {
         };
         assert_eq!(send(behind, 6, 3), LinkSendOutcome::Sent, "waits its turn");
         assert_eq!(
-            link.take_unwritten(),
+            link.take_unwritten(false),
             LostFrames::NONE,
             "it may leave still"
         );
         link.pipe().fails_behind.set(true);
         assert_eq!(send(first, 5, 5), LinkSendOutcome::Sent, "taken whole");
         assert!(link.error().is_some(), "CONTROL: the link failed");
-        let lost = link.take_unwritten();
+        let lost = link.take_unwritten(false);
         assert_eq!((lost.frames, lost.messages), (1, 3), "the one behind it");
-        assert_eq!(link.take_unwritten(), LostFrames::NONE, "counted once");
+        assert_eq!(link.take_unwritten(false), LostFrames::NONE, "counted once");
 
         let link = trying();
         let refused = lend(&link, b"lost");
@@ -15446,7 +15495,37 @@ mod tests {
             Carried::messages(7),
         );
         assert_eq!(told, LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
-        assert_eq!(link.take_unwritten(), LostFrames::NONE, "its sender's");
+        assert_eq!(link.take_unwritten(false), LostFrames::NONE, "its sender's");
+    }
+
+    /// What a link that stands was answered for and holds unwritten is counted once its session gives
+    /// the link up, which then has no step left to write it in. Turned red by a count that waits for
+    /// the link to end.
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn a_link_that_failed_to_write_counts_what_it_holds_once_given_up() {
+        use wz_session_core::link::LostFrames;
+
+        let link = trying();
+        link.pipe().takes.set(Some(0));
+        let held = lend(&link, b"held");
+        let sent = link.tx_slot_send_carrying(
+            held.slot,
+            held.headroom,
+            4,
+            Reliability::Reliable,
+            Priority::DEFAULT,
+            Carried::messages(3),
+        );
+        assert_eq!(sent, LinkSendOutcome::Sent, "CONTROL: held for room");
+        assert_eq!(link.take_unwritten(false), LostFrames::NONE, "it stands");
+        let lost = link.take_unwritten(true);
+        assert_eq!(
+            (lost.frames, lost.messages),
+            (1, 3),
+            "its session gave it up"
+        );
+        assert_eq!(link.take_unwritten(true), LostFrames::NONE, "counted once");
     }
 
     /// A frame the stream took whole is answered sent though the frame published behind it fails
@@ -17188,6 +17267,35 @@ mod tests {
             }
         }
 
+        /// A close whose peer ended the stream first tells once what that peer's host had not acknowledged,
+        /// where the stack counts some, and nothing of a stack that counts none. Turned red by a close that
+        /// asks it of a living peer alone (`StreamFlow::close_turn_by`).
+        #[cfg(all(feature = "codec-close", feature = "link-loss-count"))]
+        #[test]
+        fn a_close_behind_its_peers_end_tells_once_what_the_host_did_not_acknowledge() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            use wz_session_core::link::{BoxedLinkDriver, Unacknowledged};
+            for (held, bytes) in [(Some(7), 7), (Some(0), 0), (None, 0)] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, parts) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { parts.pump().reference() };
+                pipe(&link).counts.set(held.map(|held| PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held,
+                }));
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                assert_ne!(link.close_turn(5), CloseTurn::Ended, "CONTROL {held:?}");
+                pipe(&link).ends.set(true);
+                assert_eq!(link.read_out_turn(6), CloseTurn::Ended, "{held:?}");
+                let untold = false;
+                let take = || BoxedLinkDriver::take_unacknowledged(&*link);
+                assert_eq!(take(), Unacknowledged { bytes, untold }, "{held:?}");
+                assert_eq!(take(), Unacknowledged::NONE, "told once: {held:?}");
+            }
+        }
+
         /// A peer whose stack has every byte and which still speaks is a live one that has not read
         /// the Close: each byte of it has the close listen anew, so one that speaks within its lease
         /// each time holds it to its linger, and one that ends its stream meanwhile lets it go
@@ -18248,11 +18356,90 @@ mod tests {
                     reader.join()
                 });
                 assert!(
-                    matches!(turn, CloseTurn::Ended | CloseTurn::Asks),
+                    matches!(
+                        turn,
+                        CloseTurn::Ended | CloseTurn::Asks | CloseTurn::Reads { due_us: 6 }
+                    ),
                     "{turn:?}"
                 );
                 let hears = CloseAsks::Hears(&answer);
                 assert_eq!(link.asking_turn(hears, 7), CloseTurn::Ended, "CONTROL");
+            });
+        }
+
+        /// A close reads the peer of a link whose send half another thread holds, and is stopped in the
+        /// middle of a send with, by waiting for that thread not at all: what it tells the link of the
+        /// peer's silence it leaves untold, and each turn of the link's reader answers that it reads on,
+        /// for a later one to reach, until the one at the close's limit, which answers that the link is
+        /// held, for that thread to let go of. None reads the answer the peer sent behind the
+        /// question: the CONTROL is the turn once the half is free, which hears it. Turned red by any
+        /// of them that waits for the half (`TxHalf::hold` in `StreamFlow::silent_for`,
+        /// `StreamFlow::asking_turn` or `StreamFlow::close_turn_by`), or a turn of the reader that
+        /// reads the peer under no hold.
+        #[test]
+        fn a_close_waits_for_no_thread_that_holds_a_links_send_half() {
+            use crate::session_drive::CLOSE_OVER_US;
+            /// The link, handed to the thread that closes it.
+            struct Closed<'a>(&'a Trying);
+
+            // SAFETY: while the closing thread runs, the scenario's thread reaches nothing of the link
+            // but the half's hold, which is atomic, and it joins that thread before it reads the link.
+            unsafe impl Send for Closed<'_> {}
+
+            impl<'a> Closed<'a> {
+                fn link(self) -> &'a Trying {
+                    self.0
+                }
+            }
+
+            check(|| {
+                // A build that asks its peer nothing closes by the reader's turn alone.
+                #[cfg(wz_close_asks)]
+                let asks = Some(question());
+                #[cfg(not(wz_close_asks))]
+                let asks = None::<(
+                    CloseQuestion,
+                    Vec<u8>,
+                    wz_session_core::close_confirm::CloseAnswer,
+                )>;
+                let link = waiting();
+                if let Some((_, asked, _)) = &asks {
+                    assert_eq!(link.tx_last(asked), LinkSendOutcome::Sent);
+                }
+                assert_eq!(link.tx_last(&CLOSE), LinkSendOutcome::Sent);
+                let begun = link.close_turn(5);
+                assert!(
+                    matches!(begun, CloseTurn::Reads { .. }),
+                    "CONTROL: {begun:?}"
+                );
+                let hears = asks.as_ref().map(|(_, _, answer)| CloseAsks::Hears(answer));
+                if let Some((_, _, answer)) = &asks {
+                    queue(&link, &batch(&answer.bytes()));
+                }
+                let stopped = link.tx.hold();
+                let turns = scope(|threads| {
+                    let closed = Closed(&link);
+                    let closer = threads.spawn(move || {
+                        let link = closed.link();
+                        link.silent_for(1);
+                        [6, CLOSE_OVER_US].map(|now_us| {
+                            let read = link.read_out_turn(now_us);
+                            [
+                                read,
+                                hears.map_or(read, |hears| link.asking_turn(hears, now_us)),
+                            ]
+                        })
+                    });
+                    closer.join()
+                });
+                assert_eq!(
+                    turns,
+                    [[CloseTurn::Reads { due_us: 6 }; 2], [CloseTurn::Held; 2]]
+                );
+                drop(stopped);
+                if let Some(hears) = hears {
+                    assert_eq!(link.asking_turn(hears, 7), CloseTurn::Ended, "CONTROL");
+                }
             });
         }
 

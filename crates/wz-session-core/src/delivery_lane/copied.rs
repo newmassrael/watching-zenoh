@@ -61,10 +61,8 @@ pub struct SampleMeta {
     routed: bool,
     #[cfg(feature = "pubsub-ts-stack")]
     ts_stack: Option<crate::ts_stack::TsStack>,
-    #[cfg(feature = "link-peer")]
-    link_peer: Option<crate::session_zid::SessionZid>,
-    #[cfg(feature = "link-peer")]
-    link_untold: bool,
+    #[cfg(feature = "sample-link-peer")]
+    link_peer: Option<crate::sink::LinkPeer>,
 }
 
 /// A sample the lane had no room for under `block`: its four parts in one buffer, cut by the lengths
@@ -115,10 +113,8 @@ impl<'a> Captured<'a> {
                 routed: record.routed,
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: record.ts_stack.cloned(),
-                #[cfg(feature = "link-peer")]
+                #[cfg(feature = "sample-link-peer")]
                 link_peer: record.link_peer,
-                #[cfg(feature = "link-peer")]
-                link_untold: record.link_untold,
             },
             slices,
         }
@@ -576,10 +572,8 @@ impl<'a> LaneSample<'a> {
             routed: self.meta.routed,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.meta.ts_stack.as_ref(),
-            #[cfg(feature = "link-peer")]
+            #[cfg(feature = "sample-link-peer")]
             link_peer: self.meta.link_peer,
-            #[cfg(feature = "link-peer")]
-            link_untold: self.meta.link_untold,
             ..SampleRef::new(
                 self.key,
                 self.parts.payload,
@@ -1101,16 +1095,17 @@ mod tests {
     /// What a link's read says of a sample beyond its parts, the link's peer and the routing and
     /// timestamp stack it carried, comes back with it. Turned red by a field the copy leaves
     /// behind, which a consumer of the lane would read as absent.
-    #[cfg(any(feature = "link-peer", feature = "pubsub-ts-stack"))]
+    #[cfg(any(feature = "sample-link-peer", feature = "pubsub-ts-stack"))]
     #[test]
     fn what_a_link_says_of_a_sample_comes_back_with_it() {
         #[cfg(feature = "pubsub-ts-stack")]
         let stack = crate::ts_stack::TsStack::new(0b11);
         let sample = SampleRef {
-            #[cfg(feature = "link-peer")]
-            link_peer: Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
-            #[cfg(feature = "link-peer")]
-            link_untold: true,
+            #[cfg(feature = "sample-link-peer")]
+            link_peer: Some(crate::sink::LinkPeer {
+                zid: crate::session_zid::SessionZid::from_array([0x42; 4]),
+                untold: true,
+            }),
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1126,13 +1121,13 @@ mod tests {
         let meta = lane.take_head(&mut scratch).expect("the head is published");
         let back = LaneSample::of(&scratch, &meta);
         let record = back.record();
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         assert_eq!(
-            (record.link_peer, record.link_untold),
-            (
-                Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
-                true
-            )
+            record.link_peer,
+            Some(crate::sink::LinkPeer {
+                zid: crate::session_zid::SessionZid::from_array([0x42; 4]),
+                untold: true,
+            })
         );
         #[cfg(feature = "pubsub-ts-stack")]
         {

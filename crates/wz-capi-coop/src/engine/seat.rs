@@ -73,6 +73,15 @@ pub(super) trait SeatMonitor {
     /// Wake every thread that waits on the condition, under the hold `held`.
     #[cfg(feature = "threads")]
     fn tell(&self, held: &Self::Held<'_>);
+
+    /// [`Self::tell`] where `waits` finds, under the lock, that a thread does.
+    #[cfg(feature = "threads")]
+    fn tell_if(&self, waits: impl Fn() -> bool) {
+        let held = self.hold();
+        if waits() {
+            self.tell(&held);
+        }
+    }
 }
 
 /// Tell the readers that wait for the seat that the reason one of them waits for may have ended
@@ -83,11 +92,34 @@ pub(super) trait SeatMonitor {
 #[cold]
 #[inline(never)]
 pub(super) fn tell_waiting<T, M: SeatMonitor>(seat: &ReaderSeat<T>, monitor: &M) {
-    let held = monitor.hold();
-    if seat.waiting() > 0 {
-        monitor.tell(&held);
-    }
+    monitor.tell_if(|| seat.waiting() > 0);
 }
+
+/// A mark of a session's close, kept in the word that counts the readers that wait
+/// ([`ReaderSeat::leave`]): a walk that lets the rows go sleeps on the session's wake, or was woken off it
+/// and has not told the others yet, which wait on `Session::changed` meanwhile
+/// (`Session::wait_for_a_holder`).
+#[cfg(all(wz_leaders, wz_close_waits_place))]
+pub(super) const WALK_LED: u32 = 1 << 29;
+/// A walk of the closed session's rows, asked while another thread's walk sat in the seat, which that
+/// one makes once it stood up (`Session::let_go_link`).
+#[cfg(wz_close_hands_on)]
+pub(super) const LEFT_WALK: u32 = 1 << 31;
+/// What a close that released the session and ran out of its time left of itself, which the next close
+/// of the session goes on with.
+#[cfg(wz_close_hands_on)]
+pub(super) const LEFT_REST: u32 = 1 << 30;
+/// A close that ended passed over a row whose send place a thread held, which that thread reads once it
+/// let go of the place (`Session::close_after_a_holder`): never taken, as more may hold one.
+#[cfg(wz_close_hands_on)]
+pub(super) const LEFT_ROWS: u32 = 1 << 27;
+/// A close that could not take the session did not count what its groups were never told, which the
+/// thread that finishes it does.
+#[cfg(all(wz_close_hands_on, feature = "group", feature = "link-facts"))]
+pub(super) const LEFT_UNTOLD: u32 = 1 << 28;
+/// The bits of that word the marks of a close take, above any count of waiting readers.
+#[cfg(all(wz_leaders, wz_close_waits_place))]
+const MARKS: u32 = 0x1F << 27;
 
 /// The seat of a session's one reader, holding `T`, what the reader owns, in place.
 pub(super) struct ReaderSeat<T> {
@@ -98,7 +130,8 @@ pub(super) struct ReaderSeat<T> {
     sitter: AtomicUsize,
     /// How many readers wait for the seat on the session's condition, counted under the session's
     /// lock and read by a stand-up with none: with none waiting it tells nobody, which on a host
-    /// is a call of the system saved at every read.
+    /// is a call of the system saved at every read. Its high bits are the marks of a close, set from the
+    /// session's close on alone, so the word of an open one is that count.
     #[cfg(feature = "threads")]
     waiting: AtomicU32,
     /// The sits made in the seat, which a test counts.
@@ -184,7 +217,30 @@ impl<T> ReaderSeat<T> {
     #[cfg(feature = "threads")]
     #[inline(always)]
     pub(super) fn waiting(&self) -> u32 {
-        self.waiting.load(Ordering::Relaxed)
+        let waiting = self.waiting.load(Ordering::Relaxed);
+        #[cfg(all(wz_leaders, wz_close_waits_place))]
+        let waiting = waiting & !MARKS;
+        waiting
+    }
+
+    /// Leave the mark `left` for the next that takes it ([`Self::take_left`]): whether it was left
+    /// already.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    pub(super) fn leave(&self, left: u32) -> bool {
+        self.waiting.fetch_or(left, Ordering::SeqCst) & left != 0
+    }
+
+    /// Whether the mark `left` is left.
+    #[cfg(wz_close_hands_on)]
+    pub(super) fn is_left(&self, left: u32) -> bool {
+        self.waiting.load(Ordering::SeqCst) & left != 0
+    }
+
+    /// Take the mark `left` where it was left: whether it was, for this caller alone.
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    pub(super) fn take_left(&self, left: u32) -> bool {
+        self.waiting.load(Ordering::SeqCst) & left != 0
+            && self.waiting.fetch_and(!left, Ordering::SeqCst) & left != 0
     }
 
     /// Mark the seat taken by the calling thread, whose word (`this_thread`) is `me`, where it is
@@ -334,7 +390,8 @@ impl<T, M: SeatMonitor> Drop for Seated<'_, T, M> {
             // (`Session::let_go_link`): either that one finds the seat free, or this stand-up, and
             // the reading of the closed word after it, finds what that one wrote.
             fence(Ordering::SeqCst);
-            if self.seat.waiting() > 0 {
+            // The whole word, a close's marks with the count, which the tell reads apart.
+            if self.seat.waiting.load(Ordering::Relaxed) != 0 {
                 tell_waiting(self.seat, self.monitor);
             }
         }

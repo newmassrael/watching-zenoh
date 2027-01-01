@@ -411,6 +411,11 @@ mod kernel {
             None
         }
 
+        /// None: an image keeps no deadline.
+        pub fn within_ms(_ms: u32) -> Option<Self> {
+            None
+        }
+
         /// Whether the clock reads the deadline or past it.
         pub fn passed(&self) -> bool {
             match *self {}
@@ -850,9 +855,15 @@ mod sys {
 
         /// `ms` milliseconds from now; `None` for 0, no deadline.
         pub fn after_ms(ms: u32) -> Option<Self> {
-            (ms != 0).then(|| {
-                Self(wz_host_sync::monotonic_ns().saturating_add(u64::from(ms) * 1_000_000))
-            })
+            (ms != 0).then(|| Self::within_ms(ms)).flatten()
+        }
+
+        /// `ms` milliseconds from now, a deadline over by now for 0: what is left of a time given
+        /// before. `None` on a platform that keeps none ([`Self::KEPT`]).
+        pub fn within_ms(ms: u32) -> Option<Self> {
+            Some(Self(
+                wz_host_sync::monotonic_ns().saturating_add(u64::from(ms) * 1_000_000),
+            ))
         }
 
         /// Whether the clock reads the deadline or past it.

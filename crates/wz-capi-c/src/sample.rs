@@ -299,7 +299,7 @@ impl SampleMarshal {
         self.loaned_keyexpr = z_loaned_keyexpr_t::alias(view.keyexpr);
         #[cfg(feature = "transfer-endpoint")]
         {
-            self.link_peer = view.link_peer;
+            self.link_peer = view.stated_link_peer();
         }
         // The stream's common case, a plain Put after a plain Put, asks the view ONE question
         // and not six: everything it varies in comes back together. A chunk of shared memory is

@@ -188,6 +188,8 @@ pub(crate) struct Script {
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
+    /// The keys a token stands on, as the subscriber asks of them.
+    standing: Mutex<Vec<String>>,
     /// Whether the node of an answer has one cache alone to answer with, and of whom and on what key that was
     /// asked.
     one_cache: AtomicBool,
@@ -1011,6 +1013,11 @@ impl wz_capi_port::SessionApi for Script {
         let mut asked = self.caches_asked.lock().unwrap();
         asked.push((node.to_vec(), keyexpr.to_owned()));
         self.one_cache.load(Ordering::SeqCst)
+    }
+
+    fn token_stands(&self, keyexpr: &str) -> bool {
+        // A build without the wildcards matches no key that has one.
+        (self.standing.lock().unwrap().iter()).any(|on| on == keyexpr)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -5815,17 +5822,13 @@ enum NamedBy {
 }
 
 impl NamedBy {
-    /// Each of them this build tells apart.
-    fn each() -> impl Iterator<Item = Self> {
-        let of = [
-            Self::Number,
-            Self::Time { direct: true },
-            Self::Time { direct: false },
-            Self::AnothersTime,
-        ];
-        let states = wz_session_core::sink::SampleRef::STATES_LINK_PEER;
-        (of.into_iter()).filter(move |by| states || matches!(by, Self::Number))
-    }
+    /// Each of them.
+    const EACH: [Self; 4] = [
+        Self::Number,
+        Self::Time { direct: true },
+        Self::Time { direct: false },
+        Self::AnothersTime,
+    ];
 
     /// The token of the publisher.
     fn token(self) -> String {
@@ -5899,7 +5902,7 @@ fn detecting(script: &Arc<Script>) -> Recorded {
 /// Turned red by a value that goes on past the older ones, which are then late.
 #[test]
 fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_token() {
-    for by in NamedBy::each() {
+    for by in NamedBy::EACH {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -5934,7 +5937,7 @@ fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_toke
 /// what it puts. Turned red by one that goes on for want of a number.
 #[test]
 fn a_first_value_waits_for_its_history_whatever_names_it() {
-    for by in NamedBy::each().filter(|by| *by != NamedBy::Time { direct: false }) {
+    for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         script.telling.store(true, Ordering::SeqCst);
@@ -5961,9 +5964,6 @@ fn a_first_value_waits_for_its_history_whatever_names_it() {
 #[test]
 fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = detecting(&script);
     let puts = |v: u8, over: u8, untold: bool| {
@@ -5999,9 +5999,6 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
 #[test]
 fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, _misses) = detecting(&script);
     for v in 1..=3 {
@@ -6017,9 +6014,7 @@ fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
 /// is another publisher's of that node, which its clock names alike. Turned red by a get for it.
 #[test]
 fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
-    for by in NamedBy::each()
-        .filter(|by| matches!(by, NamedBy::Time { direct: true } | NamedBy::AnothersTime))
-    {
+    for by in [NamedBy::Time { direct: true }, NamedBy::AnothersTime] {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -6029,6 +6024,42 @@ fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
         by.puts(&script, 2);
         assert_eq!(*delivered.lock().unwrap(), [1, 2], "{by:?}");
         assert_eq!(script.get_count(), 2, "{by:?}");
+    }
+}
+
+/// A node reached through a router is taken for gone with the last of its tokens: until then a value of
+/// another publisher of it, which its clock names alike, goes on at once. A publisher with numbers is gone
+/// with its own token, whatever else its node declares. Turned red by a node gone with one of its tokens,
+/// or by another node's taken for its own.
+#[test]
+fn a_node_is_gone_with_the_last_of_its_tokens() {
+    let (number, timed) = (NamedBy::Number, NamedBy::Time { direct: false });
+    let of = |zid: u8| format!("demo/data/@adv/*/{}/**", hex_of(zid));
+    for (by, stands, asks) in [
+        (timed, Some(of(0x02)), false),
+        (timed, Some(of(0x77)), true),
+        (timed, None, true),
+        (number, Some(of(0x02)), true),
+    ] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = detecting(&script);
+        token_told(&script, LivelinessSampleKind::Put, &by.token());
+        script.answer_leg(1, 0);
+        by.puts(&script, 1);
+        (script.standing.lock().unwrap()).extend(stands.clone());
+        token_told(&script, LivelinessSampleKind::Delete, &by.token());
+        by.puts(&script, 2);
+        assert_eq!(
+            script.get_count(),
+            2 + usize::from(asks),
+            "{by:?}, {stands:?}: {:?}",
+            keys_asked(&script)
+        );
+        if asks {
+            assert_eq!(*delivered.lock().unwrap(), [1], "{by:?}, {stands:?}: held");
+            script.answer_leg(2, 0);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "{by:?}, {stands:?}");
     }
 }
 
@@ -10269,9 +10300,7 @@ mod link_gates {
 
     /// Hand `sample` to `live` as one that came over the link of `node`.
     fn over(live: &mut SampleFn, sample: &Sample, node: SessionZid) {
-        let mut record = sample.record();
-        record.link_peer = Some(node);
-        live(&record);
+        live(&sample.record().stating_link_peer(Some(node)));
     }
 
     /// A subscriber that asks the history of each new link, on an engine that tells its faces, with
@@ -10666,7 +10695,7 @@ mod link_gates {
             "demo/data",
             AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
             move |s: Delivery<'_>| {
-                let peer = s.with_view(|view| view.link_peer);
+                let peer = s.with_view(|view| view.stated_link_peer());
                 into.lock().unwrap().push((first_byte(&s), peer));
             },
             |_| (),
@@ -11847,6 +11876,62 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
             assert_eq!(handed, whole, "{run}: whole");
             assert_eq!(lost, 0, "{run}: whole");
         }
+    }
+}
+
+/// A live sample that waits for a history of samples in the order of their times waits ten gets' times from
+/// each time that is asked for again after an answer that brought some of what lies before it, so a history
+/// that comes in parts is heard whole first, with none counted. Where what an answer brings is newer than the
+/// live one it waits no longer, and the place each answer lost is counted. Turned red by a wait counted from
+/// the live sample however the history goes on, or begun anew by what comes past it
+/// (`SourceState::BRINGS_OLDER`), or by a history given up that counts none of a place its answers lost
+/// (`SourceState::waited_out`).
+#[test]
+fn a_live_sample_waits_on_while_each_answer_brings_some_of_what_is_before_it() {
+    const ROOM: usize = 1 << 20;
+    const FROM: u64 = 1_000;
+    const KEPT: u8 = 60;
+    const PAST: u8 = KEPT + 1;
+    const LAST: u8 = 200;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    for lacks in [None, Some(5u8)] {
+        counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+            script.time_comes(FROM);
+            // Past what the publisher kept, or past its first samples alone.
+            let live = lacks.map_or(PAST, |lacks| lacks + 5);
+            script.callback(0)(&stamped_live(live).record());
+            let heard = || delivered.lock().unwrap().contains(&live);
+            let (mut get, mut last) = (0, 0);
+            while !heard() && last < LAST {
+                assert_eq!(script.get_count(), get + 1, "asked again past {last}");
+                last += 1;
+                script.time_comes(FROM + u64::from(last) * get_timeout() / 2);
+                for v in last.saturating_sub(1).max(1)..=last {
+                    if Some(v) != lacks && v != live {
+                        script.reply_after(
+                            get,
+                            &stamped(v),
+                            lacks.is_some_and(|lacks| v == lacks + 1),
+                        );
+                    }
+                }
+                if lacks.is_none() && last == KEPT {
+                    script.answer_leg(get, 0);
+                } else {
+                    script.hole_leg(get, 0);
+                }
+                get += 1;
+            }
+            let lost = losses.load(Ordering::SeqCst);
+            if lacks.is_none() {
+                let whole: Vec<u8> = (1..=PAST).collect();
+                assert_eq!((delivered.lock().unwrap().clone(), lost), (whole, 0));
+            } else {
+                let most = 24 + 2 * live;
+                assert!((20..=most).contains(&last), "waits no longer: {last}");
+                assert_eq!(lost, 1, "the place each answer lost");
+            }
+        });
     }
 }
 
