@@ -19,7 +19,6 @@
     feature = "multicast-send-hold",
     any(
         not(wz_place_turns),
-        wz_put_marks,
         all(feature = "queryable", feature = "udp-listen")
     )
 ))]
@@ -29,7 +28,6 @@ use std::cell::Cell;
     feature = "multicast-send-hold",
     any(
         not(wz_place_turns),
-        wz_put_marks,
         all(feature = "queryable", feature = "udp-listen")
     )
 ))]
@@ -58,7 +56,6 @@ mod closing;
 // Searched by `sim::drawn_schedules`, which is of these builds.
 #[cfg(all(
     wz_lays_on_groups,
-    not(wz_put_marks),
     feature = "app-transport",
     feature = "lease-beside-read",
     feature = "link-facts",
@@ -121,7 +118,6 @@ mod refused;
 mod send_wait;
 #[cfg(all(
     wz_place_turns,
-    not(wz_put_marks),
     feature = "threads",
     feature = "model",
     feature = "multicast-send-hold"
@@ -2005,7 +2001,7 @@ fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it(
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",
-    any(not(wz_place_turns), wz_put_marks)
+    not(wz_place_turns)
 ))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {

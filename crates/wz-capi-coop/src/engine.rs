@@ -4927,9 +4927,9 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
     /// The droppable publishes that tried a face's or a group's row's send place and found it
-    /// held, each counted before it waits for its turn there or is answered by the place's holder
-    /// (`direct::Session::place_in_turn`, `direct::Session::behind_held_place`), and those that found
-    /// the session's send lock held and waited for their turn on it (`Session::send_to_publish`).
+    /// held, each counted before it waits for its turn there (`direct::Session::place_in_turn`), and
+    /// those that found the session's send lock, or its one lock, held and waited for their turn on it
+    /// (`Session::send_to_publish`, `Session::live_to_publish`).
     #[cfg(any(
         wz_place_turns,
         wz_lock_turns,
@@ -4938,7 +4938,7 @@ pub(crate) struct Takes {
     pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// What the turns of droppable publishes on the send places they found held were given to wait, in
     /// microseconds, all of them together (`direct::Session::place_in_turn`).
-    #[cfg(all(wz_place_turns, not(wz_put_marks)))]
+    #[cfg(wz_place_turns)]
     pub(crate) turns_given_us: core::sync::atomic::AtomicU64,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
@@ -8441,33 +8441,6 @@ impl<W: LinkWaits> LinkRooms<W> {
         #[cfg(not(wz_held_waits))]
         let _ = (held_drop, wait_us, links);
         holder.room(leg)
-    }
-
-    /// What a droppable publish is told on the face at place `at`, whose send place another
-    /// holder has while the publish holds nothing of the session: the place is held as a send on
-    /// that face holds it, so the profile answers as behind such a send for a leg on that face
-    /// alone ([`Self::for_held`]). Pico's is dropped on the face at once ([`Room::Held`]), as
-    /// pico's try of that transport's transmit lock finds it taken; zenoh's asks that face alone
-    /// for room within `wait_us`; and a build without the held-conduit wait (`tx-held-wait`)
-    /// answers either profile as pico's, with no face asked. Asked where a face's send place is
-    /// held apart from the session's lock by a send that may wait there for its link's room
-    /// (`wz_put_marks`): elsewhere a leg waits for its turn on the place
-    /// (`direct::Session::place_in_turn`).
-    #[cfg(wz_put_marks)]
-    pub(crate) fn for_held_place(
-        &self,
-        held_drop: HeldDrop,
-        at: usize,
-        wait_us: u64,
-        links: &impl LinkHolds,
-    ) -> Room {
-        self.for_held(
-            held_drop,
-            Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
-            wait_us,
-            Some(at),
-            links,
-        )
     }
 
     /// Whether the link of the face at place `at` takes bytes within `left_us`, with nothing of the
@@ -25389,7 +25362,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
             all(
                 wz_lays_on_groups,
-                not(wz_put_marks),
                 feature = "lease-beside-read",
                 feature = "link-facts",
                 feature = "listen",

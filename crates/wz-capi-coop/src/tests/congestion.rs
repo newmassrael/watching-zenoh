@@ -524,52 +524,6 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
     );
 }
 
-/// A droppable publish whose face's send place another holder has answers as a leg behind a send
-/// on that face: under zenoh's profile it asks that face alone for room and is dropped on it when
-/// it took none, a place no face holds naming no wait; under pico's it is dropped on the face at
-/// once, with no face asked. Turned red by `LinkRooms::for_held_place` reading the held place as
-/// a holder other than a send on its own face, or asking past the leg's face. A build whose sends
-/// wait for no room with a face's place held asks no held face place (`wz_put_marks`).
-#[cfg(all(wz_put_marks, wz_held_waits))]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn a_held_face_place_answers_as_a_send_on_that_face() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let (rooms, links) = (rooms(&answers), Links::default());
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(11, true));
-    assert_eq!(
-        rooms.for_held_place(HeldDrop::DropAtOnce, 1, 1_000, &links),
-        Room::Held(1),
-        "pico's profile drops on the held face at once"
-    );
-    assert!(
-        answers.asked(11).is_empty(),
-        "pico's profile asked the held face for room"
-    );
-    assert_eq!(
-        rooms.for_held_place(HeldDrop::WaitForRoom, 1, 1_000, &links),
-        Room::Free,
-        "the held face has room"
-    );
-    assert_eq!(answers.first_ask(11), Some(look(1_000)));
-    assert!(
-        answers.asked(10).is_empty(),
-        "a full face the publish is not sent on was asked"
-    );
-    assert_eq!(
-        congested(rooms.for_held_place(HeldDrop::WaitForRoom, 0, 1_000, &links)),
-        Some(vec![0]),
-        "the held face took no bytes"
-    );
-    assert_eq!(
-        rooms.for_held_place(HeldDrop::WaitForRoom, 2, 1_000, &links),
-        Room::Unasked,
-        "a place no face holds names no wait"
-    );
-}
-
 /// Without the held-conduit wait (`tx-held-wait`) every profile answers a held session as
 /// zenoh-pico's: a publish behind another publish's send on its face is dropped at once, one
 /// behind a publish between its sends or behind a read working out its wait tries again, one
@@ -616,40 +570,6 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
             Room::Held(1),
             "{profile:?} behind a send on its own face"
         );
-    }
-    assert!(
-        answers.asked(10).is_empty(),
-        "the full face was asked for room"
-    );
-    assert!(
-        answers.asked(11).is_empty(),
-        "the face with room was asked for room"
-    );
-}
-
-/// Without the held-conduit wait a publish whose face's send place another holder has is dropped
-/// on that face at once under either profile, with no face asked for room, as zenoh-pico's try of
-/// a transport's transmit lock fails while another send holds it. Turned red by
-/// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
-/// a drop on the held face. A build whose sends wait for no room with a face's place held asks no
-/// held face place (`wz_put_marks`).
-#[cfg(all(wz_put_marks, not(wz_held_waits)))]
-#[cfg(any(feature = "listen", feature = "group"))]
-#[test]
-fn without_the_held_wait_a_held_face_place_drops_at_once() {
-    use wz_session_core::session_init_params::HeldDrop;
-    let answers = Answers::default();
-    let rooms = rooms(&answers);
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(11, true));
-    for profile in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
-        for (at, face) in [(0, 0), (1, 1), (2, 2)] {
-            assert_eq!(
-                rooms.for_held_place(profile, at, 1_000),
-                Room::Held(face),
-                "{profile:?} at place {at}"
-            );
-        }
     }
     assert!(
         answers.asked(10).is_empty(),
@@ -1767,7 +1687,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 /// however long the hold, within its own wait before a drop
 /// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once` has none). The
 /// place is
-/// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
+/// held by the test's own thread, and the publish is made inside that
 /// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
 /// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the

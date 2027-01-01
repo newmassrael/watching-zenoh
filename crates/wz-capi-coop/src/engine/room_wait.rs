@@ -462,7 +462,7 @@ impl DropWait {
         wz_behind_waiters,
         any(
             wz_session_turns,
-            all(wz_place_turns, not(wz_put_marks)),
+            wz_place_turns,
             wz_lock_turns
         )
     ))]
@@ -2861,7 +2861,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_behind_waiters,
         any(
             wz_session_turns,
-            all(wz_place_turns, not(wz_put_marks)),
+            wz_place_turns,
             wz_lock_turns
         )
     ))]
@@ -4226,7 +4226,7 @@ mod tests {
     #[cfg(all(
         feature = "push",
         wz_behind_waiters,
-        any(all(wz_place_turns, not(wz_put_marks)), wz_lock_turns)
+        any(wz_place_turns, wz_lock_turns)
     ))]
     #[test]
     fn a_turn_is_of_a_droppable_messages_one_wait() {

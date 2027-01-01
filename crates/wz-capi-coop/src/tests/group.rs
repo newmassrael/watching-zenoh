@@ -2891,19 +2891,15 @@ fn a_turn_beside_the_read_that_finds_a_group_held_is_rung_as_it_is_let_go_of() {
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
 /// place and is sent once it is let go of: no such hold drops a put. So it is behind another put's
-/// send, whose wait for the group's room holds no place (`tests::group_congested::turns`); in a
-/// build whose sends to a link wait there (`wz_put_marks`) the pico profile drops it at once and tells its caller, as
-/// pico's try of its held transmit lock fails. Each put is made on a thread of its own while this
+/// send, whose wait for the group's room holds no place (`tests::group_congested::turns`). Each
+/// put is made on a thread of its own while this
 /// thread holds the place; its finding the place held is the witness that the hold is let go of
 /// only after. CONTROL: a put with the place free is sent. Turned red by a droppable put dropped at a held place
-/// (`Session::place_in_turn`), or, where sends wait in place, by one that does not read the row's
-/// mark (`Session::behind_held_place`) or a put's send that leaves the row unmarked (`PutOnRow`).
+/// (`Session::place_in_turn`).
 #[cfg(all(feature = "threads", feature = "std", wz_face_places))]
 #[test]
 fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
     use std::sync::mpsc;
-    #[cfg(wz_put_marks)]
-    use wz_capi_port::FanoutError;
     use wz_session_core::qos::CongestionControl;
 
     let network = Arc::new(Network::default());
@@ -2968,28 +2964,6 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
         "and reaches the wire"
     );
 
-    #[cfg(wz_put_marks)]
-    std::thread::scope(|scope| {
-        let (answered, answer) = mpsc::channel();
-        let dropped = engine
-            .holding_the_group_place(|| {
-                scope.spawn(move || {
-                    let _ = answered.send(droppable(b"behind-a-send"));
-                });
-                answer.recv()
-            })
-            .expect("the group's row holds its send part");
-        assert_eq!(
-            dropped,
-            Ok(Err(FanoutError::HeldConduit)),
-            "behind a put's send the pico profile drops the put at once and tells its caller"
-        );
-    });
-    #[cfg(wz_put_marks)]
-    assert!(
-        !on_the_wire(b"behind-a-send"),
-        "the dropped put is not sent"
-    );
     SessionDrive::close(&*member);
 }
 
@@ -3000,7 +2974,6 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 /// of them (`retire_laid`), or by one whose puts the next join sends (`GroupTx::send_laid`).
 #[cfg(all(
     wz_lays_on_groups,
-    not(wz_put_marks),
     feature = "link-facts",
     feature = "std",
     feature = "listen",

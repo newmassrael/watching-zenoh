@@ -9515,7 +9515,7 @@ mod put_targets;
     debug_assertions,
     any(
         all(
-            any(all(wz_place_turns, not(wz_put_marks), wz_face_places), wz_lock_turns),
+            any(all(wz_place_turns, wz_face_places), wz_lock_turns),
             wz_drops_whole,
             wz_behind_waiters
         ),
