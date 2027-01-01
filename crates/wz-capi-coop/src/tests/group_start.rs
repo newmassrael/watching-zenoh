@@ -5411,6 +5411,86 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
     });
 }
 
+/// A node that opens its transport again and again beside a member that stays and puts, each time at
+/// another port under the id it had and with its numbers from 0, and that takes nothing of the member
+/// before a JOIN of it, hears each value put once its last JOIN is two milliseconds old: behind two
+/// openings 5 ms apart, whether it leaves with a Close or not, and 80 or 400 ms between the rounds. Some of
+/// those values are in one datagram with the JOIN ahead of them, so a node that reads a datagram to its
+/// first message alone misses them: the CONTROL. Turned red by a JOIN from an address no member stood at
+/// that is paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "push", feature = "group-key-form"))]
+#[test]
+fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
+    use wz_session_core_test_support as fx;
+    /// The milliseconds of a round, and when in it the node forgets the member and opens again.
+    const PUTS_MS: u64 = 60;
+    const FORGETS_MS: u64 = 5;
+    const AGAIN_MS: u64 = 10;
+    let options = wz_session_core::publish_options::PublishOptions::put()
+        .with_locality(wz_session_core::locality::Locality::Remote);
+    each_seed(|seed| {
+        for (closes, rest_ms) in [(false, 80), (false, 400), (true, 80)] {
+            let case = format!("closes {closes}, {rest_ms} ms apart, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members = open_members(&turns, &network, 1, 0, 2_500);
+            turns.for_ms(1_000);
+            let at = |port: u16| format!("udp/192.0.2.{STOCK}:{port}");
+            let opens = |port: u16| {
+                hand_in_from(&network, 1, &at(port), &beacon(STOCK));
+                let said = fx::decl_subscriber(1, 0, Some("demo/said"));
+                let said = fx::declare_envelope_decl_subscriber(said);
+                let said = wz_session_core::frame_encode::encode_frame_with_declare(0, said, true);
+                hand_in_from(&network, 1, &at(port), &said);
+            };
+            let mut port = 10_000;
+            let (mut lost, mut behind_a_join) = (Vec::new(), 0);
+            for round in 0..20 {
+                opens(port);
+                let mut stock = Stock::opens(&network, true);
+                for ms in 0..PUTS_MS {
+                    if ms == FORGETS_MS {
+                        stock.known.clear();
+                    }
+                    if ms == AGAIN_MS {
+                        stock.known.clear();
+                        if closes {
+                            let close = wz_session_core::handshake_encode::encode_multicast_close();
+                            hand_in_from(&network, 1, &at(port), &close);
+                        }
+                        port += 1;
+                        opens(port);
+                    }
+                    turns.turn_of(1, 0);
+                    let (before, from) = (stock.puts, stock.at);
+                    members[0]
+                        .publish_on_wire_all("demo/said", &WireKey::literal(), b"v", &options)
+                        .expect("a put the group carries");
+                    stock.reads(&network);
+                    if ms >= AGAIN_MS + 2 {
+                        if stock.puts == before {
+                            lost.push((round, ms));
+                        }
+                        let sent = &network.datagrams.lock().unwrap()[from..];
+                        let whole =
+                            |said: &[u8]| read_join(said).is_some_and(|(_, len)| said.len() > len);
+                        behind_a_join += sent.iter().filter(|(_, said)| whole(said)).count();
+                    }
+                    turns.turn_of(1, 1);
+                }
+                port += 1;
+                turns.for_ms(rest_ms);
+            }
+            assert!(lost.is_empty(), "{lost:?} (round, ms) unheard, {case}");
+            assert_ne!(behind_a_join, 0, "CONTROL: {case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
 /// Member `member`, whose group names keys by a list where `lists` says so, and which says no JOIN of
 /// its own while the test runs.
 #[cfg(all(feature = "group-key-form", feature = "push"))]
