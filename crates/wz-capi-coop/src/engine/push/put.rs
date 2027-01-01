@@ -723,8 +723,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn lays_at(&mut self, at: usize) -> bool {
-        self.session.lay_put(self.legs, at)
+    fn kept_out(&mut self, at: usize, held: bool) -> direct::KeptOut {
+        if held && self.session.lay_put(self.legs, at) {
+            direct::KeptOut::Laid
+        } else {
+            direct::KeptOut::Dropped
+        }
     }
 
     #[cfg(wz_write_reports)]
@@ -768,6 +772,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn send(&mut self, tx: LinkTxOf<'_, C, L>, _: &mut ()) -> Option<FanoutError> {
         self.on.send(tx, self.no_room)
+    }
+
+    #[cfg(wz_lays_puts)]
+    fn kept_out(&mut self, at: usize, held: bool) -> direct::KeptOut {
+        match self.on.kept_out(at, held) {
+            direct::KeptOut::Dropped if self.on.legs.wait.has_begun() => direct::KeptOut::Waits,
+            kept_out => kept_out,
+        }
     }
 
     #[cfg(wz_write_reports)]
@@ -4052,10 +4064,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_face_places)]
         let sent = {
-            let droppable = self.kept_drops(&kept, way);
+            let began = crate::engine::room_wait::DropWait::carrying(payload.len());
             self.answer_of_groups(self.put_on_group_rows(
                 &group_put,
-                droppable,
+                self.kept_drops(&kept, way).then_some(&began),
                 None,
                 &mut DroppedOn::none(0),
                 #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
@@ -4256,9 +4268,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             report,
         );
+        let began = crate::engine::room_wait::DropWait::carrying(put.payload.len());
         let sent = self.put_on_group_rows(
             &put,
-            droppable,
+            droppable.then_some(&began),
             groups_to.copied(),
             &mut DroppedOn::none(0),
             #[cfg(all(wz_send_waits, feature = "multicast-beside-unicast"))]
@@ -4734,7 +4747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sent = if *joins_groups {
             self.put_on_group_rows(
                 &group_put,
-                droppable,
+                droppable.then(|| wait.began()),
                 groups_to.copied(),
                 &mut refused,
                 #[cfg(wz_send_waits)]
@@ -5644,7 +5657,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The leg a pass of `legs` sends each face, after the passes `again` names, and the wait its place
     /// is tried within. A droppable put's first pass is dropped where another holder has a face's place
     /// or a wait stands ahead of it there, as its queue profile drops it (`Self::on_face_legs`); a pass
-    /// after it is of a put that waits, as a blocking one's is, and takes the place as one does.
+    /// after it is of a put that waits, and takes the place as a blocking one does, but where a put may be
+    /// laid for a face: it waits for no place past its one wait then, on any pass.
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn pass_of<'p, 'l, 'a>(
@@ -5661,7 +5675,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             FaceSend::Probe
         };
-        let drops = (legs.droppable && again.is_none()).then(|| legs.wait.began());
+        let drops =
+            (legs.droppable && (cfg!(wz_lays_puts) || again.is_none())).then(|| legs.wait.began());
         let on = PassLeg {
             session: self,
             legs,

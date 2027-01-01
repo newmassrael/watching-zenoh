@@ -332,10 +332,17 @@ impl DropWait {
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
     #[cfg(wz_behind_waiters)]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
+        whole_us.saturating_sub(now_us.saturating_sub(self.from_us(now_us)))
+    }
+
+    /// When the wait began, which it does at `now_us` where it had not: a wait for the links' room
+    /// (`Spending`) goes on from there, and every turn and wait of the message after it from there too.
+    #[cfg(any(wz_behind_waiters, wz_send_waits))]
+    fn from_us(&self, now_us: u64) -> u64 {
         if self.began_us.get() == 0 {
             self.began_us.set(now_us.max(1));
         }
-        whole_us.saturating_sub(now_us.saturating_sub(self.began_us.get()))
+        self.began_us.get().min(now_us)
     }
 
     /// What of `whole_us` a turn on a held send place, or on the held send lock, may take at
@@ -349,16 +356,6 @@ impl DropWait {
     fn turn_us(&self, whole_us: u64, now_us: u64) -> u64 {
         let look_us = wz_runtime_coop::session_drive::LOOK_US.min(whole_us);
         self.left_us(whole_us, now_us).max(look_us)
-    }
-
-    /// When the wait began, or `now_us` where it has not: asked once, as the wait goes on by a
-    /// deadline of its own (`Spending`), which is made whole again from the time it is.
-    #[cfg(wz_send_waits)]
-    fn goes_on_from_us(&self, now_us: u64) -> u64 {
-        match self.began_us.replace(0) {
-            0 => now_us,
-            from_us => from_us.min(now_us),
-        }
     }
 }
 
@@ -585,8 +582,8 @@ impl SendWait {
         }
     }
 
-    /// The wait of a put its groups had no room for on a first pass made with no wait: `began` is that
-    /// pass's own where the put may be dropped, `took` says whether a group took the put, and `chain`
+    /// The wait of a put its groups had no room for on a first pass made with no wait: `began` is the
+    /// put's own where it may be dropped, `took` says whether a group took the put, and `chain`
     /// how many fragments left of the furthest chain a group keeps for it, `None` where none does.
     #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
     pub(super) fn after_first(self, began: Drops<'_>, took: bool, chain: Option<usize>) -> Self {
@@ -917,6 +914,35 @@ impl SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     pub(super) fn droppable(&self) -> bool {
         self.droppable.get()
+    }
+
+    /// When the wait for the links' room a hold of the session at `now_us` makes the deadline of began:
+    /// where the one wait of a message that may be dropped did, whatever of it went by on a turn, behind
+    /// another's wait or on other links before ([`DropWait`]), and now for any other.
+    #[cfg(wz_send_waits)]
+    fn from_us(&self, now_us: u64) -> u64 {
+        #[cfg(feature = "push")]
+        if self.droppable() {
+            return self.began.from_us(now_us);
+        }
+        now_us
+    }
+
+    /// None of what the wait spent is the message's: it is whole again from its next hold of the session
+    /// on.
+    #[cfg(wz_send_waits)]
+    fn begins_anew(&self, spending: &mut Option<Spending>) {
+        #[cfg(feature = "push")]
+        if spending.is_some() {
+            self.began.began_us.set(0);
+        }
+        *spending = None;
+    }
+
+    /// Whether a link keeps a chain of the message, whose next fragment only its sender sends.
+    #[cfg(wz_lays_puts)]
+    pub(super) fn has_begun(&self) -> bool {
+        self.sent.get() != 0
     }
 
     /// The message may be dropped, as its sender finds only once it waits: a get's request, whose
@@ -2323,7 +2349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = core.0.now_us();
         let config = &core.0.engine.config;
         if wait.turned_to_the_end() {
-            *spending = None;
+            wait.begins_anew(spending);
         }
         #[cfg(wz_holds_chains)]
         if wait.waits_out_declarations()
@@ -2333,7 +2359,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 spending.as_ref().map(|spent| spent.from_us),
             )
         {
-            *spending = None;
+            wait.begins_anew(spending);
         }
         // A lowlatency transport has no block-first
         // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) fn send(`): its links
@@ -2345,10 +2371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_drop_marks)]
         let begins = spending.is_none();
         let spending = spending.get_or_insert_with(|| {
-            #[cfg(feature = "push")]
-            let from_us = wait.began.goes_on_from_us(now_us);
-            #[cfg(not(feature = "push"))]
-            let from_us = now_us;
+            let from_us = wait.from_us(now_us);
             Spending::new(
                 wait.deadline(
                     &config.tx_queue,
@@ -2518,7 +2541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of its `wait_before_drop` where that wait has not begun, which begins it, and none on a closed
     /// session.
     #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
-    fn drop_left_us(&self, wait: &DropWait) -> u64 {
+    pub(super) fn drop_left_us(&self, wait: &DropWait) -> u64 {
         self.wait_clock_us()
             .map_or(0, |now_us| wait.left_us(self.wait_before_drop_us, now_us))
     }
@@ -3846,12 +3869,8 @@ mod tests {
         let wait = super::DropWait::new();
         assert_eq!(wait.left_us(100, 1_000), 100, "it begins");
         assert_eq!(wait.left_us(100, 1_060), 40);
-        assert_eq!(wait.goes_on_from_us(1_070), 1_000, "of its own room next");
-        assert_eq!(
-            wait.goes_on_from_us(2_000),
-            2_000,
-            "and whole once made anew"
-        );
+        assert_eq!(wait.from_us(1_070), 1_000, "of its own room next");
+        assert_eq!(wait.left_us(100, 1_080), 20, "and of a turn after it");
         let spent = super::DropWait::new();
         assert_eq!(spent.left_us(100, 0), 100, "at the clock's start too");
         assert_eq!(spent.left_us(100, 101), 0);
