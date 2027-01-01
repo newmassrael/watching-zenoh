@@ -157,8 +157,6 @@ pub const ZEXT_REPLAY_ROUND_ANSWERING: zext_replay_round_phase_t = 2;
 pub const ZEXT_REPLAY_ROUND_ABANDONED: zext_replay_round_phase_t = 3;
 /// The round is over, or no publisher appeared before the round deadline.
 pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_round_phase_t = 4;
-/// What `zext_replay_subscriber_get_phase` answers for a null subscriber or the gravestone.
-pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_round_phase_t = 255;
 
 /// One sample handed to the program: 56 bytes on a 64-bit target. `struct_size` states the bytes
 /// the library filled, so a program built against a later struct reads a field only when it lies
@@ -1624,22 +1622,31 @@ pub unsafe extern "C" fn zext_replay_subscriber_poll(
     })
 }
 
-/// Where the round stands: `ZEXT_REPLAY_ROUND_IDLE`, `_ASKING`, `_ANSWERING`, `_ABANDONED` or
-/// `_LIVE`, or `ZEXT_REPLAY_NO_SUBSCRIBER` for a null subscriber or the gravestone.
+/// Where the round stands, written to `out`: `ZEXT_REPLAY_ROUND_IDLE`, `_ASKING`, `_ANSWERING`,
+/// `_ABANDONED` or `_LIVE`. `Z_ERR_NULL` for a null subscriber, the gravestone or a null `out`;
+/// `out` is 0 on an error.
 ///
 /// # Safety
-/// `this_` is null or a loaned subscriber.
+/// `this_` is null or a loaned subscriber; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_subscriber_get_phase(
     this_: *const zext_loaned_replay_subscriber_t,
-) -> zext_replay_round_phase_t {
-    guard_val(|| {
+    out: *mut zext_replay_round_phase_t,
+) -> ZResult {
+    guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
+        *out = 0;
         let Some(handle) = handle_of(this_) else {
-            return ZEXT_REPLAY_NO_SUBSCRIBER;
+            return Z_ERR_NULL;
         };
         match locked(&handle.shared.state).round.as_ref() {
-            Some(round) => phase_code(round.phase()),
-            None => ZEXT_REPLAY_NO_SUBSCRIBER,
+            Some(round) => {
+                *out = phase_code(round.phase());
+                Z_OK
+            }
+            None => Z_ERR_NULL,
         }
     })
 }
@@ -2005,7 +2012,6 @@ mod tests {
             phase_code(Phase::Live),
         ];
         assert_eq!(codes, [0, 1, 2, 3, 4]);
-        assert!(!codes.contains(&ZEXT_REPLAY_NO_SUBSCRIBER));
     }
 
     /// The door takes the program's closure and receiver on every path: each refusal runs the
@@ -2115,9 +2121,15 @@ mod tests {
                 "no closure"
             );
             let after_refusals = DROPS.load(Ordering::SeqCst);
+            let mut phase = u8::MAX;
             assert_eq!(
-                zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this)),
-                ZEXT_REPLAY_NO_SUBSCRIBER
+                zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this), &mut phase),
+                Z_ERR_NULL
+            );
+            assert_eq!(phase, 0);
+            assert_eq!(
+                zext_replay_subscriber_get_phase(core::ptr::null(), core::ptr::null_mut()),
+                Z_ERR_NULL
             );
             assert_eq!(
                 zext_replay_subscriber_poll(zext_replay_subscriber_loan(&this)),

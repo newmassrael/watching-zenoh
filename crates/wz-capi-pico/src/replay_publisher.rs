@@ -158,8 +158,6 @@ pub const ZEXT_REPLAY_SERVING_IDLE: zext_replay_serving_phase_t = 0;
 pub const ZEXT_REPLAY_SERVING_ANSWERING: zext_replay_serving_phase_t = 1;
 /// The last answer ended and a link is owed frames still.
 pub const ZEXT_REPLAY_SERVING_RELEASING: zext_replay_serving_phase_t = 2;
-/// What `zext_replay_publisher_get_phase` answers for a null cache or the gravestone.
-pub const ZEXT_REPLAY_NO_CACHE: zext_replay_serving_phase_t = 255;
 
 /// How a cache is laid out.
 #[repr(C)]
@@ -2239,22 +2237,31 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
     })
 }
 
-/// Where the cache stands: `ZEXT_REPLAY_SERVING_IDLE`, `_ANSWERING` or `_RELEASING`, or
-/// `ZEXT_REPLAY_NO_CACHE` for a null cache or the gravestone.
+/// Where the cache stands, written to `out`: `ZEXT_REPLAY_SERVING_IDLE`, `_ANSWERING` or
+/// `_RELEASING`. `Z_ERR_NULL` for a null cache, the gravestone or a null `out`; `out` is 0 on an
+/// error.
 ///
 /// # Safety
-/// `this_` is null or a loaned cache.
+/// `this_` is null or a loaned cache; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_get_phase(
     this_: *const zext_loaned_replay_publisher_t,
-) -> zext_replay_serving_phase_t {
-    guard_val(|| {
+    out: *mut zext_replay_serving_phase_t,
+) -> ZResult {
+    guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
+        *out = 0;
         let Some(handle) = handle_of(this_) else {
-            return ZEXT_REPLAY_NO_CACHE;
+            return Z_ERR_NULL;
         };
         match locked(&handle.shared.cache).as_ref() {
-            Some(cache) => phase_code(cache.phase()),
-            None => ZEXT_REPLAY_NO_CACHE,
+            Some(cache) => {
+                *out = phase_code(cache.phase());
+                Z_OK
+            }
+            None => Z_ERR_NULL,
         }
     })
 }
@@ -3937,9 +3944,15 @@ mod tests {
                 Z_ERR_NULL
             );
             assert!(!zext_internal_replay_publisher_check(&this));
+            let mut phase = u8::MAX;
             assert_eq!(
-                zext_replay_publisher_get_phase(zext_replay_publisher_loan(&this)),
-                ZEXT_REPLAY_NO_CACHE
+                zext_replay_publisher_get_phase(zext_replay_publisher_loan(&this), &mut phase),
+                Z_ERR_NULL
+            );
+            assert_eq!(phase, 0);
+            assert_eq!(
+                zext_replay_publisher_get_phase(core::ptr::null(), core::ptr::null_mut()),
+                Z_ERR_NULL
             );
             assert_eq!(
                 zext_replay_publisher_record(

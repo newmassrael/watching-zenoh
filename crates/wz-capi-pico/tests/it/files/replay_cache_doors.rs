@@ -371,7 +371,15 @@ impl Listener {
     }
 
     unsafe fn phase(&self) -> u8 {
-        zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&self.subscriber))
+        let mut phase = u8::MAX;
+        assert_eq!(
+            zext_replay_subscriber_get_phase(
+                zext_replay_subscriber_loan(&self.subscriber),
+                &mut phase
+            ),
+            Z_OK
+        );
+        phase
     }
 
     unsafe fn counts(&self) -> zext_replay_subscriber_counts_t {
@@ -403,6 +411,13 @@ impl Listener {
         assert!(!zext_internal_replay_subscriber_check(&self.subscriber));
         world.close(self.session);
     }
+}
+
+/// Where the cache stands, as the door writes it.
+unsafe fn publisher_phase(cache: *const zext_loaned_replay_publisher_t) -> u8 {
+    let mut phase = u8::MAX;
+    assert_eq!(zext_replay_publisher_get_phase(cache, &mut phase), Z_OK);
+    phase
 }
 
 fn replays(got: &[Got]) -> Vec<u64> {
@@ -568,7 +583,7 @@ fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
         });
         assert!(listener.seen.lock().unwrap().is_empty());
         assert_eq!(
-            zext_replay_publisher_get_phase(zext_replay_publisher_loan(&only.cache)),
+            publisher_phase(zext_replay_publisher_loan(&only.cache)),
             ZEXT_REPLAY_SERVING_IDLE,
             "the answer is over and nothing was held"
         );

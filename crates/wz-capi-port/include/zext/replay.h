@@ -42,8 +42,6 @@ typedef uint8_t zext_replay_serving_phase_t;
 #define ZEXT_REPLAY_SERVING_IDLE ((zext_replay_serving_phase_t)0)
 #define ZEXT_REPLAY_SERVING_ANSWERING ((zext_replay_serving_phase_t)1)
 #define ZEXT_REPLAY_SERVING_RELEASING ((zext_replay_serving_phase_t)2)
-/* a NULL or dropped publisher */
-#define ZEXT_REPLAY_NO_CACHE ((zext_replay_serving_phase_t)255)
 
 /* Where a subscriber's round stands (zext_replay_subscriber_get_phase): its
  * numbers mean nothing of a publisher's cache. */
@@ -53,8 +51,6 @@ typedef uint8_t zext_replay_round_phase_t;
 #define ZEXT_REPLAY_ROUND_ANSWERING ((zext_replay_round_phase_t)2)
 #define ZEXT_REPLAY_ROUND_ABANDONED ((zext_replay_round_phase_t)3)
 #define ZEXT_REPLAY_ROUND_LIVE ((zext_replay_round_phase_t)4)
-/* a NULL or dropped subscriber */
-#define ZEXT_REPLAY_NO_SUBSCRIBER ((zext_replay_round_phase_t)255)
 
 /* How a session answers a replay query: its replay-reply-shape policy. */
 typedef uint8_t zext_replay_shape_kind_t;
@@ -299,9 +295,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_serve(
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
 
-/* ZEXT_REPLAY_SERVING_*, or ZEXT_REPLAY_NO_CACHE. */
-ZEXT_API zext_replay_serving_phase_t ZEXT_CALL
-zext_replay_publisher_get_phase(const zext_loaned_replay_publisher_t *this_);
+/* Where the cache stands, ZEXT_REPLAY_SERVING_*, written to out; out means
+ * something on Z_OK alone, and is 0 on an error. Z_OK; ZEXT_ERR_NULL for a NULL
+ * or dropped publisher or a NULL out. */
+ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_get_phase(
+    const zext_loaned_replay_publisher_t *this_,
+    zext_replay_serving_phase_t *out);
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_publisher_get_counts(const zext_loaned_replay_publisher_t *this_,
                                  zext_replay_publisher_counts_t *out);
@@ -471,9 +470,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new_in(
  * had no listener to spare then (declarations_lost). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_poll(const zext_loaned_replay_subscriber_t *this_);
-/* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */
-ZEXT_API zext_replay_round_phase_t ZEXT_CALL
-zext_replay_subscriber_get_phase(const zext_loaned_replay_subscriber_t *this_);
+/* Where the round stands, ZEXT_REPLAY_ROUND_*, written to out; out means
+ * something on Z_OK alone, and is 0 on an error. Z_OK; ZEXT_ERR_NULL for a NULL
+ * or dropped subscriber or a NULL out. */
+ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_get_phase(
+    const zext_loaned_replay_subscriber_t *this_,
+    zext_replay_round_phase_t *out);
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_get_counts(const zext_loaned_replay_subscriber_t *this_,
                                   zext_replay_subscriber_counts_t *out);
@@ -513,9 +515,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_serve_t)(
     const zext_loaned_replay_publisher_t *this_,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
-typedef zext_replay_serving_phase_t (
-    ZEXT_CALL *zext_pfn_replay_publisher_get_phase_t)(
-    const zext_loaned_replay_publisher_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_get_phase_t)(
+    const zext_loaned_replay_publisher_t *this_,
+    zext_replay_serving_phase_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_get_counts_t)(
     const zext_loaned_replay_publisher_t *this_,
     zext_replay_publisher_counts_t *out);
@@ -544,9 +546,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_new_in_t)(
     const zext_replay_subscriber_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_poll_t)(
     const zext_loaned_replay_subscriber_t *this_);
-typedef zext_replay_round_phase_t (
-    ZEXT_CALL *zext_pfn_replay_subscriber_get_phase_t)(
-    const zext_loaned_replay_subscriber_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_get_phase_t)(
+    const zext_loaned_replay_subscriber_t *this_,
+    zext_replay_round_phase_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_get_counts_t)(
     const zext_loaned_replay_subscriber_t *this_,
     zext_replay_subscriber_counts_t *out);

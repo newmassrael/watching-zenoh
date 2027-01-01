@@ -293,10 +293,16 @@ static int publish(const zext_loaned_replay_publisher_t *cache, const zext_loane
     return rc == Z_OK && dispatch == ZEXT_REPLAY_SENT;
 }
 
+/* The subscriber's phase, or 255 when the call is refused. */
+static unsigned phase_of(const zext_loaned_replay_subscriber_t *subscriber) {
+    zext_replay_round_phase_t phase;
+    return zext_replay_subscriber_get_phase(subscriber, &phase) == Z_OK ? (unsigned)phase : 255u;
+}
+
 static int poll_until(const zext_loaned_replay_subscriber_t *subscriber, int phase, int count) {
     for (int i = 0; i < 1000; i++) {
         zext_replay_subscriber_poll(subscriber);
-        if ((phase < 0 || zext_replay_subscriber_get_phase(subscriber) == phase) && handed_count() >= count) return 1;
+        if ((phase < 0 || phase_of(subscriber) == (unsigned)phase) && handed_count() >= count) return 1;
         z_sleep_ms(10);
     }
     return 0;
@@ -440,7 +446,7 @@ int main(int argc, char **argv) {
                 const zext_loaned_replay_subscriber_t *sub = zext_replay_subscriber_loan(&subscriber);
                 CHECK(poll_until(sub, ZEXT_REPLAY_ROUND_LIVE, DEPTH),
                       "the round did not end with the history handed on (phase %u, %d frames)",
-                      (unsigned)zext_replay_subscriber_get_phase(sub), handed_count());
+                      phase_of(sub), handed_count());
                 for (unsigned n = SENT_BEFORE; n < SENT_BEFORE + LIVE; n++) {
                     CHECK(publish(pub_cache, tx, n), "frame %u was not put", n);
                 }

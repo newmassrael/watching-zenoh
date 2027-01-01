@@ -880,7 +880,7 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
     zext_replay_round_phase_t phase = ZEXT_REPLAY_ROUND_IDLE;
     for (int waited = 0; waited < WAIT_MS; waited += STEP_MS) {
         zext_replay_subscriber_poll(loaned);
-        phase = zext_replay_subscriber_get_phase(loaned);
+        if (zext_replay_subscriber_get_phase(loaned, &phase) != Z_OK) break;
         if (phase == ZEXT_REPLAY_ROUND_LIVE || phase == ZEXT_REPLAY_ROUND_ABANDONED) break;
         z_sleep_ms(STEP_MS);
     }
