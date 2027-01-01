@@ -1,11 +1,49 @@
 {
- "about": "The capacities of the pico C library are data, not code (R4800, debt-pico-preset-table-in-code; the gate is scripts/lib/capacity_text_gate.py, Layer C1cs). Each case is built with every bound limit at the build's defaults and again at the values the Kconfig fragment `small` gives (an MCU image's), and its text is read function by function (`nm -S -C`, an integer argument of a generic list read as `N`). `carried` holds, per case, each function whose bytes still differ between the two and by how many: a ratchet, lowered or dropped in the commit that takes the bytes back, never raised. A function that differs and is not carried fails, as does one past its row or a row above its difference. The end state is an empty `carried`: a table's walk is one body over a slice, its capacity is the storage's and the session's snapshot's, as the arena-lent tables (`bounded::Lent`) already are.",
+ "about": "The capacities of the pico C library are data, not code (R4800, debt-pico-preset-table-in-code; the gate is scripts/lib/capacity_text_gate.py, Layer C1cs). Each case is built with every bound limit at the build's defaults and again at the values the Kconfig fragment `small` gives (an MCU image's), and its text is read function by function (`nm -S -C`, an integer argument of a generic list read as `N`). `carried` holds, per case, each function whose bytes still differ between the two and by how many: a ratchet, lowered or dropped in the commit that takes the bytes back, never raised. `structures` holds the few structures a bound turns on once it passes a threshold: the const the code asks and its file, the limits it compares and their thresholds, which the gate reads back from the source and holds to be passed at the large capacities and not at the small, the functions charged to it, why it is there, and per case the most bytes it may take, `null` until a run has read them. A function that differs and is neither a structure's nor carried fails, as does one past its row. The end state is an empty `carried`: a table's walk is one body over a slice, its capacity is the storage's and the session's snapshot's, as the arena-lent tables (`bounded::Lent`) already are.",
  "cases": [
   "pico-api-coop-nostd",
   "pico-peer-coop",
   "pico-client-coop-nostd"
  ],
  "small": "deploy/zephyr-capi-pico/prj.conf",
+ "structures": [
+  {
+   "name": "the tree of a long table of a peer's rows",
+   "file": "crates/wz-session-core/src/row_pool.rs",
+   "const": "INDEXES",
+   "past": {"MAX_REMOTE_DECLS": 16, "MAX_PEER_KEYEXPR_ALIASES": 16},
+   "bodies": ["wz_session_core::row_pool::RawRows::", "wz_session_core::row_pool::RawWalk::"],
+   "why": "A peer that may declare more than a walk is cheap over has its rows found by their ids in a tree, in the logarithm of the rows; a build that holds a peer to fewer walks them and carries no tree.",
+   "bytes": {"pico-api-coop-nostd": null, "pico-peer-coop": null, "pico-client-coop-nostd": null}
+  },
+  {
+   "name": "the rows the peers share",
+   "file": "crates/wz-session-core/src/row_pool.rs",
+   "const": "SHARES",
+   "past": {"MAX_REMOTE_DECLS": 16, "MAX_PEER_KEYEXPR_ALIASES": 16, "MAX_INBOUND_SUB_INTERESTS": 16},
+   "bodies": ["wz_session_core::row_pool::RawRows::past_of_one", "wz_session_core::row_pool::RawRows::past_kept"],
+   "why": "A table that may hold more rows than its pool keeps for it takes the others of rows the tables share, counted so that no peer takes them all; a table that may not never asks.",
+   "bytes": {"pico-api-coop-nostd": null, "pico-peer-coop": null, "pico-client-coop-nostd": null}
+  },
+  {
+   "name": "the replies held past the hold's table",
+   "file": "crates/wz-session-core/src/reply_hold.rs",
+   "const": "MANY_REPLIES",
+   "past": {"MAX_PENDING_REPLIES": 8},
+   "bodies": ["wz_session_core::reply_hold::"],
+   "why": "A session that may hold more replies than its first few has the rest in its key arena, in runs laid as they are needed, so an open reserves no row of them; a build that holds fewer has every row in the table.",
+   "bytes": {"pico-api-coop-nostd": null, "pico-peer-coop": null, "pico-client-coop-nostd": null}
+  },
+  {
+   "name": "the blocks of an advanced subscriber's sources",
+   "file": "crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs",
+   "const": "MANY_SOURCES",
+   "past": {"MAX_ADVANCED_SOURCES": 16},
+   "bodies": ["wz_ext_pubsub::advanced_subscriber::state::sources::"],
+   "why": "A subscriber that may order more sources than its own part has rows takes the others in blocks as their sources are met, so one of few publishers pays for few; a build that orders fewer has every row in the part.",
+   "bytes": {"pico-api-coop-nostd": null, "pico-peer-coop": null, "pico-client-coop-nostd": null}
+  }
+ ],
  "carried": {
   "pico-api-coop-nostd": {
    "<wz_capi_coop::engine::Session<wz_runtime_coop::ip_stack::IpLinks<wz_runtime_posix::net::PosixUdpSocket, wz_runtime_posix::stream::PosixTcpDial, wz_runtime_coop::stream_link::NoDial, wz_capi_coop::host_group::HostGroups<wz_runtime_posix::net::PosixUdpSocket>, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>, wz_runtime_coop::session_drive::WaitedByOwner, wz_runtime_coop::ip_link::ClosedSet<wz_session_mcu::group_drive::driver::GroupLinkDriver<wz_session_mcu::group_drive::stage::GroupSender<wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>, wz_capi_coop::engine::group::DriverPace<wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>, wz_runtime_coop::link_storage::HeapTx>>>, wz_runtime_posix::PosixClock>>::assemble::<wz_capi_coop::arena::OpenRegions<[core::result::Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; 4]>, wz_runtime_posix::PosixEntropy>": 26,
@@ -21,7 +59,6 @@
    "<wz_session_core::bounded::Arena>::place_with::<wz_session_core::face_plane::FacePlane<wz_capi_coop::engine::CoopLocks>, <wz_session_core::face_plane::FacePlane<wz_capi_coop::engine::CoopLocks>>::place_in::{closure#0}>": 2,
    "<wz_session_core::declare::liveliness_subscriber::PeerTokens<wz_session_core::bounded::Lent>>::news_undeclared::<wz_codecs::ext_entry::ExtEntryView, wz_session_core::bounded::Lent, wz_session_core::bounded::Lent>": 6,
    "<wz_session_core::declare::liveliness_subscriber::PeerTokens<wz_session_core::bounded::Lent>>::take_lost": 3,
-   "<wz_session_core::reply_hold::HeldReplies<wz_session_core::slot_map::Handle<wz_session_core::session_tables::kind::PendingGet>, wz_session_core::bounded::Lent>>::forget": 2,
    "<wz_session_core::session_tables::SessionTables<wz_capi_coop::engine::CoopRows, wz_session_core::bounded::Lent>>::limit_to": 20,
    "<wz_session_core::slot_observer::SlotObserverOf<wz_capi_coop::engine::registry::CoopSinks, wz_session_core::bounded::Lent, wz_capi_coop::engine::registry::NoWatch>>::drain_declare_replies::<wz_session_core::response_sink::FaceSink<&wz_session_core::session_actions::SessionLinkActions<wz_runtime_coop::runtime_impl::CoopRuntime<wz_runtime_posix::PosixClock, wz_runtime_coop::ip_link::IpLink<wz_runtime_posix::net::PosixUdpSocket, wz_runtime_posix::stream::PosixTcpSocket, wz_runtime_coop::stream_link::NoStream, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>, wz_runtime_coop::session_drive::WaitedByOwner, wz_session_mcu::group_drive::driver::GroupLinkDriver<wz_session_mcu::group_drive::stage::GroupSender<wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>, wz_capi_coop::engine::group::DriverPace<wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>, wz_runtime_coop::link_storage::HeapTx>>, wz_runtime_coop::sync::LinksLent<wz_runtime_coop::sync::ManyThreads>>, wz_runtime_coop::time::CoopTime<wz_runtime_posix::PosixClock>>, &wz_session_core::multicast_reply_sink::MulticastReplySink<wz_capi_coop::engine::group::RowReplies<wz_runtime_coop::ip_link::IpLink<wz_runtime_posix::net::PosixUdpSocket, wz_runtime_posix::stream::PosixTcpSocket, wz_runtime_coop::stream_link::NoStream, wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>, wz_runtime_coop::session_drive::WaitedByOwner, wz_session_mcu::group_drive::driver::GroupLinkDriver<wz_session_mcu::group_drive::stage::GroupSender<wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>, wz_capi_coop::engine::group::DriverPace<wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>, wz_runtime_coop::link_storage::HeapTx>>, wz_runtime_posix::PosixClock, wz_runtime_posix::multicast::HostGroupTransport<wz_runtime_posix::net::PosixUdpSocket>>>>, wz_session_core::bounded::Lent>": 3,
    "wz_capi_coop::engine::registry::admit_to": 81,

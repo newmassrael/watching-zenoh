@@ -70,15 +70,18 @@ const APART: bool = crate::key_arena::KEEPS_APART;
 /// The replies a hold's rows are laid out for, those past its table among them.
 const MOST_ROWS: usize = caps::MAX_PENDING_REPLIES;
 
+/// The rows of the table of a hold that may hold more past it.
+const FEW_ROWS: usize = 8;
+
+/// Whether a session of the build may hold more replies than such a table has rows.
+const MANY_REPLIES: bool = caps::MAX_PENDING_REPLIES > FEW_ROWS;
+
 /// The rows of a session's own table of held replies, which it is given as it opens: the build's
 /// `MAX_PENDING_REPLIES`, or the first few of them where the rest may lie in its key arena.
-pub const HELD_ROWS: usize = {
-    let few = 8;
-    if APART && MOST_ROWS > few {
-        few
-    } else {
-        MOST_ROWS
-    }
+pub const HELD_ROWS: usize = if APART && MANY_REPLIES {
+    FEW_ROWS
+} else {
+    MOST_ROWS
 };
 
 /// The runs the rows past the table lie in, each as many rows as all before it: as many as reach
