@@ -963,8 +963,7 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 /// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). It is so of one that said the token in answer
 /// to an ask before, which nothing says it hears the next of. The CONTROLs are its going, told as its
 /// lease ends, and that answer. Turned red by a member asked at its JOINs
-/// (`MulticastDispatcher::note_joined`), by one asked a number of times alone (`AskAgain::APART`), or
-/// by a loss that lets go of the rows (`TokenNews::keeps`).
+/// or a number of times alone (`member_due.scxml`), or by a loss that lets go of the rows (`TokenNews::keeps`).
 #[test]
 fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
     let mut wrong = Vec::new();
