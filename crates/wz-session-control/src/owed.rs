@@ -274,31 +274,33 @@ impl OwedWalk {
         telling: Telling,
         row: DeclaredRow,
     ) -> Option<Self> {
-        tables.owes_row(at, face, row).then(|| Self {
-            ahead: Some(RowAhead {
-                key: tables.key_told_by(row, telling),
-                row: Some(row),
-                next: None,
-            }),
-            ..Self::new(at, face, telling, usize::MAX)
-        })
+        if !tables.owes_row(at, face, row) {
+            return None;
+        }
+        let mut walk = Self::new(at, face, telling, usize::MAX);
+        walk.ahead = Some(RowAhead {
+            key: tables.key_told_by(row, telling),
+            row: Some(row),
+            next: None,
+        });
+        Some(walk)
     }
 
-    /// The walk of the next token the face is owed past the place `from`, which it moves past that
-    /// token, ahead of whatever else the face is owed ([`Self::ahead`]). `None` where it is owed none.
+    /// The next token the face is owed past the place `from`, which it moves past that token: the row
+    /// of a walk ahead of whatever else the face is owed ([`Self::ahead`]). `None` where it is owed
+    /// none.
     // Out of line, for the stack: what the token tells is read and let go of here, and made again by
     // the walk.
     #[inline(never)]
-    pub fn token_ahead<F: RowCallbacks, P: Storage>(
+    pub fn next_token<F: RowCallbacks, P: Storage>(
         tables: &SessionTables<F, P>,
         at: usize,
         face: ToldFace,
         telling: Telling,
         from: &mut usize,
-    ) -> Option<Self> {
+    ) -> Option<DeclaredRow> {
         let mut said: Option<Told<'_>> = None;
-        let row = tables.next_untold_token(at, face, telling, from, &mut said)?;
-        Self::ahead(tables, at, face, telling, row)
+        tables.next_untold_token(at, face, telling, from, &mut said)
     }
 
     /// The next change the face is owed, written in `change`, and what it is owed for, with the

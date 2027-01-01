@@ -30352,7 +30352,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut takes_back: super::TakesBack<'_, U, L, C, Abi>,
     ) -> Option<(U, super::AtWrite)> {
         let mut decided = None;
-        let mut planning = self.plan_decided(key, made, decide, &mut decided)?;
+        // Borrowed where it was answered: one moved out is laid out twice under the write.
+        let mut planned = self.plan_decided(key, made, decide, &mut decided);
+        let planning = planned.as_mut()?;
         let takes = takes_back.is_some();
         let mut take_back =
             |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
@@ -30364,7 +30366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             true => Some(&mut take_back),
             false => None,
         };
-        let written = self.finish_plan(&mut planning, Some(made), key, None, take_back);
+        let written = self.finish_plan(planning, Some(made), key, None, take_back);
         Some((decided?, written))
     }
 
