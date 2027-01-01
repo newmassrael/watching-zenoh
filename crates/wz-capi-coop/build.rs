@@ -91,7 +91,11 @@
 //! place for it, as the cfg `wz_dial_alone` reads it, and one of one thread on that face
 //! waits on its link alone, as the cfg `wz_one_link` reads it. Where another thread's droppable send
 //! could take the room such a wait is for (a read task beside the program's calls), a droppable
-//! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
+//! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it. Such
+//! a send takes the session itself within its one wait too, as the cfg `wz_session_turns` reads it,
+//! where the session's lock keeps a line a thread may stand in for a time (the host's own lock), the
+//! session's clock is read with that lock let go of (`listen`, `group`) and no wait for room holds
+//! the send lock; elsewhere it reads what the session's holder marked itself as.
 //! A build whose every send ends in its call, and one of one face and one thread, keeps nothing of
 //! what its peers were told of its declarations and sends each change as it is made, as the cfg
 //! `wz_told_at_once` reads it.
@@ -239,6 +243,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_hands_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -256,6 +261,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_group_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_group_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
+    println!("cargo:rustc-check-cfg=cfg(wz_session_turns)");
+    println!("cargo:rustc-check-cfg=cfg(wz_state_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
@@ -323,6 +330,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_paced)");
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_beats_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_samples_say_peer)");
+    // The engine states the node whose link each sample came over: where a message names it to the
+    // program, and to an advanced subscriber, whose order of what another session stamped reads it
+    // (`wz-session-core`'s `sample-link-peer`).
+    if set("CARGO_FEATURE_LINK_PEER") || set("CARGO_FEATURE_ADVANCED") {
+        println!("cargo:rustc-cfg=wz_samples_say_peer");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_looks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_narrows)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
@@ -803,6 +817,17 @@ fn main() {
     if lock_turns {
         println!("cargo:rustc-cfg=wz_lock_turns");
     }
+    // What a droppable publish waits for on the session's lock is a part of its one wait before a
+    // drop too (`Session::live_in_turn`), so a holder that does not run holds it up for no longer:
+    // where that lock keeps a line a thread stands in for a time, which the host's does, where the
+    // session's clock is read with the lock let go of, and where no wait for room is made with a
+    // lock held that the publish takes before it.
+    let host_lock = set("CARGO_FEATURE_STD") || set("CARGO_FEATURE_HOST_SYS");
+    let session_turns =
+        behind_waiters && !one_lock && takes_faces && !lock_held_in_room_wait && host_lock;
+    if session_turns {
+        println!("cargo:rustc-cfg=wz_session_turns");
+    }
     // Where sends wait in place, a holder may be waiting for its link's room: a publish marks the
     // face's row while its send holds the place, and a droppable publish that finds the place held
     // tells that send, which its queue profile answers, from a hold of the session's own, which it
@@ -1050,6 +1075,11 @@ fn main() {
     if counts_refused {
         println!("cargo:rustc-cfg=wz_counts_refused");
     }
+    // A take of the session made for a message that waits for room, or that counts what became of it,
+    // says by what wait of the message's it may wait for the session (`StateTurn`).
+    let counts_drops = set("CARGO_FEATURE_LINK_FACTS")
+        && ((face_places && pushes) || (set("CARGO_FEATURE_GROUP") && (face_places || send_lock)));
+    let state_turns = (send_waits && !one_link) || counts_refused || counts_drops;
     // A put that goes on past a wait to faces no pass of that wait asked: those a gateway of its
     // region lets in meanwhile, and those the router sends itself. What the wait's links refused is
     // judged once these are done.
@@ -1136,10 +1166,10 @@ fn main() {
         println!("cargo:rustc-cfg=wz_reach_asks_peer");
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
-    // another send may hold the session, each send of a form that sends under that lock
+    // another send may hold the session and the put waits for no turn on it, each send of a form that sends under that lock
     // (`Session::live_on_link`), and what the groups and the registry of the session's transports
     // counted, read under the same hold.
-    if (pushes && !one_link)
+    if (pushes && !one_link && !session_turns)
         || one_send_place
         || (face_places && !plans)
         || (set("CARGO_FEATURE_TRANSPORT_STATS")
@@ -1278,6 +1308,12 @@ fn main() {
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
             owners = true;
+            // A close whose time ran out leaves the rest of it to the thread that keeps it waiting, as
+            // that thread lets go: a note in the word of the host's lock, for the session's, or the
+            // wake of a face's place, which names the session where each row keeps a record of it.
+            if !send_lock && set("CARGO_FEATURE_TASK_DEADLINES") {
+                println!("cargo:rustc-cfg=wz_close_hands_on");
+            }
             // A path's receive task owns its links' faces.
             if set("CARGO_FEATURE_LINK_TASKS") {
                 println!("cargo:rustc-cfg=wz_path_reads");
@@ -1392,6 +1428,9 @@ fn main() {
     if tokens_first {
         println!("cargo:rustc-cfg=wz_tokens_first");
     }
+    if state_turns || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {
+        println!("cargo:rustc-cfg=wz_state_turns");
+    }
     // A face's sends stand behind something its peer is told first (`Replays::sends_first_at`): the
     // tokens, or the topology list of a session that gossips.
     println!("cargo:rustc-check-cfg=cfg(wz_holds_sends)");
@@ -1457,7 +1496,9 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
-    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
+    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1")
+        && set("CARGO_FEATURE_DECLARE")
+    {
         println!("cargo:rustc-cfg=wz_interest_future");
     }
     for statement in &STATEMENTS {

@@ -1935,17 +1935,19 @@ pub trait BoxedLinkDriver {
 
     /// The frames this link answered sent and its wire never took, dropped as the link ended or gave
     /// up on its wire, and what they carried, since this was last asked: asked of a link that
-    /// writes nothing more, it drops what it holds unwritten first. The default is a link that
+    /// writes nothing more, it drops what it holds unwritten first. So does one its session has
+    /// `given_up`, which is given no further step to write it in. The default is a link that
     /// answers a frame sent once its wire took it, or that keeps no count.
     #[cfg(feature = "link-loss-count")]
-    fn take_unwritten(&self) -> LostFrames {
+    fn take_unwritten(&self, given_up: bool) -> LostFrames {
+        let _ = given_up;
         LostFrames::NONE
     }
 
-    /// What the link's stream took and the peer's host had not acknowledged as the link's close came
-    /// to its limit with a peer that lived and had not ended its stream, since this was last asked:
-    /// none, too, where the peer's host has every byte. The default is a link whose close waits for no
-    /// peer.
+    /// What the link's stream took and the peer's host had not acknowledged as the link closed, at the
+    /// limit of its close or behind a peer that ended the stream or fell silent first, since this was last
+    /// asked: none, too, where the peer's host has every byte. The default is a link whose close waits for
+    /// no peer.
     #[cfg(feature = "link-loss-count")]
     fn take_unacknowledged(&self) -> Unacknowledged {
         Unacknowledged::NONE
@@ -2254,20 +2256,76 @@ impl Carried {
     #[cfg(feature = "link-loss-count")]
     pub const ANSWERED: Self = Self::counted(u16::MAX);
 
-    /// A part of a message alone: a fragment's behind which its chain's last is yet to come.
+    /// No message the link counts, in a frame that is one of the session's all the same: the stop of a
+    /// chain's.
     #[cfg(feature = "link-loss-count")]
-    const PART: u16 = u16::MAX - 1;
+    const NO_MESSAGE: u16 = u16::MAX - 1;
 
-    /// `messages` network messages, or, of none, a part of one (`Self::PART`): no batch holds as
-    /// many as bound the count.
+    /// The first count that says a place in a chain and its priority ([`Self::of_chain`]) and not a
+    /// number of messages.
+    #[cfg(feature = "link-loss-count")]
+    const CHAIN: u16 = Self::NO_MESSAGE - 3 * Self::PRIORITIES;
+
+    #[cfg(feature = "link-loss-count")]
+    const PRIORITIES: u16 = crate::qos::Priority::NUM as u16;
+
+    /// `messages` network messages whole: no batch holds as many as bound the count.
     #[cfg(feature = "link-loss-count")]
     pub const fn messages(messages: u32) -> Self {
-        const MOST: u32 = Carried::PART as u32 - 1;
+        const MOST: u32 = Carried::CHAIN as u32 - 1;
         Self::counted(match messages {
-            0 => Self::PART,
+            0 => Self::NO_MESSAGE,
             1..MOST => messages as u16,
             _ => MOST as u16,
         })
+    }
+
+    /// The fragment at `place` of a chain sent at `priority`, which a send place cuts.
+    #[cfg(all(
+        feature = "link-loss-count",
+        any(
+            test,
+            all(
+                feature = "storage-profile",
+                any(feature = "session-multicast", feature = "session-unicast")
+            )
+        )
+    ))]
+    pub(crate) const fn fragment(place: ChainPlace, priority: crate::qos::Priority) -> Self {
+        let places = (place as u16).wrapping_mul(Self::PRIORITIES);
+        let at = places.wrapping_add(priority.wire_byte() as u16);
+        Self::counted(Self::CHAIN.wrapping_add(at))
+    }
+
+    /// Of a fragment, its place in its chain and the priority of it, which no two chains leave by at
+    /// once: a send place writes one chain to its end, or cuts it, before the next.
+    #[cfg(feature = "link-loss-count")]
+    fn of_chain(self) -> Option<(ChainPlace, u16)> {
+        let at = (self.counts[0].checked_sub(Self::CHAIN))
+            .filter(|_| self.counts[0] < Self::NO_MESSAGE)?;
+        let place = match at / Self::PRIORITIES {
+            0 => ChainPlace::First,
+            1 => ChainPlace::Later,
+            _ => ChainPlace::Last,
+        };
+        Some((place, at % Self::PRIORITIES))
+    }
+
+    /// Whether the bytes left of a frame that carries this are a message's the link counts, `behind`
+    /// being what the frames behind it carry, oldest first. A fragment's are its message's, which its
+    /// chain's last counts: of a chain whose last is not there, cut or never written, the message is
+    /// its sender's to count, and with it what is left of its fragments.
+    #[cfg(feature = "link-loss-count")]
+    fn is_counted(self, behind: impl IntoIterator<Item = Self>) -> bool {
+        match self.of_chain() {
+            None => self.counts[0] != Self::NO_MESSAGE,
+            Some((ChainPlace::Last, _)) => true,
+            Some((_, priority)) => behind
+                .into_iter()
+                .filter_map(Self::of_chain)
+                .find(|&(place, of)| of == priority && place != ChainPlace::Later)
+                .is_some_and(|(place, _)| place == ChainPlace::Last),
+        }
     }
 
     /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
@@ -2283,6 +2341,19 @@ impl Carried {
     }
 }
 
+/// Where a fragment stands in its chain ([`Carried::fragment`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainPlace {
+    /// It begins the chain, and more follow it.
+    First,
+    /// It follows another and ends no message: more follow it, or its chain lost one before it, whose
+    /// message is counted as this one leaves.
+    Later,
+    /// It ends the chain, and with it its message.
+    Last,
+}
+
 /// What a link answered sent and dropped unwritten ([`BoxedLinkDriver::take_unwritten`]).
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2291,7 +2362,8 @@ pub struct LostFrames {
     pub frames: u32,
     /// The network messages they carried.
     pub messages: u32,
-    /// The bytes of the frames the wire never took, their framing among them.
+    /// The bytes of those messages the wire never took, their framing among them: none of a part of a
+    /// message that is not counted here.
     pub bytes: u64,
     /// How many of them are data, not a declaration or an interest.
     #[cfg(feature = "link-loss-detail")]
@@ -2310,18 +2382,27 @@ impl LostFrames {
     };
 
     /// One frame more, which carried `carried` and of which `left` bytes were not written, unless its
-    /// sender answers for it or it carried nothing of a message.
-    pub(crate) fn add(&mut self, carried: Carried, left: usize) {
+    /// sender answers for it or it carried nothing of a message. `behind` is what the frames still held
+    /// behind it carry, oldest first ([`Carried::is_counted`]).
+    pub(crate) fn add(
+        &mut self,
+        carried: Carried,
+        left: usize,
+        behind: impl IntoIterator<Item = Carried>,
+    ) {
         if carried == Carried::ANSWERED || carried == Carried::NONE {
             return;
         }
-        let messages = match carried.counts[0] {
-            Carried::PART => 0,
-            messages => u32::from(messages),
+        let messages = match carried.of_chain() {
+            Some((place, _)) => u32::from(place == ChainPlace::Last),
+            None if carried.counts[0] == Carried::NO_MESSAGE => 0,
+            None => u32::from(carried.counts[0]),
         };
         self.frames = self.frames.saturating_add(1);
         self.messages = self.messages.saturating_add(messages);
-        self.bytes = self.bytes.saturating_add(left as u64);
+        if carried.is_counted(behind) {
+            self.bytes = self.bytes.saturating_add(left as u64);
+        }
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
@@ -2341,7 +2422,7 @@ pub struct NeverLeft {
     pub messages: u64,
     /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
     pub bytes: u64,
-    /// What did leave, of the links whose close gave up on a peer that lived
+    /// What did leave, of the links that closed before their peers' hosts acknowledged it
     /// ([`BoxedLinkDriver::take_unacknowledged`]).
     pub unacknowledged: Unacknowledged,
 }
@@ -2356,8 +2437,9 @@ impl NeverLeft {
     }
 }
 
-/// What the streams of closed links took for peers that lived at the close's limit, and those peers'
-/// hosts had not acknowledged then. An acknowledgement is the host's: what its program read of it only
+/// What the streams of closed links took and their peers' hosts had not acknowledged as each link closed:
+/// at the close's limit, where the peer lived then, or as the peer ended the stream or fell silent first,
+/// which is told of where the stack counts it. An acknowledgement is the host's: what its program read of it only
 /// the end of its stream tells, and what it did not acknowledge may reach it yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Unacknowledged {
@@ -2390,17 +2472,18 @@ pub struct CloseLeft {
     pub never_left: u64,
     /// Which of the two they are, by the word for them.
     pub of: &'static str,
-    /// Their bytes.
+    /// Their bytes, those that were counted: none of a declaration no one could write.
     pub bytes: u64,
+    /// Whether they stayed behind in the close of their session, whatever ended its wait for them, and not
+    /// at the end of a link under a session that stands.
+    pub session_closed: bool,
     /// What did leave.
     pub unacknowledged: Unacknowledged,
-    /// The close's limit, in microseconds, which the peer's host did not acknowledge it within.
-    pub limit_us: u64,
 }
 
 impl CloseLeft {
-    /// Whether there is nothing to say: all that was sent left, and each peer that lived at the limit
-    /// has it in its host.
+    /// Whether there is nothing to say: all that was sent left, and no peer's host is known to lack any of
+    /// it.
     pub fn is_none(&self) -> bool {
         self.never_left == 0 && self.unacknowledged == Unacknowledged::NONE
     }
@@ -2412,15 +2495,23 @@ impl core::fmt::Display for CloseLeft {
             never_left,
             of,
             bytes,
+            session_closed,
             unacknowledged,
-            limit_us,
         } = *self;
-        let limit_ms = limit_us / 1_000;
         if never_left != 0 {
+            write!(f, "{never_left} {of}")?;
+            // No message is of no byte, so none counted says that none could be.
+            if bytes != 0 {
+                write!(f, " of {bytes} bytes")?;
+            }
             write!(
                 f,
-                "{never_left} {of} of {bytes} bytes, taken to be sent, never left: \
-                 their link ended first"
+                ", taken to be sent, never left: {} ended first",
+                if session_closed {
+                    "the close of their session"
+                } else {
+                    "their link"
+                }
             )?;
         }
         if unacknowledged == Unacknowledged::NONE {
@@ -2432,15 +2523,14 @@ impl core::fmt::Display for CloseLeft {
         if unacknowledged.bytes != 0 {
             write!(
                 f,
-                "{} bytes the stream took were not acknowledged by the peer's host within \
-                 {limit_ms} ms: whether they reach it is not known; ",
+                "{} bytes the stream took were not acknowledged by the peer's host before the link \
+                 closed: whether they reach it is not known; ",
                 unacknowledged.bytes
             )?;
         }
         if unacknowledged.untold {
-            write!(
-                f,
-                "nothing tells what the peer's host has acknowledged within {limit_ms} ms; "
+            f.write_str(
+                "nothing tells what the peer's host had acknowledged before the link closed; ",
             )?;
         }
         f.write_str("what it did acknowledge, its program may not have read")
@@ -4593,14 +4683,14 @@ mod tests {
             never_left,
             of: "messages",
             bytes: 40,
+            session_closed: false,
             unacknowledged: Unacknowledged { bytes, untold },
-            limit_us: 10_000_000,
         };
         assert!(left(0, 0, false).is_none());
         let never = "2 messages of 40 bytes, taken to be sent, never left: their link ended first";
-        let held = "7 bytes the stream took were not acknowledged by the peer's host within \
-                    10000 ms: whether they reach it is not known";
-        let untold = "nothing tells what the peer's host has acknowledged within 10000 ms";
+        let held = "7 bytes the stream took were not acknowledged by the peer's host before the \
+                    link closed: whether they reach it is not known";
+        let untold = "nothing tells what the peer's host had acknowledged before the link closed";
         let read = "what it did acknowledge, its program may not have read";
         for (left, parts) in [
             (left(2, 0, false), &[never][..]),
@@ -4611,6 +4701,38 @@ mod tests {
         ] {
             assert!(!left.is_none(), "{left:?}");
             assert_eq!(alloc::format!("{left}"), parts.join("; "));
+        }
+    }
+
+    /// What stayed behind in its session's close is not said to have lost its link, and messages whose
+    /// bytes nothing counted are not said to have none. Turned red by a line that names one reason for
+    /// both ends, or that says a number no one counted.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_line_of_a_close_names_its_own_reason_and_no_byte_it_did_not_count() {
+        let left = |bytes, session_closed| CloseLeft {
+            never_left: 1,
+            of: "messages",
+            bytes,
+            session_closed,
+            unacknowledged: Unacknowledged::NONE,
+        };
+        for (left, line) in [
+            (
+                left(7, true),
+                "1 messages of 7 bytes, taken to be sent, never left: \
+                 the close of their session ended first",
+            ),
+            (
+                left(0, true),
+                "1 messages, taken to be sent, never left: the close of their session ended first",
+            ),
+            (
+                left(7, false),
+                "1 messages of 7 bytes, taken to be sent, never left: their link ended first",
+            ),
+        ] {
+            assert_eq!(alloc::format!("{left}"), line);
         }
     }
 

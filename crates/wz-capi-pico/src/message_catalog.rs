@@ -27,11 +27,11 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows};
-use wz_session_core::bounded::{heap_box, heap_c_string, heap_rows, push_heap_row};
+use wz_heap::{heap_box, heap_c_string, heap_rows, push_heap_row};
 use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, value_into};
 #[cfg(any(
     feature = "e2e-sender",
     feature = "e2e-receiver",
@@ -264,15 +264,20 @@ fn c_keys(catalog: &Catalog) -> Option<Vec<CString>> {
     Some(keys)
 }
 
-/// How many messages the catalog declares; 0 for a null catalog or the gravestone.
+/// Write to `out` how many messages the catalog declares. `Z_ERR_NULL` for a null catalog, the
+/// gravestone or a null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog.
+/// `this_` is null or a loaned catalog; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_message_catalog_len(
+pub unsafe extern "C" fn zext_message_catalog_get_len(
     this_: *const zext_loaned_message_catalog_t,
-) -> usize {
-    guard_val(|| held(this_).map_or(0, |h| h.catalog.messages().len()))
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        let held = held(this_).ok_or(Z_ERR_NULL);
+        value_into(out, held.map(|h| h.catalog.messages().len()))
+    })
 }
 
 /// Write to `out` the index of a match `found` gives, for the doors that look one up.
@@ -435,43 +440,56 @@ pub unsafe extern "C" fn zext_message_catalog_get_entry(
     })
 }
 
-/// Whether `node` publishes or subscribes to message `index`: the `ZEXT_MESSAGE_PUBLISHES` and
-/// `ZEXT_MESSAGE_SUBSCRIBES` bits, 0 for neither, a message or a node the catalog does not have,
-/// a null catalog or the gravestone.
+/// Write to `out` whether `node` publishes or subscribes to message `index`: the
+/// `ZEXT_MESSAGE_PUBLISHES` and `ZEXT_MESSAGE_SUBSCRIBES` bits, 0 for neither. `Z_EINVAL` for a
+/// message or a node the catalog does not have, `Z_ERR_NULL` for a null catalog, the gravestone or a
+/// null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog.
+/// `this_` is null or a loaned catalog; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_catalog_get_direction(
     this_: *const zext_loaned_message_catalog_t,
     index: usize,
     node: usize,
-) -> zext_message_direction_t {
-    guard_val(|| {
-        let Some(message) = held(this_).and_then(|h| h.catalog.messages().get(index)) else {
-            return 0;
-        };
-        let mut bits = 0;
-        if message.publishers.contains(&node) {
-            bits |= ZEXT_MESSAGE_PUBLISHES;
-        }
-        if message.subscribers.contains(&node) {
-            bits |= ZEXT_MESSAGE_SUBSCRIBES;
-        }
-        bits
+    out: *mut zext_message_direction_t,
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            held(this_).ok_or(Z_ERR_NULL).and_then(|h| {
+                let message = h.catalog.messages().get(index).ok_or(Z_EINVAL)?;
+                if node >= h.catalog.nodes().len() {
+                    return Err(Z_EINVAL);
+                }
+                let mut bits = 0;
+                if message.publishers.contains(&node) {
+                    bits |= ZEXT_MESSAGE_PUBLISHES;
+                }
+                if message.subscribers.contains(&node) {
+                    bits |= ZEXT_MESSAGE_SUBSCRIBES;
+                }
+                Ok(bits)
+            }),
+        )
     })
 }
 
-/// The start delay every reception supervisor of the deployment is made with, in milliseconds; 0
-/// when the catalog states none, and for a null catalog or the gravestone.
+/// Write to `out` the start delay every reception supervisor of the deployment is made with, in
+/// milliseconds, 0 when the catalog states none. `Z_ERR_NULL` for a null catalog, the gravestone or a
+/// null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog.
+/// `this_` is null or a loaned catalog; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_catalog_get_supervision_start_delay(
     this_: *const zext_loaned_message_catalog_t,
-) -> u32 {
-    guard_val(|| held(this_).map_or(0, |h| h.catalog.supervision_start_delay_ms()))
+    out: *mut u32,
+) -> ZResult {
+    guarded(|| {
+        let held = held(this_).ok_or(Z_ERR_NULL);
+        value_into(out, held.map(|h| h.catalog.supervision_start_delay_ms()))
+    })
 }
 
 /// The code and the reason of a piece the catalog entry does not give.

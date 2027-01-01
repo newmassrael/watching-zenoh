@@ -2208,7 +2208,7 @@ implies = ["unstable-api"]
 help = "zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors)."
 
 # An encoding read as its id, the id's text and its schema where they lie
-# (zext_encoding_get_parts), and the id's text alone as a C string (zext_encoding_name), for a program
+# (zext_encoding_get_parts), and the id's text alone as a C string (zext_encoding_get_name), for a program
 # without a heap, which zenoh-pico's z_encoding_to_string allocates for. Off by default
 # (docs/design/zext-publication-options.md, section 5).
 [[capability]]
@@ -2219,7 +2219,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_name, wz-own doors)."
+help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_get_name, wz-own doors)."
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
 # on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
@@ -3430,7 +3430,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own)."
+help = "zext_library_get_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own)."
 
 [[capability]]
 id = "capability-query"
@@ -3439,7 +3439,7 @@ kconfig = "WZ_CAP_CAPABILITY_QUERY"
 # MCU presets and the zenoh-pico preset, which has no such door, leave it out. A host program
 # built once may run under libraries of several builds and asks before it calls a door, so the
 # host profiles that carry the extension doors (host-peer-ext, host-peer-ext-admin) turn it on.
-# The ids are declared in every build, and zext_version_info is exported by every build whatever
+# The ids are declared in every build, and zext_library_get_version_info is exported by every build whatever
 # this capability (docs/design/zext-conventions.md, V4 and D1).
 default = "off"
 os_needs = []
@@ -12188,9 +12188,7 @@ is dropped at once and its sender told, under every queue profile. On, it waits
 for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
 that only writes, it waits for its turn within wait_before_drop either way,
 where faces send from places of their own and a send that waits holds none.
-A build without the tx-held-wait capability has only off. The name and both
-values stay: a later build in which neither changes anything still reads them,
-and says once in its log that the policy does nothing there.
+A build without the tx-held-wait capability has only off.
 '''
 
 [policy.basis]
@@ -13951,7 +13949,8 @@ that came while the callback ran for another had no room to be kept, and came by
 no link whose read could stop before it: of the session's own queryables or
 tokens, of a member of a group, or passed on by a router; or where a reply was
 longer than the longest message the session rejoins, or named its key by an id
-the session holds no key of, and "the answer was cut short" where a datagram link or
+the session holds no key of, or came of a node of a group that the session had not
+heard join, and "the answer was cut short" where a datagram link or
 a group lost a message of a node that still owed the end of its answer, as the node's
 next one shows, or a group's message in fragments found no buffer free: nothing says
 what it carried, so the replies may be all there are, and "Not linked yet" where

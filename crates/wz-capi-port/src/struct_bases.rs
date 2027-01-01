@@ -54,6 +54,7 @@ struct_bases! {
     zext_channel_counts_t: 88, 64;
     zext_channel_options_t: 40, 20;
     zext_close_options_t: 40, 24;
+    zext_close_report_t: 40, 40;
     zext_config_plan_t: 696, 588;
     zext_datagram_meta_t: 32, 16;
     zext_declaration_listener_options_t: 16, 8;
@@ -81,7 +82,7 @@ struct_bases! {
     zext_keyexpr_options_t: 16, 16;
     zext_link_cause_t: 16, 12;
     zext_link_report_t: 48, 24;
-    zext_link_settings_t: 112, 112;
+    zext_link_settings_t: 72, 72;
     zext_liveliness_get_options_t: 40, 32;
     zext_liveliness_subscriber_options_t: 16, 16;
     zext_liveliness_token_options_t: 24, 24;

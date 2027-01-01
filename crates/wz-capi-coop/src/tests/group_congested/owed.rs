@@ -40,6 +40,11 @@ use crate::tests::group_wire::{beacon_under, hand_in, params};
 use crate::tests::sim::each_seed;
 use crate::EngineHold;
 
+/// The JOINs a session says as it opens: the first, and those close behind it. A test that reads a
+/// group at rest begins behind the last of them.
+#[cfg(any(feature = "listen", feature = "threads"))]
+const OPENING_JOINS: usize = 1 + wz_session_core::multicast_dispatch::JOINS_BEGUN as usize;
+
 /// The group socket of member 1's stack: it takes every datagram until the one that
 /// carries the `fill_at`th declaration answering `interest` (from 1; none at `0`), which
 /// fills it, and takes none while it is full, answering would-block.
@@ -220,15 +225,52 @@ fn a_keep_alive_the_socket_refuses_leaves_as_a_join_by_the_next_step() {
         let member = turns
             .open_links_under(links, config, policy)
             .expect("the member joins");
-        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open sent its JOIN");
+        turns.until("the JOINs of the open", || {
+            network.beacons_of(1) == OPENING_JOINS
+        });
         gate.full.store(true, SeqCst);
         turns.until("the socket to refuse a KeepAlive", || {
             gate.kept_silent.load(SeqCst) > 0
         });
-        assert_eq!(network.beacons_of(1), 1, "CONTROL: no JOIN left meanwhile");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS,
+            "CONTROL: no JOIN left meanwhile"
+        );
         writable(&gate, &transport);
         turns.turn();
-        assert_eq!(network.beacons_of(1), 2, "the JOIN owed for the KeepAlive");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS + 1,
+            "the JOIN owed for the KeepAlive"
+        );
+        SessionDrive::close(&*member);
+    });
+}
+
+/// A KeepAlive a program sends at a full socket, in a session that keeps no refused datagram for its
+/// group, is owed the session's next step as its JOIN is, which is as good a sign of life: it leaves by
+/// the first step after the socket takes datagrams again. The CONTROLs are that the socket refused the
+/// KeepAlive and that no JOIN left meanwhile. Turned red by a KeepAlive a program sent that is refused
+/// and owed by none (`GroupTx::keep_alive_now`). Run under each seed of `SEEDS`.
+#[cfg(any(feature = "listen", feature = "threads"))]
+#[test]
+fn a_keep_alive_a_program_sends_at_a_full_socket_leaves_as_a_join() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let gate = Arc::new(Gate::default());
+        let (member, transport) =
+            open_refusing_under(&turns, &network, &gate, MulticastSendHold::Off);
+        let before = network.beacons_of(1);
+        gate.full.store(true, SeqCst);
+        assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+        assert_eq!(gate.kept_silent.load(SeqCst), 1, "CONTROL: refused");
+        turns.turn();
+        assert_eq!(network.beacons_of(1), before, "CONTROL: no JOIN left");
+        writable(&gate, &transport);
+        turns.turn();
+        assert_eq!(network.beacons_of(1), before + 1, "the JOIN owed for it");
         SessionDrive::close(&*member);
     });
 }
@@ -265,6 +307,9 @@ fn a_group_whose_stack_is_full_is_due_no_step_until_it_has_room() {
         let member = turns
             .open_links_under(links, config, policy)
             .expect("the member joins");
+        turns.until("the JOINs of the open", || {
+            network.beacons_of(1) == OPENING_JOINS
+        });
         for _ in 0..2 {
             turns.turn();
         }

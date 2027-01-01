@@ -41,6 +41,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::buffer_turns::{passed_over, passes_of_three_faces, Backlog};
 #[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
 use super::ended_look::hold_the_ended_look;
 use super::get::remote_get;
@@ -3533,7 +3534,7 @@ fn a_listeners_declarations_lost_with_their_datagram_are_told_again_on_their_lin
 /// answered as sent under `send-without-link = accept` and counted lost to the link, whichever code
 /// told the end. The CONTROLs are the put before, which is heard and counted by none, and that the
 /// end met a datagram. Turned red by a message to a closed send gate that its link does not count
-/// (`SessionLinkActions::dispatch_network_message_at`), or by a code of an ended socket read as one
+/// (`SessionLinkActions::dispatch_network_message_of`), or by a code of an ended socket read as one
 /// datagram's refusal (`LossRows::lost`), after which the second put is sent. Run under each seed of
 /// `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
@@ -3605,7 +3606,7 @@ fn a_datagram_the_ended_socket_takes_no_more_is_counted_lost_to_its_link() {
 /// the link does not keep (`StreamFlow::send_datagram`), whose session waits out its peer's lease,
 /// by a wait that reads the link's due over its end (`TransportTimers::read_due`), or by a message
 /// to a closed send gate that its link does not count
-/// (`SessionLinkActions::dispatch_network_message_at`). Run under each seed of `SEEDS`.
+/// (`SessionLinkActions::dispatch_network_message_of`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
 #[test]
 fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() {
@@ -3917,111 +3918,6 @@ fn links_that_never_run_dry_hold_no_connection_off_their_port() {
     });
 }
 
-/// What each pass of the reads of a listener with three client faces hands out, in the order it hands
-/// it: the client of each run of puts, a run a step of the client's face. The listener shares
-/// `pool` receive buffers among its faces where the build lends its links their buffers
-/// (`LINKS_SHARE_POOLS`). Each client writes [`TURN_PUTS`] puts before the listener reads, more
-/// than one step of its face takes, so every face holds input until its last put is read; the
-/// listener is read on the test's thread. Each client's puts are checked handed once, in order.
-fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
-    const CLIENTS: u8 = 3;
-    // The client and the put's place in its order, and nothing more: each put is a batch small
-    // enough that a receive buffer read to its end holds more of them than one run of a face's
-    // walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends at its bound
-    // with the rest of its buffer held, and the face keeps that buffer into the next read.
-    const PAYLOAD: usize = 2;
-    let sim = Sim::new(seed);
-    let (listener, endpoint) = world_reader(&sim, |config| {
-        config.max_faces = usize::from(CLIENTS);
-        config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
-    });
-    // Each put with the pass that handed it, which a read of what is there makes several of.
-    type Handed = Vec<(usize, Vec<u8>)>;
-    let heard: Arc<wz_host_sync::Mutex<Handed>> = Arc::default();
-    let (into, hears) = (heard.clone(), EngineHold::downgrade(&listener));
-    listener
-        .declare_entity_on_wire(
-            "demo/f/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let listener = hears.upgrade().expect("the listener stands");
-                    let pass = listener.takes.passes_ended.load(Ordering::SeqCst);
-                    into.lock().push((pass, sample.payload.to_vec()));
-                }),
-            ),
-        )
-        .expect("the listener declares the subscriber");
-    let clients: Vec<HandedSession> = (0..CLIENTS)
-        .map(|at| {
-            arrived(&sim, &listener, usize::from(at) + 1, || {
-                world_client(&sim, &endpoint, 3 + at, 0xc1 + at)
-            })
-        })
-        .collect();
-    for seq in 0..TURN_PUTS {
-        for (at, client) in (0u8..).zip(&clients) {
-            let mut payload = vec![b'.'; PAYLOAD];
-            payload[0] = at;
-            payload[1] = seq;
-            put(client, "demo/f/x", &payload);
-        }
-    }
-    let all = usize::from(TURN_PUTS) * usize::from(CLIENTS);
-    let mut reads = 0;
-    while heard.lock().len() < all {
-        let so_far = heard.lock().len();
-        assert!(
-            reads < all,
-            "every put within as many reads as puts (pool {pool}, seed {seed:#x}): {so_far}"
-        );
-        let _ = SessionDrive::read(&*listener, false);
-        reads += 1;
-    }
-    let heard = heard.lock();
-    // From the first pass that handed a put to the last, one that handed none among them.
-    let (first, last) = (heard[0].0, heard[all - 1].0);
-    let passes: Vec<Vec<u8>> = (first..=last)
-        .map(|pass| {
-            let of_it = heard.iter().filter(|(at, _)| *at == pass);
-            let mut runs: Vec<u8> = of_it.map(|(_, payload)| payload[0]).collect();
-            runs.dedup();
-            runs
-        })
-        .collect();
-    let heard: Vec<&Vec<u8>> = heard.iter().map(|(_, payload)| payload).collect();
-    for at in 0..CLIENTS {
-        let seqs: Vec<u8> = heard
-            .iter()
-            .filter(|payload| payload[0] == at)
-            .map(|payload| payload[1])
-            .collect();
-        assert_eq!(
-            seqs,
-            (0..TURN_PUTS).collect::<Vec<u8>>(),
-            "client {at}'s puts each handed once, in order (pool {pool}, seed {seed:#x})"
-        );
-    }
-    passes
-}
-
-/// The puts each client of [`passes_of_three_faces`] writes.
-const TURN_PUTS: u8 = 48;
-
-/// The passes, of those [`passes_of_three_faces`] recorded, in which client `at` still had puts
-/// waiting when the pass began and was handed none.
-fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
-    let last = passes
-        .iter()
-        .rposition(|runs| runs.contains(&at))
-        .unwrap_or_default();
-    (0..last)
-        .filter(|&pass| !passes[pass].contains(&at))
-        .collect()
-}
-
 /// A listener's read steps each face whose link holds input in its turn, whatever the others hold:
 /// with a receive buffer for each face, every pass of a read steps every face that holds input, once, so
 /// no client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
@@ -4038,8 +3934,17 @@ fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// `SEEDS`.
 #[test]
 fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
+    // Each put a batch small enough that a receive buffer read to its end holds more of them than one
+    // run of a face's walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends
+    // at its bound with the rest of its buffer held, and the face keeps that buffer into the next
+    // read. A callback takes no time.
+    const SMALL: Backlog = Backlog {
+        payload: 2,
+        batch: None,
+        cost_ms: 0,
+    };
     each_seed(|seed| {
-        let own = passes_of_three_faces(seed, 3);
+        let own = passes_of_three_faces(seed, 3, SMALL);
         for at in 0..3 {
             assert!(
                 own.iter().filter(|runs| runs.contains(&at)).count() > 1,
@@ -4062,7 +3967,7 @@ fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
                 "pass {pass} stepped a face twice: {own:?} (seed {seed:#x})"
             );
         }
-        let pooled = passes_of_three_faces(seed, 2);
+        let pooled = passes_of_three_faces(seed, 2, SMALL);
         let mut contended = false;
         for at in 0..3 {
             let over = passed_over(&pooled, at);
@@ -4335,7 +4240,13 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 /// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(
+        not(wz_lays_puts),
+        feature = "link-facts",
+        feature = "admission-retry",
+        all(feature = "shared-key-ids", not(feature = "host-sys"))
+    )
 ))]
 fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
     config.tx_queue.wait_before_drop_us = 0;
@@ -5176,6 +5087,49 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
     });
 }
 
+/// What `run` answers while a thread of the test's own holds the send place of `session`'s face at
+/// place `at`, as a send beside it does: no thread holds two places, so a test that asks for both held
+/// holds one itself inside `run`. The place is let go of once `run` ended, an unwind among the ways,
+/// so a `run` that failed fails the test and leaves no thread waiting.
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(feature = "link-facts", not(wz_lays_puts))
+))]
+fn beside_a_holder_of<U>(session: &IpEngine, at: usize, run: impl FnOnce() -> U) -> U {
+    use wz_host_sync::Parker;
+
+    struct LetsGo<'a>(&'a Parker);
+    impl Drop for LetsGo<'_> {
+        fn drop(&mut self) {
+            self.0.unpark();
+        }
+    }
+
+    let (held, over) = (Parker::new(), Parker::new());
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let up = session.holding_the_send_place_of(at, || {
+                held.unpark();
+                over.park();
+            });
+            // A face with no link holds no place: the test is told of it, and not left to wait.
+            held.unpark();
+            up
+        });
+        held.park();
+        let answer = {
+            let _lets_go = LetsGo(&over);
+            run()
+        };
+        holder
+            .join()
+            .expect("the holder returns")
+            .expect("a client's face holds its link at the holder's place");
+        answer
+    })
+}
+
 /// A droppable put of a listener with two clients that finds a face's send place held by another sender,
 /// and waits for no turn there, is laid for whoever takes the place next, whatever `held-publish-drop`
 /// says: its caller is answered as sent after one take of the session, no link counts it lost, and each
@@ -5192,7 +5146,6 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
 ))]
 #[test]
 fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to_take_it() {
-    use std::sync::Barrier;
     use wz_session_core::policy::HeldPublishDrop;
 
     let drops = [
@@ -5230,30 +5183,12 @@ fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to
                 );
                 (sent, session.takes.core.load(Ordering::SeqCst) - before)
             };
-            // No thread holds two places: the second is held by a thread of the test's own.
-            let (held, done) = (Barrier::new(2), Barrier::new(2));
-            let told = std::thread::scope(|scope| {
-                let holder = scope.spawn(|| {
-                    let waits = || {
-                        held.wait();
-                        done.wait();
-                    };
-                    if both {
-                        session.holding_the_send_place_of(1, waits)
-                    } else {
-                        waits();
-                        Some(())
-                    }
-                });
-                held.wait();
-                let told = session.holding_the_send_place_of(0, publish);
-                done.wait();
-                holder
-                    .join()
-                    .expect("the holder returns")
-                    .expect("the second client's face holds its link at the second place");
-                told
-            });
+            let held_put = || session.holding_the_send_place_of(0, publish);
+            let told = if both {
+                beside_a_holder_of(session, 1, held_put)
+            } else {
+                held_put()
+            };
             assert_eq!(told, Some((Ok(0), 1)), "{case}");
             sim.turns_to_rest();
             let heard_each = [0, 1].map(|at: usize| heard[at].load(Ordering::SeqCst));
@@ -5279,7 +5214,6 @@ fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to
 ))]
 #[test]
 fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
-    use std::sync::Barrier;
     use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
@@ -5310,27 +5244,10 @@ fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
                     .with_congestion_control(CongestionControl::Drop),
             )
         };
-        // No thread holds two places: the second is held by a thread of the test's own until the
-        // put returned.
-        let (held, done) = (Barrier::new(2), Barrier::new(2));
         let session: &IpEngine = &listener;
-        let dropped = std::thread::scope(|scope| {
-            let holder = scope.spawn(|| {
-                session.holding_the_send_place_of(1, || {
-                    held.wait();
-                    done.wait();
-                })
-            });
-            held.wait();
-            let dropped = session.holding_the_send_place_of(0, publish);
-            done.wait();
-            assert!(
-                holder.join().expect("the holder returns").is_some(),
-                "the second client's face holds its link at the second place"
-            );
-            dropped
-        })
-        .expect("a client's face holds its link at the first place");
+        let dropped =
+            beside_a_holder_of(session, 1, || session.holding_the_send_place_of(0, publish))
+                .expect("a client's face holds its link at the first place");
         assert_eq!(dropped, Ok(0), "dropped on both faces, each its link's");
         #[cfg(feature = "link-facts")]
         assert_eq!(

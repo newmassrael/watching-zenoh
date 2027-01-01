@@ -154,7 +154,7 @@ pub(super) fn counted(drops: usize) -> Option<usize> {
 }
 
 /// A member of the world of `seed` with the two waits above, whose beacons are a minute apart, so
-/// none leaves in a test but the first, its policies changed by `select`.
+/// none leaves in a test but those of its opening, which are over, its policies changed by `select`.
 fn open_filling(
     seed: u64,
     select: impl FnOnce(&mut SessionPolicy),
@@ -179,7 +179,7 @@ fn filling_member_of(
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
-    open_member_under(
+    let member = open_member_under(
         sim,
         SESSION_HOST,
         1,
@@ -195,7 +195,9 @@ fn filling_member_of(
             tune(config);
         },
         select,
-    )
+    );
+    sim.opening_passes(|| SessionDrive::step_once(&*member, 0).expect("the session steps"));
+    member
 }
 
 /// The queries of a member that one whose own socket has no room cannot answer each end once the socket
@@ -647,6 +649,144 @@ fn a_groups_window_the_host_refuses_answers_as_the_put_in_it() {
     });
 }
 
+/// A member whose puts the host refuses one after another, for longer than its lease and each well
+/// inside it, stays in its group: its KeepAlives go on beside them, as nothing of a refused put reaches
+/// the line, and the first put the host takes is heard. However it paces its keep-alives. The CONTROLs
+/// are that each put met its refusal and was told so, and that the members knew each other before. Turned
+/// red by a frame its link did not take that counts as the line speaking (`TransportTx::told`,
+/// `TxRoute::emit`).
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_member_whose_puts_the_host_refuses_keeps_its_place_in_the_group() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SubscriberSink};
+    use wz_session_core::policy::KeepAlivePace;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/group/full";
+    const LEASE_MS: u64 = 1_000;
+    const APART_MS: u64 = LEASE_MS / 5;
+    /// EPERM, as Linux numbers it: a filter of the host's, which takes the next datagram or not.
+    const FILTERED: i32 = 1;
+    #[cfg(feature = "keep-alive-after-send")]
+    const PACES: &[KeepAlivePace] = &[KeepAlivePace::Tick, KeepAlivePace::AfterLastSend];
+    #[cfg(not(feature = "keep-alive-after-send"))]
+    const PACES: &[KeepAlivePace] = &[KeepAlivePace::Tick];
+    each_seed(|seed| {
+        for &pace in PACES {
+            let case = format!("{pace:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let member = filling_member_of(
+                &sim,
+                |config| config.groups[0].profile.lease_ms = LEASE_MS,
+                |policy| {
+                    policy
+                        .select_keep_alive_pace(pace)
+                        .expect("a build carrying the pace admits it");
+                },
+            );
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let other = open_member_under(&sim, at, 0xb2, |_| {}, |_| {});
+            let turned = [&other, &member].map(|session| sim.beside(session));
+            let heard: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().push(sample.payload.to_vec());
+            });
+            other
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("the subscriber is declared");
+            let listed = || [&other, &member].map(|member| member.group_member_zids().len());
+            let pass = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.advance_ms(10);
+                    sim.turns_to_rest();
+                }
+            };
+            sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
+            // Past the JOINs a session says again soon after it begins.
+            pass(3 * LEASE_MS);
+            assert_eq!(listed(), [1, 1], "CONTROL: {case}");
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            let put = |value: &[u8]| {
+                member.publish_on_wire_all(KEY, &WireKey::literal(), value, &options)
+            };
+            for nth in 0..3 * LEASE_MS / APART_MS {
+                sim.refuse_next_datagram_of(SESSION_HOST, 0, FILTERED);
+                assert!(put(b"refused").is_err(), "CONTROL: put {nth}, {case}");
+                assert!(!sim.owes_a_refusal(SESSION_HOST), "CONTROL: {nth}, {case}");
+                pass(APART_MS);
+                assert_eq!(listed(), [1, 1], "after put {nth}, {case}");
+            }
+            assert_eq!(put(b"taken"), Ok(0), "{case}");
+            sim.turns_to_rest();
+            assert_eq!(*heard.lock().unwrap(), [b"taken".to_vec()], "{case}");
+            drop(turned);
+            SessionDrive::close(&*other);
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
+/// A member whose program steps its session no more and sends its KeepAlives itself stays in its group for
+/// as long, as its members hear them. The CONTROL is the same member sending none, which the other lets go
+/// of at its lease. Turned red by a program's KeepAlive that reaches the session's links alone
+/// (`Session::send_keep_alive`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_member_its_program_alone_keeps_alive_stays_in_its_group() {
+    use wz_capi_port::PeerLists;
+
+    const LEASE_MS: u64 = 1_000;
+    each_seed(|seed| {
+        for keeps in [true, false] {
+            let sim = Sim::new(seed);
+            let lease = |config: &mut crate::tests::Stated| {
+                config.groups[0].profile.lease_ms = LEASE_MS;
+            };
+            let member = filling_member_of(&sim, lease, |_| {});
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let other = open_member_under(&sim, at, 0xb2, |_| {}, |_| {});
+            let turned = sim.beside(&other);
+            let stepped = sim.beside(&member);
+            let knows = |member: &MemberEngine| member.group_member_zids().len() == 1;
+            sim.turns_with_time(10, "the members to list each other", || {
+                knows(&other) && knows(&member)
+            });
+            drop(stepped);
+            for _ in 0..3 * LEASE_MS / 100 {
+                if keeps {
+                    assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+                }
+                sim.advance_ms(100);
+                sim.turns_to_rest();
+            }
+            assert_eq!(knows(&other), keeps, "it sends its own: {keeps}");
+            drop(turned);
+            SessionDrive::close(&*other);
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
 /// The end of a group's window speaks for every put the window took: where the socket has room again
 /// within a blocking put's wait they leave in one datagram and the end is written, and where it has none
 /// the end is not written once that wait is over, each of them counted lost once. The CONTROLs are that
@@ -687,9 +827,9 @@ fn a_groups_window_of_blocking_puts_leaves_whole_or_is_told_lost() {
                 }
                 assert_eq!(clock.now_us(), started, "CONTROL: {case}");
 
-                let written = member.batch_step(step).written;
+                let written = member.batch_door(step);
                 let took_us = clock.now_us() - started;
-                assert_eq!(written, left, "after {took_us} us, {case}");
+                assert_eq!(written, Ok(left), "after {took_us} us, {case}");
                 assert!(
                     (waits_us..waits_us + LOOKS).contains(&took_us),
                     "{took_us} us, {case}"
@@ -887,6 +1027,8 @@ fn a_put_a_full_group_drops_is_named_dropped_in_its_report() {
                             .expect("a build carrying multicast-send-hold admits it on");
                     },
                 );
+                // Each look of a wait takes its time of the clock, as a host's does.
+                sim.spend_idle_waits();
                 sim.fill_group(GROUP_AT);
                 let put = || {
                     let report = crate::tests::Reported::with_room(2);
@@ -925,6 +1067,8 @@ fn a_put_a_full_group_drops_is_named_dropped_in_its_report() {
 fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() {
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         sim.fill_group(GROUP_AT);
 
         let took = put_with(&sim, &member, CongestionControl::Drop);
@@ -997,6 +1141,8 @@ fn droppable_gets_that_leave_by_their_deadlines_wait_for_a_full_group_once() {
     let short_us = u64::from(SHORT_MS) * 1_000;
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         // One that hears the gets: a group that holds no member is asked nothing.
         let host = std::net::IpAddr::from([10, 0, 0, 9]);
         let hearer = open_member_under(
@@ -1047,6 +1193,71 @@ fn droppable_gets_that_leave_by_their_deadlines_wait_for_a_full_group_once() {
     });
 }
 
+/// A long get that ends by its own deadline while its group's socket has no room leaves nothing on the
+/// group's link, whether the socket took none of the request or its first fragments: once it has room
+/// the next get is written at once. The CONTROLs are that the get waited to its deadline and what the
+/// socket took of it. Turned red by a chain the group's link keeps for a get that comes back no more
+/// (`GroupTx::asks_no_more` in `Session::issue_order`).
+#[cfg(all(feature = "query", wz_request_waits))]
+#[test]
+fn a_long_get_that_ends_on_a_full_group_holds_no_message_after_it() {
+    use wz_capi_port::{GetOf, GetOrder, Refusal, ReplyCallback};
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Within a blocking message's wait for room.
+    const SHORT_MS: u32 = 15;
+    for fits in [0, 2] {
+        each_seed(|seed| {
+            let case = format!("seed {seed:#x}, room for {fits}");
+            let (sim, member) = open_filling(seed, |_| {});
+            // One that hears the gets: a group that holds no member is asked nothing.
+            let host = IpAddr::from([10, 0, 0, 9]);
+            let hearer = open_member_under(&sim, host, 0xb2, |_| {}, |_| {});
+            let _handed = [&member, &hearer].map(|member| sim.beside(member));
+            sim.turns_to_rest();
+            sim.spend_idle_waits();
+            let get = |bytes: usize, timeout_ms: u32| -> Result<usize, Refusal> {
+                let mut opts = QueryOptions::get()
+                    .with_payload(vec![b'l'; bytes])
+                    .with_congestion_control(CongestionControl::Block);
+                opts.timeout_ms = timeout_ms;
+                opts.allowed_destination = Locality::Remote;
+                member.issue_get(
+                    &GetOrder::plain(
+                        "demo/group/asked",
+                        &WireKey::literal(),
+                        GetOf::Query(opts.ask()),
+                    ),
+                    None,
+                    ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+                )
+            };
+            sim.fill_group_behind(GROUP_AT, fits, u64::MAX);
+            let before = sim.sent_to_group(GROUP_AT);
+            let from_us = sim.clock().now_us();
+            let _ = get(12_000, SHORT_MS);
+            let took_us = sim.clock().now_us() - from_us;
+            assert!(
+                (u64::from(SHORT_MS) * 1_000..CLOSE_WAIT).contains(&took_us),
+                "CONTROL: {case}: it waited to its deadline, {took_us} us"
+            );
+            let took = sim.sent_to_group(GROUP_AT);
+            assert_eq!(took, before + fits, "CONTROL: {case}");
+            assert!(
+                !member.keeps_chain_of(&|sender| sender != 0),
+                "{case}: the group's link keeps the request's chain for the get that ended"
+            );
+            sim.drain_group(GROUP_AT);
+            let from_us = sim.clock().now_us();
+            assert_eq!(get(64, 60_000), Ok(1), "{case}: the next get");
+            assert_eq!(sim.clock().now_us(), from_us, "{case}: at once");
+            assert_eq!(sim.sent_to_group(GROUP_AT), took + 1, "{case}: whole");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// A put dropped behind a held frame spends no sequence number, so a member reads no gap where it
 /// was dropped: the held frame and the put after two dropped ones leave numbered one after the
 /// other. The CONTROL is the two drops, each told its caller. Turned red by a place that numbers a
@@ -1058,6 +1269,8 @@ fn a_put_dropped_behind_a_held_frame_spends_no_sequence_number() {
 
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         let mut reader = group_reader();
         sim.fill_group(GROUP_AT);
         put_with(&sim, &member, CongestionControl::Drop);
@@ -1458,6 +1671,7 @@ fn open_on_program_socket_from(
         policy,
     )
     .expect("the member joins");
+    sim.opening_passes(|| SessionDrive::step_once(&*member, 0).expect("the session steps"));
     (socket, transport, member)
 }
 
@@ -1692,7 +1906,7 @@ fn a_full_groups_socket_is_open_until_the_put_that_waits_for_it_lets_go_of_it() 
 /// The socket a close waits on for its full group's room is closed by no other close while the wait names
 /// it: a second close of the session, made by another thread, ends beside the wait, and the socket goes
 /// as the wait lets go of it. The CONTROL is that the second close ran inside the wait. Turned red by a
-/// close that names the group's socket and holds nothing of it (`Session::rest_for_groups`).
+/// close that names the group's socket and holds nothing of it (`Session::rest_for_room`).
 #[cfg(all(wz_behind_waiters, feature = "liveliness"))]
 #[test]
 fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it() {
@@ -1791,6 +2005,8 @@ fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
 fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
+        // Each look of a wait takes its time of the clock, as a host's does.
+        sim.spend_idle_waits();
         sim.fill_group(GROUP_AT);
         put_with(&sim, &member, CongestionControl::Drop);
         assert_eq!(
@@ -1846,6 +2062,8 @@ fn a_put_a_full_group_drops_is_told_the_drop_and_no_lost_link() {
                             .expect("a build carrying multicast-send-hold admits it on");
                     },
                 );
+                // Each look of a wait takes its time of the clock, as a host's does.
+                sim.spend_idle_waits();
                 sim.fill_group(GROUP_AT);
                 // The driver holds this put's frame, which the puts below wait behind.
                 put_with(&sim, &member, CongestionControl::Drop);
@@ -1895,6 +2113,8 @@ fn a_blocking_put_on_a_full_group_ends_at_the_sessions_no_progress_window() {
                         .expect("a build carrying multicast-send-hold admits it on");
                 },
             );
+            // Each look of a wait takes its time of the clock, as a host's does.
+            sim.spend_idle_waits();
             sim.fill_group(GROUP_AT);
             put_with(&sim, &member, CongestionControl::Drop);
 

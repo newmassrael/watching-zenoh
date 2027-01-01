@@ -115,7 +115,7 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
     }
 
     /// Walk `walk`, one that hands the sink no record (`LentWalk::shown_to`): the lock stays held.
-    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    #[cfg(wz_group_frames)]
     pub(crate) fn show(
         &mut self,
         walk: &mut crate::driver_loop::LentWalk<'_>,

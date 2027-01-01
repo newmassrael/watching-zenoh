@@ -15,7 +15,7 @@ use crate::config::ConfigState;
 use crate::object_slot::Placed;
 use crate::process_pool::{Held, OpenRefusal};
 use crate::result::ZResult;
-use wz_capi_coop::arena::AnyMemory;
+use wz_capi_coop::arena::{AnyMemory, ArenaRefused};
 use wz_capi_coop::OpenError;
 use wz_session_core::process_limits::{held_rows, taken_rows, ProcessRows};
 
@@ -24,11 +24,9 @@ pub(crate) enum OpenOf {
     /// The config `z_open` was moved, whose place goes back once the open has read it.
     Session(Placed<ConfigState>),
     /// The program's config, lent for the call to the measure of an open and left as it was.
+    // One address, as the other is: an open is handed down in registers, whatever it is for.
     #[cfg(wz_open_measured)]
-    Measure {
-        config: core::ptr::NonNull<ConfigState>,
-        measure: &'static crate::open_measure::OpenMeasure,
-    },
+    Measure(&'static crate::open_measure::MeasuredConfig),
 }
 
 impl OpenOf {
@@ -37,8 +35,8 @@ impl OpenOf {
         match self {
             Self::Session(_) => OpenPurpose::SESSION,
             #[cfg(wz_open_measured)]
-            Self::Measure { measure, .. } => OpenPurpose {
-                measure: Some(*measure),
+            Self::Measure(of) => OpenPurpose {
+                measure: Some(&of.measure),
             },
         }
     }
@@ -53,7 +51,7 @@ impl core::ops::Deref for OpenOf {
             // SAFETY: the measure's caller lends the config, live and unchanged, for the call the
             // open is made in (`crate::open_measure`), which this does not outlive.
             #[cfg(wz_open_measured)]
-            Self::Measure { config, .. } => unsafe { config.as_ref() },
+            Self::Measure(of) => unsafe { of.config.as_ref() },
         }
     }
 }
@@ -117,11 +115,16 @@ impl OpenPurpose {
         memory
     }
 
-    /// The code the open answers when the engine refused it, which a plan records the refusal of.
+    /// The code the open answers when the engine refused it, which a plan records the refusal of. The
+    /// memory a measure's open asks is the measure, whose refusal is no word of the system's: it is
+    /// answered and told to no log.
     pub(crate) fn refused(self, refused: &OpenError) -> ZResult {
         #[cfg(feature = "config-plan")]
         if let Some(measure) = self.measure {
             measure.refused(refused);
+        }
+        if !self.opens() && matches!(refused, OpenError::Arena(ArenaRefused::NoMemory { .. })) {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         }
         crate::session::coop_open_refusal(refused)
     }

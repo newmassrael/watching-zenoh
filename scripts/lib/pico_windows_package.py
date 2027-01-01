@@ -565,6 +565,7 @@ from pico_windows_c_names import RUNTIME_LABELS as MSVC_RUNTIME_LABELS, runtime_
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
 import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
+import git_tree  # noqa: E402  (the one reading of a declared path's glob)
 import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
 import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
@@ -597,11 +598,14 @@ ARM_READS = {
         ".github/actions/pico-windows-toolchain/action.yml",
         "crates/wz-app-frame/catalog/synthetic.json5",
         "crates/wz-capi-c/include/wz_capi_c.h",
+        "crates/wz-capi-c/include/wz_capi_c_revision.h",
         "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-c/src/revision_generated.rs",
         "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/src/lib.rs",
         "crates/wz-capi-port/include/**",
+        "crates/wz-capi-pico/src/capabilities_generated.rs",
         "crates/wz-capi-pico/src/revision_generated.rs",
         "crates/wz-capi-pico/tests/c/*.c",
         "crates/wz-cdylib-build/no-unwind.cflags",
@@ -1975,6 +1979,11 @@ def abi_major(text: str) -> int:
     return int(found[0])
 
 
+def checkout_abi_major() -> int:
+    """The ABI major of the library a build of this checkout makes."""
+    return abi_major(REVISION_RS.read_text(encoding="utf-8"))
+
+
 def released_majors(text: str) -> tuple[int, ...]:
     """The ABI majors the ABI crate's `revision.rs` (`text`) records, in ascending
     order. A text that records them other than once, as the one constant, a major below 1, one
@@ -2073,7 +2082,7 @@ def package_dll(naming: Naming) -> str:
     (`dll_file`), which its usage notes name: by its product version, or by the ABI major the ABI
     crate states when it gives none."""
     return dll_file(naming.library, naming.product_version
-                    or abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8"))))
+                    or abi_named(checkout_abi_major()))
 
 
 def building_manifest(manifest: pathlib.Path) -> str:
@@ -3527,8 +3536,8 @@ def release_notes(template: str, facts: dict) -> str:
            "its rust-toolchain.toml pins"]
           if facts["toolchain"].get("made_for") == MADE_FOR_JUDGING else []),
         built,
-        f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_conformance_digest()` answers)" if answers
-                                                        else " (the build has no `zext_conformance_digest()`)"),
+        f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_library_get_conformance_digest()` answers)" if answers
+                                                        else " (the build has no `zext_library_get_conformance_digest()`)"),
         f"- Standard library: `{files[0]}` links no language's: it runs over the system's own calls, the "
         "process heap is its allocator, and a fault it cannot recover from ends the process",
         f"- Capabilities ({len(on)}): " + ", ".join(f"`{c}`" for c in on),
@@ -6861,7 +6870,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal(refused)
     built_by = {"name": naming.crate, "manifest": building_manifest(naming.manifest)}
     revision = abi_revision(REVISION_RS.read_text(encoding="utf-8"))
-    abi = abi_major(REVISION_RS.read_text(encoding="utf-8"))
+    abi = checkout_abi_major()
     # The one library's DLL is named by the product version given, or by the ABI major; the split
     # form keeps its link's names.
     named = (naming.product_version or abi_named(abi)) if form == "single" else None
@@ -11047,12 +11056,15 @@ def selftest() -> int:
     expect("--check holds the staged texts to the register's history",
            len(revision_summaries(abi_register.corrected_register(ROOT))) > 0)
     # The history above is read with the pending records of the tree, and a tree with none shows the
-    # audit no read of them. Red where a lane's record is a read the declaration leaves out.
-    records = [pathlib.PurePosixPath(abi_register.PICO_REGISTER.as_posix()),
-               pathlib.PurePosixPath((abi_register.PENDING / "lane.toml").as_posix())]
-    expect("the selftest declares the registers and the pending records it reads",
-           all(any(record.match(glob) for glob in ARM_READS["--selftest"] if isinstance(glob, str))
-               for record in records))
+    # audit no read of them; the files a landing generates from a register are read up to the first
+    # that is not as its pending records would have it. Red where the declaration leaves one out.
+    records = [abi_register.PICO_REGISTER.as_posix(), (abi_register.PENDING / "lane.toml").as_posix()]
+    records += [path.as_posix()
+                for family, (_, stated) in zip(abi_register.FAMILIES, abi_register.stated_registers(ROOT).values())
+                for path in abi_register.generated(stated, family)]
+    expect("the selftest declares the registers, the pending records and the generated files it reads",
+           all(any(git_tree.glob_regex(glob).fullmatch(record) for glob in ARM_READS["--selftest"]
+                   if isinstance(glob, str)) for record in records))
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
@@ -11246,7 +11258,7 @@ def selftest() -> int:
         (staged_whole / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(True, CHECK_LICENSING, maker_notes), {
             "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
             "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
-            "features": ["std"], "statement": full, "abi_major": 1}), encoding="utf-8")
+            "features": ["std"], "statement": full, "abi_major": checkout_abi_major()}), encoding="utf-8")
         expect("every file the usage and the release notes of a package name, the parts its build writes "
                f"among them, is one the package carries ({reference_findings(staged_whole)})",
                reference_findings(staged_whole) == [])
@@ -11336,7 +11348,7 @@ def selftest() -> int:
             expect(f"{bad_manifest} is refused", True)
     expect("a profile's notes name its profile, and a build without the digest's door says it has none",
            "- Profile: `host-peer-ext-admin`" in notes and "configs/" not in notes
-           and "(the build has no `zext_conformance_digest()`)" in notes and "- Preset:" not in notes)
+           and "(the build has no `zext_library_get_conformance_digest()`)" in notes and "- Preset:" not in notes)
     preset_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
@@ -11346,7 +11358,7 @@ def selftest() -> int:
            "- Preset: `zenoh-pico`, the library's default build for the preset," in preset_notes
            and "configs/" not in preset_notes
            and "- Profile:" not in preset_notes
-           and "(what `zext_conformance_digest()` answers)" in preset_notes)
+           and "(what `zext_library_get_conformance_digest()` answers)" in preset_notes)
     # A build of fewer capabilities than the host profiles' (a pinning repository's own profile) is
     # said to carry what its statement states and nothing else: not end-to-end protection it lacks,
     # not the name of a profile it was not built from, and not a group batch its config cannot state.
@@ -11443,7 +11455,7 @@ def selftest() -> int:
            == ["the manifest states no commit the package was built from"])
     expect("the ABI crate's major is read from its one constant, which states it",
            abi_major("//! text\npub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 3;\n") == 3
-           and abi_major(REVISION_RS.read_text(encoding="utf-8")) >= 1)
+           and checkout_abi_major() >= 1)
     for text in ("// no major\n", "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;\n" * 2,
                  "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 0;\n"):
         try:
@@ -11515,7 +11527,7 @@ def selftest() -> int:
            dll_notes(f"holds `{DLL_MARK}`; put `{DLL_MARK}` beside it", "x-0_1.dll")
            == "holds `x-0_1.dll`; put `x-0_1.dll` beside it"
            and package_dll(versioned) == "x-0_1.dll"
-           and package_dll(Naming()) == dll_file(LIBRARY, abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8")))))
+           and package_dll(Naming()) == dll_file(LIBRARY, abi_named(checkout_abi_major())))
     for text in ("no mark", f"{DLL_MARK} <!-- library: other -->"):
         try:
             dll_notes(text, "x-1.dll")

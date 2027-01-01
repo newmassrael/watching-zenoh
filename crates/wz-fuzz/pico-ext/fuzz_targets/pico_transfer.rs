@@ -67,10 +67,10 @@ use wz_capi_pico::transfer_receiver::*;
 use wz_capi_pico::transfer_sender::{
     zext_internal_transfer_sender_check, zext_internal_transfer_sender_null,
     zext_owned_transfer_sender_t, zext_transfer_result_t, zext_transfer_sender_drop,
-    zext_transfer_sender_get_frame_size, zext_transfer_sender_get_next, zext_transfer_sender_loan,
-    zext_transfer_sender_loan_mut, zext_transfer_sender_move, zext_transfer_sender_new,
-    zext_transfer_sender_options_t, zext_transfer_sender_set_next, zext_transfer_sender_split,
-    ZEXT_TRANSFER_ROLLOVER_RESTART,
+    zext_transfer_sender_get_frame_size, zext_transfer_sender_get_next_number,
+    zext_transfer_sender_loan, zext_transfer_sender_loan_mut, zext_transfer_sender_move,
+    zext_transfer_sender_new, zext_transfer_sender_options_t, zext_transfer_sender_set_next,
+    zext_transfer_sender_split, ZEXT_TRANSFER_ROLLOVER_RESTART,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -461,10 +461,11 @@ fn new_transfer_sender(
         );
         let mut next = u64::MAX;
         // SAFETY: a live sender; `next` is writable.
-        let read =
-            unsafe { zext_transfer_sender_get_next(zext_transfer_sender_loan(&this), &mut next) };
+        let read = unsafe {
+            zext_transfer_sender_get_next_number(zext_transfer_sender_loan(&this), &mut next)
+        };
         assert!(
-            read && next == 0,
+            read == Z_OK && next == 0,
             "transfer_sender_new: a new sender's next number read {read}, {next}"
         );
     }
@@ -555,13 +556,12 @@ fn set_next(tx: &mut zext_owned_transfer_sender_t, rest: &[u8]) {
     let n = rest.len().min(8);
     bytes[..n].copy_from_slice(&rest[..n]);
     let value = u64::from_le_bytes(bytes);
-    let untouched = value.wrapping_add(1);
-    let mut next = untouched;
+    let mut next = value.wrapping_add(1);
     // SAFETY: `tx` is an owned sender or the gravestone; `next` is writable.
     let (made, rc, read) = unsafe {
         let made = zext_internal_transfer_sender_check(tx);
         let rc = zext_transfer_sender_set_next(zext_transfer_sender_loan_mut(tx), value);
-        let read = zext_transfer_sender_get_next(zext_transfer_sender_loan(tx), &mut next);
+        let read = zext_transfer_sender_get_next_number(zext_transfer_sender_loan(tx), &mut next);
         (made, rc, read)
     };
     let expected = if made { Z_OK } else { Z_ERR_NULL };
@@ -570,10 +570,10 @@ fn set_next(tx: &mut zext_owned_transfer_sender_t, rest: &[u8]) {
         "transfer_sender_set_next: {rc} on a sender made: {made}"
     );
     assert_eq!(
-        read, made,
+        read, expected,
         "transfer_sender_get_next: {read} on a sender made: {made}"
     );
-    let want = if made { value } else { untouched };
+    let want = if made { value } else { 0 };
     assert_eq!(
         next, want,
         "transfer_sender_get_next: {next} after {value} was set"
@@ -699,13 +699,23 @@ fn reset(rx: &mut zext_owned_transfer_receiver_t, stream: usize, streams: usize,
     );
     if rc == Z_OK {
         // SAFETY: as above.
-        let phase =
-            unsafe { zext_transfer_receiver_get_phase(zext_transfer_receiver_loan(rx), stream) };
+        let (rc, phase) = unsafe { phase_of(zext_transfer_receiver_loan(rx), stream) };
         assert_eq!(
-            phase, ZEXT_TRANSFER_IDLE,
+            (rc, phase),
+            (Z_OK, ZEXT_TRANSFER_IDLE),
             "a reset stream stands at {phase}"
         );
     }
+}
+
+/// Where the door says `stream` stands, read over a value no phase has.
+unsafe fn phase_of(
+    this: *const zext_loaned_transfer_receiver_t,
+    stream: usize,
+) -> (ZResult, zext_transfer_phase_t) {
+    let mut phase = 99;
+    let rc = unsafe { zext_transfer_receiver_get_phase(this, stream, &mut phase) };
+    (rc, phase)
 }
 
 fn read(
@@ -723,18 +733,22 @@ fn read(
             ..zext_transfer_counts_t::default()
         };
         let rc = zext_transfer_receiver_get_counts(loan, &mut counts);
-        (zext_transfer_receiver_get_phase(loan, stream), rc, counts)
+        (phase_of(loan, stream), rc, counts)
     };
-    if !made || stream >= streams {
-        assert_eq!(
-            phase, ZEXT_TRANSFER_NO_RECEIVER,
-            "no stream {stream} of {streams} stands at {phase}"
-        );
-    } else {
-        assert!(
-            phase <= ZEXT_TRANSFER_COMPLETE,
-            "a phase of no name: {phase}"
-        );
+    let refused = match (made, stream < streams) {
+        (true, true) => None,
+        (true, false) => Some((Z_EINVAL, 0)),
+        (false, _) => Some((Z_ERR_NULL, 0)),
+    };
+    match refused {
+        Some(refused) => assert_eq!(
+            phase, refused,
+            "no stream {stream} of {streams} stands anywhere"
+        ),
+        None => assert!(
+            phase.0 == Z_OK && phase.1 <= ZEXT_TRANSFER_COMPLETE,
+            "a phase of no name: {phase:?}"
+        ),
     }
     if !made {
         assert_eq!(
@@ -777,8 +791,8 @@ fn drop_receiver(rx: &mut zext_owned_transfer_receiver_t) {
         );
         zext_transfer_receiver_drop(zext_transfer_receiver_move(rx));
         assert_eq!(
-            zext_transfer_receiver_get_phase(zext_transfer_receiver_loan(rx), 0),
-            ZEXT_TRANSFER_NO_RECEIVER,
+            phase_of(zext_transfer_receiver_loan(rx), 0),
+            (Z_ERR_NULL, 0),
             "a dropped receiver stands somewhere"
         );
     }

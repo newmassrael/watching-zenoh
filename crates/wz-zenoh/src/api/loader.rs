@@ -58,7 +58,9 @@ use std::{
 };
 
 use serde_json::Value;
+#[cfg(any(wz_engine, test))]
 use wz_admin::adminspace::{AdminPlugin, PluginState, NOT_LOADED_PLUGIN_PATH};
+#[cfg(any(wz_engine, test))]
 use wz_library_abi::Text;
 use wz_library_host::Opened;
 use wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX;
@@ -89,6 +91,7 @@ fn open(path: &str) -> Result<Opened<PluginTable>, String> {
 }
 
 /// A copy of one of the texts of `library`'s table, or `None` for one it does not state.
+#[cfg(any(wz_engine, test))]
 fn stated(library: &Opened<PluginTable>, text: impl Fn(&PluginTable) -> Text) -> Option<String> {
     // SAFETY: the library's own text, which lives for as long as `library` holds it loaded.
     unsafe { text(library.table()).as_str() }.map(str::to_owned)
@@ -443,6 +446,7 @@ impl Libraries {
     /// states no version since no library yielded one. One that does not run states what kept it
     /// from running. One that does is beside its record, to be asked what it states of itself once
     /// this value is let go of.
+    #[cfg(any(wz_engine, test))]
     pub(crate) fn records(&self) -> Vec<(AdminPlugin, Option<Arc<LibraryPlugin>>)> {
         self.slots
             .iter()

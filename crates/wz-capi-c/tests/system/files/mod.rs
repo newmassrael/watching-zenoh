@@ -26,6 +26,8 @@ mod router_node_zenohd_interop;
     any(target_os = "linux", target_os = "macos")
 ))]
 mod serial;
+#[cfg(all(feature = "app-transport", feature = "time-base", feature = "peer"))]
+mod storage_of_the_programs;
 #[cfg(feature = "transport_tls")]
 mod tls;
 #[cfg(all(feature = "transport_unixpipe", unix))]

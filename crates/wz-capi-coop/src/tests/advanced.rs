@@ -1786,6 +1786,208 @@ unsafe fn hears_counted(
     (unsafe { place.assume_init_read() }, heard)
 }
 
+/// How a subscriber comes to ask for the history of a publisher of a group ([`hears_a_slow_cache`]).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    Every,
+    FirstUnanswered,
+    Late,
+}
+
+/// A publisher of a group whose cache gives a value of its history each so often, and its subscriber
+/// ([`hears_a_slow_cache`]).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Clone, Copy, Debug)]
+struct SlowCache {
+    lease_ms: u64,
+    /// The time of a get.
+    timeout_ms: u64,
+    /// How far apart an answer's values are, and the live ones.
+    apart_ms: u64,
+    /// How long of it the subscriber's process is stopped.
+    late_ms: u64,
+    numbered: bool,
+    asked: Asked,
+    recovers: bool,
+    /// An answer gives the values over and over, and never ends.
+    endless: bool,
+    /// The cache goes on with its answer to the newest question alone.
+    newest_alone: bool,
+    live: u32,
+}
+
+/// How many values the cache of a [`SlowCache`] gives.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+const KEPT: u32 = 10;
+
+/// What the subscriber of `scene` hears, what it counts, and how often the cache was asked. Every
+/// question is answered from the first value on, one asked again beside the one before it.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
+    use super::group_stack::{member_config, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyFrom, ReplyMeta};
+    use wz_session_core::sample::{SourceInfo, TimestampHint};
+    let SlowCache {
+        lease_ms,
+        timeout_ms,
+        apart_ms,
+        late_ms,
+        numbered,
+        asked,
+        recovers,
+        endless,
+        newest_alone,
+        live,
+    } = scene;
+    let turns = Turns::new(60);
+    let network = Arc::new(Network::default());
+    network.keeps.store(true, SeqCst);
+    let members = [1u8, 2].map(|id| {
+        let config =
+            member_config(id, GROUP).with(|config| crate::CoopConfig { lease_ms, ..config });
+        turns.open(&network, id, config).expect("the member joins")
+    });
+    turns.until("each member to list the other", || {
+        members.iter().all(|m| m.group_member_zids().len() == 1)
+    });
+    let kept = keeping_all(&members[0]);
+    turns.for_ms(200);
+    let lost = AtomicU64::new(0);
+    let mut core = SubscriberCore::vacant();
+    let options = AdvancedSubscriberOptions::default()
+        .with_history(HistoryConfig::new().detect_late_publishers())
+        .with_query_timeout(Duration::from_millis(timeout_ms));
+    let options = if recovers {
+        options.with_recovery(RecoveryConfig::new())
+    } else {
+        options
+    };
+    // SAFETY: both places outlive the session, closed below.
+    let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
+    turns.until("the cache to be asked", || !kept.lock().unwrap().is_empty());
+    if asked == Asked::Late {
+        let first = kept.lock().unwrap()[0];
+        members[0].release_query(first);
+        turns.for_ms(200);
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[1; 4], &mut node);
+        let entity = if numbered { "7" } else { "uhlc" };
+        let token = publisher_adv_ke("demo/data", &node, entity, None);
+        members[0]
+            .declare_entity_on_wire(&token, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the publisher declares its token");
+        turns.until("the late one to be asked", || {
+            kept.lock().unwrap().len() > 1
+        });
+    }
+    let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
+    let mut gives = Vec::new();
+    for round in 0..2 * (KEPT + live) {
+        let rows = kept.lock().unwrap().clone();
+        gives.resize(rows.len(), 0);
+        let from = match rows.len() {
+            asks if newest_alone => asks - 1,
+            _ => usize::from(asked != Asked::Every),
+        };
+        let answered = rows.iter().zip(&mut gives).skip(from);
+        for (&row, given) in answered {
+            if endless || *given < KEPT {
+                let number = *given % KEPT;
+                let (source, stamp) = (SourceInfo::new(&[1; 4], 7, number), stamp(number));
+                let meta = ReplyMeta::new()
+                    .with_timestamp(Some(&stamp))
+                    .with_source_info(numbered.then_some(&source));
+                let payload = number.to_le_bytes();
+                let answer = AnswerParts::keyed_meta("demo/data", &payload, meta);
+                members[0]
+                    .reply_query(row, "demo/data", &(&answer).into(), ReplyFrom::default())
+                    .expect("a reply the group carries");
+            } else if *given == KEPT {
+                members[0].release_query(row);
+            }
+            *given += 1;
+        }
+        if round < live {
+            let number = KEPT + round;
+            let mut options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_timestamp(stamp(number));
+            if numbered {
+                options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
+            }
+            let payload = number.to_le_bytes();
+            members[0]
+                .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                .expect("a put the group carries");
+        }
+        if late_ms != 0 {
+            turns.for_ms_without(1, late_ms);
+        }
+        turns.for_ms(apart_ms - late_ms);
+    }
+    let came = (
+        heard.lock().unwrap().clone(),
+        lost.load(SeqCst),
+        gives.len(),
+    );
+    drop(subscriber);
+    for member in &members {
+        SessionDrive::close(&**member);
+    }
+    came
+}
+
 /// A cache of a group that gives a value of its history each so often, well within the time a get waits
 /// for its next answer and longer than an answer is silent for before it is asked again, gives all of
 /// it: each value is handed on once and in order, what is live after them, and nothing is counted.
@@ -1808,17 +2010,6 @@ unsafe fn hears_counted(
 ))]
 #[test]
 fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
-    use super::group_stack::{member_config, Network, Turns, GROUP};
-    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
-    use wz_ext_pubsub::advanced_contract::AdvancedContract;
-    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
-    use wz_session_core::locality::Locality;
-    use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::query_sink::{AnswerParts, ReplyFrom, ReplyMeta};
-    use wz_session_core::sample::{SourceInfo, TimestampHint};
-    const KEPT: u32 = 10;
-    const LIVE: u32 = 12;
     // The session's lease, the time of a get, and how far apart an answer's values are.
     let paces = [
         (10_000, 3_000, 1_200),
@@ -1826,113 +2017,82 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
         (1_000, 1_000, 400),
         (1_000, 1_000, 900),
     ];
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Asked {
-        Every,
-        FirstUnanswered,
-        Late,
-    }
     let ways = [Asked::Every, Asked::FirstUnanswered, Asked::Late];
     let cases = [true, false].map(|numbered| ways.map(|way| (numbered, way)));
     let mut short = Vec::new();
-    for ((lease_ms, timeout_ms, apart_ms), (numbered, way)) in paces
+    for ((lease_ms, timeout_ms, apart_ms), (numbered, asked)) in paces
         .into_iter()
         .flat_map(|pace| cases.into_iter().flatten().map(move |case| (pace, case)))
     {
-        let run = format!(
-            "lease {lease_ms}, a get's time {timeout_ms}, {apart_ms} apart, numbered {numbered}, {way:?}"
-        );
-        let turns = Turns::new(60);
-        let network = Arc::new(Network::default());
-        network.keeps.store(true, SeqCst);
-        let members = [1u8, 2].map(|id| {
-            let config =
-                member_config(id, GROUP).with(|config| crate::CoopConfig { lease_ms, ..config });
-            turns.open(&network, id, config).expect("the member joins")
-        });
-        turns.until("each member to list the other", || {
-            members.iter().all(|m| m.group_member_zids().len() == 1)
-        });
-        let silence_ms = u64::from(members[1].silence_ms());
-        assert!((1..apart_ms).contains(&silence_ms), "CONTROL: {run}");
-        let kept = keeping_all(&members[0]);
-        turns.for_ms(200);
-        let lost = AtomicU64::new(0);
-        let mut core = SubscriberCore::vacant();
-        let options = AdvancedSubscriberOptions::default()
-            .with_history(HistoryConfig::new().detect_late_publishers())
-            .with_query_timeout(Duration::from_millis(timeout_ms));
-        // SAFETY: both places outlive the session, closed below.
-        let (subscriber, heard) = unsafe { hears_counted(&members[1], &options, &mut core, &lost) };
-        turns.until("the cache to be asked", || !kept.lock().unwrap().is_empty());
-        if way == Asked::Late {
-            let first = kept.lock().unwrap()[0];
-            members[0].release_query(first);
-            turns.for_ms(200);
-            let mut node = String::new();
-            AdvancedContract::default().write_zid(&[1; 4], &mut node);
-            let entity = if numbered { "7" } else { "uhlc" };
-            let token = publisher_adv_ke("demo/data", &node, entity, None);
-            members[0]
-                .declare_entity_on_wire(&token, WireKey::literal(), None, ListenerAsk::token(()))
-                .expect("the publisher declares its token");
-            turns.until("the late one to be asked", || {
-                kept.lock().unwrap().len() > 1
-            });
-        }
-        let stamp = |number| TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap();
-        let mut gives = Vec::new();
-        for round in 0..2 * (KEPT + LIVE) {
-            let rows = kept.lock().unwrap().clone();
-            gives.resize(rows.len(), 0);
-            let answered = rows
-                .iter()
-                .zip(&mut gives)
-                .skip(usize::from(way != Asked::Every));
-            for (&row, number) in answered {
-                if *number < KEPT {
-                    let (source, stamp) = (SourceInfo::new(&[1; 4], 7, *number), stamp(*number));
-                    let meta = ReplyMeta::new()
-                        .with_timestamp(Some(&stamp))
-                        .with_source_info(numbered.then_some(&source));
-                    let payload = number.to_le_bytes();
-                    let answer = AnswerParts::keyed_meta("demo/data", &payload, meta);
-                    members[0]
-                        .reply_query(row, "demo/data", &(&answer).into(), ReplyFrom::default())
-                        .expect("a reply the group carries");
-                } else if *number == KEPT {
-                    members[0].release_query(row);
-                }
-                *number += 1;
-            }
-            if round < LIVE {
-                let number = KEPT + round;
-                let mut options = PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_timestamp(stamp(number));
-                if numbered {
-                    options = options.with_source_info(SourceInfo::new(&[1; 4], 7, number));
-                }
-                let payload = number.to_le_bytes();
-                members[0]
-                    .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
-                    .expect("a put the group carries");
-            }
-            turns.for_ms(apart_ms);
-        }
-        let least = if way == Asked::Late { 2 } else { 1 };
-        assert!(gives.len() > least, "CONTROL: {run}: asked again");
-        let whole: Vec<u32> = (0..KEPT + LIVE).collect();
-        let (heard, counted) = (heard.lock().unwrap().clone(), lost.load(SeqCst));
-        if heard != whole || counted != 0 {
-            let asked = gives.len();
+        let scene = SlowCache {
+            lease_ms,
+            timeout_ms,
+            apart_ms,
+            late_ms: 0,
+            numbered,
+            asked,
+            recovers: false,
+            endless: false,
+            newest_alone: false,
+            live: 12,
+        };
+        let (heard, counted, times) = hears_a_slow_cache(scene);
+        let least = if asked == Asked::Late { 2 } else { 1 };
+        assert!(times > least, "CONTROL: {scene:?}: asked again");
+        if heard != (0..KEPT + 12).collect::<Vec<u32>>() || counted != 0 {
             short.push(format!(
-                "{run}: asked {asked}, counted {counted}: {heard:?}"
+                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
             ));
         }
-        drop(subscriber);
-        for member in &members {
-            SessionDrive::close(&**member);
+    }
+    assert!(short.is_empty(), "{}", short.join("\n"));
+}
+
+/// A subscriber that waits a second for a get takes no answer for silent whose values come under half a
+/// second apart, its process on time or late: it hears them all and what is live, though the cache
+/// answers its newest question alone, from the first value on, and though the cache gives the same values
+/// over and over and never ends. Nothing is counted where the answer ends, and where it does not the history
+/// alone may be. The CONTROL is in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a
+/// get as short. Turned red by an answer taken for silent before a second (`State::note_asking_every`), which asks
+/// such a cache for its first value again and again.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "local-queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
+    const LIVE: u32 = 24;
+    let all: Vec<u32> = (0..KEPT + LIVE).collect();
+    let mut short = Vec::new();
+    let paces = [(1_000, 0), (1_000, 350), (2_000, 0)];
+    for at in 0..paces.len() * 32 {
+        let (timeout_ms, late_ms) = paces[at / 32];
+        let is = |mark: usize| at & mark != 0;
+        let scene = SlowCache {
+            lease_ms: 10_000,
+            timeout_ms,
+            apart_ms: 400,
+            late_ms,
+            numbered: is(1),
+            asked: if is(2) { Asked::Late } else { Asked::Every },
+            recovers: is(4),
+            endless: is(8),
+            newest_alone: is(16),
+            live: LIVE,
+        };
+        let (heard, counted, times) = hears_a_slow_cache(scene);
+        if heard != all || counted != 0 && !scene.endless {
+            short.push(format!(
+                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+            ));
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
@@ -1958,7 +2118,7 @@ fn history_over_a_lossy_group(
     loses: impl FnMut(&[u8]) -> bool + Send + 'static,
     detects: bool,
 ) -> (Vec<u32>, u64, usize) {
-    histories_over_a_lossy_group(seed, loses, detects, &[1], Puts::None)
+    histories_over_a_lossy_group(seed, loses, detects, &[1], (Puts::None, GET_MS))
 }
 
 /// What a publisher of a history puts once it is asked for ([`histories_over_a_lossy_group`]).
@@ -1982,7 +2142,23 @@ enum Puts {
     /// Thirty, live and into its cache, as each of the twelve asks after the first reaches it, before it
     /// answers that.
     BeforeEach,
+    /// Two hundred, live and into its cache, one each ten milliseconds from when it was asked first.
+    Live,
 }
+
+/// How long a get of a history waits on its last answer, where nothing else is said of it.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+const GET_MS: u64 = 10_000;
 
 /// [`history_over_a_lossy_group`] of a publisher in each member of `publishers`, the values of the one at
 /// the place `p` numbered from `1000 * p`, and what each `puts` meanwhile.
@@ -2002,7 +2178,7 @@ fn histories_over_a_lossy_group(
     mut loses: impl FnMut(&[u8]) -> bool + Send + 'static,
     detects: bool,
     publishers: &[u8],
-    puts: Puts,
+    (puts, limit_ms): (Puts, u64),
 ) -> (Vec<u32>, u64, usize) {
     use super::group_stack::{member_config, Fate, Network, Turns, GROUP};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -2028,49 +2204,56 @@ fn histories_over_a_lossy_group(
     turns.until("each member to list the others", || {
         (members.iter()).all(|m| m.group_member_zids().len() == publishers.len())
     });
+    let stamp = |id: [u8; 4], number: u32| {
+        TimestampHint::new(100 + u64::from(number % 1000), &id).expect("an id of a node")
+    };
+    let payload = |number: u32| {
+        let mut payload = [0u8; 100];
+        payload[..4].copy_from_slice(&number.to_le_bytes());
+        payload
+    };
+    let keep = move |store: &CacheStore, id, number| {
+        let payload = payload(number);
+        let body = SampleBody::of("demo/data", &payload, SampleKind::Put);
+        store.retain(body, None, &stamp(id, number));
+    };
+    let put = move |its: &EngineHold<super::group_stack::WorldMember>, store: &_, id, number| {
+        keep(store, id, number);
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_timestamp(stamp(id, number));
+        its.publish_on_wire_all("demo/data", &WireKey::literal(), &payload(number), &options)
+            .expect("the value is put");
+    };
     let asked = Arc::new(AtomicUsize::new(0));
+    let mut stores = Vec::new();
     for (place, id) in publishers.iter().enumerate() {
         let id = [*id; 4];
         let mut node = String::new();
         AdvancedContract::default().write_zid(&id, &mut node);
         let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
         let store = Arc::new(CacheStore::new(CacheConfig {
-            max_samples: if puts == Puts::BeforeEach { 1000 } else { 400 },
+            max_samples: match puts {
+                Puts::BeforeEach | Puts::Live => 1000,
+                Puts::None | Puts::PastItsRoom => 400,
+            },
             ..CacheConfig::default()
         }));
-        let kept = store.clone();
-        let keep = move |numbers: core::ops::Range<u32>| {
-            for number in numbers {
-                let mut payload = [0u8; 100];
-                payload[..4].copy_from_slice(&(1000 * place as u32 + number).to_le_bytes());
-                kept.retain(
-                    SampleBody::of("demo/data", &payload, SampleKind::Put),
-                    None,
-                    &TimestampHint::new(100 + u64::from(number), &id).unwrap(),
-                );
-            }
-        };
-        keep(0..400);
+        let (kept, first) = (store.clone(), 1000 * place as u32);
+        (0..400).for_each(|number| keep(&store, id, first + number));
+        stores.push(store.clone());
         let (count, answers) = (asked.clone(), store.query_handler(|| 0));
         let again = std::sync::atomic::AtomicBool::new(false);
         let its = crate::EngineHold::downgrade(&members[place]);
         let answers = crate::tests::answering(&members[place], move |query, out| {
             let before = count.fetch_add(1, SeqCst) as u32;
             if again.swap(true, SeqCst) && puts == Puts::PastItsRoom {
-                keep(400..800);
+                (400..800).for_each(|number| keep(&kept, id, first + number));
             }
             if puts == Puts::BeforeEach && (1..=12).contains(&before) {
                 let its = its.upgrade().expect("the member is open");
                 for number in (370 + 30 * before..).take(30) {
-                    keep(number..number + 1);
-                    let mut payload = [0u8; 100];
-                    payload[..4].copy_from_slice(&number.to_le_bytes());
-                    let stamp = TimestampHint::new(100 + u64::from(number), &id).unwrap();
-                    let options = PublishOptions::put()
-                        .with_locality(Locality::Remote)
-                        .with_timestamp(stamp);
-                    its.publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
-                        .expect("the value is put");
+                    put(&its, &kept, id, number);
                 }
             }
             answers(query, out)
@@ -2100,9 +2283,16 @@ fn histories_over_a_lossy_group(
     } else {
         history
     });
+    let options = options.with_query_timeout(std::time::Duration::from_millis(limit_ms));
     // SAFETY: both places outlive the session, closed below.
     let (subscriber, heard) =
         unsafe { hears_counted(&members[publishers.len()], &options, &mut core, &lost) };
+    if puts == Puts::Live {
+        for number in 400..600 {
+            turns.for_ms(10);
+            put(&members[0], &stores[0], [publishers[0]; 4], number);
+        }
+    }
     turns.for_ms(40_000);
     drop(subscriber);
     for member in &members {
@@ -2242,7 +2432,7 @@ fn a_history_its_cache_let_go_of_before_it_was_asked_again_is_counted_short() {
             answer == 1 && sent.len() >= 100 && place > 5
         };
         let (heard, lost, asked) =
-            histories_over_a_lossy_group(60, loses, detects, &[1], Puts::PastItsRoom);
+            histories_over_a_lossy_group(60, loses, detects, &[1], (Puts::PastItsRoom, GET_MS));
         let first = heard.iter().take_while(|value| **value < 400).count();
         assert!(first < 400, "CONTROL: {first} of the first came");
         assert_eq!(heard[first..], (400..800).collect::<Vec<u32>>());
@@ -2270,6 +2460,155 @@ fn value_in(sent: &[u8]) -> Option<u32> {
         .find(|at| at[0] == 100 && at[5..] == [0; 8])?;
     let number = u32::from_le_bytes(at[1..5].try_into().unwrap());
     (number < 2000).then_some(number)
+}
+
+/// What a socket loses that has room for the first `room` datagrams of each answer, and loses
+/// `of_a_thousand` of a thousand past those.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn past_the_room(
+    seed: u64,
+    room: usize,
+    of_a_thousand: u64,
+) -> impl FnMut(&[u8]) -> bool + Send + 'static {
+    let (mut state, mut place) = (seed ^ 0x5eed, 0);
+    move |sent: &[u8]| {
+        if sent.windows(6).any(|at| at == b"_anyke") {
+            place = 0;
+            return false;
+        }
+        place += 1;
+        let lost = wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand;
+        place > room && lost
+    }
+}
+
+/// A history whose first answer lost all past its first values, its end with them, comes whole before the
+/// values put live since, and counts none: its publisher keeps it still, and it is asked for the rest once
+/// the answer fell silent, a second after its last word, or as the get's time is over where that is no
+/// longer. Turned red by a get given up as its time is over, after which what is live goes on and the rest
+/// never comes.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_whose_end_was_lost_is_asked_for_again_within_its_time() {
+    let all: Vec<u32> = (0..600).collect();
+    for detects in [false, true] {
+        let (mut answer, mut is_past_the_last) = (0, false);
+        let loses = move |sent: &[u8]| {
+            if sent.windows(6).any(|at| at == b"_anyke") {
+                answer += 1;
+                return false;
+            }
+            let value = value_in(sent);
+            let ends = core::mem::replace(&mut is_past_the_last, value == Some(399));
+            answer == 1 && (ends || value.is_some_and(|value| (184..400).contains(&value)))
+        };
+        let (heard, lost, asked) =
+            histories_over_a_lossy_group(60, loses, detects, &[1], (Puts::Live, 1_000));
+        let run = format!("detects {detects}: {} heard, asked {asked}", heard.len());
+        assert_eq!((heard == all, lost), (true, 0), "{run}");
+        assert_eq!(asked, 2, "{run}");
+    }
+}
+
+/// Each answer of a history is lost past the room of a socket, now one end of them and now another: what
+/// each brought has the rest asked for again, with the time a get has anew, and a silence is waited for no
+/// longer for how often the history was asked and answered. Turned red by a history given up as its time
+/// is over though its last answer brought some of it, and by a silence doubled for each answer heard.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_that_comes_on_is_asked_for_until_it_is_whole() {
+    let whole: Vec<u32> = (0..400).collect();
+    let mut wrong = Vec::new();
+    for (limit_ms, room, seeds) in [
+        (GET_MS, 40, [63u64, 79, 84, 88]),
+        (1_000, 40, [60, 67, 68, 74]),
+        (1_000, 92, [60, 61, 62, 63]),
+    ] {
+        for detects in [false, true] {
+            for seed in seeds {
+                let loses = past_the_room(seed, room, 250);
+                let puts = (Puts::None, limit_ms);
+                let (heard, lost, asked) =
+                    histories_over_a_lossy_group(seed, loses, detects, &[1], puts);
+                if (heard == whole, lost) != (true, 0) {
+                    wrong.push(format!(
+                        "{limit_ms} ms, room {room}, detects {detects}, seed {seed}: {} heard, {lost} counted, asked {asked}",
+                        heard.len()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Of a history over a group that loses one datagram in ten, or two or three, every value comes, and none
+/// is counted: that nothing lies between two of them takes one answer that loses neither, which a few in
+/// turn may not be. Turned red by a history given up at the third answer in turn that says nothing new.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_over_a_heavily_lossy_group_counts_none_that_came() {
+    let whole: Vec<u32> = (0..400).collect();
+    let mut wrong = Vec::new();
+    for (of_a_thousand, seeds) in [
+        (100, [64u64, 67, 68, 69]),
+        (200, [82, 83, 84, 85]),
+        (300, [73, 74, 78, 79]),
+    ] {
+        for detects in [false, true] {
+            for seed in seeds {
+                let loses = past_the_room(seed, 0, of_a_thousand);
+                let (heard, lost, asked) = history_over_a_lossy_group(seed, loses, detects);
+                if (heard == whole, lost) != (true, 0) {
+                    wrong.push(format!(
+                        "{of_a_thousand} of 1000, detects {detects}, seed {seed}: {} heard, {lost} counted, asked {asked}",
+                        heard.len()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Two publishers of one key, neither numbering its values: what a full socket lost of either's history is
@@ -2306,8 +2645,13 @@ fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() 
                 *place += 1;
                 *place > 5
             };
-            let (mut heard, lost, asked) =
-                histories_over_a_lossy_group(60, past_the_first, detects, &[1, 3], Puts::None);
+            let (mut heard, lost, asked) = histories_over_a_lossy_group(
+                60,
+                past_the_first,
+                detects,
+                &[1, 3],
+                (Puts::None, GET_MS),
+            );
             heard.sort_unstable();
             let whole = heard == [of(0), of(1)].concat();
             let run = format!(
@@ -2319,7 +2663,7 @@ fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() 
         for silent in [0u32, 1] {
             let its = move |sent: &[u8]| value_in(sent).is_some_and(|value| value / 1000 == silent);
             let (heard, lost, asked) =
-                histories_over_a_lossy_group(60, its, detects, &[1, 3], Puts::None);
+                histories_over_a_lossy_group(60, its, detects, &[1, 3], (Puts::None, GET_MS));
             assert_eq!(heard, of(1 - silent), "detects {detects}, silent {silent}");
             assert_eq!(lost, 1, "detects {detects}, silent {silent}: asked {asked}");
         }
@@ -2360,7 +2704,7 @@ fn a_loss_of_one_publishers_history_is_not_counted_of_anothers() {
                 wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand
             };
             let (heard, lost, asked) =
-                histories_over_a_lossy_group(seed, loses, false, publishers, Puts::None);
+                histories_over_a_lossy_group(seed, loses, false, publishers, (Puts::None, GET_MS));
             let whole = heard.len() == 400 * publishers.len();
             if lost != u64::from(!whole) {
                 wrong.push(format!(
@@ -2409,8 +2753,13 @@ fn the_histories_of_many_publishers_never_come_short_silently() {
                         chance
                     }
                 };
-                let (mut heard, lost, asked) =
-                    histories_over_a_lossy_group(60, loses, detects, publishers, Puts::None);
+                let (mut heard, lost, asked) = histories_over_a_lossy_group(
+                    60,
+                    loses,
+                    detects,
+                    publishers,
+                    (Puts::None, GET_MS),
+                );
                 heard.sort_unstable();
                 let all =
                     (0..publishers.len() as u32).flat_map(|place| 1000 * place..1000 * place + 400);
@@ -2465,7 +2814,7 @@ fn a_history_put_on_to_while_it_is_asked_for_counts_none_that_came_live() {
             reply && place % BURST == 0 && !spared
         };
         let (heard, lost, asked) =
-            histories_over_a_lossy_group(60, loses, detects, &[1], Puts::BeforeEach);
+            histories_over_a_lossy_group(60, loses, detects, &[1], (Puts::BeforeEach, GET_MS));
         let run = format!("detects {detects}: {} heard, asked {asked}", heard.len());
         assert!(asked > 1 && heard.len() > 425, "CONTROL: {run}");
         assert!(heard.iter().copied().eq(0..heard.len() as u32), "{run}");

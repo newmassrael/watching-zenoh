@@ -23,7 +23,7 @@
 //! with every addition to the wz-own surface and every change of it, a door, a struct member, a
 //! constant or the meaning of one, so a program that needs what arrived at revision N asks for N
 //! or later. `zext/version.h` states the same number as `ZEXT_ABI_REVISION`, and
-//! `zext_version_info` answers it at run time (`crate::version_info`). Up to 10 it moved for
+//! `zext_library_get_version_info` answers it at run time (`crate::version_info`). Up to 10 it moved for
 //! the changes a consumer built against the previous number could not survive and for some
 //! additions, as each revision's row of the register says; the conventions make every addition
 //! move it. It started at 1 because the library had no revision before, so there was no earlier

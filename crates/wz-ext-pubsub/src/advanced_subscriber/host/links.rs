@@ -80,7 +80,7 @@ pub(super) unsafe fn gates<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &mut Entry<'_>) -> Came {
     match entry {
         Entry::Sample(sample) => {
-            let peer = sample.link_peer.map(|zid| zid.to_padded());
+            let peer = sample.stated_link_peer().map(|zid| zid.to_padded());
             // SAFETY: the caller's.
             let admission = unsafe {
                 with_gates(shared, |gates| {

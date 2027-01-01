@@ -101,7 +101,7 @@ typedef uint8_t zext_token_phase_t;
  * declarations on a key that intersects it and the retraction of each, judged
  * by the key it was declared on. With remote-declaration-watch every event
  * names the peer, as the zenoh id its link's handshake gave; without it
- * zid_len is 0. With declarations-synced-event a listener is told once for
+ * node is all zero. With declarations-synced-event a listener is told once for
  * each establishment of a link that the peer has sent everything it held when
  * the link came up (ZEXT_DECLARATION_SYNCED); without it that event is never
  * told.
@@ -151,14 +151,11 @@ typedef struct zext_declaration_event_t {
                         undeclaration names again; 0 for _SYNCED; the
                         count of events lost for _LOST, and with the phase
                         _INITIAL at least how many declarations are missed */
-  uint8_t zid[16];   /* the peer's zenoh id in the layout of z_id_t, zero past
-                        zid_len */
-  uint8_t zid_len;   /* how many bytes of zid name the peer; 0 when the peer
-                        is not known */
+  z_id_t node;       /* the peer; all zero when it is not known */
   zext_declaration_event_kind_t kind;
   zext_entity_kind_t entity; /* the kind the listener is of */
   zext_declaration_phase_t phase;
-  uint8_t reserved[4]; /* zero */
+  uint8_t reserved[5]; /* zero */
 } zext_declaration_event_t;
 
 /* A declaration listener, in a handle's owned, loaned and moved forms. An
@@ -306,7 +303,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                till that call returned, and no link brought it whose read
  *                could stop before it: it is of a queryable or a token of the
  *                session itself, of a member of a group, or passed on by the
- *                session as a router. A
+ *                session as a router; or a node of a group that the session had
+ *                not heard join sent it, which the session reads nothing of. A
  *                reply a link brings is not lost for want of that room (A
  *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
  *                see A CHANNEL OF REPLIES;

@@ -136,6 +136,17 @@ mod port {
     /// Whether the subscribers of a binding are handed the samples of other nodes alone.
     pub(super) const HEARS_OTHERS_ALONE: bool = true;
 
+    /// What a binding keeps of whether its log was told of what it says once.
+    pub(super) type Told = bool;
+
+    /// Whether the log is told of any.
+    pub(super) const TELLS: bool = wz_session_core::diag::WRITES;
+
+    /// Write `text` to the library's log as a warning.
+    pub(super) fn warn(text: &str) {
+        wz_session_core::diag_warn!("{text}");
+    }
+
     /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
     /// # Safety
@@ -315,7 +326,8 @@ mod port {
                 | FanoutError::RetrySpent
                 | FanoutError::Expired
                 | FanoutError::NoRoom
-                | FanoutError::ComesBack,
+                | FanoutError::ComesBack
+                | FanoutError::NotBegun,
             ) => (false, true),
             Err(
                 FanoutError::ExceedsCapacity
@@ -1265,6 +1277,61 @@ mod tests {
             assert!(!wz_capi_c_internal_transfer_endpoint_check(&high));
             // A second drop of the gravestone does nothing.
             wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+        }
+    }
+
+    /// A receiver of no places answers an offer `unsupported` through this library's doors, and
+    /// its sender ends on it at once, refused with that answer. The protocol names the result.
+    /// Turned red by a receiver of no places that answers `busy`, or nothing.
+    #[test]
+    fn a_receiver_of_no_places_answers_unsupported_through_the_doors() {
+        let text = PROTOCOL.replacen(r#""busy":2,"#, r#""busy":2,"unsupported":4,"#, 1);
+        assert_ne!(text, PROTOCOL, "CONTROL: the protocol names the result");
+        // SAFETY: every pointer is a live local; each endpoint is dropped once, at the end.
+        unsafe {
+            let mut low =
+                made(&mut [], &shape(1, 0), &text, &options(1)).expect("the sender is made");
+            let mut high =
+                made(&mut [], &shape(0, 0), &text, &options(2)).expect("the receiver is made");
+            let (sender, receiver) = (
+                wz_capi_c_transfer_endpoint_loan(&low),
+                wz_capi_c_transfer_endpoint_loan(&high),
+            );
+            let whole: Vec<u8> = (0..45u8).collect();
+            let to = [wz_capi_c_transfer_recipient_t {
+                number: 2,
+                node: zid(2),
+            }];
+            let mut number = u32::MAX;
+            let sent = wz_capi_c_transfer_endpoint_send(
+                sender,
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                to.as_ptr(),
+                to.len(),
+                core::ptr::null(),
+                &mut number,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, Z_OK);
+            assert_eq!(carry(sender, 1, receiver, 0), 1, "the offer");
+            assert_eq!(carry(receiver, 2, sender, 0), 1, "the answer");
+            let ends: Vec<_> = events(sender)
+                .into_iter()
+                .filter(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                .map(|event| (event.message, event.end, event.answer))
+                .collect();
+            assert_eq!(
+                ends,
+                [(
+                    number,
+                    ZEXT_TRANSFER_END_REFUSED,
+                    ZEXT_TRANSFER_ANSWER_UNSUPPORTED
+                )]
+            );
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
         }
     }
 

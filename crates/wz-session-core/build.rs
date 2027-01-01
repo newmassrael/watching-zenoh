@@ -443,6 +443,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_told_window");
     }
 
+    // Whether a message to a group may leave in one datagram with the JOIN ahead of it
+    // (`SessionLinkActions::lay_join_of_list`): a build whose sessions name a group's keys by a list,
+    // the members of which have a node beside them open its transport anew.
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_ahead)");
+    if data_send
+        && on("CARGO_FEATURE_GROUP_KEY_FORM")
+        && on("CARGO_FEATURE_CODEC_JOIN")
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_lays_ahead");
+    }
+
     // Whether a link keeps its block-first messages for its room, one a priority
     // (`session_actions/first_waits.rs`): a build whose links take their buffers of their
     // pipeline, as upstream's do, and whose send places keep a chain for the sender that comes back
@@ -740,9 +755,10 @@ fn main() {
     // Whether a session asks the peer of a link it closes what it read (`close_confirm`): one that
     // accepts links, says a Close at their ends, writes a query and reads its Final. The link half
     // keeps the question with the Close, so only a build whose links keep one asks
-    // (`carries-close-tells-peers`).
+    // (`carries-close-tells-peers`). Said to the runtime crates (`links`) too, whose tests of a link
+    // that was asked through are of such a build.
     println!("cargo:rustc-check-cfg=cfg(wz_close_asks)");
-    if unicast_runtime_items
+    let close_asks = unicast_runtime_items
         && data_send
         && on("CARGO_FEATURE_ALLOC")
         && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT")
@@ -750,10 +766,11 @@ fn main() {
         && on("CARGO_FEATURE_CODEC_CLOSE")
         && on("CARGO_FEATURE_CODEC_FRAME")
         && on("CARGO_FEATURE_REQUEST_QUERY")
-        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL")
-    {
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL");
+    if close_asks {
         println!("cargo:rustc-cfg=wz_close_asks");
     }
+    println!("cargo:close_asks={}", u8::from(close_asks));
 
     // Whether a link counts the frames that carried what its session says of its own, apart from the
     // program's messages (`SessionLinkActions::carried_for_the_program`): in the bits a build with an

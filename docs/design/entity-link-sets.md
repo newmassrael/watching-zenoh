@@ -82,7 +82,7 @@ so that a set means the same on either.
 The links one port accepts share the port's slot, so a set can name "every peer of port 1" and
 cannot name one of them. A deployment that knows its peers by zid names each in a table of the
 config, a row a zid and the slot the program gives it: `zext_config_set_peer_slots(config, rows,
-count)`, rows of `zext_peer_slot_row_t { zid, zid_len, slot }`, lent as
+count)`, rows of `zext_peer_slot_row_t { node, slot }`, lent as
 `zext_config_set_link_sets` lends its sets (kept by pointer and count, readable and unchanged
 while the config or a session opened from it stands). The table has no document form: a zid is
 known to the program that holds the rows, and a lent table costs no copy, no heap and no limit,
@@ -98,7 +98,7 @@ that group of peers.
   first; it is cleared when the face's link goes, so the dial role's next link is named afresh.
 - **One number, one thing.** A peer slot is one of the nodes' (32 to 63), which no session numbers
   a link of its own by, so a set's bit never means two kinds of link. The config's door judges the
-  whole table: it refuses a slot of another kind or past 63, a row of no zid, a zid past 16 bytes,
+  whole table: it refuses a slot of another kind or past 63, a row of no zid,
   a zid named twice and a reserved byte set, with the config left as it was. The open refuses a table on a
   session whose `entity-link-restriction` is off, as no set would read it.
 - **Every kind of entity at once.** Nothing is added to a declaration: the set is the existing

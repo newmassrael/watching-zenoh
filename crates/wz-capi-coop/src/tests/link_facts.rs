@@ -555,8 +555,7 @@ fn detects(
     feature = "query",
     feature = "liveliness",
     feature = "push",
-    feature = "declare",
-    feature = "link-peer"
+    feature = "declare"
 ))]
 #[test]
 fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_cache() {

@@ -89,8 +89,6 @@ typedef uint8_t zext_transfer_phase_t;
 #define ZEXT_TRANSFER_RECEIVING ((zext_transfer_phase_t)1)
 /* the last transfer completed; its message is held */
 #define ZEXT_TRANSFER_COMPLETE ((zext_transfer_phase_t)2)
-/* a NULL or dropped receiver, or no such stream */
-#define ZEXT_TRANSFER_NO_RECEIVER ((zext_transfer_phase_t)255)
 
 /* What a sender does after the message that carried the largest transfer
  * number its field holds (zext_transfer_sender_options_t's rollover). */
@@ -308,10 +306,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_poll(
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_reset(
     zext_loaned_transfer_receiver_t *this_, size_t stream);
 
-/* Where the stream stands: ZEXT_TRANSFER_IDLE, _RECEIVING, _COMPLETE, or
- * ZEXT_TRANSFER_NO_RECEIVER. */
-ZEXT_API zext_transfer_phase_t ZEXT_CALL zext_transfer_receiver_get_phase(
-    const zext_loaned_transfer_receiver_t *this_, size_t stream);
+/* Where the stream stands, written to out (zeroed on every error):
+ * ZEXT_TRANSFER_IDLE, _RECEIVING or _COMPLETE. Z_OK; Z_EINVAL for no such
+ * stream; ZEXT_ERR_NULL for a NULL or dropped receiver or a NULL out. Since
+ * revision @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_get_phase(
+    const zext_loaned_transfer_receiver_t *this_, size_t stream,
+    zext_transfer_phase_t *out);
 
 /* What the receiver has done, written to out. Z_OK; ZEXT_ERR_NULL for a NULL
  * or dropped receiver or a NULL out; Z_EINVAL for a struct_size short of the
@@ -456,15 +457,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_split(
     size_t len, zext_transfer_frame_fn *emit, void *context,
     zext_transfer_result_t *result, z_owned_string_t *refusal);
 
-/* The bytes of the largest frame: the protection's header, the segment header
- * and a whole segment. Z_OK; ZEXT_ERR_NULL for a NULL or dropped sender or a
+/* The bytes of the largest frame, written to out (zeroed on every error): the
+ * protection's header, the segment header and a whole segment. Z_OK; ZEXT_ERR_NULL for a NULL or dropped sender or a
  * NULL out. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_frame_size(
     const zext_loaned_transfer_sender_t *this_, size_t *out);
 
-/* The number the next message carries, written to out; false, out untouched,
- * for a NULL or dropped sender, a NULL out, or a number spent. */
-ZEXT_API bool ZEXT_CALL zext_transfer_sender_get_next(
+/* The number the next message carries, written to out (zeroed on every error).
+ * Z_OK; ZEXT_ERR_NOT_FOUND when the largest was sent and the sender does not
+ * restart; ZEXT_ERR_NULL for a NULL or dropped sender or a NULL out. Since
+ * revision @abi-revision(renamed-past-a-changed-answer). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_next_number(
     const zext_loaned_transfer_sender_t *this_, uint64_t *out);
 
 /* Make value the number the next message carries; a value past the transfer
@@ -508,8 +511,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_poll_t)(
     const zext_loaned_transfer_receiver_t *this_, size_t *out_ended);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_reset_t)(
     zext_loaned_transfer_receiver_t *this_, size_t stream);
-typedef zext_transfer_phase_t (ZEXT_CALL *zext_pfn_transfer_receiver_get_phase_t)(
-    const zext_loaned_transfer_receiver_t *this_, size_t stream);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_get_phase_t)(
+    const zext_loaned_transfer_receiver_t *this_, size_t stream,
+    zext_transfer_phase_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_get_counts_t)(
     const zext_loaned_transfer_receiver_t *this_, zext_transfer_counts_t *out);
 typedef const zext_loaned_transfer_receiver_t *(
@@ -544,7 +548,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_split_t)(
     zext_transfer_result_t *result, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_frame_size_t)(
     const zext_loaned_transfer_sender_t *this_, size_t *out);
-typedef bool (ZEXT_CALL *zext_pfn_transfer_sender_get_next_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_next_number_t)(
     const zext_loaned_transfer_sender_t *this_, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_set_next_t)(
     zext_loaned_transfer_sender_t *this_, uint64_t value);

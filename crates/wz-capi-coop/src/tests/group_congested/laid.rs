@@ -160,6 +160,87 @@ fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
     );
 }
 
+/// A droppable put on a group is answered within its one wait before a drop, and a look beside it, wherever
+/// it stood as another thread took the session and runs no more: on a group that has room, and on a full
+/// one. It leaves, or is counted lost once. CONTROL: in some order it did not leave, and from a group
+/// that has room in some it did. Turned red by a take of the session that no time bounds on the put's way
+/// (`Session::live_in_turn`, `Session::count_missed_on`).
+#[cfg(feature = "send-wait")]
+#[test]
+fn a_put_on_the_group_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {
+    use super::super::sim::in_one_order;
+    use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+    use wz_host_sync::Parker;
+    const MS_NS: u64 = 1_000_000;
+    /// The put's wait, a look, and the two turns of the clock a wait may end within.
+    const MOST_NS: u64 = DROP_WAIT * 1_000 + 3 * MS_NS;
+    let (mut late, mut runs) = (Vec::new(), Vec::new());
+    for full in [false, true] {
+        let mut came_to = [0; 2];
+        for points in 0.. {
+            let (stood, took_ns, own, left) = in_one_order(move |sim| {
+                let member = filling_member_of(sim, |_| {}, |_| {});
+                sim.spend_idle_waits();
+                let mut reader = group_reader();
+                if full {
+                    sim.fill_group(GROUP_AT);
+                }
+                let clock = sim.clock();
+                let answered = Parker::new();
+                let (stood, took_ns, own) = scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        member.holding_as_a_step(|| {
+                            // The session's clock goes by as the host's does.
+                            for _ in 0..200 {
+                                if answered.park_timeout_ns(MS_NS) {
+                                    break;
+                                }
+                                clock.advance_ms(1);
+                            }
+                        });
+                    });
+                    stand_back_after(points, 0);
+                    let began = now_ns();
+                    let own = put(&member, 0xd, CongestionControl::Drop);
+                    let took_ns = now_ns() - began;
+                    let stood = stood_back();
+                    answered.unpark();
+                    holder.join();
+                    (stood, took_ns, own)
+                });
+                let _ = SessionDrive::read(&*member, false);
+                let left = marks_read(&mut reader).len();
+                let lost = member.messages_lost().expect("no call of the session's");
+                assert_eq!(
+                    left + lost as usize,
+                    1,
+                    "full {full}, {points}: {own:?}, {lost} lost"
+                );
+                SessionDrive::close(&*member);
+                (stood, took_ns, own, left != 0)
+            });
+            came_to[usize::from(left)] += 1;
+            if took_ns > MOST_NS {
+                late.push((full, points, took_ns / 1_000, own));
+            }
+            if !stood {
+                break;
+            }
+        }
+        runs.push((came_to, full));
+    }
+    assert!(
+        late.is_empty(),
+        "answered late (full, points, us, answer): {late:?}"
+    );
+    for ([unheard, heard], full) in runs {
+        assert!(
+            unheard > 0 && (full || heard > 0),
+            "CONTROL: {full}: {heard} left"
+        );
+    }
+}
+
 /// A droppable put that finds the place of its group held and then that of the link beside it, each until
 /// the put answered, is given one wait before a drop for the two and a look for the second, and not a
 /// wait for each: it is answered as sent and laid for both, and both hear it. What is read is how long
@@ -306,7 +387,7 @@ fn a_put_laid_for_a_full_group_waits_for_its_room() {
         laid_beside_a_holder(sim, &member, &[1]);
         sim.fill_group(GROUP_AT);
         SessionDrive::read(&*member, false).expect("the session reads");
-        assert_eq!(marks_read(&mut reader), [], "CONTROL: no room");
+        assert_eq!(marks_read(&mut reader), [] as [u8; 0], "CONTROL: no room");
         assert_eq!(member.messages_lost_on_the_books(), 0);
         sim.drain_group(GROUP_AT);
         SessionDrive::read(&*member, false).expect("the session reads");
@@ -381,7 +462,7 @@ fn a_close_sends_what_is_laid_for_its_group_or_counts_it_lost() {
                     }
                 })
                 .expect("the group's row holds its send part");
-            assert_eq!(marks_read(&mut reader), [], "CONTROL: {case}");
+            assert_eq!(marks_read(&mut reader), [] as [u8; 0], "CONTROL: {case}");
             sim.fill_group_for(GROUP_AT, full_us);
             SessionDrive::close(&*member);
             assert_eq!(marks_read(&mut reader), [1, 2][left..], "{case}");
@@ -502,6 +583,112 @@ fn a_put_kept_out_of_the_groups_place_beside_a_close_leaves_before_it_or_is_told
             }
         }
     }
+}
+
+/// What a close of a member beside a put on its group whose thread stands still came to.
+struct CameTo {
+    /// How long the close took in all, in microseconds.
+    took_us: u64,
+    /// The marks of the puts answered as sent.
+    answered: Vec<u8>,
+    /// The marks the group heard.
+    heard: Vec<u8>,
+    /// The messages the log says never left.
+    said: usize,
+}
+
+/// A close of a member the library drives or its program does, beside a put of `congestion` on its group
+/// whose thread stands still after `at` of its steps for twice as long as a close may take, and, where
+/// `another`, behind a droppable put that another thread made meanwhile: `None` where the first has no
+/// such step.
+fn close_beside_a_put_that_stands(
+    by_the_library: bool,
+    congestion: CongestionControl,
+    another: bool,
+    at: usize,
+) -> Option<CameTo> {
+    use super::super::sim::in_one_order;
+    use super::super::warnings;
+    use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+    use wz_host_sync::Parker;
+    in_one_order(move |sim| {
+        let member = filling_member_of(sim, |_| {}, |_| {});
+        if by_the_library {
+            member.driven_by_the_library();
+        }
+        let mut reader = group_reader();
+        let sends = |mark, congestion| put(&member, mark, congestion).is_ok().then_some(mark);
+        warnings::keep();
+        let came_to = scope(|threads| {
+            let first = threads.spawn(|| {
+                warnings::keep();
+                stand_back_after(at, 2_000 * CLOSE_US);
+                let answered = sends(0xb, congestion);
+                (answered, warnings::never_left(1, false), stood_back())
+            });
+            // Until the put stands or is done.
+            Parker::new().park_timeout_ns(1);
+            let second = another.then(|| sends(0xd, CongestionControl::Drop));
+            let began = now_ns();
+            SessionDrive::close(&*member);
+            let took_us = (now_ns() - began) / 1_000;
+            let (answered, said, stood) = first.join();
+            stood.then(|| CameTo {
+                took_us,
+                answered: answered.into_iter().chain(second.flatten()).collect(),
+                heard: Vec::new(),
+                said: said + warnings::never_left(1, false),
+            })
+        })?;
+        Some(CameTo {
+            heard: marks_read(&mut reader),
+            ..came_to
+        })
+    })
+}
+
+/// All a close waits for, in microseconds.
+const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+
+/// A close ends within its one time wherever a thread stands still inside a put on its group: with the
+/// group's place in its hands, a lock of the session's, or none. Each put answered as sent, that one and
+/// one made meanwhile by another thread, is heard or said in the log to have never left, once. Turned red
+/// by a wait of the close that reads no time of its own, and by a close that goes with what another thread
+/// holds left to nobody.
+#[test]
+fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
+    let (mut late, mut untold) = (Vec::new(), Vec::new());
+    for (by_the_library, another) in [(false, false), (false, true), (true, false), (true, true)] {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let case = format!("library {by_the_library}, {congestion:?}, another {another}");
+            let mut stood = 0;
+            while let Some(came_to) =
+                close_beside_a_put_that_stands(by_the_library, congestion, another, stood)
+            {
+                let CameTo {
+                    took_us,
+                    answered,
+                    heard,
+                    said,
+                } = came_to;
+                if took_us > CLOSE_US {
+                    late.push(format!("{case} {stood}: {took_us}"));
+                }
+                let heard_of = answered.iter().filter(|mark| heard.contains(mark)).count();
+                if heard_of + said != answered.len() || heard_of != heard.len() {
+                    untold.push(format!(
+                        "{case} {stood}: {answered:?} answered, {heard:?} heard, {said} said"
+                    ));
+                }
+                stood += 1;
+            }
+            assert!(stood > 0, "CONTROL: {case}: the put stood");
+        }
+    }
+    assert!(
+        late.is_empty() && untold.is_empty(),
+        "late: {late:#?}, untold: {untold:#?}"
+    );
 }
 
 /// A program's wait for what its session sent waits for a put laid for the group, and ends once it left.

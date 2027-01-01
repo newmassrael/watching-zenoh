@@ -63,7 +63,7 @@ fn named(peer: Option<SessionZid>) -> Option<SessionZid> {
 
 /// The keys a history owes its subscriber, each once, with the id of the first token on it.
 #[cfg(feature = "liveliness-by-key")]
-pub(super) type KnownKeys = std::vec::IntoIter<(u64, String)>;
+pub(super) type KnownKeys = alloc::vec::IntoIter<(u64, String)>;
 
 /// A token of the session's own a hold declared or retracted, as its own liveliness subscribers are
 /// told it once the hold is let go of (`Session::hand_own_token`).
@@ -199,7 +199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..KnownTokens::of_faces(row.key().asked(), row.links())
         };
         let mut known: Vec<(u64, String)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = alloc::collections::BTreeSet::new();
         let mut cursor = registry::HistoryCursor::START;
         let keys = LentKeys::from(self.keys);
         while let Some(key) =
@@ -929,19 +929,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
+        // No delivery where no call is to be made: the session's close waits for each, so a thread
+        // stopped in one that hands nobody a thing would hold it. A pin that stopped short of the
+        // table's end filled the room, so a walk that met no row is one that pinned none here.
+        if whole && calls.is_empty() {
+            return none(walk);
+        }
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|| {
+            #[cfg(test)]
+            self.takes.hand_outs_in.fetch_add(1, Ordering::Relaxed);
             let mut left = CallsLeft {
                 session: self,
                 calls,
             };
-            let mut again = false;
             loop {
-                // Known at each end of the loop below, so a walk that met a row is asked nothing for it.
-                let mut met = false;
                 // Pinned in the table's order, and made in it.
                 while let Some(call) = left.calls.first() {
-                    met = true;
                     #[cfg(feature = "transport-shm")]
                     let last: LastOfWalk = whole && left.calls.len() == 1;
                     #[cfg(not(feature = "transport-shm"))]
@@ -955,13 +959,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         whole = false;
                     }
                 }
-                if !met && !again {
-                    none(walk);
-                }
                 if whole {
                     break;
                 }
-                again = true;
                 // The room holds a chunk of rows: the walk is pinned again from where it stopped,
                 // fenced at its first stop, so it reaches the rows that pin saw.
                 let Some(mut held) = self.pin_hold(past_close) else {
@@ -1120,7 +1120,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .joins()
             .find(|group| group.at() == at && !group.has_ended());
         let owes = |row: usize, zid: &SessionZid| {
-            taken.owes_member(at, group::member_tag(row)?, zid.as_slice_apart())
+            let node = group?.node_tag(group::member_tag(row)?)?;
+            taken.owes_member(at, node, zid.as_slice_apart())
         };
         let mut unclear = false;
         for (row, member) in group.iter().flat_map(|group| group.members()) {

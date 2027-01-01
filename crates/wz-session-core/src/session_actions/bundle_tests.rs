@@ -1558,6 +1558,45 @@ fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
     }
 }
 
+/// A message sent as told goes as any other while its link stands, and is answered as sent and counted
+/// as never left once the link's sends ended, once, with its bytes, as one sent nowhere is; the next
+/// plain one is refused again and lost alone. Inside sends that go nowhere the rest of them still do.
+/// Turned red by a told send that counts a standing link's (`LinkTx::sends_told`), or that puts back
+/// another word than the one it found there.
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[test]
+fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
+    let (actions, link) = bundle();
+    actions.enter_established();
+    let tx = &actions.link.tx;
+    let put = || actions.send_push_literal("a/b", b"x", true).is_ok();
+    let counted = || {
+        let left = tx.take_never_left();
+        (left.messages, left.bytes, tx.messages_lost_this_life())
+    };
+
+    assert!(tx.sends_told(put), "the link stands");
+    assert_eq!(link.written.load(Ordering::SeqCst), 1);
+    assert_eq!(counted(), (0, 0, 0));
+
+    tx.sends_nowhere(|| assert!(put(), "CONTROL: nowhere"));
+    let (messages, bytes, lost) = counted();
+    assert_eq!((messages, lost), (1, 1), "CONTROL: nowhere");
+    assert_ne!(bytes, 0, "CONTROL: nowhere");
+
+    assert!(tx.sends_told(put), "the link is gone");
+    assert_eq!(counted(), (1, bytes, 2));
+    assert!(!put(), "refused its sender");
+    assert_eq!(counted(), (0, 0, 3));
+
+    tx.sends_nowhere(|| {
+        assert!(tx.sends_told(put), "told inside");
+        assert!(put(), "after the told one");
+    });
+    assert_eq!(counted(), (2, 2 * bytes, 5));
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "none reached it");
+}
+
 /// A link that dropped a write because its writer is gone is closed to the session's data sends, as
 /// every later write would be dropped alike, and one that dropped it for any other cause stays
 /// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
@@ -2700,7 +2739,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let len = crate::transport_tx::size_hint(|| {
                         crate::lent_control::response_final_len(9, blocking)
                     });
-                    let dispatched = actions.dispatch_network_message_at(
+                    let dispatched = actions.dispatch_network_message_of(
                         super::DispatchStage::FRESH,
                         crate::transport_tx::OutboundMessage::response_final(
                             blocking,
@@ -14280,25 +14319,92 @@ mod link_stamps {
 /// The session's `keep-alive-pace`: when a link's KeepAlive leaves, judged by its tick or by its
 /// last send, and the build that carries only the tick.
 mod keep_alive_pace {
-    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[cfg(feature = "transport-keepalive")]
     use super::keeping_alive_by;
 
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
-    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        any(
+            wz_emits_bytes,
+            all(
+                feature = "tx-lend-only",
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
+        )
+    ))]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
+        #[cfg_attr(not(feature = "carries-keep-alive-after-send"), allow(unused_mut))]
         let mut route = actions.route();
+        #[cfg(feature = "carries-keep-alive-after-send")]
         if route.clock.is_some() {
             route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
+        #[cfg(not(feature = "carries-keep-alive-after-send"))]
+        let _ = at;
         super::hand_frame(
             &route,
             &actions.link.tx,
             crate::reliability::Reliability::Reliable,
             crate::qos::Priority::Control,
         );
+    }
+
+    /// A frame its link did not take is no speech of the line, whatever the pace: the KeepAlive due at
+    /// the end of a silent interval leaves for it. The CONTROL is the same frame taken, which holds that
+    /// KeepAlive back. Turned red by a frame that marks its link before the link answered for it
+    /// (`TransportTx::told`), or that stamps its time there (`TxRoute::emit`, `TxRoute::commit_record`).
+    #[cfg(all(
+        feature = "transport-keepalive",
+        any(
+            wz_emits_bytes,
+            all(
+                feature = "tx-lend-only",
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
+        )
+    ))]
+    #[test]
+    fn a_frame_its_link_refuses_holds_no_keep_alive_back() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use core::sync::atomic::{AtomicBool, Ordering};
+        type Refuses = fn(&super::CountingLink) -> &AtomicBool;
+        let refusals: [Refuses; 2] = [|link| &link.oversize, |link| &link.refuses];
+        for pace in super::paces() {
+            for refusal in core::iter::once(None).chain(refusals.map(Some)) {
+                let (actions, link, interval) = keeping_alive_by(pace);
+                let before = link.written.load(Ordering::SeqCst);
+                if let Some(refuses) = refusal {
+                    refuses(&link).store(true, Ordering::SeqCst);
+                }
+                send_at(&actions, interval / 2);
+                if let Some(refuses) = refusal {
+                    refuses(&link).store(false, Ordering::SeqCst);
+                }
+                let wrote = usize::from(refusal.is_none());
+                assert_eq!(
+                    link.written.load(Ordering::SeqCst) - before,
+                    wrote,
+                    "CONTROL: {pace:?}"
+                );
+                let due = match refusal {
+                    None => K::WithinInterval,
+                    Some(_) => K::Emitted,
+                };
+                assert_eq!(
+                    crate::drive::check_keepalive_deadline(&*actions, interval),
+                    due,
+                    "{pace:?}"
+                );
+            }
+        }
     }
 
     /// Under `after-last-send` a KeepAlive leaves one interval after the line last spoke: a frame
@@ -19555,7 +19661,7 @@ mod room_ask {
     #[cfg(wz_send_hold)]
     #[test]
     fn a_hold_of_the_sends_and_a_close_ordered_keep_apart() {
-        let actions = session_expiring(&RoomLink::new(true), true);
+        let actions = session(&RoomLink::new(true));
         let says = || {
             let (held, closed) = (actions.sends_held(), actions.congestion_close_ordered());
             assert_eq!(
@@ -23876,9 +23982,10 @@ mod ring_lend {
         assert_eq!(link.committed().len(), 4, "each push is a frame of its own");
     }
 
-    /// A put written in its link's record whose link fails its frame is answered lost, its number
-    /// taken, and the next one that leaves is answered sent. Turned red by a put answered sent
-    /// whatever its link made of it.
+    /// A put written in its link's record whose link fails its frame is answered lost and takes no
+    /// number, so its peer sees no gap, and the next one that leaves is answered sent under it.
+    /// Turned red by a put answered sent whatever its link made of it, or by a frame numbered before
+    /// its link took it.
     #[test]
     fn a_put_in_its_links_record_answers_what_its_link_made_of_it() {
         use crate::tx_deadline::PushOutcome;
@@ -23890,8 +23997,8 @@ mod ring_lend {
         }
         assert_eq!(
             group.next_sn(Priority::DEFAULT, true),
-            9,
-            "a number past the group's first, 7, for each put"
+            8,
+            "one number past the group's first, 7: the put that left"
         );
         assert_eq!(link.committed().len(), 1);
     }

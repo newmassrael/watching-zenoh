@@ -31,6 +31,7 @@ fn taken(text: *mut c_char) -> String {
 
 fn file(text: &str) -> WzDissectProtoFile {
     WzDissectProtoFile {
+        struct_size: core::mem::size_of::<WzDissectProtoFile>(),
         name: c"m.proto".as_ptr(),
         text: text.as_ptr(),
         text_len: text.len(),
@@ -39,6 +40,7 @@ fn file(text: &str) -> WzDissectProtoFile {
 
 fn lend(bytes: &[u8]) -> WzDissectBytes {
     WzDissectBytes {
+        struct_size: core::mem::size_of::<WzDissectBytes>(),
         bytes: bytes.as_ptr(),
         len: bytes.len(),
     }
@@ -118,6 +120,7 @@ fn a_plan_outlives_its_schema_and_writes_the_lent_bytes_as_they_are_then() {
     let schema = open(SCHEMA).expect("it reads");
     let mut lent = *b"abc";
     let entries = [WzDissectBytes {
+        struct_size: core::mem::size_of::<WzDissectBytes>(),
         bytes: lent.as_mut_ptr(),
         len: lent.len(),
     }];
@@ -168,6 +171,7 @@ fn a_refusal_is_the_document_of_the_one_call_door() {
 fn an_empty_loan_may_be_null() {
     let schema = open(SCHEMA).expect("it reads");
     let none = WzDissectBytes {
+        struct_size: core::mem::size_of::<WzDissectBytes>(),
         bytes: core::ptr::null(),
         len: 0,
     };
@@ -188,6 +192,7 @@ fn a_callers_bug_is_a_code_and_writes_nothing() {
     let given = file(SCHEMA);
     let twice = [given, given];
     let null_text = WzDissectProtoFile {
+        struct_size: core::mem::size_of::<WzDissectProtoFile>(),
         text: core::ptr::null(),
         ..given
     };
@@ -215,6 +220,7 @@ fn a_callers_bug_is_a_code_and_writes_nothing() {
 
     let (mut plan, mut length) = (untouched(), usize::MAX);
     let null_entry = WzDissectBytes {
+        struct_size: core::mem::size_of::<WzDissectBytes>(),
         bytes: core::ptr::null(),
         len: 1,
     };

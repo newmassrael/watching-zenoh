@@ -23,8 +23,8 @@ use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_OVERFLOW, Z_OK,
+    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
+    Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -431,11 +431,10 @@ fn frames_that_state_their_cell_share_the_streams_one_counter() {
             ZEXT_ERR_UNSUPPORTED
         );
         let mut next = u64::MAX;
-        assert!(zext_e2e_sender_get_next(
-            zext_e2e_sender_loan(&tx),
-            0,
-            &mut next
-        ));
+        assert_eq!(
+            zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(&tx), 0, &mut next),
+            Z_OK
+        );
         assert_eq!(next, 3, "no refusal consumed a value");
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
     }
@@ -847,11 +846,10 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         let (rc, _, _, _) = protect(&tx, 0, b"abc", size - 1);
         assert_eq!(rc, Z_ERR_OVERFLOW);
         let mut next = u64::MAX;
-        assert!(zext_e2e_sender_get_next(
-            zext_e2e_sender_loan(&tx),
-            0,
-            &mut next
-        ));
+        assert_eq!(
+            zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(&tx), 0, &mut next),
+            Z_OK
+        );
         assert_eq!(next, 0);
         // A stream the sender does not have.
         let (rc, _, _, text) = protect(&tx, 1, b"abc", 64);
@@ -883,11 +881,18 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
                 max: 0xFFFF,
             })
         );
-        assert!(!zext_e2e_sender_get_next(
-            zext_e2e_sender_loan(&tx),
-            0,
-            &mut next
-        ));
+        for (stream, code) in [(0, ZEXT_ERR_NOT_FOUND), (1, Z_EINVAL)] {
+            next = u64::MAX;
+            assert_eq!(
+                zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(&tx), stream, &mut next),
+                code
+            );
+            assert_eq!(next, 0, "a refused read writes zero");
+        }
+        assert_eq!(
+            zext_e2e_sender_get_next_counter(std::ptr::null(), 0, &mut next),
+            Z_ERR_NULL
+        );
         // Null arguments and the gravestone.
         let mut written = 0usize;
         assert_eq!(
@@ -949,12 +954,17 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
         let (_, v) = judge(&rx, 0, &fa, 0);
         assert_eq!((v.status, v.stream), (ZEXT_E2E_FIRST, 0));
         let mut held = 0u64;
-        assert!(zext_e2e_receiver_get_slot_sender(
-            zext_e2e_receiver_loan(&rx),
-            0,
-            &mut held
-        ));
+        assert_eq!(
+            zext_e2e_receiver_get_slot_sender_id(zext_e2e_receiver_loan(&rx), 0, &mut held),
+            Z_OK
+        );
         assert_eq!(held, (ADDRESS_A & 0x0F00_FF00) ^ 0x77);
+        assert_eq!(
+            zext_e2e_receiver_get_slot_sender_id(zext_e2e_receiver_loan(&rx), 1, &mut held),
+            ZEXT_ERR_NOT_FOUND,
+            "the receiver has the one slot"
+        );
+        assert_eq!(held, 0, "a refused read writes zero");
         // One slot, a second sender: not judged, counted, the payload still reported.
         let (_, v) = judge(&rx, 0, &fb, 1);
         assert_eq!(

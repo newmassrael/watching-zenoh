@@ -5827,17 +5827,13 @@ enum NamedBy {
 }
 
 impl NamedBy {
-    /// Each of them this build tells apart.
-    fn each() -> impl Iterator<Item = Self> {
-        let of = [
-            Self::Number,
-            Self::Time { direct: true },
-            Self::Time { direct: false },
-            Self::AnothersTime,
-        ];
-        let states = wz_session_core::sink::SampleRef::STATES_LINK_PEER;
-        (of.into_iter()).filter(move |by| states || matches!(by, Self::Number))
-    }
+    /// Each of them.
+    const EACH: [Self; 4] = [
+        Self::Number,
+        Self::Time { direct: true },
+        Self::Time { direct: false },
+        Self::AnothersTime,
+    ];
 
     /// The token of the publisher.
     fn token(self) -> String {
@@ -5920,7 +5916,7 @@ fn detecting(script: &Arc<Script>) -> Recorded {
 /// Turned red by a value that goes on past the older ones, which are then late.
 #[test]
 fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_token() {
-    for by in NamedBy::each() {
+    for by in NamedBy::EACH {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -5955,7 +5951,7 @@ fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_toke
 /// what it puts. Turned red by one that goes on for want of a number.
 #[test]
 fn a_first_value_waits_for_its_history_whatever_names_it() {
-    for by in NamedBy::each().filter(|by| *by != NamedBy::Time { direct: false }) {
+    for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         comes_telling(&script);
@@ -5982,9 +5978,6 @@ fn a_first_value_waits_for_its_history_whatever_names_it() {
 #[test]
 fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = detecting(&script);
     let puts = |v: u8, over: u8, untold_link: u32| {
@@ -6016,9 +6009,6 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
 #[test]
 fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, _misses) = detecting(&script);
     for v in 1..=3 {
@@ -6094,9 +6084,7 @@ fn a_node_that_came_after_the_startup_get_is_asked_beside_it() {
 /// is another publisher's of that node, which its clock names alike. Turned red by a get for it.
 #[test]
 fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
-    for by in NamedBy::each()
-        .filter(|by| matches!(by, NamedBy::Time { direct: true } | NamedBy::AnothersTime))
-    {
+    for by in [NamedBy::Time { direct: true }, NamedBy::AnothersTime] {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -6123,9 +6111,6 @@ fn a_node_is_gone_with_the_last_of_its_tokens() {
         (timed, None, true),
         (number, Some(of(0x02)), true),
     ] {
-        if !NamedBy::each().any(|one| one == by) {
-            continue;
-        }
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -8997,6 +8982,9 @@ fn a_late_sample_an_answer_lost_is_counted_as_another_brings_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// How many answers in turn that say nothing new have a history given up (`State::asks_barren`).
+const BARREN: usize = 7;
+
 /// The answers to one history that each lost something say together whether anything is missing: each
 /// sample one of them brought with nothing lost before it, and the end one of them told with nothing lost
 /// before that, leave no place for another. Such a history is asked for no more and counted by none. Where
@@ -9030,10 +9018,10 @@ fn a_history_is_whole_where_no_place_is_left_that_every_answer_lost() {
             &[1, 2],
             0,
         ),
-        ("each lost one place", vec![hole; 4], &[1, 3], 1),
+        ("each lost one place", vec![hole; 1 + BARREN], &[1, 3], 1),
         (
             "each lost its end",
-            vec![(&[(1, false), (2, false)], HOLED); 4],
+            vec![(&[(1, false), (2, false)], HOLED); 1 + BARREN],
             &[1, 2],
             1,
         ),
@@ -9215,7 +9203,7 @@ fn a_history_asked_more_than_once_is_counted_by_what_its_answers_brought() {
                                 silence_comes(script, now);
                             }
                             assert!(script.gets_over(), "{run}");
-                            assert!(next < 12, "{run}: asked without end");
+                            assert!(next < 2 * (2 + BARREN), "{run}: asked without end");
                             twice += usize::from(next > from + 1);
                             for sn in AFTER {
                                 script.callback(0)(&sample(sn, sn as u8).record());
@@ -9662,7 +9650,7 @@ fn what_went_on_whole_leaves_no_hole_in_the_history_of_every_node() {
             [&[(1, Nothing), (2, Nothing)], &[]],
             0,
             None,
-            (1, 4),
+            (1, 1 + BARREN),
         ),
     ];
     for (name, brings, heard_at, lost, expected) in cells {
@@ -10382,9 +10370,7 @@ mod link_gates {
 
     /// Hand `sample` to `live` as one that came over the link of `node`.
     fn over(live: &mut SampleFn, sample: &Sample, node: SessionZid) {
-        let mut record = sample.record();
-        record.link_peer = Some(node);
-        live(&record);
+        live(&sample.record().stating_link_peer(Some(node)));
     }
 
     /// A subscriber that asks the history of each new link, on an engine that tells its faces, with
@@ -10537,7 +10523,7 @@ mod link_gates {
     }
 
     /// A new link's history whose answer may have a hole is asked of its node again, before what is live
-    /// over it: a whole answer ends it with nothing lost, and the third that brings nothing new gives it up,
+    /// over it: a whole answer ends it with nothing lost, and the last in turn that brings nothing new gives it up,
     /// counted once. Turned red by such an answer taken for a whole one, asked again of every node, asked
     /// for on and on, or given up with nobody told (`links::ask_holed`, `State::asks_link_holed`).
     #[test]
@@ -10566,10 +10552,11 @@ mod link_gates {
             script.answer_leg(0, 0);
             script.face(FaceEventKind::Up, node(0x0B), false);
             over(&mut script.callback(0), &timed(0x0B, 50, 5), node(0x0B));
-            let answers: &[&[u8]] = if whole {
-                &[&[], &[1, 4], &[1, 2, 3, 4]]
+            let barren = [&[1, 4][..], &[4], &[1]].into_iter().cycle().take(BARREN);
+            let answers: Vec<&[u8]> = if whole {
+                vec![&[], &[1, 4], &[1, 2, 3, 4]]
             } else {
-                &[&[], &[1, 4], &[1, 4], &[4], &[1]]
+                [&[][..], &[1, 4]].into_iter().chain(barren).collect()
             };
             for (at, &values) in answers.iter().enumerate() {
                 let get = at + 1;
@@ -10778,7 +10765,7 @@ mod link_gates {
             "demo/data",
             AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
             move |s: Delivery<'_>| {
-                let peer = s.with_view(|view| view.link_peer);
+                let peer = s.with_view(|view| view.stated_link_peer());
                 into.lock().unwrap().push((first_byte(&s), peer));
             },
             |_| (),
@@ -11646,8 +11633,8 @@ fn a_history_an_answerer_says_an_error_of_is_asked_for_again() {
 }
 
 /// The first history of a publisher with numbers whose answer may have a hole is asked for again, as no
-/// number tells what came before the first it brought: a whole one ends it, and the third that brings
-/// nothing new gives it up. Turned red by an answer that may have a hole taken for a whole one
+/// number tells what came before the first it brought: a whole one ends it, and the last in turn
+/// that brings nothing new gives it up. Turned red by an answer that may have a hole taken for a whole one
 /// (`State::asks_holed`), or by a history asked for on and on (`State::asks_barren`).
 #[test]
 fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
@@ -11667,7 +11654,7 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
             script.answer_leg(2, 0);
             assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
         } else {
-            for get in 2..5 {
+            for get in 2..2 + BARREN {
                 assert_eq!(script.get_count(), get + 1, "asked again");
                 assert!(delivered.lock().unwrap().is_empty(), "held, get {get}");
                 script.reply(get, 0, &reply(4, 14));
@@ -11675,7 +11662,7 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
             }
             assert_eq!(*delivered.lock().unwrap(), [14, 15]);
         }
-        let asked = if whole { 3 } else { 5 };
+        let asked = if whole { 3 } else { 2 + BARREN };
         assert_eq!(script.get_count(), asked, "and no more");
         assert!(misses.lock().unwrap().is_empty());
     }
@@ -11683,7 +11670,7 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
 
 /// The history of publishers that number nothing whose answer may have a hole is asked for again for as
 /// long as each answer brings a new sample, what is live held meanwhile and nothing handed on twice: a
-/// whole one ends it with nothing lost, and the third that brings nothing new gives it up, counted once as a
+/// whole one ends it with nothing lost, and the last in turn that brings nothing new gives it up, counted once as a
 /// history that came short, where answers fall silent and where they do not. Turned red by such an
 /// answer taken for a whole one (`get_ended`), by one asked for on and on, or by a loss nobody is told
 /// of (`State::asks_holed`).
@@ -11724,10 +11711,12 @@ fn a_history_of_no_number_with_a_hole_is_asked_for_until_it_is_whole_or_brings_n
         let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
         let (subscriber, delivered) = asking_history_in(&script, lent);
         script.callback(0)(&live.record());
-        let answers: &[&[u8]] = if whole {
-            &[&[1, 5], &[1, 2, 6], &[1, 2, 3, 4, 5, 6]]
+        let barren = [&[1, 5, 6][..], &[2, 6], &[1, 2]].into_iter().cycle();
+        let answers: Vec<&[u8]> = if whole {
+            vec![&[1, 5], &[1, 2, 6], &[1, 2, 3, 4, 5, 6]]
         } else {
-            &[&[1, 5], &[1, 2, 6], &[1, 5, 6], &[2, 6], &[1, 2]]
+            let brings = [&[1, 5][..], &[1, 2, 6]].into_iter();
+            brings.chain(barren.take(BARREN)).collect()
         };
         for (get, &values) in answers.iter().enumerate() {
             assert_eq!(script.get_count(), get + 1, "asked again");

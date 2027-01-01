@@ -106,7 +106,9 @@ by string per message on receive (the registry's match memo, `fire_into_memoized
   for the length of the step: that holder holds no send, so the publish is no congestion drop, as
   pico's put is not stopped by a read task that is not sending. A publish marks itself the holder
   for its whole hold, so a droppable publish behind one between its sends still tries again and is
-  dropped once that one marks a face (row 7). Tests:
+  dropped once that one marks a face (row 7). Where the faces hold places of their own and sends wait
+  with nothing held, it waits for its turn on the session whoever holds it, within its one wait before
+  a drop, and is dropped and counted once at its end (`live_in_turn`). Tests:
   `tests::a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent`,
   `tests::congestion::under_the_pico_profile_a_held_session_drops_without_asking`.
 * The tests count the takes, the clock readings, the looks in the table of callbacks and the spins

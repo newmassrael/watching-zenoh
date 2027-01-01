@@ -969,10 +969,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     ///
     /// The half is held only as each try reads the frame, so the wait of a send is made with no hold of
     /// it: another send, or the link's reader, takes it meanwhile. One the socket has no room for past
-    /// that wait is let go, or answered `None` where its sender `keeps` it, the slot still lent
-    /// (`BoxedLinkDriver::tx_offer`). The link then owes its stack a write, where its stack says when it
-    /// has room ([`DatagramPeer::owes_room`]), so whoever drives it waits for that room: one whose
-    /// session offers what it keeps again (`SESSION_KEEPS_REFUSED`) until that keeps none
+    /// that wait is answered [`NO_ROOM`]: let go, or with the slot still lent where its sender `keeps`
+    /// it, whom no other frame is answered so. The link then owes its stack a write, where its stack
+    /// says when it has room ([`DatagramPeer::owes_room`]), so whoever drives it waits for that room:
+    /// one whose session offers what it keeps again (`SESSION_KEEPS_REFUSED`) until that keeps none
     /// ([`Self::kept_none`]), what a socket that blocked did for a batch whose messages were answered
     /// as sent.
     // One body for every frame a session hands a datagram link: inlined at each of the link's entries
@@ -983,13 +983,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         peer: &DatagramPeer,
         slot: TxSlot,
         frame: core::ops::Range<usize>,
-        carried: Carried,
-        keeps: bool,
-    ) -> Option<LinkSendOutcome> {
+        (carried, keeps): (Carried, bool),
+    ) -> LinkSendOutcome {
         let (start, len) = (frame.start, frame.end.wrapping_sub(frame.start));
         #[cfg(feature = "fragment-pacing")]
         if let Some(outcome) = self.keep_paced(peer, slot, start, len, carried) {
-            return Some(outcome);
+            return outcome;
         }
         // One the link does not keep is its sender's to answer for.
         let _ = carried;
@@ -1018,15 +1017,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             tx.note_for_room(true);
         }
         if no_room && keeps && !gave_up {
-            return None;
+            return NO_ROOM;
         }
         tx.ring_moves().abort(slot);
         // Its session counts what a link that ended did not take.
-        Some(if gave_up {
+        if gave_up {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
             sent
-        })
+        }
     }
 
     /// Whether a datagram the socket had no room for is kept, by the link or by its session, once the
@@ -1117,7 +1116,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         {
             let left = self.end_kept(peer);
             #[cfg(not(feature = "link-loss-count"))]
-            super::tell_close_left(left, super::Unacknowledged::NONE, LIMIT_US);
+            super::tell_close_left(left, super::Unacknowledged::NONE, true);
             #[cfg(feature = "link-loss-count")]
             let _ = left;
         }

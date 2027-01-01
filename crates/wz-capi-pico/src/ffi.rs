@@ -44,6 +44,9 @@ pub(crate) use boundary::{catch, guard_val, SendPtr};
     )
 ))]
 pub(crate) use boundary::size_into;
+// Named by the doors that read one value, which a build may have none of.
+#[allow(unused_imports)]
+pub(crate) use boundary::value_into;
 // Named by the doors that lay an object in the program's storage, which a build may have none of.
 #[cfg(feature = "call-cause")]
 #[allow(unused_imports)]

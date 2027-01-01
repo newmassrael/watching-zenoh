@@ -23,6 +23,10 @@
 //! where the endpoint has no room to keep one more until the drive; every other put is made by the
 //! drive, on the program's thread. Each is made with no lock of the endpoint held, so a put the
 //! session answers at once (a closed transport reported, a sample of its own) finds it free.
+//!
+//! A program that states a wake in the binding's options is told by it, once until the next drive,
+//! that what a callback handed the endpoint left something for it: a sample to put, an event, or a
+//! time to drive at before the one the last drive told. It then need not drive on a short tick.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -31,19 +35,17 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use wz_app_frame::transfer_endpoint::{Outcome, ANSWER_SAMPLE_BYTES};
 use wz_app_frame::transfer_message::{Class, To};
+use wz_heap::kept::Shared as Counted;
+use wz_heap::{heap_box, heap_rows, push_heap_bytes, zeroed_bytes};
 use wz_host_sync::ThreadsMutex;
-use wz_session_core::bounded::{heap_box, heap_rows, push_heap_bytes};
-use wz_session_core::byte_cells::zeroed_bytes;
-use wz_session_core::diag::Doublings;
-use wz_session_core::kept::Shared as Counted;
 use wz_session_core::try_sentence;
 
 use super::codes::{ZResult, INVALID, NO_MEMORY, NULL, OK, UNSUPPORTED};
 use super::port::{
-    catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
-    z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
-    z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
-    PutLinks, TimeBaseLoan, HEARS_OTHERS_ALONE, POLICY_OFF,
+    catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, warn,
+    watch_closed, z_closure_sample, z_loaned_sample_t, z_loaned_session_t,
+    z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t,
+    Clock, ClosedWatch, PutLinks, TimeBaseLoan, Told, HEARS_OTHERS_ALONE, POLICY_OFF, TELLS,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
@@ -51,23 +53,56 @@ use super::{
 };
 use crate::option_defaults::{defaults, Defaults};
 
-/// How an endpoint is bound to its session, sized by the program: 16 bytes on every target, with
-/// no padding.
+/// Of what a binding says once, whether this is the first, which the log is to be told of.
+pub(super) trait Once {
+    /// Whether this is the one the log is to be told of.
+    fn is_first(&mut self) -> bool;
+}
+
+impl Once for bool {
+    fn is_first(&mut self) -> bool {
+        !core::mem::replace(self, true)
+    }
+}
+
+/// A library that tells its log to nobody keeps nothing and has no first.
+impl Once for () {
+    fn is_first(&mut self) -> bool {
+        false
+    }
+}
+
+/// A function of a wake of a binding, and of its drop, as the C headers type them.
+pub type WakeFn = unsafe extern "C" fn(context: *mut c_void);
+
+/// How an endpoint is bound to its session, sized by the program: 40 bytes where a pointer has 64
+/// bits and 20 where it has 32, with no padding. The base is the 16 bytes (8) through `time_base`;
+/// a program that states no more names no wake.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct zext_transfer_binding_options_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
     /// The clock of the endpoint's times, held while it is bound; null for the host's monotonic
     /// clock from the bind.
     pub time_base: TimeBaseLoan,
+    /// Tells the program that the endpoint waits for its drive or has an event for it; null for
+    /// none, whose program drives by the drive's times and its own tick.
+    pub wake: Option<WakeFn>,
+    /// Run once with `wake_context` after the last wake has returned; null for none.
+    pub wake_drop: Option<WakeFn>,
+    /// Handed to `wake` and `wake_drop`.
+    pub wake_context: *mut c_void,
 }
 
 const _: () = {
     use core::mem::{offset_of, size_of};
     const WORD: usize = size_of::<usize>();
     assert!(offset_of!(zext_transfer_binding_options_t, time_base) == WORD);
-    assert!(size_of::<zext_transfer_binding_options_t>() == 2 * WORD);
+    assert!(offset_of!(zext_transfer_binding_options_t, wake) == 2 * WORD);
+    assert!(offset_of!(zext_transfer_binding_options_t, wake_drop) == 3 * WORD);
+    assert!(offset_of!(zext_transfer_binding_options_t, wake_context) == 4 * WORD);
+    assert!(size_of::<zext_transfer_binding_options_t>() == 5 * WORD);
 };
 
 impl Default for zext_transfer_binding_options_t {
@@ -75,6 +110,53 @@ impl Default for zext_transfer_binding_options_t {
         Self {
             struct_size: core::mem::size_of::<Self>(),
             time_base: core::ptr::null(),
+            wake: None,
+            wake_drop: None,
+            wake_context: core::ptr::null_mut(),
+        }
+    }
+}
+
+/// The wake of a binding, held by what the callbacks and the drive share, so its drop runs once
+/// the last of them has let go, and at once where a bind keeps none.
+struct Wake {
+    call: Option<WakeFn>,
+    drop: Option<WakeFn>,
+    context: *mut c_void,
+}
+
+impl Wake {
+    /// The wake `options` state. One that states no function to call has no wake to wait for,
+    /// so its drop runs here and the binding holds nothing of it.
+    fn of(options: &zext_transfer_binding_options_t) -> Self {
+        let mut wake = Self {
+            call: options.wake,
+            drop: options.wake_drop,
+            context: options.wake_context,
+        };
+        if wake.call.is_none() {
+            drop(Self {
+                call: None,
+                drop: wake.drop.take(),
+                context: wake.context,
+            });
+        }
+        wake
+    }
+
+    fn call(&self) {
+        if let Some(call) = self.call {
+            // SAFETY: the function and context the program handed the bind, live until the drop.
+            unsafe { call(self.context) };
+        }
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        if let Some(drop) = self.drop {
+            // SAFETY: as for the call, and no call follows: no holder of the wake is left.
+            unsafe { drop(self.context) };
         }
     }
 }
@@ -120,11 +202,22 @@ struct Out {
     links: PutLinks,
 }
 
+/// The endpoint a binding's callbacks hand to, and what its wake was told of it.
+struct Link {
+    /// The endpoint's state, null once the binding is undone: a callback that comes after finds
+    /// nothing to hand on.
+    state: *const ThreadsMutex<State>,
+    /// The wake was made since the last drive began, and is not made again before the next.
+    woken: bool,
+    /// The time the last drive told its program to drive by; no time before the first.
+    told_ms: u64,
+}
+
 /// What the callbacks and the drive of a binding share.
 struct Shared {
-    /// The endpoint's state, null once the binding is undone: a callback that comes after finds
-    /// nothing to hand on. Locked before the state, never after it.
-    endpoint: ThreadsMutex<*const ThreadsMutex<State>>,
+    /// Locked before the state, never after it.
+    link: ThreadsMutex<Link>,
+    wake: Wake,
     /// What the drive puts with, and the lock that makes one drive at a time.
     out: ThreadsMutex<Out>,
     times: Times,
@@ -137,7 +230,8 @@ struct Shared {
 }
 
 // SAFETY: the endpoint pointer is read under its lock and the state behind it under its own; the
-// session's loan and the key views are read-only words the session's doors take from any thread.
+// session's loan and the key views are read-only words the session's doors take from any thread;
+// the wake's words are read alone, and the program states its context fit for any thread.
 unsafe impl Send for Shared {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for Shared {}
@@ -145,14 +239,39 @@ unsafe impl Sync for Shared {}
 impl Shared {
     /// Hand `what` the endpoint's state, unless the binding is undone.
     fn with_state(&self, what: impl FnOnce(&mut State, u64)) {
-        let endpoint = locked(&self.endpoint);
-        if endpoint.is_null() {
+        let link = locked(&self.link);
+        if link.state.is_null() {
             return;
         }
         // SAFETY: not null while the binding stands, and the binding is undone, under this lock,
         // before the state is let go.
-        let state = unsafe { &**endpoint };
+        let state = unsafe { &*link.state };
         what(&mut locked(state), self.times.now_ms());
+    }
+
+    /// [`Self::with_state`] for what a callback hands the endpoint, `what` answering whether it
+    /// took something: the wake is made, with no lock held, where that left something for the
+    /// program and none was made since the last drive began.
+    fn take_in(&self, what: impl FnOnce(&mut State, u64) -> bool) {
+        let wake = {
+            let mut link = locked(&self.link);
+            if link.state.is_null() {
+                return;
+            }
+            // SAFETY: as in `with_state`.
+            let state = unsafe { &*link.state };
+            let mut state = locked(state);
+            let took = what(&mut state, self.times.now_ms());
+            let wake = took
+                && self.wake.call.is_some()
+                && !link.woken
+                && state.endpoint.awaits_program(link.told_ms);
+            link.woken |= wake;
+            wake
+        };
+        if wake {
+            self.wake.call();
+        }
     }
 
     /// Put `bytes` on the key of `channel`, to `node` where it names one, and say what came of
@@ -191,14 +310,22 @@ impl Shared {
         let mut first = false;
         self.with_state(|state, _| {
             let bound = state.bound.as_mut();
-            first = bound.is_some_and(|bound| bound.passed_over.count() == Some(1));
+            first = bound.is_some_and(|bound| {
+                let told = &mut bound.passed_over;
+                told.is_first()
+            });
         });
-        if first {
-            wz_session_core::diag_warn!(
-                "transfer: a sample of {} came over a multicast group, and an endpoint bound to a \
-                 session receives none of a group: its senders are to reach it over a unicast link",
-                self.key(at)
-            );
+        if !first {
+            return;
+        }
+        // A heap with no room for the sentence has none for the log's record either.
+        if let Ok(text) = try_sentence![
+            "transfer: a sample of ",
+            self.key(at),
+            " came over a multicast group, and an endpoint bound to a session receives none of a \
+             group: its senders are to reach it over a unicast link"
+        ] {
+            warn(&text);
         }
     }
 
@@ -237,8 +364,8 @@ pub(super) struct Bound {
     subscribers: Vec<z_owned_subscriber_t>,
     /// The watch of the session's transports, which stops as it is let go of.
     closed: Option<ClosedWatch>,
-    /// The samples that came over a group, of which the log is told the first.
-    passed_over: Doublings,
+    /// Of the samples that came over a group, the log is told the first.
+    passed_over: Told,
 }
 
 // SAFETY: the owned declarations are handles the session's doors undo from any thread.
@@ -254,7 +381,7 @@ impl Bound {
     /// session holds no declaration of it. Called with no lock of the endpoint held, as a callback
     /// running meanwhile takes that lock.
     fn undo(&mut self) {
-        *locked(&self.shared.endpoint) = core::ptr::null();
+        locked(&self.shared.link).state = core::ptr::null();
         // SAFETY: the declarations this binding made, each undone once: a moved gravestone is
         // answered success and nothing more.
         unsafe {
@@ -297,7 +424,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
     let channel = &*context.cast_const().cast::<Channel>();
     let _ = catch(|| {
         let Some(peer) = link_peer(sample) else {
-            if Doublings::TELLS && HEARS_OTHERS_ALONE {
+            if TELLS && HEARS_OTHERS_ALONE {
                 channel.shared.passed_over(channel.at);
             }
             return;
@@ -306,11 +433,12 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
             return;
         };
         let mut full = false;
-        channel.shared.with_state(|state, now_ms| {
+        channel.shared.take_in(|state, now_ms| {
             // A sample that is no message of the channel is not the endpoint's to answer.
             let from = Some(node_of(&peer));
-            let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
+            let taken = state.endpoint.receive(channel.at, payload, from, now_ms);
             full = state.endpoint.answers_full();
+            taken.is_ok()
         });
         if full {
             channel.shared.answer_now();
@@ -342,7 +470,7 @@ unsafe fn putting_key<'a>(text: *const c_char) -> Result<&'a str, &'static str> 
 /// `refusal` is null or writable.
 unsafe fn refuse_key(
     refusal: *mut z_owned_string_t,
-    told: Result<alloc::string::String, wz_session_core::bounded::CapacityFull<()>>,
+    told: Result<alloc::string::String, wz_heap::CapacityFull<()>>,
 ) -> ZResult {
     match told {
         Ok(text) => {
@@ -374,12 +502,8 @@ pub(super) unsafe fn bind(
 ) -> ZResult {
     guarded(|| {
         clear_refusal(refusal);
-        let Some(state) = behind::<State>(this_) else {
-            return NULL;
-        };
-        if session.is_null() || (keys.is_null() && count != 0) {
-            return NULL;
-        }
+        // Read before anything is judged: the wake is the library's from here, whose drop then
+        // runs on every return that keeps none of it.
         let options = if options.is_null() {
             zext_transfer_binding_options_t::default()
         } else {
@@ -393,6 +517,13 @@ pub(super) unsafe fn bind(
                 }
             }
         };
+        let wake = Wake::of(&options);
+        let Some(state) = behind::<State>(this_) else {
+            return NULL;
+        };
+        if session.is_null() || (keys.is_null() && count != 0) {
+            return NULL;
+        }
         let facts = match facts(session) {
             Ok(facts) => facts,
             Err(code) => return code,
@@ -477,7 +608,12 @@ pub(super) unsafe fn bind(
             return NO_MEMORY;
         };
         let Ok(shared) = Counted::try_boxed(Shared {
-            endpoint: ThreadsMutex::for_threads(core::ptr::from_ref(state)),
+            link: ThreadsMutex::for_threads(Link {
+                state: core::ptr::from_ref(state),
+                woken: false,
+                told_ms: u64::MAX,
+            }),
+            wake,
             out: ThreadsMutex::for_threads(Out { bytes, links }),
             times: Times::of(clock),
             session: core::ptr::read(session),
@@ -491,7 +627,7 @@ pub(super) unsafe fn bind(
             shared: shared.clone(),
             subscribers,
             closed: None,
-            passed_over: Doublings::new(),
+            passed_over: Default::default(),
         };
         for (at, key) in shared.keys.iter().enumerate() {
             let Ok(context) = heap_box(|| Channel {
@@ -518,9 +654,7 @@ pub(super) unsafe fn bind(
         let gone = shared.clone();
         let watched = watch_closed(&shared.session, move |node| {
             let _ = catch(|| {
-                gone.with_state(|state, now_ms| {
-                    state.endpoint.node_gone(node_of(&node), now_ms);
-                });
+                gone.take_in(|state, now_ms| state.endpoint.node_gone(node_of(&node), now_ms));
             });
         });
         match watched {
@@ -553,6 +687,10 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
         };
         let mut out = locked(&shared.out);
         let Out { bytes, links } = &mut *out;
+        // Before anything is read, so that what a callback hands in from now on wakes again.
+        if shared.wake.call.is_some() {
+            locked(&shared.link).woken = false;
+        }
         let now_ms = shared.times.now_ms();
         locked(state).endpoint.poll(now_ms);
         loop {
@@ -578,11 +716,13 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
                 .endpoint
                 .settle_links(outcome, &mut each, now_ms);
         }
-        if !next_ms.is_null() {
-            *next_ms = locked(state)
-                .endpoint
-                .next_due_ms()
-                .map_or(u64::MAX, |due| due.saturating_sub(now_ms));
+        if !next_ms.is_null() || shared.wake.call.is_some() {
+            let mut link = locked(&shared.link);
+            let due = locked(state).endpoint.next_due_ms();
+            link.told_ms = due.unwrap_or(u64::MAX);
+            if !next_ms.is_null() {
+                *next_ms = due.map_or(u64::MAX, |due| due.saturating_sub(now_ms));
+            }
         }
         OK
     })

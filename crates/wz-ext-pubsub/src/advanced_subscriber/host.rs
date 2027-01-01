@@ -3414,8 +3414,18 @@ unsafe fn get_ended<E: SubscriberHost>(
     let left = !finish.is_of_link();
     let short = end.short();
     let (mut cut, unasked) = (short.has(ShortOf::CUT), short.has(ShortOf::UNASKED));
-    let timed_out = short.has(ShortOf::TIMED_OUT);
-    let read = if of_every {
+    // One of a history whose answer came on is asked for what it left, which is for its legs to say once
+    // that one is over.
+    // SAFETY: the caller's.
+    let goes_on = short.has(ShortOf::TIMED_OUT)
+        && !matches!(finish, Finish::Again(_))
+        && unsafe {
+            decide(shared, |state| {
+                state.goes_on_past_its_time(finish.of(), now)
+            })
+        };
+    let timed_out = short.has(ShortOf::TIMED_OUT) && !goes_on;
+    let read = if of_every && !goes_on {
         // SAFETY: the caller's.
         unsafe { read_left(shared, finish, timed_out, legs) }
     } else {
@@ -3435,7 +3445,7 @@ unsafe fn get_ended<E: SubscriberHost>(
     // What a get out of its time left is asked for by its second, and what a link's own did with the
     // rest of it. Before a node is waited for: the counts of the gets given up for the one asked now
     // hold none of that wait's yet.
-    let holed = short.has(ShortOf::HOLED) && !timed_out && (left || !cut && !unasked);
+    let holed = goes_on || short.has(ShortOf::HOLED) && !timed_out && (left || !cut && !unasked);
     // SAFETY: the caller's.
     if holed && unsafe { ask_holed(shared, finish, now) } && !cut {
         return false;

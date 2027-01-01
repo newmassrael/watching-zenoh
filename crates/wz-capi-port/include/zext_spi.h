@@ -20,8 +20,9 @@
  * zext_interface_after_answer,
  * zext_interface_tell_subscriber_first and
  * zext_interface_cancellation_token_new the replay cache, the
- * zext_interface_time_base_* functions the time base, and
- * zext_interface_call the record of why a call failed.
+ * zext_interface_time_base_* functions the time base,
+ * zext_interface_warn the log handed to a program's sink and a transfer
+ * endpoint, and zext_interface_call the record of why a call failed.
  *
  * Each struct but zext_after_answer_t and zext_after_answer_link_t, whose
  * sizes are fixed for good, is
@@ -113,6 +114,10 @@ typedef uint32_t zext_after_answer_awaits_t;
 /* alone in the awaits of such a struct, which then waits for nothing: the call
  * asks for one more run of the struct in its context */
 #define ZEXT_AFTER_ANSWER_AGAIN 128u
+/* alone in awaits: the after waits for nothing, and the call exchanges the query
+ * its context names with the one query names. Since revision
+ * @abi-revision(kept-queries-in-a-line). */
+#define ZEXT_AFTER_ANSWER_LINE 512u
 
 /* ================================================ types */
 
@@ -312,6 +317,20 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_short_storage(size_t need,
                                                            size_t len);
 #endif
 
+/* Write the len bytes at text, UTF-8, to the log of this library as a warning,
+ * as the library writes one of its own: the sink of zext_log_set_callback is
+ * handed it where the level of the log reaches warnings. A library built apart
+ * from this one has no log a program gives a sink.
+ *
+ * Z_OK, whether or not the level reaches it; ZEXT_ERR_NULL for a NULL text and
+ * Z_EINVAL for bytes that are not UTF-8, which write nothing. In a build with
+ * ZEXT_FEATURE_LOG_SINK and ZEXT_FEATURE_TRANSFER_ENDPOINT. Since revision
+ * @abi-revision(apart-endpoint-warns-in-the-log). */
+#if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1 && \
+    defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_warn(const char *text, size_t len);
+#endif
+
 /* The major version, as the name of a function that answers it: a library of
  * the additional features built apart from this one calls it, so the system's
  * loader does not load that library over a library of another major version,
@@ -391,7 +410,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * that of a put made outside run, and ends the put. A put past the 16th of a run
  * answers ZEXT_ERR_BUSY too, though every link has room, so that a run with ever
  * more to put holds up nothing the session reads: run comes once more when the
- * session looked at one of its links, and that put then goes as any other. One
+ * session looked at one of its links, and that put then goes as any other. The
+ * report of a put so answered (zext_send_report_t) tells the two apart, since
+ * revision @abi-revision(report-of-a-put-that-comes-again): ZEXT_SEND_DROPPED
+ * where a link had no room for it, whatever others took it, and
+ * ZEXT_SEND_REFUSED where no link was asked to take it. One
  * such after of a session has its turn at a time, until it is through; as the
  * session closes each runs once, its puts refused. Where every put waits for room in its call, one made
  * in run waits there instead, and none is answered so.
@@ -463,6 +486,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * the link by itself, whenever it chose its links. The library keeps nothing of
  * the struct past the call. With a query, or a number past 32 bits, it is
  * Z_EINVAL, and nothing is put.
+ *
+ * With ZEXT_AFTER_ANSWER_LINE alone in awaits, the call exchanges the value of
+ * the owned query context points at (z_owned_query_t *) with the one query, the
+ * loan of a query kept (z_query_clone), names for who keeps it: none at first,
+ * the gravestone. run is not read. What a query names is a name and no hold:
+ * nothing is cloned or dropped by the call. The queries a caller keeps waiting
+ * are so a line of any length with no storage of its own. The caller alone has
+ * query kept, and reads nothing of it from naming another by it until it has
+ * taken that name back. ZEXT_ERR_NULL for a NULL query or context, and Z_EINVAL
+ * for a query lent to a callback and not kept. Since revision
+ * @abi-revision(kept-queries-in-a-line).
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;
@@ -575,6 +609,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_call_t)(
     z_result_t (ZEXT_CALL *body)(void *context), void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_short_storage_t)(size_t need,
                                                                    size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_warn_t)(const char *text,
+                                                          size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,

@@ -33,6 +33,11 @@ use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
 /// one that sends each declaration as it is made and keeps no answer.
 const LINKS_ARE_OWED: bool = !cfg!(all(wz_told_at_once, not(wz_owes_answers)));
 
+/// How many times in the lease a peer said the close looks whether it was silent for all of it: nothing
+/// tells of a byte the peer's stack took, so each look hears of those since the one before, and a peer
+/// that falls silent is waited for at most that part of its lease past it.
+const SILENCE_LOOKS: u64 = 64;
+
 /// What the links that are owed something at the close came to, as one look at them finds.
 #[derive(Clone, Copy)]
 struct Owing {
@@ -58,18 +63,31 @@ pub(in crate::engine) struct LinksWait {
     looked: bool,
     /// The groups that wait for their links' room, as the last writes left them ([`Session::write_debts`]).
     groups: usize,
-    /// Whether the rest before this look ended as a group's room came: what a group has no room for is
-    /// offered it again then, and as the close begins.
+    /// Whether the rest before this look ended as room came: what a group has no room for is offered it
+    /// again then, and as the close begins.
     room_came: bool,
+    /// Whether the rest before this look ended as what it named had room.
+    room_told: bool,
 }
+
+/// The most groups one rest names: with more, each rest is a look.
+#[cfg(any(feature = "group", wz_window_waits))]
+const NAMED_GROUPS: usize = 4;
+
+/// What one rest of the close names: each link's room, those groups' and the bell of the session's waits.
+#[cfg(any(feature = "group", wz_window_waits))]
+type NamedRooms = crate::engine::WaitsOf<{ wz_session_core::caps::MAX_FACES + NAMED_GROUPS + 2 }>;
 
 /// What a look at the links finds the close to do ([`Session::look_at_owed`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::engine) enum NextLook {
     /// Offer them more at once.
     Now,
-    /// Offer them more after a rest of these microseconds.
+    /// Offer them more after a rest of these microseconds: what is waited for tells nobody that it came.
     After(u64),
+    /// Offer them more once one has room, and after these microseconds at most
+    /// ([`Session::rest_for_room`]).
+    Room(u64),
     /// Never: the rest is lost.
     Never,
 }
@@ -85,6 +103,7 @@ impl LinksWait {
             looked: false,
             groups: 0,
             room_came: true,
+            room_told: false,
         }
     }
 
@@ -125,7 +144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// close from inside a read, whose reader sits in the seat, leaves the groups' declarations, which
     /// end with the session.
     #[inline(always)]
-    pub(in crate::engine) fn write_rows_left(&self, given_us: u64) -> u64 {
+    pub(in crate::engine) fn write_rows_left(&self, given_us: u64, by: &mut HoldersWait) -> u64 {
         let writes = self.joins_any_group() || self.program_drives() || self.links_owe();
         if !writes {
             return given_us;
@@ -136,16 +155,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return given_us;
         }
         cold_path();
-        self.write_each_left(given_us)
+        self.write_each_left(given_us, by)
     }
 
     #[inline(never)]
-    fn write_each_left(&self, given_us: u64) -> u64 {
+    fn write_each_left(&self, given_us: u64, by: &mut HoldersWait) -> u64 {
         let mut wait = LinksWait::begun_at(self.read_out_clock_us(), given_us);
         loop {
             #[cfg(test)]
             self.takes.last_offers.fetch_add(1, Ordering::Relaxed);
-            self.offer_rows();
+            self.offer_rows(by);
+            // What is left is counted as its link goes, here or by the thread that kept the close waiting.
+            if by.is_spent() {
+                break;
+            }
             // What a group is owed no row says: it is looked at once.
             let looked = wait.looked || !self.joins_any_group();
             if looked && wait.groups == 0 && !self.links_owe() {
@@ -153,30 +176,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(test)]
             self.takes.last_looks.fetch_add(1, Ordering::Relaxed);
-            match self.look_at_owed(&mut wait) {
+            match self.look_at_owed(&mut wait, by) {
                 NextLook::Now => {}
                 NextLook::After(us) => {
-                    #[cfg(feature = "group")]
-                    let us = if wait.groups == 0 {
-                        super::super::sleep_idle(us);
-                        us
-                    } else {
-                        self.rest_for_groups(&mut wait, us)
-                    };
-                    #[cfg(not(feature = "group"))]
                     super::super::sleep_idle(us);
                     wait.rested(us);
                 }
+                NextLook::Room(us) => self.rest_for_room(&mut wait, us, by),
                 NextLook::Never => {
                     #[cfg(not(feature = "link-facts"))]
                     self.leave_unwritten(wait.groups);
                     break;
                 }
             }
-            wait.groups = self.write_debts(core::mem::take(&mut wait.room_came));
+            wait.groups = self.write_debts(core::mem::take(&mut wait.room_came), by);
         }
         #[cfg(all(feature = "group", feature = "link-facts"))]
-        self.count_untold_groups();
+        self.count_untold_groups(by);
         wait.left_us(self.read_out_clock_us())
     }
 
@@ -198,20 +214,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait_us.max(LOOK_US)
     }
 
-    /// When a close that begins now and is given `given_us` for all it waits for is over, on the
-    /// session's clock (`Self::read_out_clock_us`): never, in a build whose links linger for nothing
-    /// and are each held to a wait of their own.
+    /// The waits of a close that begins now and is given `given_us` for all of them (`HoldersWait`): no
+    /// end to them in a build whose links linger for nothing and are each held to a wait of their own.
+    /// Whether the session's lock is given up with them is `gives_up`.
     #[cfg(wz_close_waits_place)]
-    pub(in crate::engine) fn close_over_at_us(&self, given_us: u64) -> u64 {
-        if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
-            return u64::MAX;
-        }
-        self.read_out_clock_us().saturating_add(given_us)
+    pub(in crate::engine) fn close_waits(
+        &self,
+        given_us: u64,
+        #[cfg(wz_close_hands_on)] gives_up: bool,
+    ) -> HoldersWait {
+        let given_us = if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
+            u64::MAX
+        } else {
+            given_us
+        };
+        HoldersWait::of_close(
+            self.read_out_clock_us(),
+            given_us,
+            #[cfg(wz_close_hands_on)]
+            gives_up,
+        )
     }
 
     /// Look at the links that are owed something, just offered what they take: whether the close offers
     /// them more, and when.
-    pub(in crate::engine) fn look_at_owed(&self, wait: &mut LinksWait) -> NextLook {
+    pub(in crate::engine) fn look_at_owed(
+        &self,
+        wait: &mut LinksWait,
+        by: &mut HoldersWait,
+    ) -> NextLook {
         // The send this close is made inside of holds its link's place, which is waited for below.
         #[cfg(feature = "app-transport")]
         if self.is_in_program_call() {
@@ -233,26 +264,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return NextLook::Now;
         };
         let took = owing.frames != seen.frames;
-        if took || owing.heard != seen.heard {
+        let heard = took || owing.heard != seen.heard;
+        if heard {
             wait.heard_us = now_us;
         }
         if took {
             return NextLook::Now;
         }
-        // A group's room comes by itself, and says no word of the wait that a lease could be read of.
+        // Room that came and was of no use to what waits for it is there at the next ask too.
+        let idle_room = core::mem::take(&mut wait.room_told) && !heard;
+        let until = |us: u64| match idle_room {
+            true => after,
+            false => NextLook::Room(us.min(left_us)),
+        };
+        // How long a rest may hear of none of the links' peers.
+        let hears_us = |lease_us: u64| (lease_us / SILENCE_LOOKS).max(LOOK_US);
+        // A group's room comes by itself, and says no word of the wait that a lease could be read of. The
+        // peers of the links beside it are heard meanwhile, so each is waited for from its last word; a
+        // lease of naught is no link's.
         if wait.groups != 0 {
-            return after;
+            let lease_us = owing.lease_us.filter(|&lease_us| lease_us != 0);
+            return until(lease_us.map_or(left_us, hears_us));
         }
-        if !self.room_comes() {
+        if !self.room_comes(by) {
             return NextLook::Never;
         }
+        let Some(lease_us) = owing.lease_us else {
+            return until(left_us);
+        };
         let silent_us = now_us.saturating_sub(wait.heard_us);
-        if owing.lease_us.is_some_and(|lease_us| silent_us >= lease_us) {
+        if silent_us >= lease_us {
             #[cfg(all(wz_runtime_link_owes, any(feature = "listen", feature = "group")))]
             self.tell_owed_silent(silent_us);
             return NextLook::Never;
         }
-        after
+        until(hears_us(lease_us).min(lease_us.saturating_sub(silent_us)))
     }
 
     /// Tell each link that is owed something that its peer was silent for `silent_us`, so the drain
@@ -324,112 +370,160 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rows.filter_map(|(at, face)| Some((at, face.filter(|face| Self::face_is_owed(face))?)))
     }
 
-    fn links_owe(&self) -> bool {
+    pub(crate) fn links_owe(&self) -> bool {
         self.owed_rows().next().is_some()
     }
 
     /// Offer each link and group the batches its send place holds, and each link's stack the rest of
     /// what it was handed.
-    fn offer_rows(&self) {
+    fn offer_rows(&self, by: &mut HoldersWait) {
         #[cfg(feature = "app-transport")]
         if self.program_drives() {
             for face in self.direct.slots().flatten() {
-                self.write_left(face);
+                self.write_left_by(face, by);
             }
         }
         #[cfg(wz_runtime_link_owes)]
-        {
-            let held = self.lock_called();
+        if let Some(held) = self.lock_by(by) {
             // A link whose stack failed takes no more, which the count of what it took says.
             let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
         }
     }
 
-    /// Rest between two looks for the room of the groups that wait for it, `us` at most where a link is
-    /// owed something too, and else for all that is left of the close's wait: how long the rest was
-    /// bounded at. A group whose room no wait of the stack lasts until (`LinkRooms::parks_for_room`)
-    /// is looked at each `us`. The link of each socket named is held until the rest ends: a close made
-    /// by another thread may take the group apart meanwhile. Where sends wait beside the session's reader
-    /// the rest is one of their sleeps (`LinkRooms::rest_in_stack`).
-    #[cfg(feature = "group")]
+    /// Rest between two looks until what waits for room has it, `most_us` at most: each link that is owed
+    /// something and whose room comes while the close waits, and each group. One whose room no wait of the
+    /// stack lasts until (`LinkRooms::parks_for_room`), or that waits for something else, a turn of its
+    /// place, makes the rest a look. What each socket named belongs to is held until the rest ends: a close
+    /// made by another thread may take it apart meanwhile. Where sends wait beside the session's reader the
+    /// rest is one of their sleeps (`LinkRooms::rest_in_stack`).
+    #[cfg(any(feature = "group", wz_window_waits))]
     #[cold]
     #[inline(never)]
-    fn rest_for_groups(&self, wait: &mut LinksWait, us: u64) -> u64 {
+    pub(in crate::engine) fn rest_for_room(
+        &self,
+        wait: &mut LinksWait,
+        most_us: u64,
+        by: &mut HoldersWait,
+    ) {
         use wz_runtime_coop::session_drive::LinkWait;
         #[cfg(not(wz_behind_waiters))]
         use wz_runtime_coop::session_drive::LinkWaits;
-        /// The most groups one rest waits for: with more, each rest is a look.
-        const MOST: usize = 4;
+        let mut rooms = NamedRooms::new_static();
+        // Ahead of the look at who owes: what leaves a link after it rings.
         #[cfg(wz_behind_waiters)]
-        let mut rooms = crate::engine::NamedWaits::new_static();
-        #[cfg(not(wz_behind_waiters))]
-        let mut rooms = wz_session_core::bounded::BoundedVec::<
-            LinkWait,
-            MOST,
-            wz_session_core::bounded::Static,
-        >::new_static();
+        let seen = self.rooms.rings_now();
         // With no bell a sleep is a look, whatever it names.
-        let mut named =
-            !self.links_owe() && (cfg!(not(wz_behind_waiters)) || self.rooms.waits_apart());
+        let mut named = cfg!(not(wz_behind_waiters)) || self.rooms.waits_apart();
+        #[cfg(feature = "group")]
         let mut asks = false;
         #[cfg(wz_waits_beside)]
-        let mut links = crate::engine::HeldLinks::none(self);
-        #[cfg(wz_waits_beside)]
-        let mut holds = |at| links.hold(at);
-        #[cfg(not(wz_waits_beside))]
-        let holds = |_: usize| true;
-        if let Some(held) = self.unreleased() {
-            for group in crate::engine::groups_of(&held.0.faces).joins() {
+        let mut held = crate::engine::HeldLinks::none(self);
+        // A close that gave the session up offers nothing more, so it rests for nothing.
+        let Some(core) = self.lock_by(by) else {
+            return;
+        };
+        if !core.0.engine.released {
+            for (at, _) in self.owed_rows() {
+                #[cfg(wz_window_waits)]
+                {
+                    use wz_runtime_coop::faces::RoomOwed;
+                    if !self.room_comes_to(&core.0, at) {
+                        continue;
+                    }
+                    let owed = self.room_named(
+                        &core.0,
+                        at,
+                        #[cfg(feature = "threads")]
+                        &mut held,
+                    );
+                    named &= matches!(owed, RoomOwed::On(on)
+                        if self.rooms.parks_for_room(on) && rooms.push(LinkWait::room(on)).is_ok());
+                }
+                #[cfg(not(wz_window_waits))]
+                {
+                    let _ = at;
+                    named = false;
+                }
+            }
+            #[cfg(feature = "group")]
+            for group in crate::engine::groups_of(&core.0.faces).joins() {
                 if !group.waits_for_room() {
                     continue;
                 }
-                match self.rooms.room_of(group.at()) {
-                    Some(on) if self.rooms.parks_for_room(on) && holds(group.at()) => {
-                        named &= rooms.len() < MOST && rooms.push(LinkWait::room(on)).is_ok();
-                    }
-                    _ => {
+                let at = group.at();
+                let on = self.rooms.room_of(at);
+                let on = on.filter(|&on| self.rooms.parks_for_room(on));
+                #[cfg(wz_waits_beside)]
+                let on = on.filter(|_| held.hold(at));
+                match on {
+                    Some(on) => named &= rooms.push(LinkWait::room(on)).is_ok(),
+                    None => {
                         named = false;
                         asks = true;
                     }
                 }
             }
         }
+        drop(core);
+        // Nothing named is nothing that ends a rest.
+        let us = match named && !rooms.is_empty() {
+            true => most_us,
+            false => most_us.min(LOOK_US),
+        };
         if rooms.is_empty() {
             super::super::sleep_idle(us);
             wait.room_came = true;
-            return us;
+            wait.rested(us);
+            return;
         }
-        let us = if named {
-            wait.left_us(self.read_out_clock_us())
-        } else {
-            us
-        };
         #[cfg(wz_behind_waiters)]
-        let came = self.rooms.rest_in_stack(&mut rooms, us);
+        let came = self.rooms.rest_in_stack(seen, &mut rooms, us);
         #[cfg(all(
             not(wz_behind_waiters),
             test,
             feature = "std",
-            feature = "app-transport"
+            feature = "app-transport",
+            feature = "group"
         ))]
         let came = super::super::passed_in_the_world(self.rooms.waits(), &rooms, us)
             .unwrap_or_else(|| self.rooms.waits().wait_ready(&mut rooms, us) != 0);
         #[cfg(not(any(
             wz_behind_waiters,
-            all(test, feature = "std", feature = "app-transport")
+            all(test, feature = "std", feature = "app-transport", feature = "group")
         )))]
         let came = self.rooms.waits().wait_ready(&mut rooms, us) != 0;
-        wait.room_came = came || asks;
-        us
+        wait.room_told = came;
+        wait.room_came = came;
+        #[cfg(feature = "group")]
+        {
+            wait.room_came |= asks;
+        }
+        // How much of its bound a rest that room ended took, the clock alone tells.
+        wait.rested(if came { LOOK_US } else { us });
+    }
+
+    /// As above, in a build whose links and groups name no room: a look.
+    #[cfg(not(any(feature = "group", wz_window_waits)))]
+    pub(in crate::engine) fn rest_for_room(
+        &self,
+        wait: &mut LinksWait,
+        most_us: u64,
+        _: &mut HoldersWait,
+    ) {
+        let us = most_us.min(LOOK_US);
+        super::super::sleep_idle(us);
+        wait.rested(us);
     }
 
     /// Write what the links and the groups are owed past their batches, as far as each has room now, and
     /// how many groups wait for more, whose room comes without the program's own calls. What a group had
     /// no room for is offered again where `room_came`, and by no other look
     /// (`GroupNotes::waits_for_room`).
-    fn write_debts(&self, room_came: bool) -> usize {
+    fn write_debts(&self, room_came: bool, by: &mut HoldersWait) -> usize {
         #[cfg(not(feature = "group"))]
         let _ = room_came;
+        #[cfg(not(wz_close_hands_on))]
+        let _ = by;
         #[cfg(not(feature = "group"))]
         let waiting = 0;
         #[cfg(feature = "group")]
@@ -438,11 +532,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups {
             if let Some(_seat) = self.seat.sit(self) {
                 for (_, face) in self.direct.group_rows() {
+                    // A read that holds the row still says what it owes as its step ends.
+                    #[cfg(wz_close_hands_on)]
+                    let Some(slot) = face.try_slot() else {
+                        continue;
+                    };
+                    #[cfg(not(wz_close_hands_on))]
+                    let slot = face.hold_slot();
                     // What another holder of the place keeps from it goes ahead of the Close.
-                    if let Some(pump) = face.hold_slot().0.rx().group() {
+                    if let Some(pump) = slot.0.rx().group() {
                         if room_came {
                             self.hear_room(face.at(), pump);
                         }
+                        #[cfg(wz_close_hands_on)]
+                        let waits = self.pay_group_by(face, pump, by);
+                        #[cfg(not(wz_close_hands_on))]
                         let _behind = self.answer_owed(
                             #[cfg(wz_read_leaves)]
                             face,
@@ -451,6 +555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if !(self.program_drives() && pump.by_the_program()) {
                             #[cfg(all(test, any(feature = "multicast-send-hold", wz_send_lock)))]
                             (self.takes.group_leave_waits).fetch_add(1, Ordering::Relaxed);
+                            #[cfg(not(wz_close_hands_on))]
                             let waits = pump.waits_for_room(self.place_turn().key());
                             waiting = waiting.saturating_add(usize::from(waits));
                             let notes = pump.notes();
@@ -466,10 +571,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // Declarations first, so no answer overtakes the one that names its key.
-        #[cfg(wz_plans)]
+        #[cfg(wz_close_hands_on)]
+        self.write_told_by(by);
+        #[cfg(all(wz_plans, not(wz_close_hands_on)))]
         for (at, face) in self.owed_rows() {
             if face.words.owes.owes_told() {
-                let _ = self.write_told_of(at, self.program_drives(), None);
+                let _ = self.write_told_of(
+                    at,
+                    self.program_drives(),
+                    None,
+                    None,
+                    super::StateTurn::default(),
+                );
             }
         }
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
@@ -482,6 +595,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
         waiting
+    }
+
+    /// What the group of the row `face` is owed, said under the row's send place and the session, each
+    /// waited for as `by` says: whether the group waits for its link's room to be told the rest. One whose
+    /// place another thread holds still waits for none here: what it is owed is counted as it goes.
+    /// `pump` is the group's, its row's read slot held.
+    #[cfg(all(wz_close_hands_on, feature = "group"))]
+    fn pay_group_by(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        pump: &crate::engine::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>,
+        by: &mut HoldersWait,
+    ) -> bool {
+        let Some(mut place) = self.group_place_to_close(face, by).flatten() else {
+            return false;
+        };
+        let Some(tx) = place.tx() else {
+            return false;
+        };
+        if self.shut().is_none() {
+            let Some(mut held) = self.lock_by(by) else {
+                return false;
+            };
+            self.pay_group(&mut held.0, &pump.notes(), tx, true);
+        }
+        pump.waits_for_room_of(tx)
+    }
+
+    /// Write each link what it is owed of the declarations, under one hold of the session waited for as
+    /// `by` says, each place tried (`Self::write_told_decided`).
+    #[cfg(wz_close_hands_on)]
+    fn write_told_by(&self, by: &mut HoldersWait) {
+        if !(self.owed_rows()).any(|(_, face)| face.words.owes.owes_told()) {
+            return;
+        }
+        let Some(mut held) = self.lock_by(by) else {
+            return;
+        };
+        let (_untold, _) = self.write_told_decided(&mut held.0, None);
+        let _ = self.note_owing(&mut held.0);
+        drop(held);
+        // A topology list is written in the order of the faces, under a hold of its own.
+        #[cfg(feature = "gossip")]
+        for at in _untold.places() {
+            let _ = self.write_told_of(at, false, None, None, super::StateTurn::default());
+        }
     }
 
     /// What the links that are owed something came to (`Owing`). Each is read under its link's send
@@ -540,34 +699,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the room of a link that is owed something comes while the close waits: of its peer's
     /// reading alone, and of no call of the program's.
-    fn room_comes(&self) -> bool {
+    fn room_comes(&self, by: &mut HoldersWait) -> bool {
         if !LINKS_ARE_OWED {
             return false;
         }
-        let held = self.lock_called();
-        let comes = |at| {
-            let link = &held.0.faces.face(at)?.link;
-            let wire = wz_runtime_coop::faces::LinkWire::wire(link)?;
-            let carried =
-                self.program_drives() && wz_runtime_coop::faces::FaceWire::by_the_program(&wire);
-            #[cfg(wz_reads_out_beside)]
-            let carried = {
-                use wz_runtime_coop::faces::LeavesOwing;
-                carried || super::super::LeftToSteps(&self.reading_out).leaves(&wire)
-            };
-            Some(!carried)
+        let Some(held) = self.lock_by(by) else {
+            return false;
         };
-        self.owed_rows().any(|(at, _)| comes(at) == Some(true))
+        self.owed_rows()
+            .any(|(at, _)| self.room_comes_to(&held.0, at))
     }
 
-    /// Count lost what each group was never told of the declarations and of its ends.
+    /// [`Self::room_comes`], of the link at place `at` alone.
+    fn room_comes_to(&self, core: &EngineState<L, C, Abi>, at: usize) -> bool {
+        let link = core.faces.face(at).map(|face| &face.link);
+        let Some(wire) = link.and_then(wz_runtime_coop::faces::LinkWire::wire) else {
+            return false;
+        };
+        let carried =
+            self.program_drives() && wz_runtime_coop::faces::FaceWire::by_the_program(&wire);
+        #[cfg(wz_reads_out_beside)]
+        let carried = {
+            use wz_runtime_coop::faces::LeavesOwing;
+            carried || super::super::LeftToSteps(&self.reading_out).leaves(&wire)
+        };
+        !carried
+    }
+
+    /// Count lost what each group was never told of the declarations and of its ends. Left to the thread
+    /// that finishes the close (`seat::LEFT_UNTOLD`) where `by` gives the session up.
     #[cfg(all(feature = "group", feature = "link-facts"))]
-    fn count_untold_groups(&self) {
+    pub(in crate::engine) fn count_untold_groups(&self, by: &mut HoldersWait) {
         if self.joins_groups {
-            let mut held = self.lock_called();
+            let Some(mut held) = self.lock_by(by) else {
+                #[cfg(wz_close_hands_on)]
+                let _again = self.seat.leave(crate::engine::seat::LEFT_UNTOLD);
+                return;
+            };
             let core = &mut held.0;
             let left = core.count_untold_groups();
-            core.engine.transport.links.retire_never_left(left);
+            core.leave_behind(left);
         }
     }
 
@@ -595,7 +766,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// which it is about to let go of, as never left (`LinkTx::sends_nowhere`): the answers and the puts
     /// held for its room, and, where the session `closes` with it, the Finals left in their queries' rows
     /// and the declarations its peer was not told, which the next link of a session that stands is told.
-    /// Under the session's lock, with the link's send place free or held by this call.
+    /// Under the session's lock, and under the link's send place where the session closes: what is staged
+    /// for the link, and what a link that stands holds unwritten, is reached under that place alone.
     #[cfg(feature = "link-facts")]
     #[cold]
     #[inline(never)]
@@ -612,67 +784,157 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.stays_counted.fetch_add(1, Ordering::Relaxed);
-        #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
+        #[cfg(not(wz_told_at_once))]
         let at = face.at();
         let tx = &actions.link.tx;
-        tx.sends_nowhere(|| {
-            // Declarations first, as they would have left.
-            #[cfg(not(wz_told_at_once))]
+        tx.sends_nowhere(closes, || {
+            // What was staged for the link was ahead of all it was not handed yet. That of a link lost over
+            // a session that stands was counted by the step that found it ended, whose write it failed.
             if closes {
+                actions.lose_staged();
+            }
+            // Declarations first, as they would have left, unless the close counted them.
+            #[cfg(not(wz_told_at_once))]
+            if closes && !core.engine.untold_counted {
                 core.send_owed_nowhere(at, actions);
             }
             #[cfg(wz_owes_answers)]
-            {
-                use crate::engine::owed::Sent;
-                let mark = &face.words.owes;
-                #[cfg(wz_put_rings)]
-                while let Some(hand) = self.answers_owed.first_laid(at, mark, Default::default()) {
-                    let _ = send_put_laid(actions, &hand, RoomAsk::Tries);
-                    hand.sent();
-                }
-                while let Some(of) = self.answers_owed.first_at(at) {
-                    let _ = (self.answers_owed).send_first_at(at, mark, &of, |written, bytes| {
-                        let _ = send_owed(actions, written, bytes, RoomAsk::Tries);
-                        Sent::Took
-                    });
-                    if !closes {
-                        self.plane.note_stale();
-                    }
-                }
-                let ends = |of: &wz_session_core::query_plane::UnsentFinal| {
-                    let _ = send_final_reserved(actions, of.rid(), of.qos(), RoomAsk::Tries);
-                };
-                while let Some(of) = mark.first_refused() {
-                    ends(&of);
-                    self.answers_owed.pop_refused(mark);
-                }
-                let owed_end = || self.plane.with_holds(|holds| holds.row_final_at(at));
-                while let Some(row) = closes.then(owed_end).flatten() {
-                    // The replies their maker was refused, which it makes no more.
-                    if row.unsaid != 0 {
-                        actions.count_refused_lost(row.unsaid);
-                    }
-                    ends(&row.of);
-                    self.plane.with_holds(|holds| {
-                        holds.refused_said(&row.of);
-                        holds.final_left(&row.of)
-                    });
-                }
-            }
+            self.count_answers(face, actions, closes);
         });
         #[cfg(wz_told_at_once)]
         let _ = (core, closes);
     }
 
-    /// Say what the close left, once the last row of the released session let go of its link
-    /// (`EngineState::say_never_left`).
-    #[cfg(feature = "link-facts")]
-    pub(in crate::engine) fn say_what_the_close_left(&self) {
-        let mut held = self.lock_called();
-        let core = &mut held.0;
-        if core.engine.released && !core.holds_a_link() {
-            core.say_never_left();
+    /// The answers and the puts of [`Self::count_what_stays`].
+    // Out of line: the declarations' walk, the deepest of a close, lies under the caller's frame.
+    #[cfg(all(feature = "link-facts", wz_owes_answers))]
+    #[cold]
+    #[inline(never)]
+    fn count_answers(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        actions: &LinkHandle<C, SinkOf<L>>,
+        closes: bool,
+    ) {
+        use crate::engine::owed::Sent;
+        let at = face.at();
+        let mark = &face.words.owes;
+        #[cfg(wz_put_rings)]
+        while let Some(hand) = self.answers_owed.first_laid(at, mark, Default::default()) {
+            let _ = send_put_laid(actions, &hand, RoomAsk::Tries);
+            hand.sent();
         }
+        while let Some(of) = self.answers_owed.first_at(at) {
+            let _ = (self.answers_owed).send_first_at(at, mark, &of, |written, bytes| {
+                let _ = send_owed(actions, written, bytes, RoomAsk::Tries);
+                Sent::Took
+            });
+            if !closes {
+                self.plane.note_stale();
+            }
+        }
+        let ends = |of: &wz_session_core::query_plane::UnsentFinal| {
+            let _ = send_final_reserved(actions, of.rid(), of.qos(), RoomAsk::Tries);
+        };
+        while let Some(of) = mark.first_refused() {
+            ends(&of);
+            self.answers_owed.pop_refused(mark);
+        }
+        let owed_end = || self.plane.with_holds(|holds| holds.row_final_at(at));
+        while let Some(row) = closes.then(owed_end).flatten() {
+            // The replies their maker was refused, which it makes no more.
+            if row.unsaid != 0 {
+                actions.count_refused_lost(row.unsaid);
+            }
+            ends(&row.of);
+            self.plane.with_holds(|holds| {
+                holds.refused_said(&row.of);
+                holds.final_left(&row.of)
+            });
+        }
+    }
+
+    /// Count what each link that stands as the close lets go of the session's rows was not told of the
+    /// declarations, which only the rows say: read past them, each declaration the peer was told would
+    /// count as a retraction owed it, and the close tells no peer of those (`Session::let_go_of_rows`).
+    /// A link whose send place another holds is not waited for, as the close may be made below a call that
+    /// holds it: its messages are counted, and their bytes are not.
+    #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+    pub(crate) fn count_untold_links(&self, by: &mut HoldersWait) {
+        let Some(mut held) = self.lock_by(by) else {
+            return;
+        };
+        let core = &mut held.0;
+        // Once, by a close that gave up and is finished later as well.
+        if core::mem::replace(&mut core.engine.untold_counted, true) {
+            return;
+        }
+        if core.holds_a_link() {
+            for (at, face) in self.direct.slots().enumerate() {
+                let mut held = match face.map_or(Lend::Empty, |face| {
+                    wz_runtime_coop::faces::hold_written(face, false)
+                }) {
+                    Lend::Lent(held) => held,
+                    Lend::Held => {
+                        let messages = core.count_owed(at);
+                        let links = &mut core.engine.transport.links;
+                        links.retire_lost(messages.into());
+                        core.leave_behind(wz_session_core::link::NeverLeft {
+                            messages: messages.into(),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+                    Lend::Empty => continue,
+                };
+                if let Some(wire) = held.tx().and_then(|tx| tx.wire()) {
+                    let actions = &wire.actions;
+                    let tx = &actions.link.tx;
+                    tx.sends_nowhere(false, || core.send_owed_nowhere(at, actions));
+                }
+            }
+        }
+    }
+
+    /// Say what the close left, once the last row of the released session let go of its link
+    /// (`EngineState::left_by_the_close`).
+    #[cfg(feature = "link-facts")]
+    pub(in crate::engine) fn say_what_the_close_left(&self, by: &mut HoldersWait) {
+        if let Some(mut held) = self.lock_by(by) {
+            let _ = Self::report_of(&mut held.0);
+        }
+    }
+
+    /// What the session's close left: the numbers of its one line in the log, which is said by now
+    /// where there is anything to say. The same at each call once it is over.
+    #[cfg(feature = "link-facts")]
+    pub fn close_report(&self) -> CloseReport {
+        // The thread a close was left to may hold the session for as long as it is stopped: what it
+        // has not finished is not over, and nothing waits for it.
+        #[cfg(wz_close_hands_on)]
+        if self.is_closing()
+            && (!self.standing.ended() || self.seat.is_left(crate::engine::seat::LEFT_ROWS))
+        {
+            return match self.try_lock() {
+                Some(mut held) => Self::report_of(&mut held.0),
+                None => CloseReport::Pending,
+            };
+        }
+        Self::report_of(&mut self.lock_called().0)
+    }
+
+    /// [`Self::close_report`], under the session's lock.
+    #[cfg(feature = "link-facts")]
+    #[cold]
+    #[inline(never)]
+    fn report_of(core: &mut EngineState<L, C, Abi>) -> CloseReport {
+        if !core.engine.released {
+            return CloseReport::Stands;
+        }
+        if core.holds_a_link() {
+            return CloseReport::Pending;
+        }
+        CloseReport::Over(core.left_by_the_close())
     }
 }
 

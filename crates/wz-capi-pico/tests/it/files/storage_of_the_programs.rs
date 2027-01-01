@@ -21,298 +21,28 @@
     feature = "link-tcp"
 ))]
 
-use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+// Each build compiles its own subset of these tests, so what one imports another does not.
+#[allow(unused_imports)]
+use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-    zext_transport_new_in, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_OK,
-};
-use wz_capi_pico::entropy::{
-    zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-    zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
-};
+#[allow(unused_imports)]
+use wz_capi_pico::app_transport::{zext_link_t, zext_transport_loan};
+#[allow(unused_imports)]
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
     zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
     zext_time_base_storage_size, zext_time_base_t,
 };
+#[allow(unused_imports)]
 use wz_capi_pico::{
-    z_close, z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
-    z_config_move, z_open, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
-    z_session_move, zp_config_insert, ZResult, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_close, z_config_clone, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
+    z_owned_config_t, z_owned_session_t, z_session_loan_mut, ZResult, Z_OK,
 };
-use wz_host_test_support::program_storage::{LentStorage, ProgramStorage};
-#[cfg(feature = "multi-thread")]
-use wz_host_test_support::stall::until;
+use wz_host_test_support::program_storage::ProgramStorage;
 
-/// zenoh-pico's `Z_CONFIG_MULTICAST_SCOUTING_KEY`
-/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
-const MULTICAST_SCOUTING_KEY: u8 = 0x45;
-
-/// Where a session listens over the program's transport, and the port that transport refuses.
-const LISTEN: &CStr = c"tcp/192.0.2.1:7447";
-const REFUSED: &CStr = c"tcp/192.0.2.1:7448";
-
-/// Whether the program's tables have a drop: each test runs once of either.
-const TOLD: [bool; 2] = [true, false];
-
-unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
-    // SAFETY: the table's context.
-    unsafe { LentStorage::called(context) };
-    1_000_000_000
-}
-
-unsafe extern "C" fn fill(context: *mut c_void, buf: *mut u8, len: usize) -> ZResult {
-    static DRAWN: AtomicU64 = AtomicU64::new(1);
-    // SAFETY: the table's context, and `len` bytes at `buf` for the call.
-    unsafe {
-        LentStorage::called(context);
-        for at in 0..len {
-            // Each draw differs, so no two sessions of the process share a name.
-            let drawn = DRAWN.fetch_add(1, Ordering::Relaxed);
-            buf.add(at)
-                .write((drawn.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8);
-        }
-    }
-    Z_OK
-}
-
-/// The listener the program's transport was asked for last: the lent-place test accepts a stream on
-/// it, inside its program's permit and on its own `Supplied`.
-static LISTENERS: Mutex<Vec<(usize, zext_link_t)>> = Mutex::new(Vec::new());
-
-unsafe extern "C" fn on_open(
-    context: *mut c_void,
-    link: zext_link_t,
-    _kind: zext_link_kind_t,
-    locator: *const c_char,
-) -> zext_link_result_t {
-    // SAFETY: the table's context, and a C string valid for the call.
-    let locator = unsafe {
-        LentStorage::called(context);
-        CStr::from_ptr(locator)
-    };
-    if locator == REFUSED {
-        return ZEXT_LINK_CLOSED;
-    }
-    LISTENERS.lock().unwrap().push((context as usize, link));
-    ZEXT_LINK_OK
-}
-
-unsafe extern "C" fn on_send(
-    context: *mut c_void,
-    _link: zext_link_t,
-    _data: *const u8,
-    len: usize,
-    written: *mut usize,
-) -> zext_link_result_t {
-    // SAFETY: the table's context and the session's out-parameter.
-    unsafe {
-        LentStorage::called(context);
-        *written = len;
-    }
-    ZEXT_LINK_OK
-}
-
-unsafe extern "C" fn on_close(context: *mut c_void, _link: zext_link_t) {
-    // SAFETY: the table's context.
-    unsafe { LentStorage::called(context) };
-}
-
-/// A program's time base, entropy source and transport, each in storage of its own, and the
-/// program's own handles of them.
-struct Supplied {
-    /// The storages of the time base, the entropy source and the transport, in that order.
-    lent: [LentStorage; 3],
-    time_base: zext_owned_time_base_t,
-    source: zext_owned_entropy_t,
-    transport: zext_owned_transport_t,
-}
-
-impl Supplied {
-    /// The three objects, boxed as their tables' contexts point into them.
-    fn new(told: bool) -> Box<Self> {
-        // SAFETY: a zeroed handle is the gravestone, which each door overwrites; each table is
-        // copied, and its storage and context stand until the box goes.
-        unsafe {
-            let mut this = Box::new(Self {
-                lent: [
-                    LentStorage::new(zext_time_base_storage_size, told),
-                    LentStorage::new(zext_entropy_storage_size, told),
-                    LentStorage::new(zext_transport_storage_size, told),
-                ],
-                time_base: core::mem::zeroed(),
-                source: core::mem::zeroed(),
-                transport: core::mem::zeroed(),
-            });
-            let Self {
-                lent: [time, source, links],
-                ..
-            } = &*this;
-            let time_calls = zext_time_base_t {
-                struct_size: size_of::<zext_time_base_t>(),
-                context: time.context(),
-                now_ns: Some(now_ns),
-                drop: time.drop_call(),
-            };
-            let source_calls = zext_entropy_t {
-                struct_size: size_of::<zext_entropy_t>(),
-                context: source.context(),
-                fill: Some(fill),
-                drop: source.drop_call(),
-            };
-            let link_calls = zext_transport_t {
-                struct_size: size_of::<zext_transport_t>(),
-                context: links.context(),
-                open: Some(on_open),
-                send: Some(on_send),
-                close: Some(on_close),
-                drained: None,
-                drop: links.drop_call(),
-                datagram_facts: 0,
-                reserved: [0; core::mem::size_of::<usize>() - 4],
-            };
-            let [time, source, links] = [time, source, links].map(LentStorage::place);
-            assert_eq!(
-                zext_time_base_new_in(&mut this.time_base, time.0, time.1, &time_calls),
-                Z_OK
-            );
-            assert_eq!(
-                zext_entropy_new_in(&mut this.source, source.0, source.1, &source_calls),
-                Z_OK
-            );
-            assert_eq!(
-                zext_transport_new_in(&mut this.transport, links.0, links.1, &link_calls),
-                Z_OK
-            );
-            this
-        }
-    }
-
-    /// The loan of the time base, for what is handed one beside a config.
-    fn time(&self) -> *const zext_loaned_time_base_t {
-        // SAFETY: this program's own handle, live until `let_go`.
-        unsafe { zext_time_base_loan(&self.time_base) }
-    }
-
-    /// The config of a peer that listens at `locator` and scouts for nobody, given the three objects.
-    fn config(&self, locator: &CStr) -> z_owned_config_t {
-        let mut config = self.config_on_the_host(locator);
-        // SAFETY: a config of this frame and a live handle.
-        let given = unsafe {
-            zext_config_set_transport(
-                z_config_loan_mut(&mut config),
-                zext_transport_loan(&self.transport),
-            )
-        };
-        assert_eq!(given, Z_OK);
-        config
-    }
-
-    /// The config of a peer that listens at `locator` of the host's own links, given the time base and
-    /// the entropy source.
-    fn config_on_the_host(&self, locator: &CStr) -> z_owned_config_t {
-        let mut config = listening(locator);
-        // SAFETY: a config of this frame and live handles.
-        unsafe {
-            let loaned = z_config_loan_mut(&mut config);
-            assert_eq!(zext_config_set_time_base(loaned, self.time()), Z_OK);
-            assert_eq!(
-                zext_config_set_entropy(loaned, zext_entropy_loan(&self.source)),
-                Z_OK
-            );
-        }
-        config
-    }
-
-    /// A session opened from [`Self::config`].
-    fn session(&self) -> z_owned_session_t {
-        opened(self.config(LISTEN)).expect("a listener over the program's transport opens")
-    }
-
-    /// The program's own handles go.
-    fn let_go(&mut self) {
-        // SAFETY: each handle dropped once.
-        unsafe {
-            zext_time_base_drop(zext_time_base_move(&mut self.time_base));
-            zext_entropy_drop(zext_entropy_move(&mut self.source));
-            zext_transport_drop(zext_transport_move(&mut self.transport));
-        }
-    }
-
-    /// Of a program that is told, exactly the objects `held` names are held still.
-    fn are_held(&self, held: [bool; 3], when: &str) {
-        for (at, (lent, held)) in self.lent.iter().zip(held).enumerate() {
-            lent.check_held(held, &format!("object {at}, {when}"));
-        }
-    }
-
-    /// Every storage is the program's: it was told so once, by this thread and so inside the call
-    /// that let go last, or it takes it now, having no drop to be told by.
-    fn are_free(&self) {
-        for lent in &self.lent {
-            // SAFETY: the calls the header names returned, which is what the test asks.
-            unsafe { lent.check_free() };
-        }
-    }
-}
-
-/// The config of a peer that listens at `locator` and scouts for nobody.
-fn listening(locator: &CStr) -> z_owned_config_t {
-    // SAFETY: a config of this frame, written by its door before it is read.
-    unsafe {
-        let mut config: z_owned_config_t = core::mem::zeroed();
-        assert_eq!(z_config_default(&mut config), Z_OK);
-        for (key, value) in [
-            (Z_CONFIG_MODE_KEY, c"peer"),
-            (MULTICAST_SCOUTING_KEY, c"false"),
-            (Z_CONFIG_LISTEN_KEY, locator),
-        ] {
-            assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut config), key, value.as_ptr()),
-                Z_OK
-            );
-        }
-        config
-    }
-}
-
-/// The session `config` opens, or what the open answered.
-fn opened(mut config: z_owned_config_t) -> Result<z_owned_session_t, ZResult> {
-    // SAFETY: a config the open takes and a session of this frame.
-    unsafe {
-        let mut session: z_owned_session_t = core::mem::zeroed();
-        match z_open(&mut session, z_config_move(&mut config), core::ptr::null()) {
-            Z_OK => Ok(session),
-            refused => Err(refused),
-        }
-    }
-}
-
-/// A port of the loopback the test keeps, and its locator.
-#[cfg(any(
-    feature = "multi-thread",
-    all(feature = "session-step", feature = "config-drive")
-))]
-fn on_the_loopback() -> (wz_host_test_support::kept_port::KeptPort, std::ffi::CString) {
-    let port = wz_host_test_support::kept_port::KeptPort::take();
-    let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", port.port()));
-    (port, locator.expect("a locator of no NUL"))
-}
-
-fn drop_config(mut config: z_owned_config_t) {
-    // SAFETY: a config of this frame, dropped once.
-    unsafe { z_config_drop(z_config_move(&mut config)) };
-}
-
-fn drop_session(mut session: z_owned_session_t) {
-    // SAFETY: a session of this frame, dropped once.
-    unsafe { z_session_drop(z_session_move(&mut session)) };
-}
+use crate::storage::*;
 
 /// A config holds what it was given until it goes, and so does its clone. Turned red by a config or
 /// a clone that takes no hold of its own, or one that keeps it past its drop.
@@ -508,113 +238,6 @@ fn a_refused_close_and_what_outlives_the_session_keep_no_storage() {
             z_publisher_drop(z_publisher_move(&mut publisher));
         }
     }
-}
-
-/// A session dropped inside a callback of its own, on a thread of the library's, holds what it ran on
-/// until that thread left the session, which tells the program by the tables' drops alone, on that
-/// thread. Turned red by a drop there that lets go at once, under the thread that reads by it, or
-/// one that never lets go.
-#[cfg(feature = "multi-thread")]
-#[test]
-fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
-    use wz_capi_pico::{
-        z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
-        z_declare_subscriber, z_loaned_sample_t, z_owned_bytes_t, z_owned_subscriber_t, z_put,
-        z_session_loan, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
-        z_view_keyexpr_loan, z_view_keyexpr_t, Z_CONFIG_CONNECT_KEY,
-    };
-    struct Ends {
-        session: Mutex<Option<z_owned_session_t>>,
-        supplied: *const Supplied,
-        /// How often each storage went back by the end of the drop in the callback.
-        inside: Mutex<Option<[usize; 3]>>,
-    }
-    unsafe extern "C" fn end(_: *const z_loaned_sample_t, context: *mut c_void) {
-        // SAFETY: the test's own, which outlives the subscriber.
-        let ends = unsafe { &*context.cast_const().cast::<Ends>() };
-        let Some(session) = ends.session.lock().unwrap().take() else {
-            return;
-        };
-        drop_session(session);
-        // SAFETY: as above; the storages are the test's until it saw all three go back.
-        let backs = unsafe { &(*ends.supplied).lent }
-            .each_ref()
-            .map(LentStorage::backs);
-        *ends.inside.lock().unwrap() = Some(backs);
-    }
-    let _program = crate::programs::admit();
-    let (port, locator) = on_the_loopback();
-    let mut supplied = Supplied::new(true);
-    // SAFETY: every pointer is to a live value of this frame, of the kind its door names.
-    unsafe {
-        let session = opened(supplied.config_on_the_host(&locator)).expect("the listener opens");
-        let mut dials: z_owned_config_t = core::mem::zeroed();
-        assert_eq!(z_config_default(&mut dials), Z_OK);
-        for (key, value) in [
-            (MULTICAST_SCOUTING_KEY, c"false"),
-            (Z_CONFIG_CONNECT_KEY, locator.as_c_str()),
-        ] {
-            assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut dials), key, value.as_ptr()),
-                Z_OK
-            );
-        }
-        let other = opened(dials).expect("the dialler opens");
-        let mut key: z_view_keyexpr_t = core::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut key, c"demo/storage/ends".as_ptr()),
-            Z_OK
-        );
-        let ends = Ends {
-            session: Mutex::new(None),
-            supplied: &*supplied,
-            inside: Mutex::new(None),
-        };
-        let mut hears = core::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(
-                &mut hears,
-                Some(end),
-                None,
-                core::ptr::from_ref(&ends).cast_mut().cast()
-            ),
-            Z_OK
-        );
-        let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
-        assert_eq!(
-            z_declare_subscriber(
-                z_session_loan(&session),
-                &mut subscriber,
-                z_view_keyexpr_loan(&key),
-                z_closure_sample_move(&mut hears),
-                core::ptr::null()
-            ),
-            Z_OK
-        );
-        *ends.session.lock().unwrap() = Some(session);
-        supplied.let_go();
-        // The other session puts until the callback ran.
-        let [time, source, _] = until("the session's drop in its callback", || {
-            let mut payload: z_owned_bytes_t = core::mem::zeroed();
-            assert_eq!(z_bytes_copy_from_str(&mut payload, c"end".as_ptr()), Z_OK);
-            // A put after the listener's end finds no peer, and says so or not.
-            let _ = z_put(
-                z_session_loan(&other),
-                z_view_keyexpr_loan(&key),
-                z_bytes_move(&mut payload),
-                core::ptr::null(),
-            );
-            *ends.inside.lock().unwrap()
-        });
-        assert_eq!([time, source], [0, 0], "held by the thread in the callback");
-        let here = std::thread::current().id();
-        let [time, source, _] = &supplied.lent;
-        assert_ne!(time.went_back(), here, "told on the session's thread");
-        assert_ne!(source.went_back(), here, "told on the session's thread");
-        z_subscriber_drop(z_subscriber_move(&mut subscriber));
-        drop_session(other);
-    }
-    drop(port);
 }
 
 /// A place lent of a transport holds it past its session and the program's own handle, until the
@@ -1098,9 +721,10 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
     #[repr(C)]
     struct Binding {
         struct_size: usize,
-        #[cfg(target_pointer_width = "32")]
-        reserved_size: u32,
         time_base: *const zext_loaned_time_base_t,
+        wake: *const c_void,
+        wake_drop: *const c_void,
+        wake_context: *mut c_void,
     }
     let _program = crate::programs::admit();
     // The session's own objects, which outlive it.
@@ -1140,9 +764,10 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
             );
             let binding = Binding {
                 struct_size: size_of::<Binding>(),
-                #[cfg(target_pointer_width = "32")]
-                reserved_size: 0,
                 time_base: supplied.time(),
+                wake: core::ptr::null(),
+                wake_drop: core::ptr::null(),
+                wake_context: core::ptr::null_mut(),
             };
             let keys = [c"demo/storage/stream".as_ptr()];
             assert_eq!(
@@ -1400,6 +1025,7 @@ fn a_session_dropped_beside_another_lets_go_by_the_last_sessions_drop() {
         z_bytes_copy_from_str, z_bytes_move, z_owned_bytes_t, z_put, z_session_loan,
         z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_CONFIG_CONNECT_KEY,
     };
+    use wz_capi_pico::{z_config_default, zp_config_insert};
     /// The most steps of both sessions until their link is up, each of which waits for input.
     const STEPS: usize = 256;
     const STEP_MS: u32 = 10;

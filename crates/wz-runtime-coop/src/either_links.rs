@@ -37,7 +37,7 @@ use crate::session_drive::BellSleepers;
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
     begin_in_place, BodyPlace, KeepDial, LinkBody, LinkListener, LinkWait, LinkWaits, LinksShape,
-    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn, WakeRefused,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -342,7 +342,7 @@ const fn holds(place: core::alloc::Layout, value: core::alloc::Layout) -> bool {
 
 /// The session's wake of a stack's `wake`: a wake whose waker owns what it wakes is held as it
 /// is; one whose waker counts nothing is held under a count of its own, which the heap may refuse.
-fn every_wake<K: SessionWake + 'static>(wake: K) -> Result<StackWake, HeapRefused> {
+fn every_wake<K: SessionWake + 'static>(wake: K) -> Result<StackWake, WakeRefused> {
     wake.into_owning().or_else(|wake| {
         let on = wake.on();
         let held = Shared::try_boxed(Counted(wake)).map_err(|_| HeapRefused)?;
@@ -391,12 +391,12 @@ impl<V: LinkWaits + Clone, W: Clone> Clone for Sides<V, W> {
 
 /// The program's side of waits over both stacks: its waits, and the system's wake the program's links
 /// wake beside theirs ([`Beside`]); none where the system makes no wake or the program's links cannot
-/// wake one beside theirs, every park then a look; the heap's refusal of one where it had no room,
-/// which the session's ask of its wake answers.
+/// wake one beside theirs, every park then a look; the refusal of one the system was to make, which
+/// the session's ask of its wake answers.
 #[cfg(feature = "link-settings")]
 struct ProgramSide<K, W> {
     waits: W,
-    beside: Result<Option<Shared<Beside<K>>>, HeapRefused>,
+    beside: Result<Option<Shared<Beside<K>>>, WakeRefused>,
 }
 
 #[cfg(feature = "link-settings")]
@@ -482,12 +482,12 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
         ))
     }
 
-    /// The wake [`Self::joined`] has the links of `program` wake, or the heap's refusal of it.
+    /// The wake [`Self::joined`] has the links of `program` wake, or the refusal of it.
     #[cfg(feature = "link-settings")]
     fn made_beside(
         system: &V,
         program: &W,
-    ) -> Result<Option<Shared<Beside<V::Wake>>>, HeapRefused> {
+    ) -> Result<Option<Shared<Beside<V::Wake>>>, WakeRefused> {
         let Some(wake) = system.wake()? else {
             return Ok(None);
         };
@@ -499,7 +499,7 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
     /// The session's wake over both stacks: the program's, which writes the system's as the links' do,
     /// else the system's own.
     #[cfg(feature = "link-settings")]
-    fn wake_over(beside: &Shared<Beside<V::Wake>>, program: &W) -> Result<StackWake, HeapRefused> {
+    fn wake_over(beside: &Shared<Beside<V::Wake>>, program: &W) -> Result<StackWake, WakeRefused> {
         Ok(StackWake {
             on: beside.wake.on(),
             waker: match program.wake()? {
@@ -753,6 +753,18 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn close_began(&self) {
+        match &self.0 {
+            Sides::System(system) => system.close_began(),
+            Sides::Program(program) => program.close_began(),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                system.close_began();
+                program.waits.close_began();
+            }
+        }
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         match (&self.0, on) {
             (Sides::System(system), _) => system.wait_room(on, timeout_us),
@@ -866,7 +878,7 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
     // a wait that names it parks on nothing more, else one the system makes.
-    fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+    fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
         match &self.0 {
             Sides::System(system) => system.wake()?.map(every_wake).transpose(),
             Sides::Program(program) => program.wake()?.map(every_wake).transpose(),
@@ -880,7 +892,7 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
     }
 
     // The one stack's, and over both the system's, which the program's links ring as well from here on.
-    fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+    fn bell(&self) -> Result<Option<StackWake>, WakeRefused> {
         let bell = match &self.0 {
             Sides::System(system) => system.bell()?.map(every_wake),
             Sides::Program(program) => program.bell()?.map(every_wake),
@@ -1853,8 +1865,8 @@ mod tests {
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             true
         }
-        fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
-            Err(HeapRefused)
+        fn bell(&self) -> Result<Option<StackWake>, WakeRefused> {
+            Err(HeapRefused.into())
         }
     }
 
@@ -1865,7 +1877,7 @@ mod tests {
     fn a_sends_bell_is_asked_of_the_stack_whose_links_it_waits_on() {
         type Pair = JoinedWaits<Registers, NoBell>;
         type Swapped = JoinedWaits<NoBell, Registers>;
-        let none = |bell: Result<Option<StackWake>, HeapRefused>| matches!(bell, Ok(None));
+        let none = |bell: Result<Option<StackWake>, WakeRefused>| matches!(bell, Ok(None));
         assert!(none(Pair::system(Registers::default()).bell()));
         assert!(none(Swapped::program(Registers::default()).bell()));
         assert!(Pair::program(NoBell).bell().is_err());
@@ -1877,6 +1889,38 @@ mod tests {
                 .bell()
                 .is_err());
         }
+    }
+
+    /// A stack whose host makes no wake has the session's ask refused by the host's code, whichever of
+    /// the two it is and over both: the system's alone is asked there, as its wake is the one waited
+    /// on. Turned red by a refusal taken for a stack that has no wake.
+    #[cfg(unix)]
+    #[test]
+    fn a_wake_the_host_made_none_of_is_refused_by_its_code() {
+        const REFUSED: WakeRefused = WakeRefused::NoWait { code: 24 };
+        struct NoDescriptor;
+        impl LinkWaits for NoDescriptor {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
+                Err(REFUSED)
+            }
+            fn bell(&self) -> Result<Option<StackWake>, WakeRefused> {
+                Err(REFUSED)
+            }
+        }
+        type Pair = JoinedWaits<NoDescriptor, NoBell>;
+        type Swapped = JoinedWaits<NoBell, NoDescriptor>;
+        let pair = |waits: Pair| [waits.wake().err(), waits.bell().err()];
+        let swapped = |waits: Swapped| [waits.wake().err(), waits.bell().err()];
+        assert_eq!(pair(Pair::system(NoDescriptor)), [Some(REFUSED); 2]);
+        assert_eq!(swapped(Swapped::program(NoDescriptor)), [Some(REFUSED); 2]);
+        #[cfg(feature = "link-settings")]
+        assert_eq!(pair(Pair::joined(NoDescriptor, NoBell)), [Some(REFUSED); 2]);
     }
 
     /// Waits that count the handles kept for them, refusing past `most`.
@@ -2121,6 +2165,37 @@ mod tests {
                 "a socket beside its links"
             );
             assert!(!joined.parks_for_room(link, true), "no wake of its links");
+        }
+    }
+
+    /// The close of a session tells every stack it waits over that it began. Turned red by joined waits
+    /// that leave the word to the provided form, which tells none.
+    #[test]
+    fn a_close_that_begins_is_told_to_each_stack_of_the_waits() {
+        #[derive(Clone, Default)]
+        struct Told(alloc::sync::Arc<core::sync::atomic::AtomicU32>);
+        impl LinkWaits for Told {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn close_began(&self) {
+                self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let (system, program) = (Told::default(), Told::default());
+        let read = |told: &Told| told.0.load(core::sync::atomic::Ordering::Relaxed);
+        let told = || (read(&system), read(&program));
+        JoinedWaits::<Told, Told>::system(system.clone()).close_began();
+        assert_eq!(told(), (1, 0));
+        JoinedWaits::<Told, Told>::program(program.clone()).close_began();
+        assert_eq!(told(), (1, 1));
+        #[cfg(feature = "link-settings")]
+        {
+            JoinedWaits::<Told, Told>::joined(system.clone(), program.clone()).close_began();
+            assert_eq!(told(), (2, 2));
         }
     }
 
@@ -2829,7 +2904,7 @@ mod tests {
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 true
             }
-            fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
                 Ok(Some(StackWake {
                     on: WAKE,
                     waker: Waker::from(Arc::clone(&self.woken)),
@@ -2966,13 +3041,13 @@ mod tests {
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 self.ready
             }
-            fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
                 Ok(self.makes_wake.then(|| StackWake {
                     on: WAKE,
                     waker: Waker::from(Arc::clone(&self.woken)),
                 }))
             }
-            fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+            fn bell(&self) -> Result<Option<StackWake>, WakeRefused> {
                 Ok(self.makes_wake.then(|| StackWake {
                     on: BELL,
                     waker: Waker::from(Arc::clone(&self.rung)),
@@ -3178,10 +3253,10 @@ mod tests {
                 fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                     false
                 }
-                fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+                fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
                     self.0.wake()
                 }
-                fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+                fn bell(&self) -> Result<Option<StackWake>, WakeRefused> {
                     self.0.bell()
                 }
             }
@@ -3336,7 +3411,7 @@ mod tests {
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 true
             }
-            fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
                 Ok(Some(StackWake {
                     on: WAKE,
                     waker: Waker::noop().clone(),
@@ -3499,7 +3574,7 @@ mod tests {
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 true
             }
-            fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
                 Ok(Some(StackWake {
                     on: WAKE,
                     waker: Waker::from(Arc::clone(&self.0)),
@@ -3708,7 +3783,7 @@ mod tests {
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 true
             }
-            fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, WakeRefused> {
                 Ok(Some(StackWake {
                     on: WAKE,
                     waker: Waker::from(Arc::clone(&self.0)),

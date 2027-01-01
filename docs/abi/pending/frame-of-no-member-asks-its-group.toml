@@ -1,0 +1,9 @@
+summary = '''
+A frame from an address of no member, as of a node whose own Join was lost, has a session in a group say
+its Join and ask its group what it declares, which a node of zenoh-pico answers by its Join first: one ask
+for all such frames, a 32nd and a quarter of the lease apart at first and then a lease, where the session has
+a place for another member.
+'''
+change = "meaning"
+reason = '''decided under the owner's standing instruction of 2026-12-31: a node whose Join was lost said on what no member read until its next Join, up to an interval later.'''
+approved_by = "the owner's delegate, 2027-01-01"

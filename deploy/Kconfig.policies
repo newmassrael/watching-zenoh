@@ -2791,9 +2791,7 @@ config WZ_POLICY_TX_HELD_WAIT
 	  for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
 	  that only writes, it waits for its turn within wait_before_drop either way,
 	  where faces send from places of their own and a send that waits holds none.
-	  A build without the tx-held-wait capability has only off. The name and both
-	  values stay: a later build in which neither changes anything still reads them,
-	  and says once in its log that the policy does nothing there.
+	  A build without the tx-held-wait capability has only off.
 	  Upstream: zenoh-pico's dropping send tries its transmit lock and drops the
 	  message when another send holds it, in a client and on a group. A peer's put
 	  takes the lock of its peers first and waits for that with no bound
@@ -4834,7 +4832,8 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  no link whose read could stop before it: of the session's own queryables or
 	  tokens, of a member of a group, or passed on by a router; or where a reply was
 	  longer than the longest message the session rejoins, or named its key by an id
-	  the session holds no key of, and "the answer was cut short" where a datagram link or
+	  the session holds no key of, or came of a node of a group that the session had not
+	  heard join, and "the answer was cut short" where a datagram link or
 	  a group lost a message of a node that still owed the end of its answer, as the node's
 	  next one shows, or a group's message in fragments found no buffer free: nothing says
 	  what it carried, so the replies may be all there are, and "Not linked yet" where

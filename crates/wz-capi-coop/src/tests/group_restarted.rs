@@ -17,6 +17,8 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, GROUP};
+#[cfg(feature = "liveliness-get")]
+use super::group_wire::asks_what_stands;
 #[cfg(all(
     feature = "connectivity",
     feature = "filter-listeners",
@@ -69,9 +71,14 @@ fn join(lease_ms: u64, next: u64) -> Vec<u8> {
 fn join_of(id: u8, lease_ms: u64, next: u64) -> Vec<u8> {
     let mut stated = params(id);
     stated.lease_ms = lease_ms;
+    joined(&stated, next)
+}
+
+/// The JOIN of the node `stated` describes, whose next number is `next`.
+fn joined(stated: &wz_session_core::multicast_params::MulticastParams, next: u64) -> Vec<u8> {
     let mask = wz_session_core::sn::mask_from_res(stated.seq_num_res);
     let conduits = wz_session_core::sn::MulticastTxConduits::new(mask);
-    let mut join = wz_session_core::multicast_join::encode_join(&stated, &conduits);
+    let mut join = wz_session_core::multicast_join::encode_join(stated, &conduits);
     // The header of the extension that carries the patch level, and the level.
     let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
     let patch = if join.ends_with(&level) {
@@ -1047,6 +1054,70 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
     }
 }
 
+/// What a node of two addresses lost at one of them is told with its next reply from the other, once, and
+/// with no reply of another node's: it is one node that lost it. Turned red by a loss told with whichever
+/// reply comes next where the one that lost stands twice, or by one kept by the address it was lost at
+/// (`direct::node_of`).
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[test]
+fn a_loss_at_one_address_of_a_node_is_told_with_its_reply_from_the_other() {
+    use wz_session_core::reply_sink::{LostBefore, ReplyRef};
+    use wz_session_core::response_build::ResponseReplyBuilder;
+    use wz_session_core::sample::SourceInfo;
+    const OTHER: u8 = 13;
+    const OTHER_AT: &str = "udp/198.51.100.7:40003";
+    let mut opts = wz_session_core::query_options::QueryOptions::get();
+    opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+    opts.timeout_ms = 60_000;
+    opts.consolidation = Some(wz_session_core::query_mode::ConsolidationMode::None);
+    let mut world = Hears::opens_deaf(PICO_LEASE_MS);
+    world.passes(1_500);
+    let hears = |world: &Hears, at, datagram: &[u8]| {
+        hand_in_from(&world.network, 1, at, datagram);
+        world.turns.turn_of(3, 0);
+    };
+    for (id, at) in [(NODE, OLD_AT), (NODE, NEW_AT), (OTHER, OTHER_AT)] {
+        hears(&world, at, &join_of(id, PICO_LEASE_MS, 0));
+    }
+    world.passes(100);
+    let told: Arc<Mutex<Vec<LostBefore>>> = Arc::default();
+    let into = Arc::clone(&told);
+    let sink = wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+        into.lock().unwrap().push(reply.after_loss);
+    });
+    let wire = WireKey::literal();
+    let of = wz_capi_port::GetOf::Query(opts.ask());
+    let order = wz_capi_port::GetOrder::plain(OLD, &wire, of);
+    (world.session.issue_get(&order, None, sink)).expect("a get the group carries");
+    world.passes_heard(3);
+    let mut asked = None;
+    for (_, datagram) in &world.network.datagrams.lock().unwrap()[world.read..] {
+        walk_datagram(datagram, |message| {
+            if let Some(NetworkMessage::Request(request)) = message {
+                asked = Some(request.rid);
+            }
+        });
+    }
+    let asked = asked.expect("CONTROL: the query left");
+    let says = |sn: u64, at, id: u8| {
+        let key = wz_session_core::wire_key::WireKey::literal(OLD).expect("a key");
+        let reply = ResponseReplyBuilder::new(asked, key, b"v")
+            .source_info(&SourceInfo::new(&[id; 4], 1, 1))
+            .build()
+            .expect("a reply");
+        let frame = wz_session_core::frame_encode::encode_frame_with_response(sn, reply, true);
+        hears(&world, at, &frame);
+        told.lock().unwrap().pop().expect("handed at once")
+    };
+    assert_eq!(says(0, NEW_AT, NODE), LostBefore::Nothing, "CONTROL");
+    // The frame 0 is lost.
+    hears(&world, OLD_AT, &token(1, (1, NEW), None));
+    assert_eq!(says(0, OTHER_AT, OTHER), LostBefore::Nothing, "another's");
+    assert_ne!(says(1, NEW_AT, NODE), LostBefore::Nothing, "its own");
+    assert_eq!(says(2, OLD_AT, NODE), LostBefore::Nothing, "once");
+    SessionDrive::close(&*world.session);
+}
+
 /// How a node that owes a liveliness get its answer is met after it: at the address it stood at or at
 /// another, its JOIN read once the get was asked, or lying unread as it is, as in a session read by its
 /// program's own steps.
@@ -1055,6 +1126,19 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
 struct Reopens {
     at: &'static str,
     unread: bool,
+    crowd: Crowd,
+}
+
+/// Who took rows of the group's member table ahead of the node, within a lease: more of them than a get
+/// keeps a bit for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(feature = "liveliness-get")]
+enum Crowd {
+    Nobody,
+    /// The node itself, which opened its transport anew at a port of its own each time.
+    Itself,
+    /// Nodes that ended without a word, each in a row that remembers it.
+    Others,
 }
 
 /// A node that opens its transport anew, as zenoh-pico's does at a message it cannot read
@@ -1072,11 +1156,34 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
     use super::snapshot::{ask, keys};
     const OTHER: u8 = 13;
     const OTHER_AT: &str = "udp/198.51.100.7:40003";
-    let scenes = [NEW_AT, OLD_AT].map(|at| [false, true].map(|unread| Reopens { at, unread }));
-    let scenes = scenes.concat().into_iter().map(Some);
+    /// Past the bits of every form's get.
+    const CROWD: u16 = 400;
+    let crowds = [Crowd::Nobody, Crowd::Itself, Crowd::Others].map(|crowd| {
+        let scene = |at, unread| Reopens { at, unread, crowd };
+        [NEW_AT, OLD_AT].map(|at| [false, true].map(|unread| scene(at, unread)))
+    });
+    let scenes = crowds.concat().concat().into_iter().map(Some);
     for scene in scenes.chain([None]) {
         let mut world = Hears::opens_deaf(PICO_LEASE_MS);
         world.passes(1_500);
+        let crowd = scene.map_or(Crowd::Nobody, |scene| scene.crowd);
+        for nth in (0..CROWD).filter(|_| crowd != Crowd::Nobody) {
+            let at = format!("udp/198.51.100.8:{}", 41_000 + nth);
+            let mut joins = params(NODE);
+            if crowd == Crowd::Others {
+                joins = params(200);
+                joins.zid = wz_session_core::session_zid::SessionZid::new(
+                    &[&[200], &nth.to_le_bytes()[..]].concat(),
+                )
+                .expect("an id");
+                joins.lease_ms = LEASE_MS;
+            }
+            hand_in_from(&world.network, 1, &at, &joined(&joins, 0));
+            world.passes(1);
+        }
+        if crowd == Crowd::Others {
+            world.passes(LEASE_MS + GONE_MS);
+        }
         let hears = |world: &Hears, at, datagram: &[u8]| {
             hand_in_from(&world.network, 1, at, datagram);
             world.turns.turn_of(3, 0);
@@ -1087,7 +1194,10 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
         }
         world.passes(100);
         let anew = join(PICO_LEASE_MS, 0);
-        if let Some(Reopens { at, unread: true }) = scene {
+        if let Some(Reopens {
+            at, unread: true, ..
+        }) = scene
+        {
             hand_in_from(&world.network, 1, at, &anew);
         }
         let (issued, leg) = ask(&world.session, WATCHED, 0, None);
@@ -1101,7 +1211,8 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
                     Some(NetworkMessage::Interest(interest)) => {
                         let of_group =
                             wz_session_core::multicast_dispatch::group_asker(interest.interest_id);
-                        if of_group.is_none() {
+                        // A build that answers no Interest makes its own ask by an id like the get's.
+                        if of_group.is_none() && !asks_what_stands(&interest) {
                             asks.push((interest.interest_id, joins));
                         }
                     }
@@ -1127,7 +1238,10 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
             [NEW],
             "{scene:?}: CONTROL: the member that heard"
         );
-        if let Some(Reopens { at, unread: false }) = scene {
+        if let Some(Reopens {
+            at, unread: false, ..
+        }) = scene
+        {
             hears(&world, at, &anew);
         }
         world.passes_heard(GONE_MS);
@@ -1204,7 +1318,7 @@ fn a_token_lost_of_a_node_that_comes_to_a_session_long_alone_is_told() {
 /// and names its keys by a list, which hears each of those asks and goes on
 /// (`super::group_wire::harms`). The CONTROLs are the token held before, told and told gone, and an ask
 /// for the tokens. Turned red by an ask to say them again alone (`GroupFace::asks_tokens`), which neither
-/// reads, or by one in a form the second node leaves the group for (`group_ask::TokenAsk`).
+/// reads, or by one in a form the second node leaves the group for (`group_ask::KeyedAsk`).
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {

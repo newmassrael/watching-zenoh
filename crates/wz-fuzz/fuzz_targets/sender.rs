@@ -128,9 +128,12 @@ fuzz_target!(|data: &[u8]| {
         "e2e_sender_set: a dropped sender"
     );
     let mut next = 0u64;
-    assert!(
-        !unsafe { wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&sender), &mut next) },
-        "e2e_sender_next: a dropped sender gave a value"
+    assert_eq!(
+        unsafe {
+            wz_capi_c_e2e_sender_get_next_counter(wz_capi_c_e2e_sender_loan(&sender), &mut next)
+        },
+        Z_ENULL,
+        "e2e_sender_get_next: a dropped sender gave a value"
     );
 });
 
@@ -235,8 +238,10 @@ fn one_frame(
 fn next_of(sender: &wz_capi_c_owned_e2e_sender_t) -> Option<u64> {
     let mut value = 0u64;
     // SAFETY: a live owned sender and a writable value.
-    unsafe { wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(sender), &mut value) }
-        .then_some(value)
+    let rc = unsafe {
+        wz_capi_c_e2e_sender_get_next_counter(wz_capi_c_e2e_sender_loan(sender), &mut value)
+    };
+    (rc == Z_OK).then_some(value)
 }
 
 fn r_set(sender: &wz_capi_c_owned_e2e_sender_t, value: u64) -> ZResult {

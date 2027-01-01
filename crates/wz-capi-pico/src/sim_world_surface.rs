@@ -13,13 +13,7 @@ use core::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use crate::result::ZResult;
-use crate::sim_world::{Node, World};
-#[cfg(all(
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer"
-))]
+use crate::sim_world::{Fault, Node, World};
 use crate::time_base::zext_loaned_time_base_t;
 use crate::{z_loaned_config_t, z_owned_session_t};
 
@@ -54,21 +48,6 @@ pub extern "C-unwind" fn zext_internal_sim_world_new() -> *mut zext_internal_sim
 /// A world of streams as `zext_internal_sim_world_new` hands one out, whose time moves on by
 /// `step_ms` at each read the calling thread makes of it, so a call that waits on that thread for
 /// room no turn brings ends its wait.
-#[cfg(any(
-    all(
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts"
-    ),
-    all(
-        feature = "multi-thread",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer"
-    )
-))]
 #[no_mangle]
 pub extern "C-unwind" fn zext_internal_sim_world_moving(
     step_ms: u64,
@@ -92,12 +71,6 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_drop(
 ///
 /// # Safety
 /// `world` is a live world of this surface.
-#[cfg(all(
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer"
-))]
 #[no_mangle]
 pub unsafe extern "C-unwind" fn zext_internal_sim_world_time_base(
     world: *const zext_internal_sim_world_t,
@@ -145,13 +118,6 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_listening(
 ///
 /// # Safety
 /// `world` is a live world of this surface.
-#[cfg(all(
-    feature = "multi-thread",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer"
-))]
 #[no_mangle]
 pub unsafe extern "C-unwind" fn zext_internal_sim_world_listening_driven(
     world: *const zext_internal_sim_world_t,
@@ -200,27 +166,41 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_cap_sends(
     unsafe { world_of(world) }.cap_sends(most);
 }
 
+/// Have the program take every send of every link whole again
+/// (`zext_internal_sim_world_cap_sends`).
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_take_sends_whole(
+    world: *const zext_internal_sim_world_t,
+) {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.take_sends_whole();
+}
+
+/// How many sends `session` made that the program took bytes of.
+///
+/// # Safety
+/// `world` is a live world of this surface; `session` is a session it handed out, not let go of.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_sends_of(
+    world: *const zext_internal_sim_world_t,
+    session: *mut z_owned_session_t,
+) -> usize {
+    // SAFETY: the place the world handed out, which stays the caller's: not let go of here.
+    let node = ManuallyDrop::new(unsafe { Node::from_place(session) });
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.sends_of(&node)
+}
+
 /// Have the program of `session`, which dialled its one stream, read nothing of it from here on: the
 /// stream takes `takes` more sends of the far end's and every one after them would block, until
 /// `zext_internal_sim_world_read_again`.
 ///
 /// # Safety
 /// `world` is a live world of this surface; `session` is a session it handed out, not let go of.
-#[cfg(any(
-    all(
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts"
-    ),
-    all(
-        feature = "multi-thread",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer"
-    )
-))]
 #[no_mangle]
 pub unsafe extern "C-unwind" fn zext_internal_sim_world_stop_reading(
     world: *const zext_internal_sim_world_t,
@@ -237,27 +217,69 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_stop_reading(
 ///
 /// # Safety
 /// `world` is a live world of this surface.
-#[cfg(any(
-    all(
-        feature = "segment-sender",
-        feature = "transfer-sender",
-        feature = "replay-cache",
-        feature = "link-facts"
-    ),
-    all(
-        feature = "multi-thread",
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer"
-    )
-))]
 #[no_mangle]
 pub unsafe extern "C-unwind" fn zext_internal_sim_world_read_again(
     world: *const zext_internal_sim_world_t,
 ) {
     // SAFETY: as the caller promises.
     unsafe { world_of(world) }.read_again();
+}
+
+/// Have the program of `session`, which dialled its one stream, read it again, the others read by none
+/// still.
+///
+/// # Safety
+/// `world` is a live world of this surface; `session` is a session it handed out, not let go of.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_reads_again(
+    world: *const zext_internal_sim_world_t,
+    session: *mut z_owned_session_t,
+) {
+    // SAFETY: the place the world handed out, which stays the caller's: not let go of here.
+    let node = ManuallyDrop::new(unsafe { Node::from_place(session) });
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.reads_again(&node);
+}
+
+/// Lose the batch the world is handed after `before` more of them, neither end told.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_lose_batch(
+    world: *const zext_internal_sim_world_t,
+    before: usize,
+) {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.lose_batch(before);
+}
+
+/// Reset the one stream `session` holds.
+///
+/// # Safety
+/// `world` is a live world of this surface; `session` is a session it handed out, not let go of.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_reset(
+    world: *const zext_internal_sim_world_t,
+    session: *mut z_owned_session_t,
+) {
+    // SAFETY: the place the world handed out, which stays the caller's: not let go of here.
+    let node = ManuallyDrop::new(unsafe { Node::from_place(session) });
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.fault(&node, Fault::Reset);
+}
+
+/// Turn the world once, its time standing still.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_turn(
+    world: *const zext_internal_sim_world_t,
+) {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.turn();
 }
 
 /// Turn the world until it rests, failing the test past the world's turns.
@@ -297,6 +319,20 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_now_ms(
     unsafe { world_of(world) }.now_ms()
 }
 
+/// Turn the world until `done(context)` holds or its turns are over: whether it holds.
+///
+/// # Safety
+/// `world` is a live world of this surface; `context` is what `done` reads.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_turn_until(
+    world: *const zext_internal_sim_world_t,
+    done: unsafe extern "C-unwind" fn(*mut c_void) -> bool,
+    context: *mut c_void,
+) -> bool {
+    // SAFETY: as the caller promises, and the context it lends `done` for the call.
+    unsafe { world_of(world) }.turn_until(|| unsafe { done(context) })
+}
+
 /// Turn the world until `done(context)` holds, failing the test past the world's turns, or on a
 /// step refused, with `what` saying what was waited for.
 ///
@@ -331,6 +367,21 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_close(
         // SAFETY: as the caller promises.
         unsafe { world_of(world) }.close(&mut node)
     })
+}
+
+/// Let go of `session`, which the turns step no more, while the world goes on.
+///
+/// # Safety
+/// `world` is a live world of this surface; `session` is a session it handed out, let go of once.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_let_go(
+    world: *const zext_internal_sim_world_t,
+    session: *mut z_owned_session_t,
+) {
+    // SAFETY: the place is one the world handed out, let go of once, here.
+    let node = unsafe { Node::from_place(session) };
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.let_go(node);
 }
 
 /// Let go of `count` sessions at `sessions`, in order, then of the world's transports and time

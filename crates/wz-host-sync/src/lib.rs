@@ -151,6 +151,8 @@ mod windows;
 use windows as host;
 #[cfg(windows)]
 pub use windows::image;
+#[cfg(windows)]
+pub use windows::Alarm;
 // The host's calls; in a build with the model checker (`model`), the model's on a thread of a
 // model's run and the host's on every other thread.
 #[cfg(all(any(unix, windows), not(feature = "model")))]
@@ -362,10 +364,17 @@ impl RawLock {
         preempt();
         if !self.take_free() {
             let notes = self.lock_contended(None);
-            debug_assert!(
-                notes == Some(0),
-                "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
-            );
+            self.keep_notes(notes.unwrap_or(0));
+        }
+    }
+
+    /// Put `notes`, taken out of a handed word by a take that answers none, back in the word the
+    /// calling thread holds now: the hold is handed them as it lets go
+    /// ([`NotedRawMutex::unlock_noted`]).
+    #[inline]
+    fn keep_notes(&self, notes: u8) {
+        if notes != 0 {
+            let _held = self.leave_held(notes);
         }
     }
 
@@ -380,10 +389,7 @@ impl RawLock {
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
         let notes = self.try_lock_noted_for(wait_ns);
-        debug_assert!(
-            notes.is_none_or(|notes| notes == 0),
-            "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
-        );
+        self.keep_notes(notes.unwrap_or(0));
         notes.is_some()
     }
 
@@ -828,6 +834,14 @@ unsafe impl RawMutex for RawLock {
         // SAFETY: the caller holds the lock (the trait's contract).
         unsafe { RawLock::unlock(self) }
     }
+
+    #[inline]
+    unsafe fn unlock_to_wait(&self) -> bool {
+        // SAFETY: the caller holds the lock (the trait's contract).
+        let notes = unsafe { RawLock::unlock_noted(self) };
+        self.keep_notes(notes);
+        notes == 0
+    }
 }
 
 // SAFETY: `new` is a free lock, and a lock no thread holds or waits on is free wherever it lies.
@@ -939,7 +953,9 @@ impl<L: RawMutex> RawCondvar<L> {
 
     /// Release `lock`, wait until a notification comes after this call began, and take `lock`
     /// again. A wake may come without a notification, so the caller waits in a loop on its own
-    /// condition.
+    /// condition. A lock with a note left to the hold is not released and nothing is waited for
+    /// ([`RawMutex::unlock_to_wait`]), here and in each of the waits below: the caller of a lock that
+    /// is left notes makes them before it waits again.
     ///
     /// Out of line: the wait sleeps, and a caller that inlined it would carry its release, its
     /// sleep and its take again.
@@ -955,7 +971,9 @@ impl<L: RawMutex> RawCondvar<L> {
         }
         let seen = self.waiting();
         // SAFETY: the calling thread holds it, by the caller's contract.
-        unsafe { lock.unlock() };
+        if !unsafe { lock.unlock_to_wait() } {
+            return;
+        }
         sys::wait(&self.epoch, seen, None);
         lock.lock();
     }
@@ -983,7 +1001,9 @@ impl<L: RawMutex> RawCondvar<L> {
         }
         let seen = self.waiting();
         // SAFETY: the calling thread holds it, by the caller's contract.
-        unsafe { lock.unlock() };
+        if !unsafe { lock.unlock_to_wait() } {
+            return true;
+        }
         let notified = loop {
             if self.epoch.load(Ordering::Relaxed) != seen {
                 break true;
@@ -1015,7 +1035,9 @@ impl<L: RawMutex> RawCondvar<L> {
         }
         let seen = self.waiting();
         // SAFETY: the calling thread holds it, by the caller's contract.
-        unsafe { lock.unlock() };
+        if !unsafe { lock.unlock_to_wait() } {
+            return false;
+        }
         let ran_out = sys::wait_for(&self.epoch, seen, within_ns);
         let notified = self.epoch.load(Ordering::Relaxed) != seen;
         lock.lock();

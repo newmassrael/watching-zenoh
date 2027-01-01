@@ -916,7 +916,7 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
             sim.turn();
         }
         assert_eq!(sim.recorded_writes().len(), 1, "CONTROL: one stream wrote");
-        sim.keeps_alive(0, from, lease_ms);
+        sim.keeps_alive(0, from, lease_ms, 0);
         assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: it rests");
         let went = told.lock().unwrap().clone();
@@ -931,8 +931,9 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
 /// A link that ends with replies the session holds for it counts each lost once, whether their wait was
 /// spent by then or not, as it does those it took and did not write: as many as their maker was told
 /// went and the peer never heard. The store takes the next link's. The CONTROL is that none is counted
-/// while the link stands. Turned red by a held reply let go of with its link and counted nowhere
-/// (`Session::replies_gone`), or by one counted twice.
+/// while the link stands. The log's lines say of as many that they never left. Turned red by a held reply
+/// let go of with its link and counted nowhere (`Session::went_with_link`), by one counted twice, or by
+/// one counted lost and not among those that never left (`Gone::taken`).
 ///
 /// Its maker makes as many as a session before it was told went, so none is refused and no Err is owed.
 #[cfg(all(
@@ -945,8 +946,10 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
 fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
     const LEN: usize = 100;
     /// How many of `most` replies were told as sent, how many came, and what was counted lost while the
-    /// link stood and once it ended.
+    /// link stood and once it ended, of which the log said as much.
     fn ends(seed: u64, most: u8, rests_ms: u64) -> (u64, u64, u64, u64) {
+        super::warnings::keep();
+        drop(super::warnings::take_of_links());
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         // A peer, whose session outlives its link in every build, so what it counted is read after it.
@@ -980,12 +983,17 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
         sim.steps_with_time(&engine, 1, "what it was owed to go", || {
             !engine.owes_answers()
         });
-        (
-            went,
-            heard(&router).len() as u64,
-            lost_while_up,
-            lost(&engine),
-        )
+        let ended = lost(&engine);
+        let lines = super::warnings::take_of_links();
+        let said = lines.iter().filter_map(|line| {
+            let (messages, _) = line.split_once(" messages of ")?;
+            messages.parse::<u64>().ok()
+        });
+        // A reply its maker was refused is lost, and was never told as sent.
+        if went == most.into() {
+            assert_eq!(said.sum::<u64>(), ended - lost_while_up, "{lines:?}");
+        }
+        (went, heard(&router).len() as u64, lost_while_up, ended)
     }
     for rests_ms in [0, 500] {
         each_seed(|seed| {
@@ -1083,7 +1091,7 @@ fn a_reply_held_for_a_link_that_ends_is_no_frame_lost() {
 /// counts lost over its lives, once each, as the link the dial brings up next says: a build that
 /// keeps no totals of the session tells a program of them there. The CONTROLS are that none is counted
 /// while the link stands, and that the next link lost nothing of its own. Turned red by a held reply let
-/// go of with its link and counted on no face (`Session::replies_gone`).
+/// go of with its link and counted on no face (`Session::went_with_link`).
 #[cfg(all(
     wz_runtime_link_owes,
     feature = "listen",
@@ -2085,7 +2093,7 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
         {
             let streams = sim.recorded_writes().len();
             assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
-            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms, 0);
         }
         sim.read_full_stack_at(Some(1));
         sim.steps_with_time(&engine, 1, "the answer to be read", || {
@@ -2619,7 +2627,7 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
         {
             let streams = sim.recorded_writes().len();
             assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
-            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms, 0);
         }
         engine.release_query(row);
         sim.read_full_stack_at(Some(1));

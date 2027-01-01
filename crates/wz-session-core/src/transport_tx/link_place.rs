@@ -140,6 +140,11 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
 impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
 
+    /// As its route gives one up (`RouteGroup::gives_up`): a group's does, and a unicast session's
+    /// over a host's sockets where its sends do not end in their call.
+    const LETS_GO: bool =
+        cfg!(feature = "session-multicast") || (cfg!(wz_unicast_lets_go) && !R::SENDS_END_IN_CALL);
+
     fn loses_let_go(&self) -> bool {
         self.route.group == super::RouteGroup::default()
     }
@@ -152,6 +157,11 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
 
     /// As the link the conduit routes to is asked (`TxRoute::links_wait`).
     fn waits_for_room(&self) -> bool {
+        self.route.links_wait()
+    }
+
+    /// A link that waits for its room in the call waits in the hand-over of a batch its sender gives up.
+    fn offers_wait(&self) -> bool {
         self.route.links_wait()
     }
 
@@ -187,7 +197,10 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
 
     /// As the one link of the route is let (`BoxedLinkDriver::let_wait`), where that waits for its room
     /// in the call (`TxRoute::links_wait`).
+    // Out of line: a batch's send asks it ahead of each offer and after it, and the link held at each
+    // of them cost more than the call.
     #[cfg(wz_batches_wait)]
+    #[inline(never)]
     fn let_wait(&self, wait_us: u64) -> Option<u64> {
         if !self.route.links_wait() {
             return None;
@@ -196,14 +209,28 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         crate::link::BoxedLinkDriver::let_wait(&*driver, wait_us)
     }
 
-    /// No wait here: a link that waits for its room in the call did in the hand-over
-    /// ([`Self::let_wait`]), so what is asked of one is over. Behind any other a send holds its conduit's
-    /// lock, and the room a kept batch lacks is made by
-    /// the link's own writes of the frame before it, which no wait under that lock may hold up.
-    /// The place offers the batch once more, and a message behind one still kept finds no room,
-    /// for its sender to wait for with nothing held (`TxRoute::offer_kept` offers it
-    /// once the link wrote its way clear).
+    /// No wait here of a link that waited for its room in the hand-over ([`Self::let_wait`]): what is
+    /// asked of it is over. Another that waits in the call, a stream's, is asked for the room here,
+    /// having taken nothing of the batch. Behind any other a send holds its conduit's lock, and the
+    /// room a kept batch lacks is made by the link's own writes of the frame before it, which no wait
+    /// under that lock may hold up. The place offers the batch once more, and a message behind one
+    /// still kept finds no room, for its sender to wait for with nothing held
+    /// (`TxRoute::offer_kept` offers it once the link wrote its way clear).
     fn wait_room(&self, wait_us: u64) -> Waited {
+        #[cfg(wz_batches_wait)]
+        if let Some(driver) = (self.route.links_wait())
+            .then(|| self.route.own.hold())
+            .flatten()
+        {
+            if crate::link::BoxedLinkDriver::let_wait(&*driver, 0).is_none() {
+                let wait = RoomWait::Drop { wait_us };
+                let answer = driver.wait_for_room(Priority::DEFAULT, wait);
+                return Waited {
+                    room: answer.room != LinkRoom::Congested,
+                    waited_us: answer.waited_us,
+                };
+            }
+        }
         Waited {
             room: true,
             waited_us: if self.route.links_wait() { wait_us } else { 0 },
@@ -224,10 +251,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// Told the link with the batch, which counts them where it answers the batch sent and drops it
     /// unwritten ([`BoxedLinkDriver::take_unwritten`]).
     #[cfg(feature = "link-loss-count")]
-    fn carries(&self, messages: crate::send_place::LostMessages) {
-        let carried = crate::link::Carried::messages(messages.all);
-        #[cfg(feature = "link-loss-detail")]
-        let carried = carried.of_data(messages.framed_data);
+    fn carries(&self, carried: crate::link::Carried) {
         self.carried.set(carried);
     }
 

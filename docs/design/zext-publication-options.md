@@ -599,7 +599,7 @@ the same bytes and reads the same way, as zenoh-pico itself cannot tell the two 
 **The text of the id alone.**
 
 ```c
-const char *zext_encoding_name(const z_loaned_encoding_t *encoding);
+const char *zext_encoding_get_name(const z_loaned_encoding_t *encoding);
 ```
 
 A program that asks an encoding its MIME type and no more is handed `mime` as a C string, and no

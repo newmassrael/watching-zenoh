@@ -160,12 +160,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_split(
     size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
     zext_segment_result_t *result, z_owned_string_t *refusal);
 
-/* The number the next message carries. false, and nothing written, when the
- * largest was sent and the sender does not restart, or for a NULL argument or
- * a dropped sender. */
-ZEXT_API bool ZEXT_CALL
-zext_segment_sender_get_next(const zext_loaned_segment_sender_t *this_,
-                             uint64_t *out);
+/* The number the next message carries, written to out (zeroed on every error).
+ * Z_OK; ZEXT_ERR_NOT_FOUND when the largest was sent and the sender does not
+ * restart; ZEXT_ERR_NULL for a NULL argument or a dropped sender. Since
+ * revision @abi-revision(renamed-past-a-changed-answer). */
+ZEXT_API z_result_t ZEXT_CALL
+zext_segment_sender_get_next_number(const zext_loaned_segment_sender_t *this_,
+                                    uint64_t *out);
 
 /* Make value the number the next message carries. A value past the transfer
  * field's width is refused by the next message, as a first number is. Z_OK;
@@ -257,10 +258,11 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
  * static string, never freed. NULL for an id the table does not name;
  * zenoh/bytes for an encoding never set, and for one made from a text whose
  * MIME the table does not name (text_mime reads that one). encoding must not
- * be NULL: it is read unasked. Since revision @abi-revision(encoding-name). */
+ * be NULL: it is read unasked. Since revision
+ * @abi-revision(names-of-the-getters). */
 #if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
 ZEXT_API const char *ZEXT_CALL
-zext_encoding_name(const z_loaned_encoding_t *encoding);
+zext_encoding_get_name(const z_loaned_encoding_t *encoding);
 #endif
 
 /* ================================================ what a write states
@@ -934,7 +936,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_split_t)(
     const zext_loaned_segment_sender_t *this_, const uint8_t *message,
     size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
     zext_segment_result_t *result, z_owned_string_t *refusal);
-typedef bool (ZEXT_CALL *zext_pfn_segment_sender_get_next_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_get_next_number_t)(
     const zext_loaned_segment_sender_t *this_, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_set_next_t)(
     zext_loaned_segment_sender_t *this_, uint64_t value);
@@ -959,7 +961,7 @@ typedef bool (ZEXT_CALL *zext_pfn_locality_allows_remote_t)(
     z_locality_t locality);
 typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_get_parts_t)(
     const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
-typedef const char *(ZEXT_CALL *zext_pfn_encoding_name_t)(
+typedef const char *(ZEXT_CALL *zext_pfn_encoding_get_name_t)(
     const z_loaned_encoding_t *encoding);
 typedef void (ZEXT_CALL *zext_pfn_put_options_default_t)(
     zext_put_options_t *options);

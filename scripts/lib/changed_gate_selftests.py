@@ -156,6 +156,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
 from decl_toml import part_of_text, read_part  # noqa: E402
+from first_error import SAYS_FAIL, SAYS_PASS, why_shown  # noqa: E402
 from git_tree import GitError, checkout_apart, clean_env  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -178,8 +179,8 @@ READ_THROUGH = {
 }
 #: Where a machine keeps the passes of the selftests that declare what they read (plan_store.py).
 PASSES_STORE = "gate-arms"
-#: How many lines of a failed arm's output are shown, and how many undeclared reads are named.
-TAIL_LINES = 8
+#: How many lines of a failed arm's output are shown (`why_shown`), and how many undeclared reads are named.
+ARM_LINES_SHOWN = 8
 NAMED_READS = 6
 
 #: What an arm reads of the tree: a glob of tracked paths, or a tracked path and the pattern of the part of it.
@@ -821,10 +822,6 @@ def arm_command(arm: Arm) -> list[str]:
 
 #: What of a line two runs of one arm differ in: a number, an id, a name made for one run.
 _OF_ONE_RUN = re.compile(r"\b[0-9a-f]{7,64}\b|[0-9]+")
-#: What a line that says what fails says.
-_FAILS = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
-#: A line that says a case of a selftest passed.
-_PASSED = re.compile(r"\s*\[?(?:selftest )?(?:ok|pass)\b", re.IGNORECASE)
 
 
 def _comparable(output: str, root: Path) -> list[tuple[str, str]]:
@@ -833,7 +830,7 @@ def _comparable(output: str, root: Path) -> list[tuple[str, str]]:
     made = re.compile(re.escape(tempfile.gettempdir()) + r"/[^\s'\":]+")
     out = []
     for line in output.split("\n"):
-        if line.strip() and not _PASSED.match(line):
+        if line.strip() and not SAYS_PASS.match(line):
             out.append((_OF_ONE_RUN.sub("#", made.sub("<tmp>", line.replace(str(root), "<tree>"))).strip(), line))
     return out
 
@@ -853,12 +850,8 @@ def brought(output: str, root: Path, mains: str, mains_root: Path) -> list[str]:
 
 def reason(output: str) -> str:
     """The first line of a failed arm's output that says what fails, or its last line where none does."""
-    lines = [line.strip() for line in output.split("\n") if line.strip() and not _PASSED.match(line)]
-    return next((line for line in lines if _FAILS.search(line)), lines[-1] if lines else "no word")
-
-
-def tail(output: str) -> str:
-    return "\n".join(output.strip().split("\n")[-TAIL_LINES:])
+    lines = [line.strip() for line in output.split("\n") if line.strip() and not SAYS_PASS.match(line)]
+    return next((line for line in lines if SAYS_FAIL.search(line)), lines[-1] if lines else "no word")
 
 
 #: A run of an arm: its status, what it said and its seconds.
@@ -874,9 +867,9 @@ def refusals(ran: dict[Arm, Ran], root: Path, mains: dict[Arm, Ran], mains_root:
             continue
         mains_status, mains_output, _ = mains.get(arm, (0, "", 0.0))
         if mains_status == 0:
-            out[arm] = tail(output)
+            out[arm] = "\n".join(why_shown(output, ARM_LINES_SHOWN))
         elif new := brought(output, root, mains_output, mains_root):
-            out[arm] = "it is red on main too, and does not say there:\n" + "\n".join(new[:TAIL_LINES])
+            out[arm] = "it is red on main too, and does not say there:\n" + "\n".join(why_shown("\n".join(new), ARM_LINES_SHOWN))
     return out
 
 
@@ -1478,6 +1471,11 @@ def selftest() -> int:
     got = refusals(ran, ours, mains, mains_root=Path("/w/mains"))
     expect("a change is refused for the red it makes and the line it adds, and not for main's red",
            got == {worse: "it is red on main too, and does not say there:\nu:1 is wrong", lost: "boom"}, got)
+    # An arm says more on its error stream after the case that failed, as what it ran says there.
+    case = "  gate selftest FAIL: two plays meet {'a': False}"
+    got = refusals({lost: (1, "\n".join([case, *(f"provisioned {n}" for n in range(30))]), 0.1)}, ours, {}, Path("/w/mains"))
+    expect("a refused arm is shown by the case that failed, whatever it says after it",
+           got[lost].split("\n")[0] == case and len(got[lost].split("\n")) == ARM_LINES_SHOWN, got)
     got = refusals({red: ran[red]}, ours, {}, Path("/w/mains"))
     expect("a red main's run was not made of is the change's", got == {red: "t:3 is wrong"}, got)
     kept = Arm("scripts/lib/e.py", SELFTEST, "it reads t")

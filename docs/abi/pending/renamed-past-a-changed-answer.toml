@@ -1,0 +1,15 @@
+summary = '''
+Five functions that answered a truth value and answer a code now, `Z_OK` for yes, with the same arguments,
+have new names, so a program that calls an old one is not built: `zext_e2e_sender_get_next` is
+`zext_e2e_sender_get_next_counter`, `zext_transfer_sender_get_next` is
+`zext_transfer_sender_get_next_number`, `zext_segment_sender_get_next` is
+`zext_segment_sender_get_next_number`, `zext_e2e_receiver_get_slot_sender` is
+`zext_e2e_receiver_get_slot_sender_id`, and `zext_instance_keyer_flush` is
+`zext_instance_keyer_flush_report`, with the pointer type of each. What each answers is what it answered.
+'''
+change = "break"
+reason = '''
+a program that reads the answer of one of these as a truth value reads it backwards, and nothing tells it:
+`Z_OK` is 0. Under a new name it does not compile. Decided by the owner's delegate on 2027-01-01.
+'''
+approved_by = "the owner's delegate, 2027-01-01"

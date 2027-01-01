@@ -429,6 +429,8 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_call(_, _, _));
     #[cfg(feature = "call-cause")]
     same_fn!(ext_interface::zext_interface_short_storage(_, _));
+    #[cfg(all(feature = "log-sink", feature = "transfer-endpoint"))]
+    same_fn!(ext_interface::zext_interface_warn(_, _));
     #[cfg(wz_session_facts)]
     same_fn!(ext_interface::zext_interface_session_facts(_, _));
     // A block, so the census named above reads a statement and not a possible public item.
@@ -549,6 +551,11 @@ fn the_put_of_a_piece_has_the_core_s_signature_and_layout() {
     assert_eq!(
         view::publication::ZEXT_SEND_PARTIAL,
         crate::publication::ZEXT_SEND_PARTIAL
+    );
+    #[cfg(feature = "replay-cache")]
+    assert_eq!(
+        view::publication::ZEXT_SEND_REFUSED,
+        crate::publication::ZEXT_SEND_REFUSED
     );
     same_size!(
         view::publication::zext_send_report_t,
@@ -760,6 +767,11 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     assert_eq!(
         view::publication::ZEXT_SEND_DROPPED,
         crate::publication::ZEXT_SEND_DROPPED
+    );
+    #[cfg(feature = "replay-cache")]
+    assert_eq!(
+        view::publication::ZEXT_SEND_REFUSED,
+        crate::publication::ZEXT_SEND_REFUSED
     );
     assert_eq!(
         view::publication::ZEXT_SEND_SENT,
@@ -984,8 +996,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         keyexpr,
         keyexpr_len,
         id,
-        zid,
-        zid_len,
+        node,
         kind,
         entity,
         phase,
@@ -1101,6 +1112,7 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
             view_ext::ZEXT_AFTER_ANSWER_PUTS,
             view_ext::ZEXT_AFTER_ANSWER_LEFT,
             view_ext::ZEXT_AFTER_ANSWER_AGAIN,
+            view_ext::ZEXT_AFTER_ANSWER_LINE,
         ],
         [
             core_ext::ZEXT_AFTER_ANSWER_OVER,
@@ -1109,6 +1121,7 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
             core_ext::ZEXT_AFTER_ANSWER_PUTS,
             core_ext::ZEXT_AFTER_ANSWER_LEFT,
             core_ext::ZEXT_AFTER_ANSWER_AGAIN,
+            core_ext::ZEXT_AFTER_ANSWER_LINE,
         ]
     );
     assert_eq!(view::zid::Z_ID_SIZE, crate::zid::Z_ID_SIZE);

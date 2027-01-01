@@ -7,7 +7,7 @@
 //! (`zext_config_set_session_region`, `zext_session_region_get_state`
 //! and `zext_config_get_session_region_size`),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
-//! and name (`zext_encoding_get_parts`, `zext_encoding_name`), a closed key set
+//! and name (`zext_encoding_get_parts`, `zext_encoding_get_name`), a closed key set
 //! (`zext_config_set_key_set`) and the memory the TLS library starts on (`zext_tls_memory_*`), each
 //! with what the fuzzer writes.
 //!
@@ -188,7 +188,7 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
     let message = a.rest();
     let this = unsafe { zext_segment_sender_loan(sender) };
     let mut next = u64::MAX;
-    let counted = unsafe { zext_segment_sender_get_next(this, &mut next) };
+    let counted = unsafe { zext_segment_sender_get_next_number(this, &mut next) };
     let mut pieces = Pieces {
         left: if stop == 255 {
             usize::MAX
@@ -235,7 +235,7 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
                 "a split refused before any piece reports one sent"
             );
             let mut after = u64::MAX;
-            let still = unsafe { zext_segment_sender_get_next(this, &mut after) };
+            let still = unsafe { zext_segment_sender_get_next_number(this, &mut after) };
             assert_eq!(
                 (still, after),
                 (counted, next),
@@ -253,7 +253,10 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
             } else {
                 assert!(!why.is_empty(), "a stopped split left no refusal");
             }
-            assert!(counted, "a sender with no number left split a message");
+            assert_eq!(
+                counted, Z_OK,
+                "a sender with no number left split a message"
+            );
             assert_eq!(
                 result.transfer, next,
                 "the split's number is not the one next() named"
@@ -618,7 +621,7 @@ fn encoding(text: &[u8]) {
     // A text makes an encoding or none at all, and the door is not to be asked of none.
     if rc == Z_OK {
         // SAFETY: a live encoding.
-        let name = unsafe { zext_encoding_name(z_encoding_loan(&owned)) };
+        let name = unsafe { zext_encoding_get_name(z_encoding_loan(&owned)) };
         assert_eq!(name, parts.mime, "encoding_name");
         if !name.is_null() {
             // SAFETY: the door states a static C string.

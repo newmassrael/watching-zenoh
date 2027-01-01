@@ -748,8 +748,9 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     }
 }
 
-/// A token of a peer that a walk of those the session knows reads (`RemoteTokens::next_known_token`),
-/// with all the walk asks of its row, which it then finds once.
+/// A token the session knows, a peer's (`RemoteTokens::next_known_token`) or its own
+/// ([`EntityKey::token`](crate::session_tables::EntityKey::token)), with all a reader asks of its row,
+/// which it then finds once.
 #[derive(Clone, Copy)]
 pub struct KnownToken<'a> {
     /// The id its row holds it under.
@@ -761,11 +762,41 @@ pub struct KnownToken<'a> {
     held: Option<&'a crate::key_arena::KeyRef>,
 }
 
-impl KnownToken<'_> {
+impl<'a> KnownToken<'a> {
+    /// The token a row holds under `id` on `key`.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn of_row(id: u64, key: &'a impl crate::bounded::KeyBacking) -> Self {
+        Self {
+            id,
+            key: key.as_str(),
+            held: key.held(),
+        }
+    }
+
     /// Whether no other row of any token says its key ([`TokenNews::said_alone`]).
     #[cfg(feature = "storage-profile")]
     pub fn said_alone(&self) -> bool {
         self.held.is_some_and(crate::key_arena::KeyRef::said_by_one)
+    }
+
+    /// The rows of the tokens that say its key, its own among them, as
+    /// [`tokens_on`](crate::peer_tables::tokens_on) reads them: from its row, so however many keys
+    /// `keys` keeps none is looked for.
+    ///
+    /// # Safety
+    /// As [`tokens_on`](crate::peer_tables::tokens_on)'s.
+    #[cfg(wz_token_lists)]
+    pub unsafe fn rows_on_key(
+        &self,
+        keys: &crate::key_arena::LentKeys,
+    ) -> crate::peer_tables::TokenRows {
+        // SAFETY: the caller's.
+        unsafe {
+            match self.held {
+                Some(key) => crate::peer_tables::tokens_of(keys, key),
+                None => crate::peer_tables::tokens_on(keys, self.key),
+            }
+        }
     }
 }
 
@@ -2026,6 +2057,15 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         let (table, keys) = self.parts();
         table.next_known_token(keys, pattern, given, after)
     }
+
+    /// The token this peer declared under `id`, where its row is on `key`.
+    #[cfg(feature = "storage-profile")]
+    pub fn known_token(self, id: u64, key: &str) -> Option<KnownToken<'v>> {
+        let (table, keys) = self.parts();
+        let row = table.tokens(keys).find(id)?;
+        let token = KnownToken::of_row(id, &row.keyexpr);
+        (token.key == key).then_some(token)
+    }
 }
 
 /// More of what its set lends of the tokens the peer declared, to write.
@@ -3082,11 +3122,7 @@ impl<P: Storage> RemoteTokens<P> {
             let next = self.tokens(keys).least(from..=u64::MAX, |row| {
                 stands(row.said, given) && pattern.meets(row.keyexpr.as_ref())
             });
-            next.map(|(id, row)| KnownToken {
-                id,
-                key: row.keyexpr.as_ref(),
-                held: crate::bounded::KeyBacking::held(&row.keyexpr),
-            })
+            next.map(|(id, row)| KnownToken::of_row(id, &row.keyexpr))
         }
         #[cfg(not(feature = "storage-profile"))]
         {

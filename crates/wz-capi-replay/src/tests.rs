@@ -159,6 +159,8 @@ fn dissect_record_clocks(pushes: &[u64]) -> Vec<u64> {
     // SAFETY: an all-zero record is a valid bit pattern for every field.
     let mut records =
         vec![unsafe { core::mem::zeroed::<wz_capi_dissect::WzDissectRecord>() }; pushes.len() + 4];
+    // The drain strides its rows by the first one's size.
+    records[0].struct_size = core::mem::size_of::<wz_capi_dissect::WzDissectRecord>();
     let mut written = 0usize;
     assert_eq!(
         unsafe {

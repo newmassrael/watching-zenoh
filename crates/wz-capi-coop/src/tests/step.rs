@@ -651,6 +651,84 @@ fn a_step_inside_a_callback_says_a_read_is_under_way() {
     );
 }
 
+/// Each call of a program that reads its session hands out all that lies on the socket of the link it
+/// dialled over UDP, however the datagrams before came: behind a long run of datagrams that came
+/// alone, one a call, five that came at once are heard in one call, whole and in order, with the
+/// world's clock standing. A program that calls by a timer would hear them a period apart otherwise.
+/// CONTROL: each lone one heard in the call behind it, and five datagrams waiting as the last call
+/// begins. Turned red by a link that leaves what lies behind a datagram that came alone to the next
+/// call (`StreamFlow::unit_after`), whatever it learned from the ones before.
+#[test]
+fn a_call_hands_out_a_burst_whole_behind_datagrams_that_came_alone() {
+    use std::sync::Mutex;
+
+    const LONE: usize = 64;
+    const BURST: usize = 5;
+    static VALUES: [[u8; 1]; LONE + BURST] = {
+        let mut values = [[0]; LONE + BURST];
+        let mut at = 0;
+        while at < values.len() {
+            values[at] = [at as u8];
+            at += 1;
+        }
+        values
+    };
+    type Call = fn(&dyn SessionDrive) -> bool;
+    let calls: [(&str, Call); 4] = [
+        ("spun", |engine| engine.spin_once()),
+        ("read", |engine| engine.read(false).is_ok()),
+        ("stepped", |engine| engine.step_once(100).is_ok()),
+        ("stepped with no time", |engine| engine.step_once(0).is_ok()),
+    ];
+    for (by, call) in calls {
+        each_seed(|seed| {
+            let case = format!("{by}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let declares_before = router.seen(|s| s.declares);
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/a",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload[0]);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+                router.seen(|s| s.declares) > declares_before
+            });
+            sim.rest(&engine);
+            let began_us = sim.clock().now_us();
+            let (lone, burst) = VALUES.split_at(LONE);
+            for (n, value) in lone.iter().enumerate() {
+                router.push("demo/a", value);
+                sim.turn();
+                assert!(call(&*engine), "{case}");
+                assert_eq!(heard.lock().unwrap().len(), n + 1, "CONTROL: {case}");
+            }
+            for value in burst {
+                router.push("demo/a", value);
+            }
+            sim.turn();
+            assert!(
+                sim.waiting_for_the_session() >= BURST,
+                "CONTROL: each a datagram of its own: {case}"
+            );
+            assert!(call(&*engine), "{case}");
+            assert_eq!(*heard.lock().unwrap(), VALUES.concat(), "{case}");
+            assert_eq!(sim.clock().now_us(), began_us, "no wait spent: {case}");
+        });
+    }
+}
+
 /// A step with nothing to do, its report among it, takes the session not once and reads the clock
 /// once; one that waits reads it once more, after its wait. The CONTROL is the link up, and the
 /// waits each step made. Turned red by a step that takes the session for its report

@@ -219,7 +219,6 @@ pub fn multicast_tx_publication<'m, R>(
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
     let sent = meta.into();
-    #[cfg(any(feature = "pubsub-qos", feature = "transport-stats"))]
     let meta = sent.whole();
     #[cfg(feature = "pubsub-qos")]
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
@@ -244,8 +243,11 @@ pub fn multicast_tx_publication<'m, R>(
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     f(&crate::transport_tx::OutboundMessage::publication(
-        priority,
-        reliable,
+        crate::send_as::SendAs {
+            reliable,
+            express: meta.is_express(),
+            priority,
+        },
         qos,
         // A publication with no body field has its length worked out from its parts, so its writer
         // runs once, into the frame; one a field rides is counted by a run of the writer.
@@ -474,10 +476,10 @@ pub fn multicast_tx_offer_encoded<R>(
             let Ok(()) = push.encode(out);
             Ok(())
         };
+        let qos = crate::sample::QosLevel::DEFAULT;
         Some(f(&crate::transport_tx::OutboundMessage::publication(
-            offer.priority,
-            offer.reliable,
-            crate::sample::QosLevel::DEFAULT,
+            crate::send_as::SendAs::by_qos(qos, offer.reliable, offer.priority),
+            qos,
             crate::transport_tx::size_hint(|| {
                 crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&body))
             }),

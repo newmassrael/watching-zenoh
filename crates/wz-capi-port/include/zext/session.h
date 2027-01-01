@@ -687,7 +687,7 @@ typedef struct zext_declaration_t {
 } zext_declaration_t;
 
 /* When zext_open opens the session's links (zext_open_options_t's start). */
-typedef uint32_t zext_open_start_t;
+typedef uint8_t zext_open_start_t;
 #define ZEXT_OPEN_START_NOW ((zext_open_start_t)0)   /* with the open, as z_open */
 #define ZEXT_OPEN_START_LATER ((zext_open_start_t)1) /* at zext_session_start */
 
@@ -698,15 +698,13 @@ typedef struct zext_open_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
-  zext_open_start_t start;  /* ZEXT_OPEN_START_* */
-#if SIZE_MAX > 0xFFFFFFFFu
-  uint8_t reserved[4]; /* zero */
-#endif
+  zext_open_start_t start;              /* ZEXT_OPEN_START_* */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_open_options_t;
 
 /* What a step of zext_close that fails does (zext_close_options_t's
  * on_failure). */
-typedef uint32_t zext_close_failure_t;
+typedef uint8_t zext_close_failure_t;
 #define ZEXT_CLOSE_CONTINUE ((zext_close_failure_t)0)  /* every step, then the close */
 #define ZEXT_CLOSE_KEEP_OPEN ((zext_close_failure_t)1) /* stop, the session open */
 /* closing first; stop, the session left closing (session-state). Defined in
@@ -717,7 +715,7 @@ typedef uint32_t zext_close_failure_t;
 
 /* What zext_close does with a get or a query the session still owes its
  * program (zext_close_options_t's pending). */
-typedef uint32_t zext_close_pending_t;
+typedef uint8_t zext_close_pending_t;
 #define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
 #define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
 /* refused while the program keeps a query, a get ended; with
@@ -734,24 +732,51 @@ typedef uint32_t zext_close_pending_t;
  * revision @abi-revision(close-waits-for-threads). */
 #define ZEXT_CLOSE_WAIT_FOREVER ((uint32_t)0xFFFFFFFFu)
 
+/* Where what a close left stands. */
+typedef uint8_t zext_close_report_state_t;
+/* nothing told: the session is not closed, or the call was refused where no
+   close of it is taken */
+#define ZEXT_CLOSE_REPORT_NONE ((zext_close_report_state_t)0)
+/* closed, and a link of it is let go of later: a zext_close after that tells */
+#define ZEXT_CLOSE_REPORT_PENDING ((zext_close_report_state_t)1)
+/* the close is over: the numbers are its own */
+#define ZEXT_CLOSE_REPORT_OVER ((zext_close_report_state_t)2)
+
+/* What a close left behind (zext_close, WHAT A CLOSE SENDS FIRST), which
+ * zext_close writes where its options name one. The numbers are 0 with every
+ * state but ZEXT_CLOSE_REPORT_OVER. A message is counted once for each link it
+ * was for. Since revision @abi-revision(close-tells-what-it-left). */
+typedef struct zext_close_report_t {
+  size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t messages_never_left;    /* answered 0, and lost */
+  uint64_t bytes_never_left;       /* their bytes */
+  uint64_t bytes_unacknowledged;   /* left, and not known to have arrived */
+  zext_close_report_state_t state; /* ZEXT_CLOSE_REPORT_* */
+  bool unacknowledged_untold; /* the system counts none of it for some link */
+  uint8_t reserved[6];        /* zero */
+} zext_close_report_t;
+
 /* What zext_close adds to z_close, sized by the program: the entities of
  * declarations, an array of count elements, are undeclared before the
- * session is closed; on_failure and pending say what a failed step and what
- * is still pending do, and timeout_ms how long a close under
- * ZEXT_CLOSE_STAY_CLOSING waits for the session's threads and the callbacks
- * in flight, 0 for the close that waits as z_close does. timeout_ms does not
- * bound the sends of the undeclarations and of the CLOSE message, which the
+ * session is closed; the close says in report what it left behind; on_failure
+ * and pending say what a failed step and what is still pending do, and
+ * timeout_ms how long a close under ZEXT_CLOSE_STAY_CLOSING waits for the
+ * session's threads and the callbacks in flight, 0 for the close that waits as
+ * z_close does. timeout_ms does not bound the sends of the undeclarations and of the CLOSE message, which the
  * session's queue settings bound as any other. */
 typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
+  zext_close_report_t *report; /* NULL for none. Since revision
+                                  @abi-revision(close-tells-what-it-left) */
+  uint32_t timeout_ms; /* milliseconds */
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
-  uint32_t timeout_ms; /* milliseconds */
-#if SIZE_MAX > 0xFFFFFFFFu
-  uint8_t reserved[4]; /* zero */
-#endif
+  uint8_t reserved[2]; /* zero */
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
@@ -875,22 +900,53 @@ zext_session_start(const z_loaned_session_t *session);
  * the library's log, in one line of level WARN for the whole close, and the
  * code is the same. The line tells three things apart:
  *   never left              the messages, and their bytes, that never left this
- *                           end, however the wait ended: they are lost.
- *   were not acknowledged   the bytes the link's stream took and the host of a
- *                           peer that lived when that limit came had not
- *                           acknowledged: whether they reach it is not known.
- *                           Where the system counts none, the line says that
- *                           nothing tells.
+ *                           end, however the wait ended: they are lost. The
+ *                           line says that the close of their session ended
+ *                           first, and no bytes where none could be counted (a
+ *                           declaration its link was never handed).
+ *   were not acknowledged   the bytes the link's stream took and the peer's
+ *                           host had not acknowledged before the link closed,
+ *                           at that limit or where the peer ended the link or
+ *                           fell silent first: whether they reach it is not
+ *                           known. A put answered 0 just as its peer ended the
+ *                           link is counted here. Where the system counts none,
+ *                           the line says of a peer that lives that nothing
+ *                           tells, and says nothing of one that ended.
  *   did acknowledge         what that host did acknowledge, which the peer's
  *                           program may not have read. It is said with the one
  *                           before it alone: no number tells it, and where a
  *                           host acknowledged every byte no line is said of its
  *                           peer, though its program may be reading still.
- * No function reads these numbers once the session is closed. That a message
- * arrived is known by an answer of the peer's alone.
+ * WHAT A CLOSE LEFT. The report of ext, where it names one, tells the numbers
+ * of that line: what never left and what was not acknowledged. A message whose
+ * link another send of the program's held as the close was made below it is
+ * counted, its bytes are not. A message cut for want of room in the middle of
+ * its fragments was lost then, and is in neither number. It is written
+ * whatever the answer once the members of ext are taken, and not on a refusal
+ * of one of them: with ZEXT_CLOSE_REPORT_OVER where the close is over, all its
+ * numbers 0 where nothing was left and no line was said; with
+ * ZEXT_CLOSE_REPORT_NONE where the session is not closed. The session keeps
+ * the numbers until it is dropped, so a further zext_close of a closed session
+ * tells them again, and one after a z_close tells what that one left. That a
+ * message arrived is known by an answer of the peer's alone.
+ * ZEXT_CLOSE_REPORT_PENDING is a close's that returned before its last link
+ * was let go of: one made in a callback of the session's, whose links go after
+ * that callback returned.
+ * @arm(single-threaded)
+ * So may one made while another session of the program is open be: the reads of
+ * that session let go of its links.
+ * @arm-end
  * HOW LONG A CLOSE TAKES. A put another thread is waiting in as the close begins
  * is a part of what it waits for: it ends within the same limit and answers
- * ZEXT_ERR_SESSION_CLOSED where no link took it. Beside a peer that dialled in
+ * ZEXT_ERR_SESSION_CLOSED where no link took it. A thread the system stopped
+ * inside a call of the session is waited for no longer than that: the close
+ * returns, and that thread closes what it held as it goes on. Its put answers
+ * ZEXT_ERR_SESSION_CLOSED where it had not come to a link yet. One that had is
+ * written, and answers 0: the peer hears it, or a line of its own then says
+ * that it never left or was not acknowledged. z_session_drop waits for that
+ * thread, as the session's memory is in its hands. A callback of the program's
+ * that runs still, or that a thread is about to make, is waited for to its end,
+ * whatever the limit. Beside a peer that dialled in
  * and does not end the stream by itself (a zenoh-pico in mode peer), a close
  * takes the whole limit even where the peer has read everything: the
  * close-confirm policy (zext_config_set_policy, "close-confirm") is "wait"
@@ -898,15 +954,16 @@ zext_session_start(const z_loaned_session_t *session);
  * as it answered; zext/config.h states which peers can be asked. A peer whose
  * link carried none of the program's messages is not waited for.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
- * ext whose struct_size is short of the base,
+ * ext or a report whose struct_size is short of the base,
  * a member no ZEXT_CLOSE_* of the build reads (in a build
  * without session-state, ZEXT_CLOSE_STAY_CLOSING and
  * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
  * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
  * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for a
- * reserved byte set and for an ext or an element longer than this library's
- * with a byte set past it; nothing undeclared or closed on these.
+ * reserved byte set, for an ext or an element longer than this library's
+ * with a byte set past it, and for a report in a build without link-facts;
+ * nothing undeclared or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,
@@ -980,7 +1037,7 @@ typedef struct zext_open_device_t {
  * returned.
  *
  * ZEXT_ERR_NULL for a NULL session or table, or a value with no name or data.
- * ZEXT_ERR_UNSUPPORTED for a table whose table_format is later than this library
+ * ZEXT_ERR_UNSUPPORTED for a table whose table_format is not the one this library
  * reads, for one bound to another build, for one that states what this library
  * does not have, the log naming it, for a reserved byte set in table or device,
  * for a member of device this library has no use for, and for a 16-byte

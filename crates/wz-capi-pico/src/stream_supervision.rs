@@ -68,7 +68,7 @@ use crate::closures::{
     zext_owned_closure_stream_loss_t,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
-use crate::ffi::{guard_val, guarded, size_into};
+use crate::ffi::{guard_val, guarded, size_into, value_into};
 use crate::lent::Lent;
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_GENERIC;
@@ -146,8 +146,6 @@ pub const ZEXT_STREAM_DELAYING: zext_stream_phase_t = 1;
 pub const ZEXT_STREAM_INACTIVE: zext_stream_phase_t = 2;
 /// The delay has passed and the condition holds: every poll judges the streams.
 pub const ZEXT_STREAM_ACTIVE: zext_stream_phase_t = 3;
-/// What `zext_stream_supervisor_get_phase` answers for a null supervisor or the gravestone.
-pub const ZEXT_STREAM_NO_SUPERVISOR: zext_stream_phase_t = 255;
 
 /// What a loss carries: the build's `e2e-supervision-notify` policy.
 pub type zext_stream_notify_t = u8;
@@ -155,8 +153,6 @@ pub type zext_stream_notify_t = u8;
 pub const ZEXT_STREAM_NOTIFY_STATUS_ONLY: zext_stream_notify_t = 0;
 /// A loss also hands back the stream's last payload.
 pub const ZEXT_STREAM_NOTIFY_LAST_VALUE: zext_stream_notify_t = 1;
-/// What `zext_stream_supervisor_get_notify` answers for a null supervisor or the gravestone.
-pub const ZEXT_STREAM_NOTIFY_NO_SUPERVISOR: zext_stream_notify_t = 255;
 
 /// An owned supervisor: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -740,7 +736,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_poll(
 
 /// Write the error count of stream `stream` to `out`. Returns `Z_ERR_NULL` for a null supervisor,
 /// the gravestone or a null `out`; `Z_EINVAL` for a stream there is none of; `Z_OK`
-/// otherwise.
+/// otherwise. Zeroed on every error.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor; `out` is null or writable.
@@ -751,82 +747,77 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_stream_errors(
     out: *mut u8,
 ) -> ZResult {
     guarded(|| {
-        let Some(handle) = handle_of(this_) else {
-            return Z_ERR_NULL;
-        };
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        match handle
-            .state
-            .hold()
-            .supervisor
-            .stream_errors(stream as usize)
-        {
-            Some(errors) => {
-                *out = errors;
-                Z_OK
-            }
-            None => Z_EINVAL,
-        }
+        value_into(
+            out,
+            handle_of(this_).ok_or(Z_ERR_NULL).and_then(|h| {
+                let errors = h.state.hold().supervisor.stream_errors(stream as usize);
+                errors.ok_or(Z_EINVAL)
+            }),
+        )
     })
 }
 
-/// The node's error count: every loss told since the last activation, stopping at 255. 0 for a
-/// null supervisor or the gravestone.
+/// Write to `out` the node's error count: every loss told since the last activation, stopping at
+/// 255. `Z_ERR_NULL` for a null supervisor, the gravestone or a null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor.
+/// `this_` is null or a loaned supervisor; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_get_node_errors(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> u8 {
-    guard_val(|| match handle_of(this_) {
-        Some(handle) => handle.state.hold().supervisor.node_errors(),
-        None => 0,
+    out: *mut u8,
+) -> ZResult {
+    guarded(|| {
+        let handle = handle_of(this_).ok_or(Z_ERR_NULL);
+        value_into(out, handle.map(|h| h.state.hold().supervisor.node_errors()))
     })
 }
 
-/// Where the two gates stand: `ZEXT_STREAM_UNCLOCKED`, `_DELAYING`, `_INACTIVE` or `_ACTIVE`, or
-/// `ZEXT_STREAM_NO_SUPERVISOR`.
+/// Write to `out` where the two gates stand: `ZEXT_STREAM_UNCLOCKED`, `_DELAYING`, `_INACTIVE` or
+/// `_ACTIVE`. `Z_ERR_NULL` for a null supervisor, the gravestone or a null `out`; zeroed on every
+/// error.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor.
+/// `this_` is null or a loaned supervisor; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_get_phase(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> zext_stream_phase_t {
-    guard_val(|| {
-        let Some(handle) = handle_of(this_) else {
-            return ZEXT_STREAM_NO_SUPERVISOR;
-        };
-        match handle.state.hold().supervisor.phase() {
-            Phase::Unclocked => ZEXT_STREAM_UNCLOCKED,
-            Phase::Delaying => ZEXT_STREAM_DELAYING,
-            Phase::Inactive => ZEXT_STREAM_INACTIVE,
-            Phase::Active => ZEXT_STREAM_ACTIVE,
-        }
+    out: *mut zext_stream_phase_t,
+) -> ZResult {
+    guarded(|| {
+        let handle = handle_of(this_).ok_or(Z_ERR_NULL);
+        value_into(
+            out,
+            handle.map(|h| match h.state.hold().supervisor.phase() {
+                Phase::Unclocked => ZEXT_STREAM_UNCLOCKED,
+                Phase::Delaying => ZEXT_STREAM_DELAYING,
+                Phase::Inactive => ZEXT_STREAM_INACTIVE,
+                Phase::Active => ZEXT_STREAM_ACTIVE,
+            }),
+        )
     })
 }
 
-/// What a loss of this supervisor carries: `ZEXT_STREAM_NOTIFY_STATUS_ONLY` or
-/// `_LAST_VALUE`, the build's `e2e-supervision-notify` policy when it was made, or
-/// `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR`.
+/// Write to `out` what a loss of this supervisor carries: `ZEXT_STREAM_NOTIFY_STATUS_ONLY` or
+/// `_LAST_VALUE`, the build's `e2e-supervision-notify` policy when it was made. `Z_ERR_NULL` for a
+/// null supervisor, the gravestone or a null `out`; zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor.
+/// `this_` is null or a loaned supervisor; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> zext_stream_notify_t {
-    guard_val(|| {
-        let Some(handle) = handle_of(this_) else {
-            return ZEXT_STREAM_NOTIFY_NO_SUPERVISOR;
-        };
-        match handle.state.hold().supervisor.notify() {
-            Notify::StatusOnly => ZEXT_STREAM_NOTIFY_STATUS_ONLY,
-            Notify::LastValue => ZEXT_STREAM_NOTIFY_LAST_VALUE,
-        }
+    out: *mut zext_stream_notify_t,
+) -> ZResult {
+    guarded(|| {
+        let handle = handle_of(this_).ok_or(Z_ERR_NULL);
+        value_into(
+            out,
+            handle.map(|h| match h.state.hold().supervisor.notify() {
+                Notify::StatusOnly => ZEXT_STREAM_NOTIFY_STATUS_ONLY,
+                Notify::LastValue => ZEXT_STREAM_NOTIFY_LAST_VALUE,
+            }),
+        )
     })
 }
 
@@ -1282,15 +1273,6 @@ mod tests {
                 zext_stream_supervisor_poll(loaned, core::ptr::null_mut()),
                 Z_ERR_NULL
             );
-            assert_eq!(
-                zext_stream_supervisor_get_phase(core::ptr::null()),
-                ZEXT_STREAM_NO_SUPERVISOR
-            );
-            assert_eq!(
-                zext_stream_supervisor_get_notify(core::ptr::null()),
-                ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
-            );
-            assert_eq!(zext_stream_supervisor_get_node_errors(loaned), 0);
             zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
         }
     }
@@ -1489,10 +1471,9 @@ mod tests {
             );
             let mut told = usize::MAX;
             assert_eq!(zext_stream_supervisor_poll(this, &mut told), Z_OK);
-            assert_eq!(
-                (told, zext_stream_supervisor_get_phase(this)),
-                (0, ZEXT_STREAM_ACTIVE)
-            );
+            let mut phase = ZEXT_STREAM_UNCLOCKED;
+            assert_eq!(zext_stream_supervisor_get_phase(this, &mut phase), Z_OK);
+            assert_eq!((told, phase), (0, ZEXT_STREAM_ACTIVE));
             program.now_ns.store(1_010_000_000, SeqCst);
             assert_eq!(zext_stream_supervisor_poll(this, &mut told), Z_OK);
             assert_eq!(told, 0, "at the deadline, not past it");
@@ -1539,10 +1520,9 @@ mod tests {
     }
 
     /// Every door of a supervisor's state answers a null supervisor and the gravestone as its
-    /// header says: `Z_ERR_NULL`, 0 for the node's count, `ZEXT_STREAM_NO_SUPERVISOR` and
-    /// `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR` for the two codes, and writes nothing through its
-    /// out-parameter. Turned red by a door that reads past a handle there is none of, or that
-    /// answers another code for it.
+    /// header says: `Z_ERR_NULL`, with the one value a read writes zero and no number or count of the
+    /// other doors written. Turned red by a door that reads past a handle there is none of, that
+    /// answers another code for it, or that leaves the program's value standing as if it were read.
     #[test]
     fn every_door_answers_a_null_supervisor_and_the_gravestone() {
         unsafe {
@@ -1586,16 +1566,16 @@ mod tests {
                     zext_stream_supervisor_get_stream_errors(this_, 0, &mut errors),
                     Z_ERR_NULL
                 );
-                assert_eq!(errors, 7, "a refused read writes no count");
-                assert_eq!(zext_stream_supervisor_get_node_errors(this_), 0);
-                assert_eq!(
-                    zext_stream_supervisor_get_phase(this_),
-                    ZEXT_STREAM_NO_SUPERVISOR
-                );
-                assert_eq!(
-                    zext_stream_supervisor_get_notify(this_),
-                    ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
-                );
+                assert_eq!(errors, 0, "a refused read writes zero");
+                for read in [
+                    zext_stream_supervisor_get_node_errors as unsafe extern "C" fn(_, _) -> _,
+                    zext_stream_supervisor_get_phase,
+                    zext_stream_supervisor_get_notify,
+                ] {
+                    let mut out = 7u8;
+                    assert_eq!(read(this_, &mut out), Z_ERR_NULL);
+                    assert_eq!(out, 0, "a refused read writes zero");
+                }
             }
         }
     }

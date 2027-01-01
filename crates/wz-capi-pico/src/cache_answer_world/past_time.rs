@@ -427,7 +427,7 @@ fn a_history_longer_than_its_timeout_is_heard_whole() {
 
 /// A history each value of which, sent in parts, takes longer than the subscriber's timeout to come is
 /// heard whole. The CONTROL is a timeout longer than all of it. Turned red by a wait counted from the
-/// last value that came whole (`DirectSink::answer_comes`).
+/// last value that came whole (`AnswerNews::Part`).
 #[test]
 fn a_value_longer_than_the_timeout_is_heard_whole() {
     for timeout_ms in [60_000, Late::LONG.timeout_ms] {
@@ -756,7 +756,7 @@ fn a_programs_get_is_over_at_its_timeout() {
     unsafe {
         let world = World::moving(STEP_MS);
         let serving = world.listening();
-        let cache = Cache::full(Caches::Advanced, &world, &serving);
+        let mut cache = advanced_on(&serving, KEY, KEPT, BYTES);
         let asking = world.dialling();
         world.turns_to_rest();
         world.cap_sends(Late::PLAIN.takes);
@@ -771,7 +771,8 @@ fn a_programs_get_is_over_at_its_timeout() {
         );
         world.take_sends_whole();
         world.turns_to_rest();
-        cache.let_go();
+        let moved = ze_advanced_publisher_move(&mut cache);
+        assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
         world.end([asking, serving]);
     }
 }

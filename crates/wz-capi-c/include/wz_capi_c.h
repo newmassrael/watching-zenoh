@@ -725,11 +725,11 @@ z_result_t wz_capi_c_e2e_sender_protect(
     const wz_capi_c_loaned_e2e_sender_t *this_, const char *values_json,
     const uint8_t *payload, size_t payload_len, z_owned_string_t *out);
 
-/* The value the next frame carries. false, and nothing written, when
- * the largest value was sent and the sender does not wrap, or when an
- * argument is null. */
-bool wz_capi_c_e2e_sender_get_next(const wz_capi_c_loaned_e2e_sender_t *this_,
-                                   uint64_t *out);
+/* The value the next frame carries, written to out. WZ_CAPI_C_E_NOT_FOUND
+ * when the largest value was sent and the sender does not wrap, Z_ENULL for a
+ * null argument; zeroed on every error. */
+z_result_t wz_capi_c_e2e_sender_get_next_counter(
+    const wz_capi_c_loaned_e2e_sender_t *this_, uint64_t *out);
 
 /* Make `value` the one the next frame carries. A value past the counter
  * field's width is accepted here and refused by the frame, as a start
@@ -873,10 +873,10 @@ z_result_t wz_capi_c_segment_sender_split(
     void *context, wz_capi_c_segment_result_t *result,
     z_owned_string_t *refusal);
 
-/* The number the next message carries. false, and nothing written, when
- * the largest was sent and the sender does not restart, or when an
- * argument is null. */
-bool wz_capi_c_segment_sender_get_next(
+/* The number the next message carries, written to out.
+ * WZ_CAPI_C_E_NOT_FOUND when the largest was sent and the sender does not
+ * restart, Z_ENULL for a null argument; zeroed on every error. */
+z_result_t wz_capi_c_segment_sender_get_next_number(
     const wz_capi_c_loaned_segment_sender_t *this_, uint64_t *out);
 
 /* Make `value` the number the next message carries. A value past the
@@ -1318,9 +1318,11 @@ z_result_t wz_capi_c_event_read(uint64_t *cursor, wz_capi_c_event_t *out, uint64
 /* Every event before sequence number `upto` has been read and may be
  * overwritten. Only forward. */
 z_result_t wz_capi_c_event_advance(uint64_t upto);
-/* Events a full log refused under drop-newest; 0 under overwrite-oldest,
- * and 0 with no log open, which refused nothing. */
-uint32_t wz_capi_c_event_get_dropped(void);
+/* Write to out how many events a full log refused under drop-newest, which
+ * stops at 4294967295; 0 under overwrite-oldest. WZ_CAPI_C_E_NOT_OPEN or
+ * WZ_CAPI_C_E_RELEASED with no log, Z_ENULL for a NULL out; zeroed on every
+ * error. */
+z_result_t wz_capi_c_event_get_dropped(uint64_t *out);
 
 /* ---- The supervisor (feature supervision) -------------------------- *
  *
@@ -1359,7 +1361,6 @@ typedef uint8_t wz_capi_c_supervision_state_t;
 #define WZ_CAPI_C_SUPERVISION_ARMED ((wz_capi_c_supervision_state_t)1)
 #define WZ_CAPI_C_SUPERVISION_EXPIRING ((wz_capi_c_supervision_state_t)2)
 #define WZ_CAPI_C_SUPERVISION_EXPIRED ((wz_capi_c_supervision_state_t)3)
-#define WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT ((wz_capi_c_supervision_state_t)255)
 
 /* Set the callback check calls, or clear it with a NULL `call`. With none set
  * an expired checkpoint is still marked expired and makes the supervisor
@@ -1381,11 +1382,15 @@ z_result_t wz_capi_c_supervision_feed(uint8_t checkpoint);
  * build does not have. */
 z_result_t wz_capi_c_supervision_stop(uint8_t checkpoint);
 z_result_t wz_capi_c_supervision_check(void);
-/* Whether at least one checkpoint is supervised and every supervised one is
- * armed. */
-bool wz_capi_c_supervision_get_healthy(void);
-/* The state of the checkpoint, one of the five above. */
-wz_capi_c_supervision_state_t wz_capi_c_supervision_get_state(uint8_t checkpoint);
+/* Write to out whether every supervised checkpoint is armed.
+ * WZ_CAPI_C_E_NOT_FOUND with none supervised, Z_ENULL for a NULL out; false on
+ * every error. */
+z_result_t wz_capi_c_supervision_get_healthy(bool *out);
+/* Write to out the state of the checkpoint, one of the four above. Z_EINVAL
+ * for a checkpoint the process does not watch, Z_ENULL for a NULL out; zeroed
+ * on every error. */
+z_result_t wz_capi_c_supervision_get_state(uint8_t checkpoint,
+                                           wz_capi_c_supervision_state_t *out);
 
 /* ---- The resource snapshot (feature resource-snapshot) ------------- *
  *
@@ -1443,9 +1448,10 @@ typedef z_result_t (*wz_capi_c_snapshot_source_fn)(wz_capi_c_resource_reading_t 
  * may set another, or clear itself, from inside its read. */
 z_result_t wz_capi_c_snapshot_set_source(wz_capi_c_snapshot_source_fn read,
                                          void (*drop)(void *context), void *context);
-/* 1 when a snapshot was taken, 0 when none was due, Z_ENULL for a NULL
- * or closed session. The first call takes one. */
-z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session);
+/* Take a snapshot when one is due and write to out_taken, which may be NULL,
+ * whether one was. Z_ENULL for a NULL or closed session; false on every error.
+ * The first call takes one. */
+z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session, bool *out_taken);
 /* The most bytes read writes: a record of the build's histogram buckets.
  * A record states its own size and bucket count in its header (bytes 2 to
  * 4), and may carry fewer buckets than the build's; a reader reads the
@@ -2360,7 +2366,8 @@ z_result_t wz_capi_c_session_step(const z_loaned_session_t *session,
  *
  * WHAT THE PROGRAM IS TOLD is pulled:
  * wz_capi_c_transfer_endpoint_next_event hands out one event at a time,
- * and no function calls into the program.
+ * and no function calls into the program but the wake a bound endpoint's
+ * options name.
  *
  * OWNERSHIP. The endpoint is the program's from _new_in until _drop,
  * which leaves the null state; the storage is the endpoint's until the
@@ -2463,7 +2470,7 @@ typedef uint8_t wz_capi_c_transfer_answer_t;
 #define WZ_CAPI_C_TRANSFER_ANSWER_NO_ROOM ((wz_capi_c_transfer_answer_t)2)
 /* "busy": as many transfers under way as it takes; asked again */
 #define WZ_CAPI_C_TRANSFER_ANSWER_BUSY ((wz_capi_c_transfer_answer_t)3)
-/* "unsupported": it takes no message of the target offered */
+/* "unsupported": it takes no message of the target offered, or none at all */
 #define WZ_CAPI_C_TRANSFER_ANSWER_UNSUPPORTED ((wz_capi_c_transfer_answer_t)4)
 /* "invalid_size": it can never take a message of that size */
 #define WZ_CAPI_C_TRANSFER_ANSWER_INVALID_SIZE ((wz_capi_c_transfer_answer_t)5)
@@ -2532,7 +2539,7 @@ typedef struct wz_capi_c_transfer_endpoint_shape_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t messages;    /* messages being sent at once */
   size_t receivers;   /* receivers of all of them together */
-  size_t places;      /* messages being received at once */
+  size_t places;      /* messages being received at once; 0: it only sends */
   size_t place_bytes; /* the longest message received, in bytes */
 } wz_capi_c_transfer_endpoint_shape_t;
 
@@ -2760,7 +2767,9 @@ z_result_t wz_capi_c_transfer_endpoint_find_channel(
 
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
- * endpoint has room for is taken; one it has none for is answered busy.
+ * endpoint has room for is taken; one it has none for is answered busy, and
+ * an endpoint of no places answers every one unsupported, or nothing where
+ * the protocol names no such answer.
  * While the endpoint keeps as many such answers for its next puts as it has
  * room for, one more is not answered, as if the network had lost it. A piece
  * of a protocol whose order is arrival states no place in its message: a
@@ -2933,9 +2942,14 @@ bool wz_capi_c_internal_transfer_endpoint_check(
  * in every build with the endpoint, with zenoh-c's unstable API or without
  * (revision @abi-revision(capi-c-transfer-binding-stable)). */
 
+/* A bound endpoint's wake, and its drop. */
+typedef void (*wz_capi_c_transfer_wake_fn)(void *context);
+
 /* How an endpoint is bound to its session
- * (wz_capi_c_transfer_endpoint_bind): 16 bytes on a 64-bit target, 8 on a
- * 32-bit one, with no padding; the layout of zext_transfer_binding_options_t. */
+ * (wz_capi_c_transfer_endpoint_bind): 40 bytes on a 64-bit target, 20 on a
+ * 32-bit one, with no padding; the layout of zext_transfer_binding_options_t.
+ * A struct_size of 16 (8), which ends before wake, names none. Its wake, wake_drop and wake_context since revision
+ * @abi-revision(transfer-endpoint-wake-c). */
 typedef struct wz_capi_c_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   const wz_capi_c_loaned_time_base_t *time_base; /* the clock of the
@@ -2943,9 +2957,16 @@ typedef struct wz_capi_c_transfer_binding_options_t {
                                                     while it is bound; NULL:
                                                     the host's monotonic
                                                     clock from the bind */
+  wz_capi_c_transfer_wake_fn wake;      /* called when the endpoint asks for
+                                           its program
+                                           (wz_capi_c_transfer_endpoint_bind);
+                                           NULL: none */
+  wz_capi_c_transfer_wake_fn wake_drop; /* run once with wake_context when no
+                                           wake is to come; may be NULL */
+  void *wake_context;                   /* handed to both */
 } wz_capi_c_transfer_binding_options_t;
 
-/* The host's monotonic clock. */
+/* The host's monotonic clock and no wake. */
 void wz_capi_c_transfer_binding_options_default(
     wz_capi_c_transfer_binding_options_t *this_);
 
@@ -2964,6 +2985,24 @@ void wz_capi_c_transfer_binding_options_default(
  * to act on are refused on it from now on. The binding lasts until
  * the endpoint is dropped. session outlives the endpoint. refusal may be
  * NULL.
+ *
+ * THE WAKE. A program that states wake is told by it that what the session
+ * handed the endpoint, a sample or a closed transport, left it something:
+ * a sample to put, an event to read, or a time to drive at before the one
+ * the last drive told. It is called once and not again until the next
+ * wz_capi_c_transfer_endpoint_drive begins, on a thread of the session's
+ * and with no lock of the endpoint held, and may be called while bind runs.
+ * It only tells the program's own thread, which clears what it was told,
+ * drives and then reads the events: it calls no function of the endpoint
+ * and does not block. Nothing is asked of a program between its wakes but
+ * the next_ms of its last drive; what the program itself calls that puts
+ * something (a send, a cancel, an admit, a judge) is followed by a drive and
+ * wakes nothing. wake_drop (NULL: none) runs once with wake_context, after
+ * the last wake has returned: once the binding is undone, or, where bind
+ * keeps no wake (wake NULL, or a refused bind), by the time it returns or
+ * as soon as no call of it runs. An options the bind cannot read (a
+ * struct_size short of the base, or a byte set past what the library has)
+ * names no closure to it.
  *
  * Z_OK; Z_ENULL for a NULL or dropped endpoint, a NULL or dropped session,
  * keys NULL with a count, a NULL key, or a dropped time base; Z_EINVAL for
@@ -2995,7 +3034,8 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
  * does each receiver no node was named for in a protocol that says nothing
  * back. next_ms (may be NULL) receives how many milliseconds may
  * pass before it is driven again, UINT64_MAX while nothing waits. Drive it
- * after the session's step, after a send or a cancel, and when next_ms has
+ * after the session's step or its wake, after a send, a cancel, an admit or
+ * a judge, and when next_ms has
  * passed. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for an
  * endpoint bound to no session. */
 z_result_t wz_capi_c_transfer_endpoint_drive(

@@ -114,45 +114,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             let mut failed = None;
             let mut short = false;
-            // A stream whose writes may stand (`StreamSocket::write_posted`) leaves the rest of
-            // the record standing (`None`) where the stack has no room for it; any other takes
-            // what it has room for in the call, the rest written by the next step that finds it.
-            #[cfg(feature = "posted-writes")]
-            let written = tx.ring_moves().write_first_posted(|rest: &[u8]| {
-                // SAFETY: the first published record stays the ring's first, its bytes where they
-                // lie, while a write of its rest stands (`TxRegion::write_first_posted`), and
-                // nothing writes a published record's bytes; every write of the link to the stream
-                // goes through this walk or leads the ring, so none is made while a record is
-                // owed; what is published is dropped only once the stream ended what stood
-                // (`Self::discard`), and the ring goes after the stream (the field order of
-                // `StreamFlow`).
-                #[cfg(feature = "quic")]
-                let written = if self.stream_socket().completes_from_buffer() {
-                    unsafe { self.stream_socket().write_posted(rest) }
-                } else {
-                    self.stream_socket()
-                        .write_lane(rest, Priority::from_wire(mark))
-                        .map(Some)
-                };
-                #[cfg(not(feature = "quic"))]
-                let written = unsafe { self.stream_socket().write_posted(rest) };
-                match written {
-                    Ok(Some(taken)) => {
-                        short = taken < rest.len();
-                        took |= taken > 0;
-                        Some(taken)
-                    }
-                    Ok(None) => {
-                        short = true;
-                        None
-                    }
-                    Err(e) => {
-                        failed = Some(e);
-                        Some(0)
-                    }
-                }
-            });
-            #[cfg(all(not(feature = "posted-writes"), feature = "quic"))]
+            #[cfg(feature = "quic")]
             let written = tx.ring_moves().write_first(|rest| {
                 match self
                     .stream_socket()
@@ -169,11 +131,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
-            #[cfg(all(
-                not(feature = "posted-writes"),
-                not(feature = "quic"),
-                not(any(test, wz_link_parks))
-            ))]
+            #[cfg(all(not(feature = "quic"), not(any(test, wz_link_parks))))]
             let written =
                 tx.ring_moves()
                     .write_first(|rest| match self.stream_socket().write(rest) {
@@ -188,11 +146,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         }
                     });
             // Every record published one after another goes to the stream in one write.
-            #[cfg(all(
-                not(feature = "posted-writes"),
-                not(feature = "quic"),
-                any(test, wz_link_parks)
-            ))]
+            #[cfg(all(not(feature = "quic"), any(test, wz_link_parks)))]
             let written = tx.ring_moves().write_published(|parts| {
                 let handed = parts
                     .iter()
@@ -224,6 +178,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 return Wrote { done: false, took };
             }
         }
+    }
+
+    /// Every frame is taken: what the stream does not take of it stands in the ring.
+    #[inline(always)]
+    pub(super) fn takes_now(&self) -> bool {
+        true
     }
 
     /// The record `slot` names: a slot's name says nothing more, as no write waits.
@@ -259,12 +219,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Write what a frame just published (`through`) leaves to write now: a unit of the framing's
     /// own the stream took part of, or one owed once the frame is written whole, and what was
     /// published behind the frame. A stream that took part of the frame, or none, has no room now:
-    /// the rest is written by the next step that finds it room, or left standing on the stack now
-    /// by a stream whose writes may stand, whose completion is that room.
-    pub(super) fn settle(&self, tx: &TxHold<'_, C>, through: &wz_session_core::tx_ring::Through) {
+    /// the rest is written by the next step that finds it room.
+    pub(super) fn settle(
+        &self,
+        tx: &TxHold<'_, C>,
+        through: &wz_session_core::tx_ring::Through,
+        _waits: bool,
+    ) {
         let short = through.taken.is_some_and(|taken| taken < through.published);
         if self.framing().control_begun()
-            || (short && self.stream_socket().completes_from_buffer())
             || (!short && (through.owes || self.framing().owes_control()))
         {
             self.write_owed(tx);
@@ -273,14 +236,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Whether a frame may not go to the stream now whatever room it has: before the answer to the
     /// link's opening request, and behind a unit of the framing's own.
-    #[cfg(any(
-        wz_link_parks,
-        all(
-            test,
-            wz_many_records,
-            not(any(feature = "quic", feature = "posted-writes"))
-        )
-    ))]
+    #[cfg(any(wz_link_parks, all(test, wz_many_records, not(feature = "quic"))))]
     pub(super) fn holds_frames_back(&self) -> bool {
         self.framing().opening() || self.framing().owes_control()
     }
@@ -367,8 +323,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let Some(mut reading) = self.free_reading() else {
             return;
         };
-        let tx = self.tx.hold();
+        // A thread stopped in the middle of a send has the half for as long: the close is told nothing
+        // of the silence, and counts it from its first turn.
+        let Some(tx) = self.tx.try_hold() else {
+            return;
+        };
         if self.read_peer(reading.right.lend()) != PeerRead::Quiet {
+            return;
+        }
+        // What a close that ended counted lies in the same word.
+        if close_ended(state.close_due_us(&tx)) {
             return;
         }
         if let Some(counts) = self.stream_socket().peer_counts() {
@@ -533,81 +497,5 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return took_us;
         }
         self.stream_socket().wait_writable(left_us).1
-    }
-}
-
-// The stream whose writes stand and the helpers that hand it frames are the link's tests'
-// (`super::super::tests`), which a build without this module tests a link dropped over too.
-#[cfg(all(test, feature = "posted-writes"))]
-mod tests {
-    use super::super::tests::{batch, ring_is_free, send_frame, sending, Sending};
-    use super::*;
-
-    /// A frame the stream has no room for is left standing on its stack from where it lies in the
-    /// ring, once, as the send finds no room: a frame sent behind it waits, the stream is handed the
-    /// same bytes again and nothing else is written meanwhile, and once the write completes the walk
-    /// takes it and writes the next. Turned red by a walk that writes a stream whose writes may
-    /// stand in the call (`write_owed` handing the record to `ErasedSocket::write`), which leaves
-    /// none standing, or by a send whose short write leaves its rest for a later step
-    /// (`hand_over`).
-    #[test]
-    fn a_frame_the_stream_has_no_room_for_stands_where_it_lies_until_it_completes() {
-        let link = sending();
-        let stream = link.held::<Sending>();
-        stream.takes.set(Some(3));
-        assert_eq!(send_frame(&link, b"first"), LinkSendOutcome::Sent);
-        assert_eq!(stream.posts.get(), 1, "the rest left standing by the send");
-        assert_eq!(*stream.sent.borrow(), batch(b"first")[..3].to_vec());
-        assert_eq!(stream.stood_for(), Some(batch(b"first")[3..].to_vec()));
-        assert!(link.owes());
-
-        assert_eq!(send_frame(&link, b"next"), LinkSendOutcome::Sent);
-        link.service();
-        assert_eq!(
-            stream.posts.get(),
-            1,
-            "a write stands: none is posted again"
-        );
-        assert_eq!(
-            *stream.sent.borrow(),
-            batch(b"first")[..3].to_vec(),
-            "nothing written meanwhile"
-        );
-
-        stream.takes.set(None);
-        stream.complete();
-        link.service();
-        let mut whole = batch(b"first");
-        whole.extend(batch(b"next"));
-        assert_eq!(*stream.sent.borrow(), whole);
-        assert_eq!(
-            stream.moved_under.get(),
-            0,
-            "every call was handed the bytes the write stood for"
-        );
-        assert!(!link.owes());
-    }
-
-    /// A link that ends while a write of a record stands ends that write before it drops what was
-    /// published: the bytes the write stood for are as they were when it is ended, and the ring
-    /// lends its whole room after. Turned red by a link that drops what was published with the write
-    /// still standing (`StreamFlow::discard` not asking `end_posted_write`), whose ring lends the
-    /// record's bytes again while the stack may still read them.
-    #[test]
-    fn a_link_that_ends_while_a_write_stands_ends_it_before_it_drops_the_ring() {
-        let link = sending();
-        let stream = link.held::<Sending>();
-        stream.takes.set(Some(0));
-        assert_eq!(send_frame(&link, b"stand"), LinkSendOutcome::Sent);
-        assert_eq!(stream.posts.get(), 1, "the frame stands whole");
-        link.close(wz_session_core::link::CloseWait::Room);
-        assert_eq!(
-            stream.ended_with.borrow().as_deref(),
-            Some(&batch(b"stand")[..]),
-            "ended with its bytes where they lay"
-        );
-        assert_eq!(stream.stood_for(), None);
-        assert!(!link.owes());
-        assert!(ring_is_free(&link));
     }
 }

@@ -111,7 +111,8 @@ pub enum CloseTurn {
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
     /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13), as the peer's next send
     /// to one let go of does; the peer's own stack may discard what its program had not read too, as
-    /// Windows's does.
+    /// Windows's does. Its reader is told so as well of a link that another thread is in a send on, which
+    /// this turn reached nothing of: a later one may.
     Reads {
         /// When the link lets go of its peer, unless it hears of it first.
         due_us: u64,
@@ -121,8 +122,9 @@ pub enum CloseTurn {
     /// ([`SessionDatagramLink::asking_turn`]), so a close that asks nothing makes neither.
     Asks,
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
-    /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
-    /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
+    /// later turn may, and the place's holder closes it whole as it lets go if none does. A view of a
+    /// face's place answers it (`crate::faces::SiteWire`); a link itself does to its reader, where
+    /// another receive runs on it, or where a send on it holds it still at the limit of the close.
     Held,
 }
 
@@ -438,6 +440,8 @@ impl AfterUnit {
 pub struct WalkedBy {
     #[cfg(any(test, wz_readers_wait))]
     waits_next: bool,
+    #[cfg(feature = "session-unicast-accept")]
+    awaited: bool,
 }
 
 impl WalkedBy {
@@ -446,13 +450,43 @@ impl WalkedBy {
     pub const READER: Self = Self {
         #[cfg(any(test, wz_readers_wait))]
         waits_next: false,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
     };
 
     /// A reader whose next act on the link, where the link tells of no input, is a wait on its socket
     /// that input already there ends at once (a level-triggered one), or a read of it. What the link does
     /// not know may be left to that wait: none is lost by it.
     #[cfg(any(test, wz_readers_wait))]
-    pub const WAITER: Self = Self { waits_next: true };
+    pub const WAITER: Self = Self {
+        waits_next: true,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
+    };
+
+    /// The same reader, `awaited` saying whether another link it reads waits for a receive buffer of
+    /// the pool they share (`SessionDatagramLink::waits_for_buffer`): the walk then ends where its link
+    /// gives its buffer back, so the reader turns to the one that waits before this one takes a buffer
+    /// again. Gone on with, a link whose peer keeps sending would take the buffer it just gave back,
+    /// and the other would find none for as long as that peer sends.
+    #[cfg(feature = "session-unicast-accept")]
+    #[must_use]
+    pub const fn awaited(mut self, awaited: bool) -> Self {
+        self.awaited = awaited;
+        self
+    }
+
+    /// Whether the walk ends where its link gives its buffer back ([`Self::awaited`]).
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        self.awaited
+    }
+
+    /// Never: the links of a session that only dials hold their buffers for their life.
+    #[cfg(not(feature = "session-unicast-accept"))]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        false
+    }
 
     /// Whether the reader waits on the link's socket next ([`Self::WAITER`]).
     #[cfg(any(test, wz_readers_wait))]
@@ -1368,6 +1402,12 @@ const fn face_tag(row: usize) -> u16 {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub const LOOK_US: u64 = 1_000;
 
+/// Whether a link of this build may be left owing its stack the rest of what it was handed, so that a
+/// wait of the session's may ask for its room ([`LinkWait::room`]): a stack that keeps something of its own
+/// to tell of room keeps it only where this says so.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LINKS_OWE: bool = cfg!(wz_link_owes);
+
 /// A wait's bound in microseconds ([`LinkWaits::wait`]) as the whole milliseconds a platform's
 /// wait takes: rounded up, so the wait never ends short of the due it was read off and a bound
 /// under a millisecond is no look of no time; past what a `u32` holds, its most.
@@ -1470,18 +1510,18 @@ pub trait LinkWaits: Send + Sync {
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
-    /// look instead. Refused where the heap had no room for one the stack would have made. The
-    /// provided form has none.
-    fn wake(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// look instead; one the stack makes and did not is refused ([`WakeRefused`]) and never `None`.
+    /// The provided form has none.
+    fn wake(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
     }
 
     /// A second wake of this stack's, made once for a session at its open beside [`Self::wake`]: the
     /// one the sends that wait for their links' room at once share, which the session's reader names in
     /// none of its waits, as a wait that names a wake takes it from the others. `None` for a stack
-    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]). The provided form has
-    /// none.
-    fn bell(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]); refused as
+    /// [`Self::wake`] is. The provided form has none.
+    fn bell(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
     }
 
@@ -1518,6 +1558,13 @@ pub trait LinkWaits: Send + Sync {
     /// wake of these wakes it no more, since what it is for is looked at after that wait ends. The
     /// provided form does nothing, as a stack that names no waker beside its links.
     fn beside_waited(&self) {}
+
+    /// The close of the session these waits are of began: each bounded wait made from now on ends on
+    /// the host's time as well as on the session's clock. The program may move that clock itself and
+    /// move it no more until the close it called returns, which would leave a wait past a look
+    /// ([`LOOK_US`]) to what it names alone. Called by the close ahead of its first wait. The provided
+    /// form does nothing, as a stack whose waits the host's time ends.
+    fn close_began(&self) {}
 
     /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
@@ -1766,6 +1813,29 @@ impl AnySet {
 impl Drop for AnySet {
     fn drop(&mut self) {
         self.ask(SetAsk::End);
+    }
+}
+
+/// Why a stack that makes the wakes of a session ([`LinkWaits::wake`], [`LinkWaits::bell`]) made none:
+/// a session opened without one would look for its room and its calls by the clock for its whole life,
+/// so its open is refused.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeRefused {
+    /// The heap had no room for it.
+    Heap,
+    /// The system made none of what the wake is made of: on a POSIX host, a descriptor.
+    #[cfg(unix)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl From<HeapRefused> for WakeRefused {
+    fn from(_: HeapRefused) -> Self {
+        Self::Heap
     }
 }
 
@@ -6261,6 +6331,11 @@ impl<
                 }
             }
             None if !turn.ready() => return TakeEnd::Nothing,
+            // A walk that served the session's time let go of its unit, and the buffer with it.
+            None if on && rest.by.leaves_buffer() => {
+                core::hint::cold_path();
+                return TakeEnd::Nothing;
+            }
             None => {
                 let Some(unit) = self.link.next_unit() else {
                     core::hint::cold_path();

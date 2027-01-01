@@ -180,13 +180,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn watch_lease(&self, lease: core::task::Waker) {
         #[cfg(any(feature = "query", wz_group_rings))]
         {
-            // Kept for the groups joined from here on, and then given to those joined before.
-            #[cfg(wz_group_rings)]
+            // Kept for the groups joined from here on, and then given to those joined before, where their
+            // rows do not find it as they ring (`Session::ring_keeper`).
+            #[cfg(all(wz_group_rings, not(wz_close_hands_on)))]
             let rings = lease.clone();
             if let Some(mut held) = self.live() {
                 held.0.engine.ledger.watch_lease(lease);
             }
-            #[cfg(wz_group_rings)]
+            #[cfg(all(wz_group_rings, not(wz_close_hands_on)))]
             self.groups_ring(&rings);
         }
         #[cfg(not(any(feature = "query", wz_group_rings)))]

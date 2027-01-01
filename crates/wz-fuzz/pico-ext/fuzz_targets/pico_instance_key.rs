@@ -45,7 +45,8 @@ use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::instance_key::*;
 use wz_capi_pico::result::{
-    Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_NODATA,
+    ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    Z_RES_CHANNEL_NODATA,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -560,9 +561,11 @@ fn protect(
 fn flush(keyer: &zext_owned_instance_keyer_t, model: &mut Model, now_ms: u64) {
     let mut out = zext_instance_key_t::default();
     // SAFETY: `keyer` is a live owned keyer; `out` is writable.
-    let due =
-        unsafe { zext_instance_keyer_flush(zext_instance_keyer_loan(keyer), now_ms, &mut out) };
-    if !due {
+    let rc = unsafe {
+        zext_instance_keyer_flush_report(zext_instance_keyer_loan(keyer), now_ms, &mut out)
+    };
+    stated("instance_keyer_flush", rc, &[Z_OK, ZEXT_ERR_NOT_FOUND]);
+    if rc == ZEXT_ERR_NOT_FOUND {
         assert_eq!(
             out,
             zext_instance_key_t::default(),

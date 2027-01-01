@@ -158,7 +158,7 @@ fn kind_of_refused(refused: FanoutError) -> wz_session_core::link::LinkCauseKind
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => LinkCauseKind::SendRoom,
         #[cfg(feature = "replay-cache")]
-        FanoutError::ComesBack => LinkCauseKind::SendRoom,
+        FanoutError::ComesBack | FanoutError::NotBegun => LinkCauseKind::SendRoom,
         FanoutError::NotHonoured(_)
         | FanoutError::RetriedChain
         | FanoutError::NoPush
@@ -183,9 +183,10 @@ fn code_of_refused(refused: FanoutError) -> ZResult {
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
         // Only a write of a run that puts what waited for an answer is answered so
-        // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it.
+        // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it. The write's report tells the one a
+        // link had no room for from the one no link was asked to take.
         #[cfg(feature = "replay-cache")]
-        FanoutError::ComesBack => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::ComesBack | FanoutError::NotBegun => crate::result::ZEXT_ERR_BUSY,
         // Its publisher was undeclared, its caller keeping a copy of the handle: refused as a second
         // undeclaration of it is, and never the `Z_OK` of a write nobody subscribed to.
         FanoutError::EntityGone => crate::result::Z_ERR_ENTITY_UNKNOWN,
@@ -391,6 +392,7 @@ mod publish_code_tests {
             Err(FanoutError::HeldConduit),
             Err(FanoutError::NoRoom),
             Err(FanoutError::ComesBack),
+            Err(FanoutError::NotBegun),
             Err(FanoutError::EntityGone),
             Err(FanoutError::SessionClosed),
             Err(FanoutError::ExceedsCapacity),
@@ -811,7 +813,7 @@ impl SampleMarshal {
     /// sample's own, which a kept sample copied with its parts.
     #[cfg(feature = "link-peer")]
     pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
-        self.parts().link_peer
+        self.parts().stated_link_peer()
     }
 
     /// The verdict the session's judge gave the sample (`crate::config_e2e`), which a sample is
@@ -9669,7 +9671,7 @@ mod tests {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };
         let sample = SampleRef {
-            link_peer: Some(node),
+            link_peer: Some(wz_session_core::sink::LinkPeer::told(node)),
             ..SampleRef::new("demo/peer", b"p", SampleKind::Put, Reliability::Reliable)
         };
         // SAFETY: the marshal is let go before `sample`.

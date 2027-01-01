@@ -13,7 +13,6 @@ mod held {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists, SessionDrive, WireKey};
-    #[cfg(not(wz_told_at_once))]
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
@@ -505,7 +504,7 @@ fn a_close_says_what_its_group_was_never_told() {
 /// is bounded at a look, as the program says when it has room. The CONTROLs are the token told with
 /// room, and nothing taken while the stack is full. Turned red by a close that waits for the room of
 /// its links and not of its groups (`Session::write_rows_left`), and by one that names no room of a
-/// program's link (`Session::rest_for_groups`).
+/// program's link (`Session::rest_for_room`).
 #[cfg(feature = "app-transport")]
 #[test]
 fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
@@ -694,7 +693,6 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::DeclarationSyncPacing;
     use wz_session_core::sink::SampleRef;
-    use wz_session_core::wire_const::T_MID_JOIN;
 
     use super::{each_seed, Sim};
     use crate::tests::group_stack::source;
@@ -828,9 +826,7 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
             );
             let joins = || {
                 let took = socket.took.lock().unwrap();
-                let is_join = |datagram: &Vec<u8>| {
-                    datagram.first().map(|head| head & 0x1f) == Some(T_MID_JOIN)
-                };
+                let is_join = |datagram: &Vec<u8>| crate::tests::is_beacon(datagram);
                 let after = &took[sent..];
                 let first = after.first().is_some_and(is_join);
                 (

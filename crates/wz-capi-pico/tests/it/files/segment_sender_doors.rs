@@ -18,7 +18,9 @@ use std::ffi::{c_void, CString};
 
 use wz_app_frame::segment_profile::synthetic;
 use wz_app_frame::segment_sender::Refusal;
-use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use wz_capi_pico::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
+};
 use wz_capi_pico::segment_sender::*;
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -120,9 +122,15 @@ pub(super) unsafe fn release(sender: &mut zext_owned_segment_sender_t) {
     zext_segment_sender_drop(zext_segment_sender_move(sender));
 }
 
-unsafe fn next_of(sender: &zext_owned_segment_sender_t) -> Option<u64> {
+/// The number the door writes, or the code it answers for none, read over one no test sets.
+unsafe fn next_of(sender: &zext_owned_segment_sender_t) -> Result<u64, ZResult> {
     let mut out = u64::MAX;
-    zext_segment_sender_get_next(zext_segment_sender_loan(sender), &mut out).then_some(out)
+    let code = zext_segment_sender_get_next_number(zext_segment_sender_loan(sender), &mut out);
+    if code == Z_OK {
+        return Ok(out);
+    }
+    assert_eq!(out, 0, "a refused read writes zero");
+    Err(code)
 }
 
 unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
@@ -256,7 +264,7 @@ fn a_split_hands_the_callback_each_piece_the_profile_describes() {
         );
         assert_eq!(
             next_of(&sender),
-            Some(8),
+            Ok(8),
             "the next message carries the next number"
         );
 
@@ -266,7 +274,7 @@ fn a_split_hands_the_callback_each_piece_the_profile_describes() {
         assert_eq!(outcome.rc, Z_OK);
         assert_eq!(outcome.pieces.len(), 1);
         assert_eq!(outcome.pieces[0], expected_piece(8, &short, 8, 0));
-        assert_eq!(next_of(&sender), Some(9));
+        assert_eq!(next_of(&sender), Ok(9));
         release(&mut sender);
     }
 }
@@ -280,13 +288,13 @@ fn a_refused_message_emits_nothing_and_consumes_no_number() {
         let msg = message(30);
 
         assert_refused(&split(&sender, &msg, 0), Refusal::ZeroChunk);
-        assert_eq!(next_of(&sender), Some(7));
+        assert_eq!(next_of(&sender), Ok(7));
 
         // An empty message, with a pointer and without one.
         assert_refused(&split(&sender, &[], 8), Refusal::EmptyMessage);
         let outcome = split_raw(zext_segment_sender_loan(&sender), std::ptr::null(), 0, 8);
         assert_refused(&outcome, Refusal::EmptyMessage);
-        assert_eq!(next_of(&sender), Some(7));
+        assert_eq!(next_of(&sender), Ok(7));
 
         // Longer than the profile's total_max (4096).
         assert_refused(
@@ -296,7 +304,7 @@ fn a_refused_message_emits_nothing_and_consumes_no_number() {
                 max: 4096,
             },
         );
-        assert_eq!(next_of(&sender), Some(7));
+        assert_eq!(next_of(&sender), Ok(7));
 
         // The null arguments: nothing is split and the result is zeroed.
         let outcome = split_raw(zext_segment_sender_loan(&sender), std::ptr::null(), 4, 8);
@@ -326,7 +334,7 @@ fn a_refused_message_emits_nothing_and_consumes_no_number() {
             "a null callback"
         );
         assert_eq!(result, zext_segment_result_t::default());
-        assert_eq!(next_of(&sender), Some(7));
+        assert_eq!(next_of(&sender), Ok(7));
 
         // After every refusal the next message carries the number the sender was made with.
         let outcome = split(&sender, &msg, 8);
@@ -370,7 +378,7 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
         assert!(!refusal.is_empty(), "a stopped split leaves a reason");
         assert_eq!(
             next_of(&sender),
-            Some(8),
+            Ok(8),
             "a reader may have seen piece 1 under 7"
         );
         release(&mut sender);
@@ -413,7 +421,7 @@ fn a_callback_that_refuses_the_only_piece_has_used_the_number() {
             }
         );
         assert!(!refusal.is_empty(), "a stopped split leaves a reason");
-        assert_eq!(next_of(&sender), Some(2), "the number is used");
+        assert_eq!(next_of(&sender), Ok(2), "the number is used");
         release(&mut sender);
     }
 }
@@ -428,7 +436,11 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         // The profile's transfer field is one byte: 255 is its largest value.
         let mut refusing = demo(255, ZEXT_SEGMENT_ROLLOVER_REFUSE);
         assert_eq!(split(&refusing, &msg, 8).result.transfer, 255);
-        assert_eq!(next_of(&refusing), None, "nothing comes after the largest");
+        assert_eq!(
+            next_of(&refusing),
+            Err(ZEXT_ERR_NOT_FOUND),
+            "nothing comes after the largest"
+        );
         assert_refused(
             &split(&refusing, &msg, 8),
             Refusal::Spent {
@@ -436,7 +448,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
                 max: 255,
             },
         );
-        assert_eq!(next_of(&refusing), None);
+        assert_eq!(next_of(&refusing), Err(ZEXT_ERR_NOT_FOUND));
         // `set` gives the stream a number again.
         assert_eq!(
             zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut refusing), 3),
@@ -454,7 +466,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         let outcome = split(&restarting, &msg, 8);
         assert_eq!(outcome.result.transfer, 255);
         assert_eq!(outcome.pieces[0], expected_piece(255, &msg, 8, 0));
-        assert_eq!(next_of(&restarting), Some(1));
+        assert_eq!(next_of(&restarting), Ok(1));
         release(&mut restarting);
 
         // A first number past the field is taken, and refused by the message that would carry it.
@@ -467,7 +479,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
                 max: 255,
             },
         );
-        assert_eq!(next_of(&wide), Some(256), "and nothing was consumed");
+        assert_eq!(next_of(&wide), Ok(256), "and nothing was consumed");
         release(&mut wide);
     }
 }
@@ -570,7 +582,7 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
         release(&mut sender);
         zext_segment_sender_drop(std::ptr::null_mut());
 
-        assert_eq!(next_of(&sender), None);
+        assert_eq!(next_of(&sender), Err(Z_ERR_NULL));
         assert_eq!(
             zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut sender), 4),
             Z_ERR_NULL
@@ -814,7 +826,7 @@ mod between_sessions {
                 Z_ERR_NULL
             );
             assert_eq!(result, zext_segment_result_t::default());
-            assert_eq!(next_of(&sender), Some(2));
+            assert_eq!(next_of(&sender), Ok(2));
 
             release(&mut sender);
             z_undeclare_publisher(z_publisher_move(&mut publisher));

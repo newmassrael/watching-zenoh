@@ -58,8 +58,10 @@ default = ["multi-thread", "query"]
 # interface functions a core has (`query`: `zext_interface_session_facts`), the event log the
 # instance keys report to (`event-ring`), the threads a supervisor may run on (`multi-thread`),
 # the record of why a call failed, which the doors have the core count their calls in
-# (`call-cause`: the interface's `zext_interface_call`), and the time base a supervisor and a replay subscriber may read (`time-base`: the interface's
-# `zext_interface_time_base_*`). Each is the wz-capi-pico feature of that name, and the two
+# (`call-cause`: the interface's `zext_interface_call`), the log handed to the program's sink, which a
+# transfer endpoint has the core write its warning to (`log-sink`: the interface's
+# `zext_interface_warn`), and the time base a supervisor and a replay subscriber may read (`time-base`:
+# the interface's `zext_interface_time_base_*`). Each is the wz-capi-pico feature of that name, and the two
 # libraries are built from one feature list (scripts/pico-additional-forms.sh,
 # scripts/lib/pico_windows_package.py).
 unstable-api = []
@@ -69,6 +71,7 @@ query = []
 event-ring = []
 multi-thread = []
 call-cause = []
+log-sink = []
 time-base = []
 # The core's doors a transfer endpoint's binding to a session calls, imported by the view
 # (`src/core_view.rs`): `zext_put`'s destination and the reports of the put and of each of its
@@ -82,8 +85,8 @@ link-peer = []
 connectivity = []
 # The doors, each the wz-capi-pico feature of that name, with what the doors' own rules need of
 # the libraries they link (`wz-app-frame`, the models of `wz-session-core`).
-e2e-sender = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-host-sync"]
-e2e-receiver = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-host-sync"]
+e2e-sender = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-heap", "dep:wz-host-sync"]
+e2e-receiver = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-heap", "dep:wz-host-sync"]
 e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
 e2e-cell-expect = ["e2e-receiver", "wz-app-frame/e2e-cell-expect"]
 # Its door names no item of the session core: the core's feature follows it into a build that links
@@ -92,12 +95,13 @@ e2e-cell-expect = ["e2e-receiver", "wz-app-frame/e2e-cell-expect"]
 e2e-supervision = ["unstable-api", "wz-session-core?/e2e-supervision", "dep:wz-host-sync"]
 instance-key = [
     "unstable-api",
+    "dep:wz-heap",
     "dep:wz-host-sync",
     "dep:wz-app-frame",
     "wz-app-frame/instance-key",
     "wz-session-core/instance-key",
 ]
-message-catalog = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core"]
+message-catalog = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-heap"]
 message-payload = ["message-catalog", "dep:wz-app-frame", "dep:wz-host-sync", "wz-app-frame/message-payload"]
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
@@ -108,6 +112,7 @@ transfer-endpoint = [
     "unstable-api",
     "dep:wz-app-frame",
     "dep:wz-session-core",
+    "dep:wz-heap",
     "dep:wz-host-sync",
     "wz-app-frame/transfer-endpoint",
 ]
@@ -121,6 +126,7 @@ replay-cache = [
 
 # Why wz has a feature upstream does not, one line a feature.
 [package.metadata.wz.basis]
+log-sink = "use: A program whose library is built in two reads in its log why an endpoint receives nothing of a multicast group, as one whose library is one does."
 call-cause = "use: A program whose library is built in two learns why a call failed as one whose library is one does, whichever of the two exports the function it called."
 publication-fallback = "use: A node that sends a large message in pieces learns of each piece whether its link was full or gone, so a receiver that pauses its reads is not given up."
 face-send-places = "use: A node sends pieces to several peers on several links, and each link says apart what became of its piece."
@@ -134,6 +140,9 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # models, the build limits of the additional features): linked by this library for itself. Optional,
 # pulled by the doors whose files name it, as `wz-app-frame` is: a build of no door names neither.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"], optional = true }
+# The heap as the doors take it, each block asked for and a full heap answered: linked by this library
+# for itself, as the core links it. Optional, pulled by the doors that keep something on the heap.
+wz-heap = { path = "../wz-heap", default-features = false, features = ["heap"], optional = true }
 # The host's lock, condition variable, threads and monotonic clock, which the doors take in place of
 # `std`'s in a build without it (`scripts/lib/layer_direction_gate.py`'s `LIBRARY_CRATES`): named
 # here so that the doors' files name the same crate in both libraries that compile them. Optional,

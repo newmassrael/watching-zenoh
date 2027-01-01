@@ -20,7 +20,7 @@
 use std::ffi::{c_void, CString};
 
 use wz_capi_c::abi::{z_moved_string_t, z_owned_string_t};
-use wz_capi_c::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use wz_capi_c::result::{ZResult, WZ_CAPI_C_E_NOT_FOUND, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_capi_c::segment_sender::*;
 use wz_capi_c::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
 use wz_capture::segment_chain::{Carrier, KeyRef, SegmentLedger};
@@ -110,9 +110,15 @@ fn make(values: &str, first: u64) -> Result<wz_capi_c_owned_segment_sender_t, (Z
 }
 
 fn next(sender: &wz_capi_c_owned_segment_sender_t) -> Option<u64> {
-    let mut value = 0u64;
-    unsafe { wz_capi_c_segment_sender_get_next(wz_capi_c_segment_sender_loan(sender), &mut value) }
-        .then_some(value)
+    let mut value = 77u64;
+    let rc = unsafe {
+        wz_capi_c_segment_sender_get_next_number(wz_capi_c_segment_sender_loan(sender), &mut value)
+    };
+    if rc == Z_OK {
+        return Some(value);
+    }
+    assert_eq!((rc, value), (WZ_CAPI_C_E_NOT_FOUND, 0), "no next number");
+    None
 }
 
 fn drop_sender(sender: &mut wz_capi_c_owned_segment_sender_t) {

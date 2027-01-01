@@ -37,6 +37,13 @@ use super::group_wire::{hand_in, hand_in_from, params, walk_datagram};
 use super::sim::each_seed;
 use crate::{BuiltCallback, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds};
 
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "liveliness",
+    feature = "push"
+))]
+mod keyed_ask;
 #[cfg(feature = "session-counts")]
 mod silent_member;
 
@@ -427,7 +434,9 @@ fn a_key_outside_the_list_is_said_in_full() {
             if holds == Holds::Same {
                 assert_eq!(*heard.lock().unwrap(), [of(OUTSIDE, b"second")]);
                 let declared = world.said_with("");
-                let keyexprs = declared.iter().filter(|said| said.contains("DeclKexpr"));
+                // But the one an ask for what stands names, which is taken back behind it.
+                let of_keys = |said: &&String| said.contains("DeclKexpr") && !said.contains("**");
+                let keyexprs = declared.iter().filter(of_keys);
                 assert_eq!(keyexprs.count(), 0, "seed {seed:#x}");
             }
             let in_full = second.iter().all(|said| said.contains(OUTSIDE));
@@ -933,6 +942,9 @@ struct Asked {
     id: u64,
     /// Whether for the key expressions.
     keys: bool,
+    /// Whether for the subscribers, as [`silent_member`] reads.
+    #[cfg(feature = "session-counts")]
+    entities: bool,
     /// Whether for the tokens, as [`silent_member`] reads.
     #[cfg(feature = "session-counts")]
     tokens: bool,
@@ -957,6 +969,8 @@ fn asked_for(world: &World) -> Vec<Asked> {
                 asks.push(Asked {
                     id: ask.interest_id,
                     keys: body.ke(),
+                    #[cfg(feature = "session-counts")]
+                    entities: body.su(),
                     #[cfg(feature = "session-counts")]
                     tokens: body.to(),
                     #[cfg(feature = "session-counts")]
@@ -1264,6 +1278,59 @@ fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
         let lost = of("", b"Reply lost");
         assert_eq!(*replies.lock().unwrap(), [lost], "(seed {seed:#x})");
         close(&[&reads, &same]);
+    });
+}
+
+/// The values a cache answers a member with in one datagram name their listed key whole where a member
+/// has not shown that it holds the list, as each reply sent alone does: a node of no list reads none
+/// under a number, and a zenoh-pico opens its transport anew at one. The CONTROL is a group of the list
+/// alone, whose replies go by the number. Turned red by replies that leave together named by the list
+/// whoever stands in the group (`GroupTx::replies`, `GroupList::naming`).
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+#[test]
+fn replies_that_leave_together_name_a_listed_key_as_one_alone_does() {
+    use super::group_start::Next;
+    use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+    use wz_session_core::sample::QosLevel;
+    const PAST: [&[u8]; 3] = [b"past 0", b"past 1", b"past 2"];
+    each_seed(|seed| {
+        for holds in [Holds::Nothing, Holds::Same] {
+            let world = World::new(seed);
+            let answers = world.open(1, Holds::Same);
+            let asks = world.open(2, holds);
+            let gives = crate::tests::answering(&answers, move |_query, out| {
+                let [first, rest @ ..] = PAST.map(|past| {
+                    let meta = ReplyMeta::new().with_qos(Some(QosLevel::DEFAULT));
+                    AnswerParts::keyed_meta(KEY, past, meta)
+                });
+                let after = Next {
+                    answers: rest.to_vec(),
+                    went: std::cell::Cell::new(0),
+                };
+                out.send(first.before(&after))
+                    .expect("a reply the query accepts");
+                assert_eq!(after.went.get(), 2, "CONTROL: they left with the first");
+            });
+            let ask_of = ListenerAsk::queryable(Locality::Remote, false, false, gives);
+            declare(&answers, "lab/**", ask_of);
+            world.meet(&[&answers, &asks]);
+            world.opened();
+            let heard = ask(&asks, "lab/**");
+            world.turns.for_ms(500);
+            let replies = world.said_with("past");
+            assert_eq!(replies.len(), PAST.len(), "{holds:?}, seed {seed:#x}");
+            let whole = replies.iter().filter(|said| said.contains(KEY)).count();
+            let expected = if holds == Holds::Same { 0 } else { PAST.len() };
+            assert_eq!(whole, expected, "{holds:?}, seed {seed:#x}: {replies:?}");
+            // A get keeps the last reply of a key.
+            let heard = heard.lock().unwrap().clone();
+            assert!(!heard.is_empty(), "{holds:?}, seed {seed:#x}");
+            assert!(
+                heard.iter().all(|(key, _)| key == KEY),
+                "{holds:?}, seed {seed:#x}: {heard:?}"
+            );
+            close(&[&answers, &asks]);
+        }
     });
 }
 

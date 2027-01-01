@@ -259,6 +259,7 @@
 "axis_reachable wz-runtime-coop serial" = ""
 "axis_reachable wz-runtime-coop session-slot" = ""
 "axis_reachable wz-runtime-coop session-unicast" = ""
+"axis_reachable wz-runtime-coop session-unicast-accept" = ""
 "axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
 
@@ -521,6 +522,7 @@
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `CoopDrive::start_own_lease_task`, `stop_own_lease_task` and `own_lease_task_runs`, the doors of the lease task a session whose policy of the same name is on runs beside its read, which the crate's own `tests::own_lease` runs over the simulated world and the pico ABI's capability of the same name turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
 "off_axis wz-capi-coop link-dtls" = "`link-dtls` gates `tls::dtls` (`HostDtls`, `DtlsSockets`, `WithDtls`, `with_dtls`), the host's `dtls/` links over its UDP sockets, each made of the pre-shared key its endpoint states, which the pico ABI's `link-dtls` builds the session's links from and the crate's `tls::dtls::tests` and `tests::host_dtls` run over loopback sockets"
+"off_axis wz-capi-coop link-facts" = "`link-facts` gates `CloseReport` and `Session::close_report`, what a session's close left that its program was told went, which the pico ABI's `zext_close` writes in the report it was given and the crate's own `tests::close_rest`, `tests::close_drain` and `tests::close_beside` read"
 "off_axis wz-capi-coop link-history-gate" = "`link-history-gate` gates `Session::gate_write_filter_links`, a publisher gated on each link by a history queryable of its session, its gates kept in `wz_session_core::link_gate::publishers`' table beside the write filters'; the crate's own `tests::history_gate` tests run it"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
 "off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
@@ -585,7 +587,7 @@
 # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
 # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
 # upstream has no such doors, and the types and constants they take: `encoding-parts`
-# `pub mod encoding_parts` (`zext_encoding_get_parts`, `zext_encoding_name`); `key-set-closed` `pub mod key_set`
+# `pub mod encoding_parts` (`zext_encoding_get_parts`, `zext_encoding_get_name`); `key-set-closed` `pub mod key_set`
 # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
 # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
 # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
@@ -686,7 +688,7 @@
 "off_axis wz-capi-pico config-policy" = ""
 
 # `conformance-digest` gates `pub mod conformance`, whose public item is wz's own door
-# `zext_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
+# `zext_library_get_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
 "off_axis wz-capi-pico conformance-digest" = ""
 
 # `connectivity` gates `pub mod connectivity`, zenoh-pico's own connectivity doors, which its
@@ -1022,6 +1024,7 @@
 "off_axis wz-capi-pico-ext instance-key" = ""
 "off_axis wz-capi-pico-ext link-peer" = ""
 "off_axis wz-capi-pico-ext locality-options-sub" = ""
+"off_axis wz-capi-pico-ext log-sink" = ""
 "off_axis wz-capi-pico-ext message-catalog" = ""
 "off_axis wz-capi-pico-ext message-payload" = ""
 "off_axis wz-capi-pico-ext proto-text" = ""
@@ -1072,7 +1075,7 @@
 "off_axis wz-ext-pubsub owed-answers" = ""
 "off_axis wz-ext-pubsub publisher-host" = ""
 "off_axis wz-ext-pubsub transport-shm" = ""
-"off_axis wz-heap" = "the one body every block of the session core, the cooperative runtime and the engine is taken through, and the one form every pool of fixed blocks takes, below the diagnostic axis: no consumer names it. `commit-rows` gates the late commits of a reserved block and of a table of chunks laid in it; `test-doors` gates the door a test's memory commits through, which only tests name"
+"off_axis wz-heap" = "the one body every block of the session core, the cooperative runtime and the engine is taken through, and the one form every pool of fixed blocks takes, below the diagnostic axis: no consumer names it. `commit-rows` gates the late commits of a reserved block and of a table of chunks laid in it; `test-doors` gates the door a test's memory commits through and the allocator a test binary counts and refuses by, which only tests name"
 "off_axis wz-heap commit-rows" = ""
 "off_axis wz-heap test-doors" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"
@@ -1347,6 +1350,7 @@
 "off_axis wz-runtime-coop serial" = ""
 "off_axis wz-runtime-coop session-slot" = ""
 "off_axis wz-runtime-coop session-unicast" = ""
+"off_axis wz-runtime-coop session-unicast-accept" = ""
 "off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
 "off_axis wz-runtime-coop time-base" = ""

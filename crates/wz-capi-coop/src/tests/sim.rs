@@ -146,6 +146,11 @@ use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 pub(super) const STAND_IN_AT: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 7447);
 
+/// A second router's place, beside [`STAND_IN_AT`].
+#[cfg(all(wz_beats_wait, wz_face_places, feature = "listen", feature = "push"))]
+pub(super) const BESIDE_STAND_IN_AT: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 7447);
+
 /// The host the session under test opens its links on.
 pub(super) const SESSION_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
 
@@ -396,6 +401,11 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 /// or a wait of the world spends its bound.
 #[derive(Clone, Default)]
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
+
+/// Past the last of the JOINs a session of a group says close together: 1,550 ms behind the first it
+/// says, and 1,400 ms behind one that answers a member met.
+#[cfg(feature = "group")]
+pub(super) const OPENING_MS: u64 = 1_600;
 
 impl SetClock {
     /// What the clock reads, asked by the world of its own: it moves nothing (`Self::move_as_read`), as
@@ -788,9 +798,14 @@ struct NetState {
         feature = "group",
         feature = "push",
         feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        any(
+            wz_request_waits,
+            all(
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            )
+        )
     ))]
     fills_behind: Option<(SocketAddr, usize, u64)>,
     /// The hosts whose datagram sockets have no room for a datagram, each with the time of the clock
@@ -926,6 +941,9 @@ struct NetState {
     /// it (`Sim::reset_takes_unread`).
     #[cfg(feature = "push")]
     reset_takes_unread: bool,
+    /// Whether a stream its peer ended takes one write more (`Sim::takes_a_write_past_an_end`).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    takes_past_an_end: bool,
     /// Whether no acknowledgement of what a stream writes comes back
     /// ([`Sim::lose_acknowledgements`]).
     acknowledgements_lost: bool,
@@ -1812,6 +1830,19 @@ impl NetState {
         if self.reset_takes_unread && !self.streams.contains_key(&other) {
             self.reset_stream(id);
             return Ok(bytes.len());
+        }
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if ended && self.takes_past_an_end {
+            let end = self.streams.get_mut(&id).filter(|end| !end.shut);
+            if let Some(end) = end.filter(|_| !self.reset.contains(&id)) {
+                end.held = end.held.wrapping_add(bytes.len() as u32);
+                if self.recorded_from == Some(end.local.ip()) {
+                    self.recorded
+                        .push((id, self.clock.shown_us(), bytes.to_vec()));
+                }
+                self.reset_stream(id);
+                return Ok(bytes.len());
+            }
         }
         if ended
             || self
@@ -3515,6 +3546,19 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    fn close_began(&self) {
+        WORLD.with(|world| world.close_told.set(Some(world.waits.borrow().len())));
+    }
+
     fn waits_for_room(&self, on: WaitOn) -> bool {
         let _ = on;
         !self.net.state().room_waits_at_once
@@ -3565,10 +3609,13 @@ impl LinkWaits for SimWaits {
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
-                give_way_in_a_wait();
+                let slept = self.sleeps_in_a_wait(timeout_us);
                 let state = self.net.state();
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
+                }
+                if slept {
+                    return false;
                 }
             }
             return self.net.spend_waiting(&[on], timeout_us);
@@ -3623,7 +3670,7 @@ impl LinkWaits for SimWaits {
 
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
     // wait's is.
-    fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn wake(&self) -> Result<Option<StackWake>, wz_runtime_coop::session_drive::WakeRefused> {
         let id = uncounted(|| {
             let mut state = self.net.state();
             let id = state.handle();
@@ -3644,7 +3691,7 @@ impl LinkWaits for SimWaits {
     }
 
     // A handle of its own, as a wait that finds one ready makes it quiet.
-    fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn bell(&self) -> Result<Option<StackWake>, wz_runtime_coop::session_drive::WakeRefused> {
         let bell = self.wake()?;
         if let Some(WaitOn::Wake(id)) = bell.as_ref().map(|bell| bell.on) {
             uncounted(|| self.net.state().sends_wakes.insert(id));
@@ -3895,7 +3942,7 @@ impl SimWaits {
                     let mut state = self.net.state();
                     state.names_closed += state.closed_of(on) - before;
                 }
-                give_way_in_a_wait();
+                self.sleeps_in_a_wait(timeout_us);
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
@@ -4510,9 +4557,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
                 feature = "group",
                 feature = "push",
                 feature = "query",
-                feature = "queryable",
-                any(feature = "threads", feature = "link-facts"),
-                feature = "udp-listen"
+                any(
+                    wz_request_waits,
+                    all(
+                        feature = "queryable",
+                        any(feature = "threads", feature = "link-facts"),
+                        feature = "udp-listen"
+                    )
+                )
             ))]
             if let Some((group, takes, us)) = state.fills_behind.filter(|at| at.0 == sender.group) {
                 let left = takes - 1;
@@ -5284,6 +5336,17 @@ struct World {
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     responders: RefCell<Vec<Weak<ResponderInner>>>,
     waits: RefCell<Vec<AskedWait>>,
+    /// How many of them were asked as the session's close told its waits it began.
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    close_told: Cell<Option<usize>>,
     quiet: Cell<u32>,
     /// The draws of the schedule the seed gives the world's turns.
     draws: Cell<u64>,
@@ -5860,6 +5923,16 @@ impl Sim {
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
+            #[cfg(all(
+                feature = "listen",
+                feature = "liveliness",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                wz_window_waits,
+                not(wz_told_at_once)
+            ))]
+            world.close_told.set(None);
             world.quiet.set(0);
             world.draws.set(seed ^ SCHEDULE_STREAM);
             world.turn_in.set(0);
@@ -7797,6 +7870,26 @@ impl Sim {
         self.net.state().reset_takes_unread = true;
     }
 
+    /// A stream its peer ended takes one write more from now on, as a host's stack does, which learns of
+    /// a peer that went by the reset that answers that write: nothing of it is heard or acknowledged, and
+    /// the next one fails.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "declare",
+        feature = "interest-answer",
+        feature = "lease-beside-read",
+        feature = "listen",
+        feature = "liveliness",
+        feature = "model",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn takes_a_write_past_an_end(&self) {
+        self.net.state().takes_past_an_end = true;
+    }
+
     /// From now on what a stream writes reaches its peer, and the peer's stack is heard to acknowledge
     /// none of it, as over a path that carries one way alone.
     #[cfg(all(
@@ -7868,11 +7961,12 @@ impl Sim {
     /// often enough from `from_us` to now, in a session of the lease `lease_ms`: a KeepAlive one
     /// interval after the KeepAlive before it, and after anything else as late as the session's pace
     /// lets it (`KeepAlivePace`: two intervals under `tick`), either late by no more than a look of the
-    /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
+    /// wait and the unit the next look's time is held in, and by `call_us`, the time the longest
+    /// callback takes that the thread that sends it is in as it falls due. The longest silence is what the peer counts against the lease,
     /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
     /// written on it meanwhile.
     #[cfg(all(feature = "listen", feature = "push", wz_peer_progress))]
-    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
+    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64, call_us: u64) {
         use wz_session_core::policy::KeepAlivePace;
         use wz_session_core::session_init_params::KeepAliveConf;
         const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
@@ -7890,7 +7984,7 @@ impl Sim {
         let (mut last_us, mut most_us) = (from_us, spoke_us);
         let judge = |last_us: u64, most_us: u64, at_us: u64| {
             assert!(
-                at_us - last_us <= most_us + LATE_US,
+                at_us - last_us <= most_us + LATE_US + call_us,
                 "seed {:#x}: silent from {last_us} us to {at_us} us, {most_us} us at most",
                 self.seed
             );
@@ -8263,9 +8357,14 @@ impl Sim {
         feature = "group",
         feature = "push",
         feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        any(
+            wz_request_waits,
+            all(
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            )
+        )
     ))]
     pub(super) fn fill_group_behind(&self, group: SocketAddr, datagrams: usize, us: u64) {
         if datagrams == 0 {
@@ -9132,6 +9231,15 @@ impl Sim {
         WORLD.with(World::moved);
     }
 
+    /// Let [`OPENING_MS`] pass, a `step` of the sessions each ten milliseconds.
+    #[cfg(feature = "group")]
+    pub(super) fn opening_passes(&self, mut step: impl FnMut()) {
+        for _ in 0..OPENING_MS / 10 {
+            self.advance_ms(10);
+            step();
+        }
+    }
+
     /// Move the clock on by `us`: for a bound finer than a millisecond.
     #[cfg(any(
         feature = "paced-window",
@@ -9392,6 +9500,21 @@ impl Sim {
     /// inputs it named: what a test of what one wait covers reads.
     pub(super) fn take_asked_waits(&self) -> Vec<AskedWait> {
         WORLD.with(|world| core::mem::take(&mut *world.waits.borrow_mut()))
+    }
+
+    /// How many waits the session asked since the last take as its close told them it began
+    /// (`LinkWaits::close_began`); `None` where none did.
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    pub(super) fn close_told_after(&self) -> Option<usize> {
+        WORLD.with(|world| world.close_told.get())
     }
 
     /// Whether from here on each step the test or the world makes of a session is a read of the session's own
