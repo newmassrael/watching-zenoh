@@ -31373,36 +31373,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and up still under the session's record of it, read under a take of the session: what tells
     /// a face a publish's pass passed over at a place another sender held, or found no room on,
     /// from one lost since (`Session::nodes_on_faces`). Taken with nothing of the session held, within
-    /// the put's one wait `drops`: `None` where the session did not come in it.
+    /// the put's one wait `drops`: beside the count, whether the session came in it, its record of each
+    /// face not asked where it did not.
     #[cfg(all(feature = "publish-targets", wz_promises, wz_face_places))]
     pub(super) fn faces_still_reached(
         &self,
         reached: &DroppedOn,
         #[cfg(wz_session_turns)] drops: Drops<'_>,
-    ) -> Option<usize> {
+    ) -> (usize, bool) {
         #[cfg(wz_session_turns)]
         let core = match self.live_in_turn(drops) {
-            Err(super::room_wait::NoTake::Held) => return None,
-            took => took.ok(),
+            Err(super::room_wait::NoTake::Held) => None,
+            Err(super::room_wait::NoTake::Closed) => return (0, true),
+            Ok(core) => Some(core),
         };
         #[cfg(not(wz_session_turns))]
-        let core = self.live();
-        let Some(core) = core else {
-            return Some(0);
+        let core = match self.live() {
+            None => return (0, true),
+            core => core,
         };
         let still = self
             .direct
             .walked_at()
             .filter(|(at, face)| {
                 face.reached_by(reached, *at)
-                    && core
-                        .0
-                        .faces
-                        .face(*at)
-                        .is_some_and(|place| FaceRec::facts(place).is_some())
+                    && core.as_ref().is_none_or(|core| {
+                        let place = core.0.faces.face(*at);
+                        place.is_some_and(|place| FaceRec::facts(place).is_some())
+                    })
             })
             .count();
-        Some(still)
+        (still, core.is_some())
     }
 
     /// `leg` on `face`, the face at place `at`, one of the places `reached` names, under a hold of

@@ -6605,15 +6605,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(wz_session_turns)]
                         droppable.then(|| wait.began()),
                     ) {
-                        #[cfg(wz_session_turns)]
-                        None => Some(NodesPass::Held(
-                            self.kept_out_put(self.tells_drop()).1.is_err(),
-                        )),
-                        #[cfg(not(wz_session_turns))]
-                        None => Some(NodesPass::Lost),
-                        Some(still) if still != expected => Some(NodesPass::Lost),
-                        Some(_) => match asked.decide_set(expected) {
-                            SetVerdict::Commit => None,
+                        (still, _) if still != expected => Some(NodesPass::Lost),
+                        // The put is not sent past a session whose record of its faces it could
+                        // not read: kept out of it, it is dropped as at any other take.
+                        (_, read) => match asked.decide_set(expected) {
+                            #[cfg(wz_session_turns)]
+                            SetVerdict::Commit if !read => Some(NodesPass::Held(
+                                self.kept_out_put(self.tells_drop()).1.is_err(),
+                            )),
+                            SetVerdict::Commit => {
+                                debug_assert!(read, "a put with no bound reads the session");
+                                None
+                            }
                             SetVerdict::Short => Some(NodesPass::Short),
                             SetVerdict::Missing if may_drop => {
                                 Some(NodesPass::Held(pass == Err(FanoutError::HeldConduit)))
