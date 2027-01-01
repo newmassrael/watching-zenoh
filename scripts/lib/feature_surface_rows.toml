@@ -594,9 +594,9 @@
 # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`,
 # `zext_config_set_node_settings`, `zext_config_set_path`);
 # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
-# `open-table` `pub mod open_table` (`zext_open_from`) and `open-table-tool` the door in it that makes
-# a table of a config (`zext_open_table_from_config`) and the one that tells it as text
-# (`zext_open_table_to_text`);
+# `open-table` `pub mod open_table` (`zext_open_from`) and `open-table-tool` the Rust module in it that
+# makes a table of a config and tells it as text for the host's library of tables
+# (`open_table::tool`), no C name;
 # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
 # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and the `ZEXT_QOS_*` mask of
 # `pub mod publication`; `publisher-metadata` `pub mod publisher_metadata`

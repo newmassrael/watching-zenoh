@@ -547,7 +547,16 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
         let of = format!("{case}, closed in {took_ms} ms");
         assert_eq!(heard(&router), puts, "{of}");
         assert_eq!(tokens_told(&router), TOKENS, "{of}");
-        assert!(router.seen(|seen| seen.read_a_close), "{of}");
+        // A link of one record that a frame holds keeps no Close behind it in a build without
+        // `close-tells-peers`, whose peer reads the stream's end.
+        if cfg!(any(
+            feature = "close-tells-peers",
+            not(feature = "tx-lend-only")
+        )) {
+            assert!(router.seen(|seen| seen.read_a_close), "{of}");
+        } else {
+            assert!(router.ended(), "{of}");
+        }
         assert!((stops_ms..LINGER_MS).contains(&took_ms), "{of}");
         assert_eq!(told, Vec::<String>::new(), "{of}");
     }

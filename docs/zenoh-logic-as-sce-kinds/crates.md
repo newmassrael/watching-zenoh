@@ -31,6 +31,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-c` | S8 | |
 | `wz-capi-coop` | S7 | |
 | `wz-capi-dissect` | excluded: analyzer | The C ABI of the analyzer's dissection; follows `wz-capture`. |
+| `wz-capi-open-table` | excluded: facade | The host's library that makes an open table and tells it as text: its C boundary over `wz-capi-pico`'s `open_table::tool`, no logic of its own; S7 reads that module. |
 | `wz-capi-pico` | S7, S12 | |
 | `wz-capi-pico-ext` | excluded: binding | The doors of `wz-capi-pico`'s additional features compiled again as a library of their own over the core library's C ABI: its sources are `wz-capi-pico`'s door files, which S12 reads there, an import declaration of the core with the helpers that run a call in it (`src/core_view.rs`) and the boundary helpers over it (`src/ffi.rs`). |
 | `wz-capi-pico-lib` | excluded: facade | The zenoh-pico C ABI's cdylib and staticlib: it links `wz-capi-pico`'s exports and the runtime a library without `std` needs (`abi::c_library_runtime!`), no logic of its own; S7 and S12 read `wz-capi-pico`. |

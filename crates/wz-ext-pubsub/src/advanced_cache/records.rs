@@ -550,7 +550,6 @@ impl Record {
             let payload = payload as u32;
             let [key, schema, payload, attachment] = [key, schema, payload, attachment]
                 .map(|len| core::slice::from_raw_parts(field(len as usize), len as usize));
-            // A build whose samples carry no link's node writes neither flag.
             let link_peer = if has(LINK_PEER) {
                 let laid = field(ZID_BYTES).cast::<[u8; ZID_BYTES]>().read();
                 SessionZid::new(&laid).ok()

@@ -4583,6 +4583,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-capi-open-table"
+version = "0.1.0"
+dependencies = [
+ "wz-capi-pico",
+ "wz-cdylib-build",
+ "wz-session-core",
+ "wz-test-panics",
+]
+
+[[package]]
 name = "wz-capi-pico"
 version = "0.1.0"
 dependencies = [
