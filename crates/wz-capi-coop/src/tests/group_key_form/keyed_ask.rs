@@ -310,3 +310,68 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
         }
     });
 }
+
+/// A node that asks for the subscribers that stand as it joins is told each: those its ask is for in the
+/// answer, and where the session holds one on a verbatim key, which the answer leaves out, all of them
+/// unasked too. The CONTROL is a session that holds none, which says nothing unasked. Turned red by a node
+/// held to have asked for all whatever the session holds, or for nothing (`replay::tells_a_verbatim`).
+#[test]
+fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+    each_seed(|seed| {
+        for verbatim in [false, true] {
+            let case = format!("verbatim {verbatim} (seed {seed:#x})");
+            let world = World::new(seed);
+            let told = GroupDeclarations::Entities;
+            let session =
+                (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
+            let _plain = hear(&session, "lab/plain/one");
+            let _own = verbatim.then(|| hear(&session, "lab/@own/one"));
+            world.turns.for_ms(3_000);
+            world.forget();
+            // The ask is behind the JOIN at once, as one told apart from it is told what stands unasked.
+            hand_in(&world.network, 1, NODE, &beacon_past(NODE, None, [0; 2]));
+            let node = Node {
+                world: &world,
+                next: 1,
+            };
+            let id = wz_session_core::multicast_dispatch::group_ask_id(&params(NODE).zid, 7);
+            let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+            let ask = build_interest_exact(id.into(), kinds, true, false, Some((0, Some("**"))));
+            let frame = frames::encode_frame_with_interest(0, ask.expect("an ask"), true);
+            hand_in(&world.network, 1, NODE, &frame);
+            let (mut answered, mut unasked) = (Vec::new(), Vec::new());
+            for _ in 0..30 {
+                world.turns.for_ms(100);
+                node.joins();
+            }
+            for (_, datagram) in world.network.datagrams.lock().unwrap().iter() {
+                walk_datagram(datagram, |message| {
+                    let Some(NetworkMessage::Declare(declare)) = message else {
+                        return;
+                    };
+                    if let DeclareVariantIn::CodecZenohDeclSubscriber(said) = &declare.body {
+                        let (_, text) = id_and_suffix(&said.keyexpr.body);
+                        let to = match declare.interest_id.as_option() {
+                            None => &mut unasked,
+                            Some(asked) if *asked == u64::from(id) => &mut answered,
+                            // The session answers its own asks too.
+                            Some(_) => return,
+                        };
+                        to.push(text.unwrap_or_default().to_owned());
+                    }
+                });
+            }
+            assert_eq!(answered, ["lab/plain/one"], "{case}");
+            unasked.sort_unstable();
+            unasked.dedup();
+            let own = unasked.iter().any(|key| key == "lab/@own/one");
+            assert_eq!(
+                (own, unasked.is_empty()),
+                (verbatim, !verbatim),
+                "{unasked:?}, {case}"
+            );
+            close(&[&session]);
+        }
+    });
+}
