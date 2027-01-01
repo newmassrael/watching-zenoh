@@ -128,7 +128,7 @@ use crate::wire_id::InterestId;
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 mod nodes;
 pub use nodes::{AnswerEnd, HeadMet, Lapsed, TokenSaid};
@@ -7234,6 +7234,59 @@ mod tests {
                 group_asker(id).is_none() && !is_group_ask(id),
                 "{id:#x}: an entity's, or of no width an ask has"
             );
+        }
+    }
+
+    /// A get goes behind a JOIN of the session's where a node that stands said nothing since one was asked
+    /// 200 ms before or more, and the next only where twice as long went by, up to seven of them: however
+    /// often it asks. A node heard since at any address it stands at is waited for no more, and one that
+    /// ended never is. The CONTROL is that a get alone, and gets each answered, go behind none. Turned red
+    /// by a silence read of each address (`MulticastDispatcher::asks_past`), or by a get that moves the
+    /// time of the one unanswered on (`Unanswered::asked`).
+    #[test]
+    fn a_get_goes_behind_a_join_where_a_node_left_one_unanswered() {
+        const LEASE_MS: u64 = 100_000;
+        let mut d = running_dispatcher::<3>(LEASE_MS);
+        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B)] {
+            assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
+        }
+        let heard = |d: &mut MulticastDispatcher<3>, src, now_ms| {
+            let _ = d.admit_member_head(src, frame_head(true, 0), now_ms);
+        };
+        // Each answered by both.
+        for now_ms in (1_000..5_000).step_by(50) {
+            assert!(!d.asks_members(now_ms), "CONTROL: {now_ms}");
+            heard(&mut d, SRC_A, now_ms + 1);
+            heard(&mut d, SRC_B, now_ms + 1);
+        }
+        // From here on the second answers none.
+        let mut behind = alloc::vec::Vec::new();
+        for now_ms in (10_000..50_000).step_by(50) {
+            if d.asks_members(now_ms) {
+                behind.push(now_ms - 10_000);
+            }
+            heard(&mut d, SRC_A, now_ms + 1);
+        }
+        assert_eq!(behind, [200, 400, 800, 1_600, 3_200, 6_400, 12_800]);
+        // It answers again, and then at another address alone.
+        heard(&mut d, SRC_B, 50_000);
+        assert!(!d.asks_members(50_000));
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_C, sn0(), 50_001),
+            JoinOutcome::Admitted
+        );
+        for now_ms in (50_000..52_000).step_by(50) {
+            assert!(!d.asks_members(now_ms), "at its other address: {now_ms}");
+            heard(&mut d, SRC_A, now_ms + 1);
+            heard(&mut d, SRC_C, now_ms + 1);
+        }
+        // Both are silent, and then both are over.
+        assert!(!d.asks_members(53_000), "both answered those before");
+        assert!(d.asks_members(53_200), "CONTROL: neither answers");
+        d.sweep(2 * LEASE_MS);
+        assert_eq!(d.active_peers(), 0, "CONTROL");
+        for now_ms in [200_000, 201_000, 202_000] {
+            assert!(!d.asks_members(now_ms), "no node stands");
         }
     }
 

@@ -300,6 +300,44 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .count()
     }
 
+    /// A get is asked of the group at `now_ms`, which each node that stands answers, if by its end alone:
+    /// whether a JOIN of this session's goes ahead of it, as a node said nothing at any of its addresses
+    /// since one was asked. Such a node may have opened again at an address no member is at, with its own
+    /// JOIN lost. It reads nothing of a session it heard no JOIN of
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `_Z_INFO("Dropping _Z_FRAME from unknown peer");`), and until its next says nothing that would have
+    /// it asked who it is ([`Self::note_unmet`]): an interval of this session's is how long each get
+    /// would go unheard. What it answers is how a neighbour is known to be reached (RFC 4861, 7.3), and the
+    /// lease alone tells one that is gone from it, so the JOINs of one silence go twice as far apart each
+    /// time.
+    #[inline]
+    pub fn asks_members(&self, now_ms: u64) -> bool {
+        self.unanswered
+            .is_late(now_ms)
+            .is_some_and(|asked_ms| self.asks_past(asked_ms, now_ms))
+    }
+
+    /// [`Self::asks_members`] of a get late enough behind the one asked at `asked_ms`.
+    #[cold]
+    #[inline(never)]
+    fn asks_past(&self, asked_ms: u32, now_ms: u64) -> bool {
+        let heard = |slot: &PeerSlot<W>| {
+            let since_ms = slot.rx.heard_at().wrapping_sub(asked_ms);
+            since_ms <= u32::MAX >> 1
+        };
+        // By the node: the address one left stands for its lease.
+        let node_heard = |slot: &PeerSlot<W>| {
+            let mut rows = self.rows_of(usize::from(slot.home));
+            rows.any(|(_, slot)| heard(slot))
+        };
+        let silent = |slot: &PeerSlot<W>| slot.stands() && !node_heard(slot);
+        if self.peers.iter().any(silent) {
+            return self.unanswered.joins();
+        }
+        self.unanswered.asked(now_ms);
+        false
+    }
+
     /// Give the node of seat `home` one event.
     // Out of line: the machine turns in one place, whoever hears of the node.
     #[inline(never)]
