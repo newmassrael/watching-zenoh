@@ -144,10 +144,6 @@ which constants are tables of chosen values, and the code marks none: of the 1,1
 tables in `wz-capture`. A table of chosen values is moved into `deploy/wz-config.toml` as rows,
 generated into the code as the limits are, before it carries a basis per entry.
 
-A constant of a C ABI is reached the same way: `ZEXT_SESSION_REGION_HEAD_BYTES` is a value of
-the door the `object-pool-region` capability builds and no item of its own. Its basis is a size derived from what the head
-holds, written as the build's own expression, or its door moves to a package.
-
 ## The gate
 
 `scripts/lib/neutral_basis_gate.py`:

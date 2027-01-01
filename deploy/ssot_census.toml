@@ -5557,20 +5557,6 @@ register = []
 why = "9 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:Handed=wz_capi_c_segment_result_t"
-count = 2
-bytes = 296
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-app-frame/src/segment_sender.rs:251",
-  "crates/wz-capi-c/src/segment_sender.rs:97",
-]
-source = "crates/wz-app-frame/src/segment_sender.rs"
-register = ["AC-3"]
-why = "3 members, the same set, in 2 crates"
-
-[[type_twin]]
 key = "shape:InboundReplyBody=PendingReply=SeenKind"
 count = 3
 bytes = 3538
@@ -5743,6 +5729,21 @@ sites = [
 source = ""
 register = []
 why = "4 members, the same set, in 2 crates"
+
+[[type_twin]]
+key = "shape:wz_capi_c_segment_result_t=zext_segment_result_t"
+count = 2
+bytes = 743
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+allow = "each C library states the type of the header it exports; the ABI names it once per library"
+sites = [
+  "crates/wz-capi-c/src/segment_sender.rs:103",
+  "crates/wz-capi-pico/src/segment_sender.rs:90",
+]
+source = ""
+register = []
+why = "5 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:wz_capi_c_session_step_report_t=zext_session_step_report_t"
@@ -6817,7 +6818,7 @@ sites = [
 ]
 source = "crates/wz-capi-pico/src/entropy.rs"
 register = []
-why = "3 field(s) copied by zext_entropy_new"
+why = "3 field(s) copied by zext_entropy_new_in"
 
 [[second_form]]
 key = "form:wz-capi-pico::get::MovedAt~wz-capi-pico::get::z_get_options_t"

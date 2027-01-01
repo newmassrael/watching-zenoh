@@ -3,7 +3,7 @@
 
 //! The config surface of this build: which keys of a stock zenoh config its reader and its sessions
 //! honour, walked as a list (`wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured`), and
-//! what it does with one key asked by name (`wz_capi_c_config_disposition`).
+//! what it does with one key asked by name (`wz_capi_c_config_get_disposition`).
 //!
 //! zenoh-c has no such doors: a program hands its document to `z_open`. The callers are tools that
 //! classify a config document or compare two builds' surfaces
@@ -24,7 +24,7 @@
 /// storage's, `plugins/storage_manager/storages/<any name>/key_expr`), one out
 /// of its build, or a typo, and the list tells none of them apart.
 ///
-/// [`wz_capi_c_config_disposition`] is the door that answers; this one stays
+/// [`wz_capi_c_config_get_disposition`] is the door that answers; this one stays
 /// because a finite list is still the right shape for the flat surface and
 /// because the gates that COMPARE two builds' surfaces need a set, not a
 /// predicate. Ask this one what wz names; ask that one what wz does.
@@ -77,7 +77,7 @@
 /// link, `gateway/south` in one without `router-node`. Two libraries built with different
 /// capabilities answer different lists, and that difference is the one the door exists to
 /// report. For such a key
-/// [`wz_capi_c_config_disposition`] answers [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`]. It is less as
+/// [`wz_capi_c_config_get_disposition`] answers [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`]. It is less as
 /// well the keys the engine this library's sessions run on drops and the keys those sessions do not
 /// apply ([`wz_open_plan::open_plan::honoured_config_keys_of`]): an interest's wait and the
 /// plugins its sessions do not host, each of which the disposition door answers as not honoured.
@@ -133,24 +133,28 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
         .get(index)
 }
 
-/// The four answers [`wz_capi_c_config_disposition`] writes through `out`.
+/// What a key asked by name is to this build: one of the four `WZ_CAPI_C_CONFIG_*` answers.
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_config_disposition_t = u8;
+
+/// The four answers [`wz_capi_c_config_get_disposition`] writes through `out`.
 ///
 /// The numbers are ABI: they are what a consumer in another language compares
 /// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
 /// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
 /// breaking one.
-pub const WZ_CAPI_C_CONFIG_HONOURED: i32 = 0;
+pub const WZ_CAPI_C_CONFIG_HONOURED: wz_capi_c_config_disposition_t = 0;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
 /// SAYS SO ON PURPOSE.
-pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: i32 = 1;
+pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: wz_capi_c_config_disposition_t = 1;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
 /// key — a misspelling, or surface upstream grew after this build was cut.
-pub const WZ_CAPI_C_CONFIG_UNKNOWN: i32 = 2;
+pub const WZ_CAPI_C_CONFIG_UNKNOWN: wz_capi_c_config_disposition_t = 2;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
 /// its reader belongs to, and THIS library was built without it: a configuration that states an
 /// instruction there does not open, and one that states upstream's default opens and applies
 /// nothing.
-pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
+pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: wz_capi_c_config_disposition_t = 3;
 
 /// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
 ///
@@ -202,9 +206,9 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 /// `path` must be null or a valid NUL-terminated string; `out` must be null or
 /// valid and writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_disposition(
+pub unsafe extern "C" fn wz_capi_c_config_get_disposition(
     path: *const std::ffi::c_char,
-    out: *mut i32,
+    out: *mut wz_capi_c_config_disposition_t,
 ) -> crate::result::ZResult {
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
     use wz_open_plan::zenoh_config::ConfigKeyDisposition as D;
@@ -245,11 +249,11 @@ mod config_disposition_tests {
     use super::*;
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
 
-    fn ask(path: &str) -> (crate::result::ZResult, i32) {
+    fn ask(path: &str) -> (crate::result::ZResult, wz_capi_c_config_disposition_t) {
         let c = std::ffi::CString::new(path).unwrap();
-        let mut out = i32::MIN;
+        let mut out = u8::MAX;
         // SAFETY: both pointers are valid for the call.
-        let rc = unsafe { wz_capi_c_config_disposition(c.as_ptr(), &mut out) };
+        let rc = unsafe { wz_capi_c_config_get_disposition(c.as_ptr(), &mut out) };
         (rc, out)
     }
 
@@ -566,9 +570,9 @@ mod config_disposition_tests {
 
     #[test]
     fn a_refused_argument_is_not_a_fourth_disposition() {
-        let mut out = i32::MIN;
+        let mut out = u8::MAX;
         // SAFETY: a null path with a valid `out` is the documented case.
-        let rc = unsafe { wz_capi_c_config_disposition(std::ptr::null(), &mut out) };
+        let rc = unsafe { wz_capi_c_config_get_disposition(std::ptr::null(), &mut out) };
         assert_eq!(rc, Z_ENULL);
         assert_eq!(
             out, WZ_CAPI_C_CONFIG_UNKNOWN,
@@ -576,14 +580,15 @@ mod config_disposition_tests {
         );
 
         // SAFETY: a null `out` is the documented case; nothing is written.
-        let rc = unsafe { wz_capi_c_config_disposition(c"mode".as_ptr(), std::ptr::null_mut()) };
+        let rc =
+            unsafe { wz_capi_c_config_get_disposition(c"mode".as_ptr(), std::ptr::null_mut()) };
         assert_eq!(rc, Z_ENULL);
 
         // Not UTF-8, so not a key path any document could carry.
         let bad = [0xffu8, 0x00];
         // SAFETY: `bad` is NUL-terminated and `out` is valid.
         let rc = unsafe {
-            wz_capi_c_config_disposition(bad.as_ptr().cast::<std::ffi::c_char>(), &mut out)
+            wz_capi_c_config_get_disposition(bad.as_ptr().cast::<std::ffi::c_char>(), &mut out)
         };
         assert_eq!(rc, Z_EPARSE);
         assert_eq!(out, WZ_CAPI_C_CONFIG_UNKNOWN);

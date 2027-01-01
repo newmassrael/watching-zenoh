@@ -266,12 +266,8 @@ fn a_recursive_message_is_described_once() {
     let left = field(&d, "Tree", "left");
     assert_eq!(left.target, Target::Message(String::from("Tree")));
     // The declaration door says no to the same text, for the cycle.
-    let declared = crate::proto_schema::declarations_from_proto(
-        "demo/t",
-        "Tree",
-        &files(&[("a.proto", text)]),
-        0,
-    );
+    let declared =
+        crate::proto_schema::declared_alone("demo/t", "Tree", &files(&[("a.proto", text)]), 0);
     assert!(declared.is_err(), "{declared:?}");
 }
 

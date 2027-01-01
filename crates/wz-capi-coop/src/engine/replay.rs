@@ -6193,6 +6193,16 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         self.made.as_deref_mut().map(|made| &mut made.says)
     }
 
+    /// The operation takes back what a link refused at its write ([`Self::unsaid`]), and what its going
+    /// tells is no answer of the operation's.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    pub(super) fn takes_back(&mut self) {
+        self.unsaid();
+        if let Some(made) = self.made.as_deref_mut() {
+            made.whole = None;
+        }
+    }
+
     /// The operation takes back what it declared: each of its rows is read where it is told, which
     /// says nothing of one that went.
     #[cfg(not(wz_told_at_once))]

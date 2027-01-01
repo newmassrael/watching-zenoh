@@ -2827,6 +2827,11 @@ OPPROF_NAMED_OPS=put-batched,adv-put
 # taken from.
 OPPROF_PROGRAM_OPS=put,put-step,step,none
 
+# The operations over the program's transport measured only where [ops] names them: the put in the batch window, and
+# a put and the two turns after it between two sessions of one process on one thread (scripts/host-bench/node_pair.h),
+# each counted inside its own function alone (opprofile_collects), so that nothing of the second session is in it.
+OPPROF_PROGRAM_NAMED_OPS=put-batched,pair-put,pair-steps
+
 # The turns of a session with nothing to read (op_probe.c, THE STEP), over tcp where [ops] names them and the programs
 # are built over zext.h (opcount_over_zext).
 OPPROF_STEP_OPS=put-step,step
@@ -2850,7 +2855,7 @@ opprofile_ops() {
 opprofile_measured() {
     case "$bench_transport" in
         multicast) opprofile_ops ;;
-        program) echo "$(opprofile_ops),put-batched" ;;
+        program) echo "$(opprofile_ops),$OPPROF_PROGRAM_NAMED_OPS" ;;
         *)
             if opcount_over_zext; then
                 echo "$(opprofile_ops),$OPPROF_NAMED_OPS,$OPPROF_STEP_OPS"
@@ -2867,6 +2872,15 @@ opprofile_takes() {
         *",$1,"*) return 0 ;;
     esac
     return 1
+}
+
+# opprofile_collects <op>: the function of op_probe.c inside which alone <op> is counted; nothing for one counted over
+# its whole run.
+opprofile_collects() {
+    case "$1" in
+        pair-put) echo "np_puts*" ;;
+        pair-steps) echo "np_steps*" ;;
+    esac
 }
 
 # opprofile_queryable_alone <op>: whether <op> is a get over a group, whose queryable alone is counted: the relay that
@@ -3079,16 +3093,20 @@ opprofile_seconds() {
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
-    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun
+    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun collects
     local send_end=() counted=() peer_args=() op_args=() relay_args=() relay_op=()
     if ! opprofile_queryable_alone "$op"; then
         counted=(valgrind --tool=callgrind "--callgrind-out-file=$stem.callgrind")
         opprofile_separate && counted+=(--separate-threads=yes)
         opprofile_windowed "$op" \
             && counted+=("--zero-before=bench_window_open*" "--dump-before=bench_window_close*")
+        collects="$(opprofile_collects "$op")"
+        [ -z "$collects" ] || counted+=("--toggle-collect=$collects")
     fi
     case "$op" in
         open) peer_args=(-N 0) ;;
+        # Of the pair's ops the peer is in op_probe itself, and count_sub holds the gate alone.
+        pair-put | pair-steps) peer_args=(-N 0) ;;
         declare-recv) peer_args=(-N 0 -D "$count") ;;
         put-batched) op_args=(-b "${PICO_CMP_OPPROF_WINDOW:-16}") ;;
     esac
@@ -5211,10 +5229,12 @@ selftest_group_ops() {
     selftest_check "opcount_over_zext: only a run over the program's transport builds it in" "$held" \
         "$(printf '%s\n' -DBENCH_ZEXT "-DBENCH_ZEXT -DBENCH_PROGRAM_TRANSPORT")"
     bench_transport=program
-    for op in put put-step step none put-batched; do
+    for op in put put-step step none put-batched pair-put pair-steps; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over the program's transport $op is measured" "$held" taken
     done
+    selftest_check "opprofile_collects: each half of the pair's operation is counted in its own function" \
+        "$(opprofile_collects pair-put)/$(opprofile_collects pair-steps)/$(opprofile_collects put)" "np_puts*/np_steps*/"
     for op in get open declare-recv adv-put; do
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over the program's transport $op is refused" "$held" refused

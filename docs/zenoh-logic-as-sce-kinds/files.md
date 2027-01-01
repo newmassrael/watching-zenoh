@@ -171,6 +171,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/group.rs` | S8 | |
 | `crates/wz-capi-c/src/handlers.rs` | S8 | |
 | `crates/wz-capi-c/src/heap_after_open.rs` | excluded: test | What the sessions of the simulated world allocate after they open, by operation family; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-c/src/header_constants_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/heap_refusal_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/identity.rs` | S8 | |
 | `crates/wz-capi-c/src/keyexpr.rs` | S8 | |
@@ -249,6 +250,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
 | `crates/wz-capi-c/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, driven by the application and stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/sized.rs` | S8 | |
+| `crates/wz-capi-c/src/sized_in.rs` | S8 | |
 | `crates/wz-capi-c/src/slice.rs` | S8 | |
 | `crates/wz-capi-c/src/snapshot.rs` | S8 | |
 | `crates/wz-capi-c/src/source_info.rs` | S8 | |
@@ -533,6 +535,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested/own_sends.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait/held.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/program_wait/two_stacks.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/refused.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/send_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
@@ -790,6 +793,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/object_pool.rs` | S12 | |
 | `crates/wz-capi-pico/src/object_slot.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_declared.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_measure.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_purpose.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/door.rs` | S7 | |
@@ -923,6 +927,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/result_kind.rs` | S7 | |
 | `crates/wz-capi-port/src/scout_ask.rs` | S7 | |
+| `crates/wz-capi-port/src/struct_bases.rs` | S7 | |
 | `crates/wz-capi-port/src/test_groups.rs` | excluded: test | The in-memory groups the tests of a session in several groups run over, compiled only under `test-groups`, which no build but the cooperative engine's tests turns on (`wz-capi-coop`'s dev-dependency). |
 | `crates/wz-cdylib-runtime/src/lib.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
@@ -1078,6 +1083,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-node-time/src/observation/mod.rs` | S7 | |
 | `crates/wz-node-time/src/observation/snapshot.rs` | S7 | |
 | `crates/wz-node-time/src/observation/supervision.rs` | S7 | |
+| `crates/wz-node-time/src/program_closure.rs` | S9 | |
 | `crates/wz-node-time/src/standing_cell.rs` | S9 | |
 | `crates/wz-node-time/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts the allocations a test makes; compiled only under `#[cfg(all(test, any(feature = "time-base", feature = "clock-source")))]` (`lib.rs`). |
 | `crates/wz-node-time/src/time_base.rs` | S9 | |

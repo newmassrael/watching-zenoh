@@ -21,7 +21,7 @@ use wz_session_core::json5::{self, Json5Value};
 use crate::datagram_tests::{frame_carrying, push, sender_space};
 use crate::e2e_row_tests::{frame, profile_text, Link, Wire, LINKS};
 use crate::exchange::tests::{request_query, response_final};
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::Numbered;
 use crate::fields_json::{fields_json, fields_json_since_coordinated, Since};
 use crate::payload::formats::FormatMap;
@@ -169,7 +169,7 @@ fn values(wire: &mut Wire, text: &str, paths: &str) -> Json5Value {
             declarations: text,
             selector: "",
             filter: &any,
-            asked: paths.into(),
+            asked: &of_every_message(paths),
             limit: crate::value_limit::ValueLimit::NONE,
             after_seq: 0,
             through_seq: u64::MAX,

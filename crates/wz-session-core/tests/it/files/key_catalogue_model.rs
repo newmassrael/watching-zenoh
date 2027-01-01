@@ -34,7 +34,7 @@ use wz_session_core::key_catalogue::{EntityId, EntityKind, KeyId};
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 
 fn key_ids() -> impl Iterator<Item = KeyId> {
-    (0..CATALOGUE.key_count()).map(|index| KeyId::new(u16::try_from(index).expect("a u16 key")))
+    (0..CATALOGUE.key_count()).map(|index| KeyId::new(u32::try_from(index).expect("a u32 key")))
 }
 
 /// What the matcher says a key and a kind select over the declaration: the oracle.
@@ -45,7 +45,7 @@ fn expected(key: &str, kind: EntityKind) -> Vec<EntityId> {
         .filter(|(_, (declared, pattern))| {
             *declared == kind && keyexpr_intersects_text(pattern, key)
         })
-        .map(|(number, _)| EntityId::new(u16::try_from(number).expect("a u16 entity")))
+        .map(|(number, _)| EntityId::new(u32::try_from(number).expect("a u32 entity")))
         .collect()
 }
 
@@ -460,7 +460,7 @@ fn the_table_is_the_declaration() {
     assert_eq!(CATALOGUE.entity_count(), DECLARED.len());
     for (number, (kind, pattern)) in DECLARED.iter().enumerate() {
         let row = CATALOGUE
-            .entity(EntityId::new(u16::try_from(number).expect("a u16 entity")))
+            .entity(EntityId::new(u32::try_from(number).expect("a u32 entity")))
             .expect("every declared entity has a row");
         assert_eq!(row.kind, *kind);
         assert_eq!(CATALOGUE.text(row.key), *pattern);

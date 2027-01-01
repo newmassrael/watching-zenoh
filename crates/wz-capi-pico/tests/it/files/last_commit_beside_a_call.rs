@@ -21,13 +21,14 @@
 ))]
 
 use wz_capi_pico::app_transport::{
-    zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_storage_t,
+    zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_storage_size,
 };
 use wz_capi_pico::receive_place::{
     zext_receive_place_t, zext_transport_receive_commit, zext_transport_receive_lend,
 };
 use wz_capi_pico::{z_config_drop, z_config_move, Z_OK};
 use wz_host_sync::model::{check_with, scope, Search, STUCK};
+use wz_host_test_support::program_storage::ProgramStorage;
 
 use crate::still_program::{config, end, listening, over, Program};
 
@@ -54,14 +55,14 @@ fn a_last_commit_gives_back_beside_a_call_of_the_library() {
     let _program = crate::programs::admit();
     let runs = check_with(SEARCH, || {
         let (program, other) = (Program::default(), Program::default());
-        let (mut storage, mut others) = (
-            zext_transport_storage_t::new(),
-            zext_transport_storage_t::new(),
+        let (storage, others) = (
+            ProgramStorage::of(zext_transport_storage_size),
+            ProgramStorage::of(zext_transport_storage_size),
         );
         // SAFETY: each slot is this run's, and the storages and the programs outlive their
         // transports.
         let (mut place, beside) = unsafe {
-            let mut transport = over(&program, &mut storage);
+            let mut transport = over(&program, &storage);
             let lent = listening(&transport, LOCATOR);
             let link = program.accept(&transport, 0);
             let mut place: zext_receive_place_t = std::mem::zeroed();
@@ -72,7 +73,7 @@ fn a_last_commit_gives_back_beside_a_call_of_the_library() {
             );
             zext_transport_drop(zext_transport_move(&mut transport));
             end(lent);
-            let mut transport = over(&other, &mut others);
+            let mut transport = over(&other, &others);
             let beside = listening(&transport, LOCATOR);
             zext_transport_drop(zext_transport_move(&mut transport));
             (place, beside)

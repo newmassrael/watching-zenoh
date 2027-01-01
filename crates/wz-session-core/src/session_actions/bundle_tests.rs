@@ -18436,6 +18436,43 @@ mod room_ask {
         }
     }
 
+    /// Where the sends end in their call, a put sent within what its sender has left of its one wait asks
+    /// its link for that and no more, and the put after it for its whole wait; an owner that names nothing
+    /// left unbound, or more than the whole, has it ask for the whole. CONTROL: a session whose sends wait
+    /// elsewhere reads none of it. Turned red by `deadline_at` reading no bound, or by a bound that
+    /// outlives its send (`SessionLinkActions::with_wait_left`).
+    #[cfg(wz_sender_word)]
+    #[test]
+    fn a_put_sent_within_what_is_left_of_its_wait_asks_for_no_more() {
+        fn asked<const ENDS_IN_CALL: bool>(left_us: Option<u64>) -> Vec<u64> {
+            let link = RoomLink::new(false);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions =
+                SessionLinkActions::<PlainRuntime<ENDS_IN_CALL>, StillClock>::new_generic(
+                    sink,
+                    params(),
+                    StillClock,
+                )
+                .expect("the heap has room");
+            actions.enter_established();
+            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+            assert_eq!(actions.with_wait_left(left_us, put), Some(Ok(())));
+            let _ = put();
+            link.asked()
+        }
+        let whole_us = drop_wait_us();
+        for (left_us, first_us) in [
+            (None, whole_us),
+            (Some(0), 0),
+            (Some(7), 7),
+            (Some(whole_us + 1), whole_us),
+            (Some(u64::MAX), whole_us),
+        ] {
+            assert_eq!(asked::<true>(left_us), [first_us, whole_us], "{left_us:?}");
+            assert_eq!(asked::<false>(left_us)[0], whole_us, "CONTROL: {left_us:?}");
+        }
+    }
+
     /// The KeepAlive a tick owes waits for no room in a session whose sends end in their call: its
     /// link is asked for no wait, one with none leaves it owed and unwritten, and the first turn with
     /// room sends it. CONTROL: a KeepAlive its program asks for asks the link nothing, its write

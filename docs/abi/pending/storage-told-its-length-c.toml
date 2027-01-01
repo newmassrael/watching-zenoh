@@ -1,0 +1,21 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_time_base_new_in` and `wz_capi_c_transport_new_in` take the storage the object lies in with its
+length, and `wz_capi_c_time_base_storage_size` and `wz_capi_c_transport_storage_size` answer the bytes to
+give. The storage may start at any address and hold anything, a length short of the answer is refused with
+`Z_EINVAL`, and the storage is the program's to free once its own handle and every holder the header names
+let go, whether the table has a `drop` or not. `wz_capi_c_time_base_new`, `wz_capi_c_transport_new`,
+`wz_capi_c_time_base_storage_t`, `wz_capi_c_transport_storage_t`, `WZ_CAPI_C_TIME_BASE_STORAGE_SIZE`,
+`WZ_CAPI_C_TRANSPORT_STORAGE_SIZE` and `WZ_CAPI_C_TIME_BASE_STORAGE_INIT` are retired: they were told no
+length, so a library whose object had grown wrote past the storage of a program built before.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
+adds = [
+    "wz_capi_c_time_base_new_in",
+    "wz_capi_c_time_base_storage_size",
+    "wz_capi_c_transport_new_in",
+    "wz_capi_c_transport_storage_size",
+]
+retires = ["wz_capi_c_time_base_new", "wz_capi_c_transport_new"]

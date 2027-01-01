@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use wz_session_core::json5::{self, Json5Value};
 
 use crate::e2e_row_tests::{frame, profile_text, Link, Wire, LINKS};
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::Numbered;
 use crate::fields_json::{fields_json, fields_json_where, fields_json_where_coordinated};
 use crate::filter::Filter;
@@ -306,7 +306,7 @@ fn values(
             declarations: text,
             selector,
             filter: &filter,
-            asked: paths.into(),
+            asked: &of_every_message(paths),
             limit: crate::value_limit::ValueLimit::NONE,
             after_seq: after,
             through_seq: u64::MAX,

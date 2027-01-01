@@ -542,12 +542,12 @@ pub fn parse_range_with<C: Clock>(
         _ => return Err(RangeError::BadEnd),
     };
     let inner = chars.as_str();
-    if let Some((start, end)) = inner.split_once("..") {
+    if let Some((start, end)) = split_at_mark(inner, b"..") {
         Ok(TimeRange {
             start: parse_edge::<C>(start, inclusive_start, read)?,
             end: parse_edge::<C>(end, inclusive_end, read)?,
         })
-    } else if let Some((start, duration)) = inner.split_once(';') {
+    } else if let Some((start, duration)) = split_at_mark(inner, b";") {
         // Upstream reads the start, then the duration, then asks whether there was a start.
         let start = parse_edge::<C>(start, inclusive_start, read)?;
         let secs = parse_duration_with(duration, read).map_err(RangeError::Duration)?;
@@ -566,6 +566,17 @@ pub fn parse_range_with<C: Clock>(
     } else {
         Err(RangeError::NoSeparator { inner })
     }
+}
+
+/// `text` before and after the first `mark` in it, which is ASCII.
+// Not `str::split_once`: the library's searches of a text compile to more than a range is worth.
+#[inline(never)]
+fn split_at_mark<'t>(text: &'t str, mark: &[u8]) -> Option<(&'t str, &'t str)> {
+    let at = text
+        .as_bytes()
+        .windows(mark.len())
+        .position(|found| found == mark)?;
+    Some((text.get(..at)?, text.get(at.checked_add(mark.len())?..)?))
 }
 
 fn parse_edge<C: Clock>(

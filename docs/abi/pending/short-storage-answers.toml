@@ -1,0 +1,10 @@
+summary = '''
+Storage the program gave that is short of what is laid in it is `Z_EINVAL` from every function, and
+`ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` says only that the library's own memory has no room. It was
+`ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` from `zext_channel_sample_new_in`, `zext_channel_query_new_in`,
+`zext_channel_reply_new_in`, `zext_scout_in` and `zext_object_pool_place`, and from `z_open` over a session
+region too short for the arena or held by another open or a session.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

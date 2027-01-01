@@ -32,7 +32,9 @@ use wz_capi_pico::open_declared::{
     zext_session_start, ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, ZEXT_DECLARE_PUBLISHER,
     ZEXT_DECLARE_SUBSCRIBER, ZEXT_OPEN_START_LATER,
 };
-use wz_capi_pico::result::{ZEXT_ERR_SESSION_NOT_STARTED, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{
+    ZEXT_ERR_SESSION_NOT_STARTED, ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED,
+};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
     z_declare_publisher, z_delete, z_internal_bytes_check, z_internal_publisher_check,
@@ -523,8 +525,9 @@ fn an_undeclaration_before_the_close_retracts_the_key_its_entity_held_last() {
 
 /// A subscriber and a publisher are declared into a session before its listener is bound,
 /// the open answers `Z_OK` with both handles written, and the close undeclares both, leaves
-/// their handles null, drops the subscriber's closure once and closes the session. Turned red
-/// by an open that writes no handle, or a close that leaves an entity standing.
+/// their handles null, drops the subscriber's closure once and closes the session. A close whose
+/// elements hold a member this library does not have undeclares nothing. Turned red by an open that
+/// writes no handle, a close that leaves an entity standing, or one that passes over the member.
 #[test]
 fn a_session_opens_and_closes_with_its_declarations() {
     let _program = crate::programs::admit();
@@ -555,6 +558,28 @@ fn a_session_opens_and_closes_with_its_declarations() {
             drops.load(Ordering::SeqCst),
             0,
             "CONTROL: the closure is held"
+        );
+
+        // The program's struct is longer than this library's and it sets a byte past it.
+        #[repr(C)]
+        struct Wider {
+            base: zext_declaration_t,
+            later: [usize; 2],
+        }
+        let mut wider = declarations.map(|mut base| {
+            base.struct_size = std::mem::size_of::<Wider>();
+            Wider {
+                base,
+                later: [0, 0],
+            }
+        });
+        wider[1].later[1] = 1;
+        assert_eq!(wider[1].later, [0, 1]);
+        let ext = close_options(wider.as_mut_ptr().cast(), wider.len());
+        assert_eq!(close_with(&world, &mut session, &ext), ZEXT_ERR_UNSUPPORTED);
+        assert!(
+            z_internal_subscriber_check(&sub) && z_internal_publisher_check(&publ),
+            "nothing is undeclared"
         );
 
         let ext = close_options(declarations.as_mut_ptr(), declarations.len());
@@ -1150,7 +1175,7 @@ fn the_state_reads_a_prepared_session_prepared_until_its_start() {
             .expect("a session opened at once");
         assert_eq!(
             state_of(&at_once),
-            (Z_OK, ZEXT_SESSION_OPEN, 0),
+            (Z_OK, ZEXT_SESSION_OPEN, false),
             "CONTROL: open with its open"
         );
         assert_eq!(world.close_keeping(&mut at_once), Z_OK);
@@ -1166,11 +1191,11 @@ fn the_state_reads_a_prepared_session_prepared_until_its_start() {
                 zext_open(session, moved, std::ptr::null(), &ext)
             })
             .expect("a prepared session opens");
-        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_PREPARED, 0));
+        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_PREPARED, false));
         assert_eq!(zext_session_start(z_session_loan(&*prepared)), Z_OK);
-        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_OPEN, 0));
+        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_OPEN, false));
         assert_eq!(close_with(&world, &mut prepared, std::ptr::null()), Z_OK);
-        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_CLOSED, 0));
+        assert_eq!(state_of(&prepared), (Z_OK, ZEXT_SESSION_CLOSED, false));
         World::release(prepared);
     }
 }
@@ -1236,7 +1261,7 @@ fn stay_closing_leaves_a_stopped_close_closing_and_a_second_call_closes() {
             !z_session_is_closed(z_session_loan(&*session)),
             "the session not closed"
         );
-        assert_eq!(state_of(&session), (Z_OK, ZEXT_SESSION_CLOSING, 0));
+        assert_eq!(state_of(&session), (Z_OK, ZEXT_SESSION_CLOSING, false));
         let mut late_closure = counted_closure(&late_drops);
         let mut late: z_owned_subscriber_t = std::mem::zeroed();
         assert_ne!(
@@ -1266,7 +1291,7 @@ fn stay_closing_leaves_a_stopped_close_closing_and_a_second_call_closes() {
 
 /// What `zext_session_get_state` answers for `node`'s session: its code, phase and `busy`.
 #[cfg(feature = "session-state")]
-fn state_of(node: &Node) -> (i8, u8, u8) {
+fn state_of(node: &Node) -> (i8, u8, bool) {
     use wz_capi_pico::session_state::{zext_session_get_state, zext_session_state_t};
     // SAFETY: a struct of plain fields, its size stated as a program states it.
     let mut out: zext_session_state_t = unsafe { std::mem::zeroed() };
@@ -1290,11 +1315,12 @@ mod closed_key_set {
     // One key, "lab/ks/pub", and a publisher on it. A key's cells are publisher, subscriber,
     // queryable, querier, token.
     static TEXT: &[u8] = b"lab/ks/pub";
-    static ENDS: [u16; 1] = [10];
-    static OFFSETS: [u16; 6] = [0, 1, 1, 1, 1, 1];
-    static MEMBERS: [u16; 1] = [0];
+    static ENDS: [u32; 1] = [10];
+    static OFFSETS: [u32; 6] = [0, 1, 1, 1, 1, 1];
+    static MEMBERS: [u32; 1] = [0];
     static ENTITIES: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
         kind: ZEXT_ENTITY_PUBLISHER,
+        reserved: 0,
         link_set: 0,
         key: 0,
     }];

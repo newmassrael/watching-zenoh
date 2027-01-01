@@ -852,18 +852,9 @@ use crate::tcp::StreamAssembler;
 ///
 /// # Why a declared class and not a removal
 ///
-/// Not because a removal is forbidden — item 460 recorded that it was, and
-/// that was WRONG twice over. [`doc_revision::audit`] makes a removal an
-/// ordinary two-step edit (announce in `retiring`, drop in the next revision),
-/// which is exactly what R2119 built. But the dance takes TWO revisions by
-/// design, so that a consumer pinned to the first one has a window to migrate;
-/// spending both in a single round would satisfy the machinery and defeat the
-/// reason it exists.
-///
-/// An ADDED key needs no window. It is in contract on the day it ships, it
-/// breaks no reader, and it answers the question the counters were being
-/// misread for. That the counters also become removable later is a separate
-/// edit, and this one does not spend its window.
+/// An ADDED key breaks no reader, and it answers the question the counters were
+/// being misread for: a build that feeds the counter has the key say so, where
+/// a removed counter would say nothing.
 ///
 /// # What membership means, and what holds it
 ///

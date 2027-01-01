@@ -1,0 +1,10 @@
+summary = '''
+A node that answers a query whose key it cannot resolve (`query-unanswerable-final`) sends an error reply
+ahead of the final where the peer may have declared the key: the node had no room for the declaration, or
+the link or the group may have lost it. The get's callback is then told of an error where before the get
+ended as one that nobody had an answer for. A key the peer never declared, over a link that loses nothing,
+is answered by the final alone, as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a get nobody was asked is not told that there was no answer, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

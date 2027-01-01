@@ -11,7 +11,8 @@ call it extends and why its shape is the one that does not change.
 The links of a session are named as the doors of `switch-doors` name them already
 (`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
 `zext_link_set_t` of 64 slots, numbered by the row each link came from (`ZEXT_LINK_SLOT_DIAL(r)`,
-`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`)
+`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`) or by the node a table of peers names
+(`ZEXT_LINK_SLOT_NODE(n)`)
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
 every door below takes or answers that value. The 64 slots are fixed (the type is in the
 baseline since revision 7): a set of more links is a new type with doors of its own, as a stream's
@@ -167,9 +168,10 @@ z_result_t zext_config_set_link_sets(z_loaned_config_t *config,
                                      const zext_link_set_t *sets, size_t count);
 
 typedef struct zext_key_set_entity_t {
+  uint32_t key;
+  uint16_t link_set;  /* the number of the entity's set, from 1; 0 for none */
   zext_entity_kind_t kind;
-  uint8_t link_set;   /* the number of the entity's set, from 1; 0 for none */
-  uint16_t key;
+  uint8_t reserved;   /* zero */
 } zext_key_set_entity_t;
 ```
 
@@ -293,8 +295,9 @@ pointing to the arrays `KeyCatalogue::try_new` checks (the key text, the key end
 offsets and members, the entity rows), in the program's memory as 2b's rows are. The door judges
 the whole table at the call: the kind byte of each entity row against `EntityKind::of_index`, then
 the table, and keeps the catalogue it built over the borrowed arrays in the config. The rows are
-read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind` and a `u16` key, laid
-out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u16`s.
+read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind`, a `u16` set and a `u32` key,
+laid out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u32`s. The gate and a
+subscriber's row keep one in RAM as a `Kept`, in the four bytes an `Option` of a `u16` took.
 
 The `key-set` policy is honoured as the open resolved it, not as the build's default: the
 cooperative engine holds the catalogue (`Prepared::hold_key_set`, before its open) and the open

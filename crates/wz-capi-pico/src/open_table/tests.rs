@@ -58,8 +58,8 @@ pub(super) fn table_as(format: u32, digest: [u8; 32], flags: u32, parts: &[Vec<u
         word(0),
         word(format),
         word(len),
-        digest.to_vec(),
         word(flags),
+        digest.to_vec(),
         word(0),
     ]
     .concat();
@@ -70,7 +70,7 @@ pub(super) fn table_as(format: u32, digest: [u8; 32], flags: u32, parts: &[Vec<u
 /// The words of the head `table_as` writes.
 pub(super) const LAYOUT: usize = 2;
 pub(super) const LEN: usize = 3;
-pub(super) const FLAGS: usize = 12;
+pub(super) const FLAGS: usize = 4;
 
 pub(super) fn table(parts: &[Vec<u8>]) -> Vec<u32> {
     table_as(1, OWN_DIGEST, 0, parts)
@@ -338,7 +338,7 @@ fn what_the_device_brings_stands_in_the_config() {
         };
         assert_eq!(answer(device), Some(code), "an address of {len} bytes");
     }
-    for at in 0..7 {
+    for at in 0..core::mem::size_of::<usize>() - 1 {
         let mut reserved = bringing(&router);
         reserved.reserved[at] = 1;
         assert_eq!(answer(reserved), Some(ZEXT_ERR_UNSUPPORTED), "{at}");
@@ -372,7 +372,7 @@ fn a_value_wiped_after_the_call_stands_in_the_config() {
 /// The row of two keys, the second a publisher's (`crate::key_set::tests`).
 #[cfg(feature = "key-set-closed")]
 pub(super) fn key_set() -> Vec<u8> {
-    let halves = |numbers: &[u16]| -> Vec<u8> {
+    let numbered = |numbers: &[u32]| -> Vec<u8> {
         counted(
             &numbers
                 .iter()
@@ -382,17 +382,26 @@ pub(super) fn key_set() -> Vec<u8> {
     };
     joined(&[
         text("lab/ks/outlab/ks/pub"),
-        halves(&[10, 20]),
-        halves(&[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]),
-        halves(&[0]),
-        counted(&[crate::entity_kind::ZEXT_ENTITY_PUBLISHER, 0, 1, 0]),
+        numbered(&[10, 20]),
+        numbered(&[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]),
+        numbered(&[0]),
+        counted(&[
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+            0,
+        ]),
     ])
 }
 
 /// The bytes of one peer's slot.
 #[cfg(feature = "peer-slots")]
 pub(super) fn peer_slot() -> Vec<u8> {
-    [[0xa1; 16].as_slice(), &[16, 3, 0, 0, 0, 0, 0, 0]].concat()
+    [[0xa1; 16].as_slice(), &[16, 35, 0, 0, 0, 0, 0, 0]].concat()
 }
 
 /// The door refuses what it may not open with its session left null and lets go of the declarations it
@@ -497,7 +506,7 @@ mod made {
     use crate::result::Z_OK;
 
     /// The first word of a head's digest.
-    const DIGEST: usize = 4;
+    const DIGEST: usize = 5;
 
     fn table_from(state: &ConfigState) -> Result<Vec<u32>, ZResult> {
         table_of(state, 0).map(words)
@@ -737,10 +746,11 @@ mod made {
         );
         let table = table_from(config.state()).expect("a config that states no secret");
         let (_, kept) = KEPT[KEPT.len() - 1];
+        let past = DIGEST + OWN_DIGEST.len() / 4;
         assert_eq!(table[..DIGEST], kept[..DIGEST]);
-        assert_eq!(table[FLAGS..], kept[FLAGS..]);
+        assert_eq!(table[past..], kept[past..]);
         assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
-        assert_eq!(bytes_of(&table[DIGEST..FLAGS]), OWN_DIGEST);
+        assert_eq!(bytes_of(&table[DIGEST..past]), OWN_DIGEST);
     }
 
     /// A document leaves an endpoint of its lists and its scouting group's address to the device by
@@ -996,7 +1006,8 @@ mod made {
     }
 
     /// The door writes a slice of the table's bytes with the flag it is handed, and none for what it
-    /// refuses. Turned red by a flag of the config's own taken from the program.
+    /// refuses. Turned red by a flag of the config's own taken from the program, or one this library
+    /// does not name answered as one it does.
     #[test]
     fn the_maker_answers_with_the_bytes_or_with_none() {
         let mut config = Config::new();
@@ -1009,6 +1020,7 @@ mod made {
             for (config, flags, code) in [
                 (core::ptr::null(), 0, Z_ERR_NULL),
                 (at.cast_const(), ZEXT_OPEN_TABLE_ASKS_VALUES, Z_EINVAL),
+                (at.cast_const(), 1 << 31, ZEXT_ERR_UNSUPPORTED),
             ] {
                 assert_eq!(zext_open_table_from_config(&mut slice, config, flags), code);
                 assert!(!crate::bytes::z_internal_slice_check(&slice));

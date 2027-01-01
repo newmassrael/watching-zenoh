@@ -1066,6 +1066,18 @@ pub struct SendAs {
     pub priority: Priority,
 }
 
+impl SendAs {
+    /// On `priority`'s conduit, for a sender that states its express flag in the message's own `qos`
+    /// alone.
+    pub const fn by_qos(qos: crate::sample::QosLevel, reliable: bool, priority: Priority) -> Self {
+        Self {
+            reliable,
+            express: qos.is_express(),
+            priority,
+        }
+    }
+}
+
 /// What a write of a declared entity brings of its own where all of it follows the key: its kind and
 /// the fields of its body. None of it says where the write goes or how it rides, which are the
 /// entity's, so a write that brings this alone is sent the way one that brings nothing is.

@@ -1,0 +1,12 @@
+summary = '''
+A listener of the peers' declarations is told of a subscriber or a queryable the session had no room to hold
+(`MAX_REMOTE_DECLS`, `SESSION_MAX_REMOTE_DECLS`, `KEY_ARENA_BYTES`): `ZEXT_DECLARATION_LOST` counts it ahead
+of the listener's next event. One declared where the tables already miss some is told so once, after what
+they do hold, by a `ZEXT_DECLARATION_LOST` of phase `ZEXT_DECLARATION_PHASE_INITIAL` that counts at least
+one for each peer some are missed of; `declarations_lost` of `zext_replay_subscriber_counts_t` counts those
+peers. Before, the library's log alone told of it, and a `ZEXT_DECLARATION_LOST` was of events alone and of
+phase `ZEXT_DECLARATION_PHASE_UNSTATED`.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a listener is told that what it was told of is not all there is, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

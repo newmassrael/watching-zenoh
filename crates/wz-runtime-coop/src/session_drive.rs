@@ -1098,6 +1098,70 @@ pub trait SessionWake: Send + Sync {
     }
 }
 
+/// The sends that sleep on one bell ([`LinkWaits::bell`]), kept under a lock of who rings it. A wait
+/// that finds the bell takes it from the others, so each that wakes rings it again until none of those
+/// the ring was for is left.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Default)]
+pub struct BellSleepers {
+    /// How many times it was rung, wrapped round.
+    rings: u32,
+    /// How many sleep.
+    asleep: u32,
+    /// How many of those the last ring is still to wake.
+    unrung: u32,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl BellSleepers {
+    /// None asleep and nothing rung.
+    pub const fn none() -> Self {
+        Self {
+            rings: 0,
+            asleep: 0,
+            unrung: 0,
+        }
+    }
+
+    /// How many times it was rung: a sleep made after this was read sleeps past no ring where it
+    /// stands unchanged.
+    pub fn rings(&self) -> u32 {
+        self.rings
+    }
+
+    /// Count a ring: whether any sleeps, for whom the caller makes the bell ready.
+    #[must_use]
+    pub fn ring(&mut self) -> bool {
+        self.rings = self.rings.wrapping_add(1);
+        self.unrung = self.asleep;
+        self.asleep != 0
+    }
+
+    /// Count a send that is about to sleep: the rings so far, which [`Self::wakes`] is told.
+    pub fn sleeps(&mut self) -> u32 {
+        self.asleep = self.asleep.saturating_add(1);
+        self.rings
+    }
+
+    /// Count out a send that slept since `rings`: whether the bell, which it took if it found it, is
+    /// to be made ready again.
+    #[must_use]
+    pub fn wakes(&mut self, rings: u32) -> bool {
+        self.asleep = self.asleep.saturating_sub(1);
+        if self.rings != rings {
+            self.unrung = self.unrung.saturating_sub(1);
+        }
+        self.owes_a_ring()
+    }
+
+    /// Whether one that slept as the bell was rung is still to wake, which a wait that took the bell
+    /// and is counted in no sleep here rings again for.
+    #[must_use]
+    pub fn owes_a_ring(&self) -> bool {
+        self.unrung != 0
+    }
+}
+
 /// A wake whose waker owns what it wakes (a count of its own, as `Arc`'s waker keeps): what a
 /// stack whose wake is not a handle of the system's makes. Any clone of its waker may outlive it.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1383,31 +1447,41 @@ pub trait LinkWaits: Send + Sync {
         true
     }
 
-    /// Whether a sleep that names the room of `on` among what it waits for, beside this stack's bell
-    /// ([`Self::bell`]) where threads send, lasts until that room comes, so its caller bounds it at its
-    /// own due and not at a look: `false` for a stack whose wait ends before it whatever the link
-    /// takes, and where the sleep would take from another wait what that one is woken by. The
-    /// provided form is that of a stack whose every wait for room does ([`Self::waits_for_room`]).
-    fn parks_for_room(&self, on: WaitOn) -> bool {
+    /// Whether a sleep that names the room of `on` among what it waits for lasts until that room
+    /// comes, so its caller bounds it at its own due and not at a look: `false` for a stack whose wait
+    /// ends before it whatever the link takes, and where the sleep would take from another wait what
+    /// that one is woken by. `apart` says it takes nothing of the session's reader: it names this
+    /// stack's bell ([`Self::bell`]), or no other thread waits. The provided form is that of a stack
+    /// whose every wait for room does ([`Self::waits_for_room`]).
+    fn parks_for_room(&self, on: WaitOn, apart: bool) -> bool {
+        let _ = apart;
         self.waits_for_room(on)
     }
 
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
-    /// look instead. Refused where the heap had no room for one the stack would have made. The
-    /// provided form has none.
-    fn wake(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// look instead; one the stack makes and did not is refused ([`WakeRefused`]) and never `None`.
+    /// The provided form has none.
+    fn wake(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
     }
 
     /// A second wake of this stack's, made once for a session at its open beside [`Self::wake`]: the
     /// one the sends that wait for their links' room at once share, which the session's reader names in
     /// none of its waits, as a wait that names a wake takes it from the others. `None` for a stack
-    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]). The provided form has
-    /// none.
-    fn bell(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]); refused as
+    /// [`Self::wake`] is. The provided form has none.
+    fn bell(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
+    }
+
+    /// Of a stack that rings [`Self::bell`] itself, for the sends that sleep in its waits, whether one
+    /// of those the last ring was for is still to wake: the bell is that one's until it did, and a send
+    /// that waited beside it takes it from no wait of its own. `None`, the provided form's, where the
+    /// session alone rings it.
+    fn bell_owed(&self) -> Option<bool> {
+        None
     }
 
     /// Wait for `wake`, one of this stack's own ([`Self::wake`]), for at most `within_us`
@@ -1683,6 +1757,29 @@ impl AnySet {
 impl Drop for AnySet {
     fn drop(&mut self) {
         self.ask(SetAsk::End);
+    }
+}
+
+/// Why a stack that makes the wakes of a session ([`LinkWaits::wake`], [`LinkWaits::bell`]) made none:
+/// a session opened without one would look for its room and its calls by the clock for its whole life,
+/// so its open is refused.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeRefused {
+    /// The heap had no room for it.
+    Heap,
+    /// The system made none of what the wake is made of: on a POSIX host, a descriptor.
+    #[cfg(unix)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl From<HeapRefused> for WakeRefused {
+    fn from(_: HeapRefused) -> Self {
+        Self::Heap
     }
 }
 
@@ -10242,6 +10339,31 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(most_us - 1), u32::MAX, "the last a u32 holds");
         assert_eq!(wait_ms(most_us + 1), u32::MAX, "one past it");
         assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
+    }
+}
+
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod bell_sleepers_tests {
+    use super::BellSleepers;
+
+    /// A ring is for those asleep as it was made: each that wakes has it rung again until none of them
+    /// is left, and one that went to sleep after it is none of them. The CONTROL is a ring with none
+    /// asleep. Turned red by one that wakes and passes nothing on, or by one that slept after the ring
+    /// counted among those it was for.
+    #[test]
+    fn a_ring_is_passed_on_until_all_it_was_for_woke() {
+        let mut sleepers = BellSleepers::none();
+        assert!(!sleepers.ring(), "CONTROL: none asleep");
+        let first = sleepers.sleeps();
+        let second = sleepers.sleeps();
+        assert!(!sleepers.owes_a_ring());
+        assert!(sleepers.ring());
+        let late = sleepers.sleeps();
+        assert_eq!([first, second, late], [1, 1, 2]);
+        assert!(sleepers.wakes(late), "it took what was for the other two");
+        assert!(sleepers.wakes(first), "one is left");
+        assert!(!sleepers.wakes(second), "none is");
+        assert_eq!(sleepers.rings(), 2);
     }
 }
 

@@ -27,13 +27,14 @@ use std::alloc::Layout;
 use std::ffi::c_void;
 
 use wz_capi_pico::app_transport::{
-    zext_transport_drop, zext_transport_move, zext_transport_storage_t,
+    zext_transport_drop, zext_transport_move, zext_transport_storage_size,
 };
 use wz_capi_pico::memory_provider::{zext_memory_provide, zext_memory_t, ZEXT_MEMORY_SESSION};
 use wz_capi_pico::session_step::zext_session_step;
 use wz_capi_pico::{z_owned_session_t, z_session_loan, Z_OK};
 use wz_host_sync::model::check;
 use wz_host_sync::Mutex;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 use still_program::{end, listening, over, Program};
 
@@ -97,12 +98,12 @@ fn a_dropped_sessions_memory_comes_back_beside_a_session_still_open() {
             };
             let held = || blocks.lock().clone();
             let program = Program::default();
-            let mut storage = zext_transport_storage_t::new();
+            let storage = ProgramStorage::of(zext_transport_storage_size);
             // SAFETY: the storage, the program and the blocks outlive the transport and the
             // sessions, all gone below; the memory stated is taken back before they go.
             unsafe {
                 assert_eq!(zext_memory_provide(ZEXT_MEMORY_SESSION, &memory), Z_OK);
-                let mut transport = over(&program, &mut storage);
+                let mut transport = over(&program, &storage);
                 let mut sessions = Vec::new();
                 for locator in [c"tcp/192.0.2.1:7447", c"tcp/192.0.2.1:7448"] {
                     let before = held();

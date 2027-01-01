@@ -118,8 +118,7 @@
 "capability named-link-sets" = "unclassified"
 "capability object-pool" = "use"
 
-# Held while it is decided: its door's head, ZEXT_SESSION_REGION_HEAD_BYTES (64), is owed a
-# size derived from what the head holds, as the build's own expression, or a move to a package.
+# Held while it is decided: whether its doors stay here, with a basis, or move to a package.
 "capability object-pool-region" = "target-candidate"
 "capability open-declared" = "use"
 "capability panic-report-formatted" = "use"

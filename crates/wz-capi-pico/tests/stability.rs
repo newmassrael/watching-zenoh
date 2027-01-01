@@ -45,12 +45,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_link_event_t, zext_link_kind_t, zext_link_result_t,
-    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
-    zext_transport_event, zext_transport_loan, zext_transport_received, zext_transport_t,
-    ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_datagram_meta_t, zext_link_event_t, zext_link_kind_t,
+    zext_link_result_t, zext_link_t, zext_loaned_transport_t, zext_owned_transport_t,
+    zext_transport_accepted, zext_transport_closed, zext_transport_event, zext_transport_loan,
+    zext_transport_received, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CONNECTED,
+    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::liveliness::{
     z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
@@ -77,12 +78,13 @@ use wz_capi_pico::{
 use wz_codecs::wire_const::{
     T_MID_CLOSE, T_MID_FRAGMENT, T_MID_FRAME, T_MID_INIT, T_MID_KEEP_ALIVE, T_MID_OPEN,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_host_test_support::{child_test, ran_alone};
 use wz_session_core::caps;
 
 #[path = "support/program_transports.rs"]
 mod program_transports;
-use program_transports::{ProgramTransports, TransportPlace};
+use program_transports::ProgramTransports;
 
 // ---------------------------------------------------------------------------------------------
 // The allocations this process holds.
@@ -915,7 +917,7 @@ impl Pipe {
         }
         if let Some(peer) = peer {
             let _ = self.through(side.other(), |transport| unsafe {
-                zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(transport, peer, core::ptr::null())
             });
         }
     }
@@ -938,7 +940,7 @@ impl Pipe {
         for (side, link) in ends {
             self.cuts.fetch_add(1, Ordering::SeqCst);
             let _ = self.through(side, |transport| unsafe {
-                zext_transport_event(transport, link, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(transport, link, core::ptr::null())
             });
         }
         cut
@@ -999,7 +1001,7 @@ struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
     /// Where the side's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -1131,6 +1133,12 @@ unsafe extern "C" fn on_send(
     } else {
         None
     };
+    let meta = source.as_ref().map(|source| zext_datagram_meta_t {
+        struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+        source: source.as_ptr(),
+        destination: core::ptr::null(),
+        iface: core::ptr::null(),
+    });
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
     pipe.waiting
@@ -1143,9 +1151,7 @@ unsafe extern "C" fn on_send(
             peer,
             data,
             take,
-            source
-                .as_ref()
-                .map_or(std::ptr::null(), |source| source.as_ptr()),
+            meta.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
         )
     });
     if rc == ZEXT_ERR_LINK_FULL && !datagram {
@@ -1208,8 +1214,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 
 /// A transport of `side` over the pipe, owned at a stable address.
 fn make_transport(pipe: &Arc<Pipe>, side: Side) {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
@@ -1224,7 +1230,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) {
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     pipe.transports.make(side.index(), &calls, storage);
 }

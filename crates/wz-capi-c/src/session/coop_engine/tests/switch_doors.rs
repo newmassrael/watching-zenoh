@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The `wz_capi_c_*_ext` doors, driven as a C program would drive them, on a session of the
+//! The doors of `switch_doors`, driven as a C program would drive them, on a session of the
 //! simulated world (`crate::sim_world`) that has no peer: what a call caused is counted once the
 //! world rests.
 //!
@@ -183,11 +183,11 @@ unsafe fn undeclare(mut sub: z_owned_subscriber_t) {
 }
 
 /// One put on [`KEYEXPR`] through the door, with the statement `ext` (null for none).
-unsafe fn put_ext(session: &z_owned_session_t, ext: Option<&wz_capi_c_publish_ext_t>) -> i8 {
+unsafe fn put_ext(session: &z_owned_session_t, ext: Option<&wz_capi_c_publish_options_t>) -> i8 {
     let ke = CString::new(KEYEXPR).unwrap();
     let view = view_of(&ke);
     let mut payload = payload_of("v");
-    wz_capi_c_put_ext(
+    wz_capi_c_put(
         z_session_loan(session),
         z_view_keyexpr_loan(&view),
         (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
@@ -209,32 +209,37 @@ unsafe fn put_plain(session: &z_owned_session_t) -> i8 {
     )
 }
 
-fn publish_ext() -> wz_capi_c_publish_ext_t {
-    let mut ext = wz_capi_c_publish_ext_t {
+fn publish_ext() -> wz_capi_c_publish_options_t {
+    let mut ext = wz_capi_c_publish_options_t {
         link_mask: u64::MAX,
         attempts: u32::MAX,
         delay_ms: u32::MAX,
         all_or_none: u8::MAX,
+        ..Default::default()
     };
     // SAFETY: a live local.
-    unsafe { wz_capi_c_publish_ext_default(&mut ext) };
+    unsafe { wz_capi_c_publish_options_default(&mut ext) };
     ext
 }
 
-fn query_ext() -> wz_capi_c_query_ext_t {
-    // SAFETY: a zeroed local is overwritten by the default function.
-    let mut ext: wz_capi_c_query_ext_t = unsafe { std::mem::zeroed() };
-    // SAFETY: a live local.
-    unsafe { wz_capi_c_query_ext_default(&mut ext) };
-    ext
-}
-
-fn entity_ext() -> wz_capi_c_entity_ext_t {
-    let mut ext = wz_capi_c_entity_ext_t {
+fn query_ext() -> wz_capi_c_query_options_t {
+    let mut ext = wz_capi_c_query_options_t {
         link_mask: u64::MAX,
+        has_target: u8::MAX,
+        ..Default::default()
     };
     // SAFETY: a live local.
-    unsafe { wz_capi_c_entity_ext_default(&mut ext) };
+    unsafe { wz_capi_c_query_options_default(&mut ext) };
+    ext
+}
+
+fn entity_ext() -> wz_capi_c_entity_options_t {
+    let mut ext = wz_capi_c_entity_options_t {
+        link_mask: u64::MAX,
+        ..Default::default()
+    };
+    // SAFETY: a live local.
+    unsafe { wz_capi_c_entity_options_default(&mut ext) };
     ext
 }
 
@@ -328,7 +333,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
         let none = publish_ext();
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
-            wz_capi_c_declare_publisher_ext(
+            wz_capi_c_declare_publisher(
                 z_session_loan(&*session),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
@@ -355,7 +360,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
         retry.attempts = 2;
         retry.delay_ms = 10;
         let mut stated: z_owned_publisher_t = std::mem::zeroed();
-        let rc = wz_capi_c_declare_publisher_ext(
+        let rc = wz_capi_c_declare_publisher(
             z_session_loan(&*session),
             &mut stated,
             z_view_keyexpr_loan(&view),
@@ -397,7 +402,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
         let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
         z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx.cast());
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-        let rc = wz_capi_c_declare_subscriber_ext(
+        let rc = wz_capi_c_declare_subscriber(
             z_session_loan(&*session),
             &mut subscriber,
             z_view_keyexpr_loan(&view),
@@ -421,7 +426,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
         let mut handler: z_owned_closure_query_t = std::mem::zeroed();
         z_closure_query(&mut handler, Some(on_query), Some(on_drop), qctx.cast());
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-        let rc = wz_capi_c_declare_queryable_ext(
+        let rc = wz_capi_c_declare_queryable(
             z_session_loan(&*session),
             &mut queryable,
             z_view_keyexpr_loan(&view),
@@ -450,7 +455,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
         target.has_target = 1;
         target.target.id[0] = 0xc7;
         target.target.id[1] = 0xd1;
-        let rc = wz_capi_c_get_ext(
+        let rc = wz_capi_c_get(
             z_session_loan(&*session),
             z_view_keyexpr_loan(&view),
             std::ptr::null(),
@@ -492,7 +497,7 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
         let none = entity_ext();
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         assert_eq!(
-            wz_capi_c_declare_queryable_ext(
+            wz_capi_c_declare_queryable(
                 z_session_loan(&*session),
                 &mut queryable,
                 z_view_keyexpr_loan(&view),
@@ -505,11 +510,11 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
 
         let (replied, _drops, rctx) = counts();
         let query = query_ext();
-        for ext in [std::ptr::null(), &query as *const wz_capi_c_query_ext_t] {
+        for ext in [std::ptr::null(), &query as *const wz_capi_c_query_options_t] {
             let mut replies: z_owned_closure_reply_t = std::mem::zeroed();
             z_closure_reply(&mut replies, Some(on_reply), None, rctx.cast());
             assert_eq!(
-                wz_capi_c_get_ext(
+                wz_capi_c_get(
                     z_session_loan(&*session),
                     z_view_keyexpr_loan(&view),
                     std::ptr::null(),
@@ -548,13 +553,13 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
         let view = view_of(&ke);
         let none = entity_ext();
 
-        for ext in [std::ptr::null(), &none as *const wz_capi_c_entity_ext_t] {
+        for ext in [std::ptr::null(), &none as *const wz_capi_c_entity_options_t] {
             let (hits, drops, ctx) = counts();
             let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
             z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx.cast());
             let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
             assert_eq!(
-                wz_capi_c_liveliness_declare_subscriber_ext(
+                wz_capi_c_liveliness_declare_subscriber(
                     z_session_loan(&*session),
                     &mut watcher,
                     z_view_keyexpr_loan(&view),
@@ -568,7 +573,7 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
 
             let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
             assert_eq!(
-                wz_capi_c_liveliness_declare_token_ext(
+                wz_capi_c_liveliness_declare_token(
                     z_session_loan(&*session),
                     &mut token,
                     z_view_keyexpr_loan(&view),
@@ -613,7 +618,7 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
         let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
         z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx.cast());
         let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
-        let rc = wz_capi_c_liveliness_declare_subscriber_ext(
+        let rc = wz_capi_c_liveliness_declare_subscriber(
             z_session_loan(&*session),
             &mut watcher,
             z_view_keyexpr_loan(&view),
@@ -636,7 +641,7 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
         }
 
         let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
-        let rc = wz_capi_c_liveliness_declare_token_ext(
+        let rc = wz_capi_c_liveliness_declare_token(
             z_session_loan(&*session),
             &mut token,
             z_view_keyexpr_loan(&view),
@@ -675,13 +680,13 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
 unsafe fn liveliness_get_ext(
     session: &z_owned_session_t,
     ctx: *mut Counts,
-    ext: Option<&wz_capi_c_entity_ext_t>,
+    ext: Option<&wz_capi_c_entity_options_t>,
 ) -> i8 {
     let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
     z_closure_reply(&mut closure, Some(on_reply), Some(on_drop), ctx.cast());
     let ke = CString::new(KEYEXPR).unwrap();
     let view = view_of(&ke);
-    wz_capi_c_liveliness_get_ext(
+    wz_capi_c_liveliness_get(
         z_session_loan(session),
         z_view_keyexpr_loan(&view),
         (&mut closure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),

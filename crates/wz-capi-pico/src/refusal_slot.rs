@@ -57,6 +57,9 @@ pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
         any(feature = "e2e-receiver", feature = "e2e-supervision")
     )
 ))]
+// Out of line: each rule a door refuses by inlined the making of the string over again.
+#[cold]
+#[inline(never)]
 pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static core::ffi::CStr) {
     // A null slot is refused and nothing else is.
     let _ = crate::ffi::aside(|| {

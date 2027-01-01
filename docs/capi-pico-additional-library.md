@@ -111,7 +111,7 @@ state, allocator and runtime.
    storage and C function pointers. Each library defines its own allocator and panic handler, and
    links no `std` in a `capi-nostd` build.
 4. **The interface's version is asked.** `zext_interface_version` answers the core's major and
-   minor version. The doors call `zext_interface_major_2`, a function named by the major
+   minor version. The doors call `zext_interface_major_3`, a function named by the major
    version, so the system's loader does not load the doors' library over a core of another major
    version, and a function added in a later minor version is an import the loader resolves by name
    too. At run time `zext_additional_interface` answers the version the doors were built against
@@ -120,7 +120,9 @@ state, allocator and runtime.
    (`zext_call_get_cause`, with `call-cause`) is the core's. A door built apart has the core run its
    body as the program's call, and each core function it calls as a step of that call or aside from
    it (`zext_interface_call`), so a refusal inside a door is told as in the one library: of the
-   door's call where the door answers its code, and of no call otherwise.
+   door's call where the door answers its code, and of no call otherwise. A door that finds the
+   storage a program gave it too short has the core note how many bytes it lacks
+   (`zext_interface_short_storage`), so that is told alike too.
 6. **A get a door asks ends with the door.** A replay subscriber asks its queries under a
    cancellation token the core makes for it (`zext_interface_cancellation_token_new`), none of those
    the program's pools state for itself, and cancels it as it goes, inside

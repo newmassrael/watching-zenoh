@@ -279,7 +279,6 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `capi_c_config_verdict_population` |  |  |  |  |  | .rs text, git | wired |
 | `capi_c_coverage` |  |  |  |  |  | ELF tools | not |
 | `capi_c_wz_door_header` |  |  |  |  |  | .rs text, git | wired |
-| `capi_header_subsumption` |  |  |  | JSON |  |  | not |
 | `capi_library_build` | via gate_reason_claims | via nondefault_feature_legs_gate, upstream_citation_anchor_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | not |
 | `capi_replay_abi_pin` |  |  |  |  |  | ELF tools | not |
 | `capi_replay_vocabulary` |  |  |  |  |  | .rs text | wired |
