@@ -1345,7 +1345,7 @@ mod tests {
     #[test]
     fn a_full_heap_is_answered_by_the_making_of_an_endpoint() {
         use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        use crate::test_heap::{each_refused, refused_at};
+        use wz_heap::test_heap::{each_refused, refused_at};
         let options = options(1);
         let mut storage = vec![0u8; PLACE_BYTES];
         let mut make = |given, protocol: *const c_char| {
@@ -1374,7 +1374,7 @@ mod tests {
                 (code, reached, told)
             }
         };
-        let made = each_refused(|given| {
+        let made = each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
             let (code, reached, told) = make(given, protocol());
             assert!(!told);
             (code, reached)

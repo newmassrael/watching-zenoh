@@ -8078,7 +8078,7 @@
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30 segment-sender" = ""
 
-# A history cache's answer to a peer that stops reading, over the simulated world
+# What an advanced publisher's cache answers and its subscriber hears, over the simulated world
 # (`cache_answer_world::`): on a session of one thread, whose own steps alone bring the room, and
 # which dials the link it lost again (`reconnect-pace`).
 "wz-capi-pico:cache_answer_world:::3019149d" = "wz-capi-pico|lane|cache_answer_world::|"
@@ -8495,6 +8495,15 @@
 # in its place: the transfer endpoint's.
 "wz-capi-pico:e2e::handle_word:::6b804ccc" = "wz-capi-pico|hook|e2e::handle_word::|"
 "wz-capi-pico:e2e::handle_word:::6b804ccc transfer-endpoint" = ""
+
+# The doors of the additional features on a full heap: those of the end-to-end protection, of a message's
+# schema and payload, of a catalog and what it states, and of an instance's key, in one form.
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2" = "wz-capi-pico|hook|e2e::heap_refusal_tests::|"
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 e2e-receiver" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 e2e-sender" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 instance-key" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 message-catalog" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 message-payload" = ""
 
 # The end-to-end receiver's door (`e2e-receiver`).
 "wz-capi-pico:e2e_receiver::tests:::0a0584b7" = "wz-capi-pico|hook|e2e_receiver::tests::|"
@@ -9548,15 +9557,9 @@
 "wz-capi-pico:handlers::tests::the_last_strong_release:e3927ecf" = "wz-capi-pico|hook|handlers::tests::the_last_strong_release|"
 "wz-capi-pico:handlers::tests::the_last_strong_release:e3927ecf model" = ""
 
-# The doors of the additional features on a full heap: those of the end-to-end protection, of a message's
-# schema and payload, of a catalog and what it states, and of an instance's key, in one form.
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab" = "wz-capi-pico|hook|heap_refusal_tests::additional::|"
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab e2e-receiver" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab e2e-sender" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab e2e-supervision" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab instance-key" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab message-catalog" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab message-payload" = ""
+# The supervisor's making on a full heap.
+"wz-capi-pico:heap_refusal_tests::a_full_heap_is_answered_by_the_supervisors_door:922450bd" = "wz-capi-pico|hook|heap_refusal_tests::a_full_heap_is_answered_by_the_supervisors_door|"
+"wz-capi-pico:heap_refusal_tests::a_full_heap_is_answered_by_the_supervisors_door:922450bd e2e-supervision" = ""
 
 # The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
 # an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.
@@ -10233,6 +10236,43 @@
 "wz-capi-pico:redial_world:::ae16934b reconnect-pace" = ""
 "wz-capi-pico:redial_world:::ae16934b session-step" = ""
 "wz-capi-pico:redial_world:::ae16934b time-base" = ""
+
+# The answers of the library's caches to peers that stop reading, over the simulated world: on a
+# session of one thread, whose own steps alone bring the room.
+"wz-capi-pico:replay_publisher::answer_world:::3019149d" = "wz-capi-pico|lane|replay_publisher::answer_world::|"
+"wz-capi-pico:replay_publisher::answer_world:::3019149d -default" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d advanced" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d app-transport" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d config-drive" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d config-limits" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d config-policy" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d connectivity" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d link-tcp" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d link-udp" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d os-host" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d peer" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d query" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d queryable" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d reconnect-pace" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d replay-cache" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d session-step" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d single-thread" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d time-base" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d unstable-api" = ""
+
+# The same on a session of threads, whose program steps it.
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11" = "wz-capi-pico|hook|replay_publisher::answer_world::|"
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 advanced" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 app-transport" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 config-drive" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 config-limits" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 config-policy" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 connectivity" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 local-queryable" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 local-subscriber" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 replay-cache" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 session-step" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 time-base" = ""
 
 # The queries a replay cache has no place for, and what a link's own run is left to put for every
 # link: a session of the simulated world whose places and locks the test takes by hand.

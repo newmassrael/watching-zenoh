@@ -1807,6 +1807,7 @@ pub unsafe extern "C" fn zext_internal_replay_subscriber_check(
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "config-policy",
     feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"

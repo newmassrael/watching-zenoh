@@ -42,6 +42,46 @@ use core::ffi::c_void;
 #[path = "e2e/handle_word.rs"]
 mod handle_word;
 
+// The doors over sessions of the simulated world: the tests of each turn it by what they need of it.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "config-policy",
+    any(
+        feature = "replay-cache",
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        )
+    )
+))]
+#[allow(dead_code)]
+#[path = "e2e/door_world.rs"]
+pub(crate) mod door_world;
+
+// Of the one library, whose tests run on the heap that refuses.
+#[cfg(all(
+    test,
+    not(wz_additional_library),
+    any(
+        feature = "e2e-sender",
+        feature = "e2e-receiver",
+        feature = "message-payload",
+        feature = "instance-key"
+    )
+))]
+#[path = "e2e/heap_refusal_tests.rs"]
+mod heap_refusal_tests;
+
 #[cfg(feature = "transfer-endpoint")]
 pub(crate) use handle_word::adopt_in;
 pub(crate) use handle_word::{behind, bytes_arg, free_held, locked, utf8_arg};

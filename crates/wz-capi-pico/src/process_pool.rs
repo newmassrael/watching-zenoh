@@ -2954,7 +2954,7 @@ const QUERIES_OF_A_TEST: usize = 32 + FULL_CHANNEL;
 fn test_counts() -> Option<Counts> {
     let mut objects = counts_of(&session_limits(), &Held::LEAST).ok()?;
     objects.queries = objects.queries.max(QUERIES_OF_A_TEST);
-    let programs = crate::test_heap::uncounted(test_runner::threads);
+    let programs = wz_heap::test_heap::uncounted(test_runner::threads);
     Some(objects.times(programs))
 }
 
@@ -3645,7 +3645,7 @@ mod tests {
     /// thread), or a scaling that leaves a count as it was.
     #[test]
     fn the_test_binary_reserves_the_builds_counts_for_each_test_at_once() {
-        let programs = crate::test_heap::uncounted(test_runner::threads);
+        let programs = wz_heap::test_heap::uncounted(test_runner::threads);
         assert!(programs >= 1, "a runner runs one test at least");
         let built = LEAST_PLAN.expect("the least counts make pools");
         for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {

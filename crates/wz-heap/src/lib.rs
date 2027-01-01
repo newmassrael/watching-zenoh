@@ -46,6 +46,8 @@ mod forms;
 #[cfg(feature = "heap")]
 pub mod kept;
 pub mod late_commit;
+#[cfg(any(test, feature = "test-doors"))]
+pub mod test_heap;
 pub mod tlsf;
 mod write_fields;
 

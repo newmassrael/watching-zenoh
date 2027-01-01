@@ -891,7 +891,8 @@ impl Shared {
     /// splitter `by` cuts under `segmented`, from `cut` on. What the puts answer: `Z_OK`, or the code
     /// of the first one a peer missed that another took (`crate::piece_put`). A `held` frame lies in
     /// the program's storage, which nothing is read of once a callback of one of its puts dropped the
-    /// cache. `as_of` is what links every piece passes over ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says.
+    /// cache. `as_of` is what links every piece passes over ([`put_left`]); a put of a lane's run goes to
+    /// that lane's link whatever it says.
     fn put_by(
         &self,
         by: Option<&mut Option<SegmentSender>>,
@@ -2358,6 +2359,22 @@ pub unsafe extern "C" fn zext_internal_replay_publisher_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
+// The answers of the library's caches to peers that stop reading. The first line alone is read of a library
+// built apart, which has no feature of the name `advanced`.
+#[cfg(all(test, not(wz_additional_library)))]
+#[cfg(all(
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "config-policy",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "advanced"
+))]
+#[path = "replay_publisher/answer_world.rs"]
+mod answer_world;
+
 #[cfg(test)]
 mod tests {
 
@@ -2509,6 +2526,7 @@ mod tests {
     ))]
     mod in_a_world {
         use super::*;
+        use crate::e2e::door_world::{Node, World};
         use crate::ext_interface::zext_interface_bytes_view;
         use crate::get::z_query_consolidation_none;
         use crate::pubsub::{
@@ -2517,9 +2535,7 @@ mod tests {
             z_publisher_drop, z_publisher_loan, z_publisher_move, z_put, z_put_options_default,
             z_put_options_t, z_sample_payload, z_subscriber_drop, z_subscriber_move,
         };
-        use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
         use crate::query::{z_declare_queryable, z_queryable_drop};
-        use crate::sim_world::{Node, World};
         use crate::{
             z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
             z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_session_loan,
@@ -2528,6 +2544,8 @@ mod tests {
         use alloc::sync::Arc;
         use alloc::vec::Vec;
 
+        /// The header's `Z_CONGESTION_CONTROL_BLOCK`.
+        const CONGESTION_CONTROL_BLOCK: crate::qos::z_congestion_control_t = 1;
         const KEY: &CStr = c"demo/replay/one";
         const ASKED: &CStr = c"demo/replay/one/ask";
 
@@ -2918,7 +2936,7 @@ mod tests {
         /// cache serving.
         #[test]
         fn a_full_heap_is_answered_by_the_caches_doors() {
-            use crate::test_heap::{each_refused, refused_at};
+            use wz_heap::test_heap::{each_refused, refused_at};
             // SAFETY: handles of this frame, over a session of the world's, let go of below.
             unsafe {
                 let served = Served::shaped(ReplayReplyShape::Segmented, 1, 1);
@@ -2943,7 +2961,7 @@ mod tests {
                         core::ptr::null_mut(),
                     )
                 };
-                let made = each_refused(|given| {
+                let made = each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
                     let answer = refused_at(given, || make(&mut cache));
                     assert_eq!(
                         zext_internal_replay_publisher_check(&cache),
@@ -2954,7 +2972,7 @@ mod tests {
                 });
                 assert!(made > 0, "CONTROL: a cache is made on the heap");
                 let (key, options) = (view(KEY), pieces());
-                let serves = each_refused(|given| {
+                let serves = each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
                     assert_eq!(make(&mut cache), Z_OK);
                     let serve = || {
                         zext_replay_publisher_serve(
@@ -3132,7 +3150,8 @@ mod tests {
 
         unsafe extern "C" fn nothing(_: *mut c_void) {}
 
-        const MOST_QUERIES: usize = wz_session_core::after_answer::MOST_QUERIES;
+        /// The queries of one session waited for at once, as the interface states them (`zext_spi.h`).
+        const MOST_QUERIES: usize = 32;
 
         /// Whether the session of `query`, which it waits for in no other struct, has no place for it.
         unsafe fn is_full(query: &Kept) -> bool {
@@ -3418,7 +3437,7 @@ mod tests {
                 // SAFETY: handles of this frame, over sessions of the world's, let go of below; the node
                 // stands until each query it waits for was let go of and the sessions ended.
                 unsafe {
-                    let mut served = Served::new();
+                    let served = Served::new();
                     let shared = served.shared();
                     let (_gets, mut queries, mut queryable) = served.kept(MOST_QUERIES + 1);
                     let node = Box::new(UnsafeCell::new(awaiting(nothing, ZEXT_AFTER_ANSWER_OVER)));
@@ -3441,11 +3460,9 @@ mod tests {
                     shared.with_turn(|room| shared.go_on(room));
                     assert_eq!(Counted::holders(&shared), shares + 1, "CONTROL: it waits");
                     if closes {
-                        assert_eq!(served.world.close(&mut served.session), Z_OK);
+                        assert_eq!(served.world.close(&served.session), Z_OK);
                     } else {
-                        served
-                            .world
-                            .fault(&served.session, crate::sim_world::Fault::Reset);
+                        served.world.reset(&served.session);
                         let holds = || Counted::holders(&shared) < shares;
                         assert!(served.world.turn_until(holds), "nothing ends it");
                     }
@@ -3514,7 +3531,7 @@ mod tests {
             ends.world.cap_sends(0);
             let mut options: z_put_options_t = core::mem::zeroed();
             z_put_options_default(&mut options);
-            options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            options.congestion_control = CONGESTION_CONTROL_BLOCK;
             let key = view(KEY);
             *ends.full.lock().expect("no test failed in it") = FILLS.map(|len| {
                 (0..10_000).any(|_| {
@@ -3559,7 +3576,7 @@ mod tests {
                     Served::holds_sends(&world, shape);
                     let session = world.listening();
                     let peer = world.dialling();
-                    let mut asker = world.dialling();
+                    let asker = world.dialling();
                     let served =
                         Served::over(Arc::clone(&world), session, peer, shape, 8, INSTANCES);
                     let ends = Ends {
@@ -3597,7 +3614,7 @@ mod tests {
                     assert_eq!(kept(), others, "CONTROL: {case}");
                     let _asked = served.asks_from(&asker, BY_HAND);
                     world.turns_to_rest();
-                    assert_eq!(world.close(&mut asker), Z_OK);
+                    assert_eq!(world.close(&asker), Z_OK);
                     world.turns_to_rest();
                     let puts: Vec<_> = ends.by.told.lock().expect("no test failed in it").clone();
                     assert!(

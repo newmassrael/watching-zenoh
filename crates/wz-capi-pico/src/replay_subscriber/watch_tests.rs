@@ -12,6 +12,7 @@ use wz_host_test_support::program_storage::ProgramStorage;
 
 use super::*;
 use crate::closures::zext_closure_replay_sample;
+use crate::e2e::door_world::{Node, World};
 use crate::e2e_receiver::{
     zext_e2e_receiver_move, zext_e2e_receiver_new, zext_e2e_receiver_options_default,
     zext_e2e_receiver_options_t, zext_owned_e2e_receiver_t,
@@ -22,7 +23,6 @@ use crate::query::{
     z_query_loan, z_query_move, z_query_reply, z_query_reply_err, z_queryable_move,
     z_undeclare_queryable,
 };
-use crate::sim_world::{Node, World};
 use crate::{
     z_bytes_copy_from_buf, z_bytes_move, z_owned_bytes_t, z_session_loan, z_view_keyexpr_from_str,
 };
@@ -64,11 +64,9 @@ unsafe extern "C" fn hear_query(query: *const z_loaned_query_t, context: *mut c_
 unsafe extern "C" fn no_sample(_: *const crate::closures::zext_replay_sample_t, _: *mut c_void) {}
 
 /// The samples a subscriber handed on, in their order.
-#[cfg(feature = "config-policy")]
 type Heard = Mutex<Vec<Vec<u8>>>;
 
 /// Keep the frame of a sample, taken from the heap whatever the test refuses the subscriber.
-#[cfg(feature = "config-policy")]
 unsafe extern "C" fn keep_sample(
     sample: *const crate::closures::zext_replay_sample_t,
     context: *mut c_void,
@@ -76,7 +74,7 @@ unsafe extern "C" fn keep_sample(
     let heard = &*context.cast_const().cast::<Heard>();
     let sample = &*sample.cast::<zext_replay_sample_t>();
     let frame = bytes_arg(sample.frame, sample.len);
-    crate::test_heap::uncounted(|| {
+    wz_heap::test_heap::uncounted(|| {
         heard
             .lock()
             .expect("no test failed in it")
@@ -101,7 +99,6 @@ unsafe extern "C" fn keep_verdict(
 }
 
 /// The listening session of `world`, its config stating `policy` as `value`.
-#[cfg(feature = "config-policy")]
 fn listening_under(
     world: &Arc<World>,
     policy: &'static core::ffi::CStr,
@@ -304,7 +301,6 @@ impl Watched {
 
     /// One of a single row whose session states `policy` as `value`, and which keeps each sample it
     /// hands on in `heard`, whose test keeps it until the subscriber went.
-    #[cfg(feature = "config-policy")]
     fn hearing(
         policy: &'static core::ffi::CStr,
         value: &'static core::ffi::CStr,
@@ -725,7 +721,6 @@ fn a_watch_is_declared_again_from_inside_its_own_call() {
 /// A subscriber of pieces is refused each allocation of its making by the code of a full heap, and
 /// left null, its receiver and its closure dropped. Turned red by an allocation that ends the program
 /// when it is refused.
-#[cfg(feature = "config-policy")]
 #[test]
 fn a_full_heap_is_answered_by_the_making_of_a_subscriber() {
     let world = World::new();
@@ -765,7 +760,6 @@ fn asking_the_publishers_that_stand_takes_no_memory() {
 /// Get on `node` what never comes back, each query lost on its way, until the session holds as many gets
 /// as it admits, the next refused as one there is no memory for: the token that ends them all. The next
 /// batch of the world is lost too, the refused get having sent none.
-#[cfg(feature = "config-policy")]
 fn fill_gets(world: &World, node: &Node) -> QueriesToken {
     let token = QueriesToken::new().expect("a token's room");
     let mut waiting = 0;
@@ -808,7 +802,6 @@ fn fill_gets(world: &World, node: &Node) -> QueriesToken {
 /// A subscriber whose session has no room to ask a publisher that stands is not made: the call answers
 /// the refusal of the query, and nothing of the subscriber is left. The CONTROL is one made once the
 /// session has room. Turned red by a query refused that the making answers `Z_OK` over.
-#[cfg(feature = "config-policy")]
 #[test]
 fn a_subscriber_that_could_not_ask_a_publisher_that_stands_is_not_made() {
     let world = World::new();
@@ -838,10 +831,10 @@ unsafe extern "C" fn count_drop(context: *mut c_void) {
 }
 
 /// How many allocations the making of a subscriber on `node` asks for, each refused alone in a
-/// making of its own ([`crate::test_heap::each_refused`]); `between` runs after each.
+/// making of its own ([`wz_heap::test_heap::each_refused`]); `between` runs after each.
 fn refused_in_turn(world: &Arc<World>, node: &Node, between: impl Fn()) -> usize {
     with_options(world, |options| {
-        crate::test_heap::each_refused(|given| {
+        wz_heap::test_heap::each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
             let answer = make(node, options, given, || ());
             world.turns_to_rest();
             between();
@@ -969,7 +962,7 @@ fn a_subscriber_takes_no_heap_for_its_publishers() {
 }
 
 /// What the making of a subscriber on `node` answers with the allocation after `given` others refused,
-/// as [`crate::test_heap::refused_at`] tells it; `meanwhile` runs while the subscriber stands, which is
+/// as [`wz_heap::test_heap::refused_at`] tells it; `meanwhile` runs while the subscriber stands, which is
 /// dropped here. A refused one leaves the gravestone, and the program's closure is dropped once.
 fn make(
     node: &Node,
@@ -1005,8 +998,8 @@ fn make_measured(
             Z_OK
         );
         let mut subscriber = zext_owned_replay_subscriber_t::null_value();
-        let (answer, bytes) = crate::test_heap::bytes_taken(|| {
-            crate::test_heap::refused_at(given, || {
+        let (answer, bytes) = wz_heap::test_heap::bytes_taken(|| {
+            wz_heap::test_heap::refused_at(given, || {
                 zext_replay_subscriber_new_in(
                     &mut subscriber,
                     storage.at(),
@@ -1034,7 +1027,6 @@ fn make_measured(
 /// A publisher a later round could not ask, its session having no room for the query, brought nothing:
 /// the round is told abandoned as one of a query that failed, once, with the publisher that waited for
 /// its place asked in turn. Turned red by a query refused whose round ends as one that was answered.
-#[cfg(feature = "config-policy")]
 #[test]
 fn a_round_whose_queries_the_session_refused_is_abandoned() {
     let watched = Watched::listen_asking(2, 1);
@@ -1079,7 +1071,6 @@ fn a_subscriber_let_go_of_ends_the_queries_it_asked() {
 
 /// A sample held back is handed on once the round is over, with nothing taken from the heap. Turned
 /// red by a sample copied into a place of its own, which ends the program when it is refused.
-#[cfg(feature = "config-policy")]
 #[test]
 fn a_held_sample_is_handed_on_with_the_heap_full() {
     let heard = Heard::default();
@@ -1089,7 +1080,7 @@ fn a_held_sample_is_handed_on_with_the_heap_full() {
     shared.live(b"held back");
     let handed = || heard.lock().expect("no test failed in it").clone();
     assert!(handed().is_empty(), "CONTROL: held for the answer");
-    let next = crate::test_heap::refused(|| shared.query_ended(0));
+    let next = wz_heap::test_heap::refused(|| shared.query_ended(0));
     assert!(next.is_none(), "no other publisher waits");
     assert_eq!(handed(), [b"held back"]);
     publisher.finish(&watched.world);
@@ -1099,7 +1090,6 @@ fn a_held_sample_is_handed_on_with_the_heap_full() {
 /// A piece there is no memory to join is counted as one that joins nothing, and the frame after it
 /// is joined once there is room. Turned red by a piece's place, or its frame's, taken by an
 /// allocation that ends the program when it is refused.
-#[cfg(feature = "config-policy")]
 #[test]
 fn a_piece_the_heap_has_no_room_for_joins_nothing() {
     let heard = Heard::default();
@@ -1115,7 +1105,7 @@ fn a_piece_the_heap_has_no_room_for_joins_nothing() {
         let (first, last) = (piece(refusals, 0, b"whole"), piece(refusals, 5, b"!"));
         let unjoined = watched.counts().unjoined_pieces;
         let ((), reached) =
-            crate::test_heap::refused_at(usize::from(refusals), || shared.live(&first));
+            wz_heap::test_heap::refused_at(usize::from(refusals), || shared.live(&first));
         let joins_nothing = watched.counts().unjoined_pieces - unjoined;
         assert_eq!(joins_nothing, u64::from(reached), "allocation {refusals}");
         if !reached {
