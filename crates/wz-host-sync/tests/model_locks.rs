@@ -786,6 +786,60 @@ mod models {
         });
     }
 
+    /// A note left to a lock whose takers are handed none, a plain take and a timed one among them, is
+    /// made once too, by the let go of one of them: the take of a handed word puts the note it finds back in
+    /// the word it then holds. Turned red by a take that drops it (`RawLock::keep_notes`).
+    #[test]
+    fn a_note_a_plain_take_is_handed_is_made_by_its_let_go() {
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            model::scope(|threads| {
+                threads.spawn(|| let_go_making(lock.lock()));
+                threads.spawn(|| {
+                    if let Some(held) = lock.try_lock_for(1_000) {
+                        let_go_making(held);
+                    }
+                });
+                leave_one(&lock);
+            });
+            assert_eq!(lock.noted(), 0, "no note left");
+            assert_eq!(*lock.lock(), 1, "made once");
+        });
+    }
+
+    /// A wait on a condition under a hold that was left a note ends at once with the lock held and the
+    /// note in it, in each of its forms, and waits once the note is made. Turned red by a wait that lets go of
+    /// the lock past the note (`RawMutex::unlock_to_wait`), whose note no thread then makes.
+    #[test]
+    fn a_wait_under_a_hold_left_a_note_ends_at_once() {
+        use wz_host_sync::in_place::{Condvar, MutexGuard};
+        use wz_host_sync::RawLock;
+
+        check(|| {
+            let lock = Noted::const_new(RawLock::new(), 0);
+            let changed: Condvar<RawLock> = Condvar::over();
+            let began_ns = model::now_ns();
+            let mut held = lock.lock();
+            assert!(lock.leave_held(1), "this thread holds it");
+            held = changed.wait(held);
+            let (back, ran_out) = changed.wait_timeout_ms(held, 5);
+            assert!(!ran_out, "no time was waited");
+            let mut looked = 0;
+            let within = core::time::Duration::from_millis(5);
+            let (back, over) = changed.wait_timeout_while(back, within, |_| {
+                looked += 1;
+                looked < 3
+            });
+            assert!(!over, "nor here, where the caller's condition ended it");
+            assert_eq!(model::now_ns(), began_ns, "no wait slept");
+            assert!(lock.try_lock().is_none(), "the lock held through each");
+            assert_eq!(MutexGuard::take_notes(&back), 1, "the note kept");
+            let (back, ran_out) = changed.wait_timeout_ms(back, 5);
+            assert!(ran_out, "CONTROL: with none left the wait waits");
+            drop(back);
+        });
+    }
+
     /// A thread that finds the lock held, leaves its holder a note and waits for nothing takes the lock or
     /// is told in every schedule: the holder that lets go last of those the note was handed to tells it,
     /// and a lock let go of between the try and the leave is tried again. Two holders, one of which may

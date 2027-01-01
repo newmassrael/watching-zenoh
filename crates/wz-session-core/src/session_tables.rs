@@ -10451,7 +10451,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// A get that is over, the `asked`th, had its last answer at `heard`: those asked after it
     /// waited behind that.
     fn hear_behind(&mut self, (asked, heard): (u16, u32)) {
-        if F::PATIENCE_TICKS == 0 || heard == 0 {
+        // None was asked after the last one asked.
+        if F::PATIENCE_TICKS == 0 || heard == 0 || asked == self.gets_asked {
             return;
         }
         let mut cursor = 0;

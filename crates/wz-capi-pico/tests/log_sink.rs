@@ -932,8 +932,7 @@ fn open_stating(
     feature = "multicast-transport",
     feature = "link-settings",
     feature = "key-wire-forms",
-    feature = "scout",
-    feature = "open-table-tool"
+    feature = "scout"
 ))]
 fn config_of(settings: &[(u8, &std::ffi::CStr)]) -> wz_capi_pico::z_owned_config_t {
     use wz_capi_pico::{z_config_default, z_config_loan_mut, zp_config_insert};
@@ -950,8 +949,7 @@ fn config_of(settings: &[(u8, &std::ffi::CStr)]) -> wz_capi_pico::z_owned_config
 }
 
 /// Why a call was refused reaches the sink as that call returns, on its own thread, with no session's
-/// thread and no later call to hand it on: the calls that open a session, make or tell an open table,
-/// plan a config or scout, each refused before a session is made. Turned red by a call that returns
+/// thread and no later call to hand it on: the calls that open a session, plan a config or scout, each refused before a session is made. Turned red by a call that returns
 /// past the handing on.
 #[cfg(feature = "open-table")]
 #[test]
@@ -997,32 +995,6 @@ fn a_refused_call_hands_on_why_as_it_returns() {
             zext_open_from(&mut session, &later, len, null(), null(), null())
         }
     });
-    #[cfg(feature = "open-table-tool")]
-    {
-        use wz_capi_pico::open_table::door::{
-            zext_open_table_from_config, zext_open_table_to_text,
-        };
-        // Z_CONFIG_PASSWORD_KEY.
-        const PASSWORD: u8 = 0x44;
-        told_by("zext_open_table_to_text", &|| {
-            // SAFETY: a table of its length, and a string of this frame that owns nothing.
-            unsafe {
-                let mut text = std::mem::zeroed();
-                zext_open_table_to_text(&mut text, std::ptr::from_ref(&later).cast(), len)
-            }
-        });
-        told_by("zext_open_table_from_config", &|| {
-            let mut cfg = config_of(&[(PASSWORD, c"a secret")]);
-            // SAFETY: a config and a slice of this frame, the one lent and the other owning nothing.
-            unsafe {
-                let mut table = std::mem::zeroed();
-                let lent = wz_capi_pico::z_config_loan(&cfg);
-                let made = zext_open_table_from_config(&mut table, lent, 0);
-                wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
-                made
-            }
-        });
-    }
     #[cfg(feature = "multicast-transport")]
     {
         use wz_capi_pico::open_declared::{zext_open, zext_open_options_t, ZEXT_OPEN_START_LATER};

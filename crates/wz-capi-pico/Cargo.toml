@@ -1821,9 +1821,11 @@ open-declared = ["wz-capi-coop?/close-undeclarations"]
 # states (`src/open_table.rs`), with no config text read on the device. Off by default, as zenoh-pico
 # has no such door; what the bytes state is held where a document's statements are.
 open-table = ["open-declared", "config-document"]
-# `open-table-tool`: `zext_open_table_from_config` and `zext_open_table_to_text`, those bytes made of
-# a config and told as text (`src/open_table/write.rs`, `src/open_table/text.rs`), for a program of the build. Off by default: a
-# library a device carries opens such bytes and makes none.
+# `open-table-tool`: what makes such bytes of a config and tells them as text (`src/open_table/tool.rs`,
+# with `write.rs` and `text.rs`), as Rust, for the host's library of tables (`wz-capi-open-table`).
+# No capability of the library: it adds no function a C program calls, so a build with it and one
+# without state the same conformance digest, and a table the host's library makes with
+# `ZEXT_OPEN_TABLE_BOUND` opens in the device's.
 open-table-tool = ["open-table"]
 # `close-keep-closing`: `zext_close` with `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) and a
 # `timeout_ms` other than 0, a close that waits for its session's threads under one deadline over

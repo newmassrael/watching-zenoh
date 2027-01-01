@@ -2970,8 +2970,7 @@ impl LinkKeys {
         peer_is_router: bool,
     ) {
         let named = self.names_by_ids(peer_is_router);
-        let of_dictionary = !sender_mapping || self.reads_by_ids();
-        if !of_dictionary || !named.is_some_and(|ids| ids.reserves(id)) {
+        if !named.is_some_and(|ids| ids.reserves(id)) || (sender_mapping && !self.reads_by_ids()) {
             return;
         }
         self.forget_request(rid);

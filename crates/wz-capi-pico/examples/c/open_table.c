@@ -5,35 +5,36 @@
  * A session opened from constant bytes in place of a config. The program does in one run what a
  * project does in two places:
  *
- *   1. where the device's program is built, a config is stated from a document, made into a table
- *      (zext_open_table_from_config), shown to a person as text (zext_open_table_to_text) and
- *      printed as a const array of C, in a union with the head of a table so that it lies as one
- *      does. A project compiles it into the device's program;
+ *   1. where the device's program is built, a config document is made into a table by the host's
+ *      library of tables (zext_tablegen_from_document), shown to a person as text
+ *      (zext_tablegen_to_text) and printed as a const array of C, in a union with the head of a
+ *      table so that it lies as one does. A project compiles it into the device's program;
  *   2. on the device, a session is opened from the table (zext_open_from), which hands it the one
  *      thing the document leaves to the device, its port, under the name the document gives it. No
  *      config text is read there. A dialling session then sends a sample to a subscriber on it.
  *
- * A config that states a password makes no table: a secret is brought by the device as the port is
- * here.
+ * A document that states a secret makes no table: a secret is brought by the device as the port is
+ * here. A device's program links the library it runs and not the host's; this one links both, as
+ * one process may.
  *
  * Given the path of a .json5 or .json document, the program does the first of the two with it and
  * ends, so it is the build's tool as it stands.
  *
- * Built against the library with the open-table-tool capability. A device's library needs
- * open-table alone.
+ * Built against the library with open-table, and against the host's library of tables
+ * (links-library), which takes the same capabilities.
  *
+ * links-library: zext_tablegen
  * expect-line: example-open-table: the text of the table names the port the device brings
- * expect-line: example-open-table: a config that states a password made no table
+ * expect-line: example-open-table: a document that states a secret made no table
  * expect-line: example-open-table: a sample crossed to the session opened from the table
- * requires: config-document
  * requires: open-table
- * requires: open-table-tool
  */
 
 #define EXAMPLE_NAME "example-open-table"
 
 #include <zenoh-pico.h>
 
+#include "zext_tablegen.h"
 #include "zext.h"
 
 #include "example_common.h"
@@ -54,35 +55,38 @@ static void on_sample(z_loaned_sample_t *sample, void *arg) {
     ex_counter_add(&heard, 1);
 }
 
-/* The table of what `config` states, in memory that may hold any type, its bytes in `len`; NULL when
- * none was made. The caller frees it. */
-static uint32_t *table_of(z_owned_config_t *config, size_t *len) {
-    z_owned_slice_t made;
-    z_result_t rc = zext_open_table_from_config(&made, z_config_loan(config), 0);
-    CHECK(rc == Z_OK, "no table was made of the config (rc %d)", (int)rc);
-    if (rc != Z_OK) return NULL;
-    *len = z_slice_len(z_slice_loan(&made));
+/* The table of what the `size` bytes of `document` state, in memory that may hold any type, its
+ * bytes in `len`; NULL when none was made. The caller frees it. */
+static uint32_t *table_of(const char *document, size_t size, size_t *len) {
+    char why[256];
+    zext_tablegen_result_t rc =
+        zext_tablegen_from_document(document, size, 0, NULL, 0, len, why, sizeof why);
+    CHECK(rc == ZEXT_TABLEGEN_OK, "no table was made of the document (rc %d): %s", (int)rc, why);
+    if (rc != ZEXT_TABLEGEN_OK) return NULL;
     uint32_t *table = (uint32_t *)malloc(*len);
-    if (table != NULL) memcpy(table, z_slice_data(z_slice_loan(&made)), *len);
-    z_slice_drop(z_slice_move(&made));
-    return table;
+    if (table == NULL) return NULL;
+    rc = zext_tablegen_from_document(document, size, 0, table, *len, len, why, sizeof why);
+    CHECK(rc == ZEXT_TABLEGEN_OK, "the table was not written (rc %d): %s", (int)rc, why);
+    if (rc == ZEXT_TABLEGEN_OK) return table;
+    free(table);
+    return NULL;
 }
 
 /* Prints what the table says, then the table as an array of C for a little-endian device. 1 when the
  * text names `value`, and when `value` is NULL. */
 static int print_table(const uint32_t *table, size_t len, const char *value) {
-    z_owned_string_t text;
-    z_result_t rc = zext_open_table_to_text(&text, table, len);
-    CHECK(rc == Z_OK, "the table was not told as text (rc %d)", (int)rc);
-    if (rc != Z_OK) return 0;
-    const char *told = z_string_data(z_string_loan(&text));
-    size_t told_len = z_string_len(z_string_loan(&text));
-    printf("%.*s", (int)told_len, told);
-    int named = value == NULL;
-    for (size_t at = 0; !named && at + strlen(value) <= told_len; at++) {
-        named = memcmp(told + at, value, strlen(value)) == 0;
+    size_t told_len = 0;
+    zext_tablegen_result_t rc = zext_tablegen_to_text(table, len, NULL, 0, &told_len);
+    char *told = rc == ZEXT_TABLEGEN_OK ? (char *)malloc(told_len) : NULL;
+    if (told != NULL) rc = zext_tablegen_to_text(table, len, told, told_len, &told_len);
+    CHECK(told != NULL && rc == ZEXT_TABLEGEN_OK, "the table was not told as text (rc %d)", (int)rc);
+    if (told == NULL || rc != ZEXT_TABLEGEN_OK) {
+        free(told);
+        return 0;
     }
-    z_string_drop(z_string_move(&text));
+    printf("%s", told);
+    int named = value == NULL || strstr(told, value) != NULL;
+    free(told);
 
     printf("static const union {\n    uint32_t words[%u];\n    zext_open_table_t head;\n} open_table = {{",
            (unsigned)(len / sizeof *table));
@@ -95,46 +99,44 @@ static int print_table(const uint32_t *table, size_t len, const char *value) {
 
 /* The first of the two alone, of the document at `path`. */
 static int tool(const char *path) {
-    z_owned_config_t config;
-    z_config_default(&config);
-    z_result_t rc = zext_config_apply_file(z_config_loan_mut(&config), path);
-    CHECK(rc == Z_OK, "the file %s was not taken (rc %d)", path, (int)rc);
-    if (rc == Z_OK) {
+    static char document[1 << 16];
+    FILE *file = fopen(path, "rb");
+    CHECK(file != NULL, "the file %s did not open", path);
+    if (file == NULL) return ex_finish();
+    size_t size = fread(document, 1, sizeof document, file);
+    int whole = size < sizeof document && ferror(file) == 0;
+    fclose(file);
+    CHECK(whole, "the file %s was not read whole", path);
+    if (whole) {
         size_t len = 0;
-        uint32_t *table = table_of(&config, &len);
+        uint32_t *table = table_of(document, size, &len);
         if (table != NULL) print_table(table, len, NULL);
         free(table);
     }
-    z_config_drop(z_config_move(&config));
     return ex_finish();
 }
 
 int main(int argc, char **argv) {
     if (argc > 1) return tool(argv[1]);
 
-    z_owned_config_t config;
-    z_config_default(&config);
-    z_result_t rc = zext_config_apply_document(z_config_loan_mut(&config), DOCUMENT);
-    CHECK(rc == Z_OK, "the document was not taken (rc %d)", (int)rc);
     size_t len = 0;
-    uint32_t *table = table_of(&config, &len);
-    z_config_drop(z_config_move(&config));
+    uint32_t *table = table_of(DOCUMENT, strlen(DOCUMENT), &len);
     CHECK(table != NULL, "there is no table to open from");
     if (table == NULL) return ex_finish();
     int named = print_table(table, len, "${device:port}");
     CHECK(named, "the text does not name the device's port");
     if (named) printf("%s: the text of the table names the port the device brings\n", EXAMPLE_NAME);
 
-    z_config_default(&config);
-    zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_PASSWORD_KEY, "written here");
-    z_owned_slice_t none;
-    rc = zext_open_table_from_config(&none, z_config_loan(&config), 0);
-    CHECK(rc == ZEXT_ERR_CONFIG_INVALID_VALUE, "a password in the config answered %d", (int)rc);
-    if (rc == ZEXT_ERR_CONFIG_INVALID_VALUE) {
-        printf("%s: a config that states a password made no table\n", EXAMPLE_NAME);
+    static const char SECRET[] =
+        "{ connect: { endpoints: [\"tcp/127.0.0.1:7447#connect_private_key_base64=c2VjcmV0\"] } }";
+    size_t none = 0;
+    char why[256];
+    zext_tablegen_result_t refused =
+        zext_tablegen_from_document(SECRET, strlen(SECRET), 0, NULL, 0, &none, why, sizeof why);
+    CHECK(refused == ZEXT_TABLEGEN_E_CONFIG, "a secret in the document answered %d", (int)refused);
+    if (refused == ZEXT_TABLEGEN_E_CONFIG) {
+        printf("%s: a document that states a secret made no table\n", EXAMPLE_NAME);
     }
-    z_slice_drop(z_slice_move(&none));
-    z_config_drop(z_config_move(&config));
 
     /* From here on what a device does. The table is read until the session is dropped, the port
      * during the open alone. */

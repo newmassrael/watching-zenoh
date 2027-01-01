@@ -900,12 +900,18 @@ zext_session_start(const z_loaned_session_t *session);
  * the library's log, in one line of level WARN for the whole close, and the
  * code is the same. The line tells three things apart:
  *   never left              the messages, and their bytes, that never left this
- *                           end, however the wait ended: they are lost.
- *   were not acknowledged   the bytes the link's stream took and the host of a
- *                           peer that lived when that limit came had not
- *                           acknowledged: whether they reach it is not known.
- *                           Where the system counts none, the line says that
- *                           nothing tells.
+ *                           end, however the wait ended: they are lost. The
+ *                           line says that the close of their session ended
+ *                           first, and no bytes where none could be counted (a
+ *                           declaration its link was never handed).
+ *   were not acknowledged   the bytes the link's stream took and the peer's
+ *                           host had not acknowledged before the link closed,
+ *                           at that limit or where the peer ended the link or
+ *                           fell silent first: whether they reach it is not
+ *                           known. A put answered 0 just as its peer ended the
+ *                           link is counted here. Where the system counts none,
+ *                           the line says of a peer that lives that nothing
+ *                           tells, and says nothing of one that ended.
  *   did acknowledge         what that host did acknowledge, which the peer's
  *                           program may not have read. It is said with the one
  *                           before it alone: no number tells it, and where a
@@ -925,14 +931,27 @@ zext_session_start(const z_loaned_session_t *session);
  * message arrived is known by an answer of the peer's alone.
  * ZEXT_CLOSE_REPORT_PENDING is a close's that returned before its last link
  * was let go of: one made in a callback of the session's, whose links go after
- * that callback returned.
+ * that callback returned, or one a thread stopped inside a call of the session
+ * outlasted. It is said too where such a thread keeps the numbers from being
+ * read; a further zext_close tells them once it went on.
  * @arm(single-threaded)
  * So may one made while another session of the program is open be: the reads of
  * that session let go of its links.
  * @arm-end
  * HOW LONG A CLOSE TAKES. A put another thread is waiting in as the close begins
  * is a part of what it waits for: it ends within the same limit and answers
- * ZEXT_ERR_SESSION_CLOSED where no link took it. Beside a peer that dialled in
+ * ZEXT_ERR_SESSION_CLOSED where no link took it. A thread the system stopped
+ * inside a call of the session is waited for no longer than that: the close
+ * returns, and that thread closes what it held as it goes on. Its put answers
+ * ZEXT_ERR_SESSION_CLOSED where it had not come to a link yet. One that had is
+ * written, and answers 0: the peer hears it, or a line of its own then says
+ * that it never left or was not acknowledged. z_session_drop waits for that
+ * thread, as the session's memory is in its hands. So does the undeclaration of
+ * each element of ext's array, as that entity's own undeclare function does.
+ * ZEXT_CLOSE_PENDING_REFUSE answers ZEXT_ERR_CLOSE_PENDING where such a thread
+ * kept what is owed from being read for the whole limit. A callback of the program's
+ * that runs still, or that a thread is about to make, is waited for to its end,
+ * whatever the limit. Beside a peer that dialled in
  * and does not end the stream by itself (a zenoh-pico in mode peer), a close
  * takes the whole limit even where the peer has read everything: the
  * close-confirm policy (zext_config_set_policy, "close-confirm") is "wait"

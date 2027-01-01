@@ -98,9 +98,11 @@ pub trait ResponseSink {
     }
 
     /// Close the window [`Self::begin_burst`] opened, if that call opened one, and send what it
-    /// gathered.
-    fn end_burst(&self, opened: bool) {
+    /// gathered: whether some of it found no room and waits in its frame, which a later send or the
+    /// end of a later burst sends, in its order.
+    fn end_burst(&self, opened: bool) -> bool {
         let _ = opened;
+        false
     }
 }
 
@@ -162,7 +164,7 @@ impl<S: ResponseSink + ?Sized> ResponseSink for &S {
     fn begin_burst(&self) -> bool {
         (**self).begin_burst()
     }
-    fn end_burst(&self, opened: bool) {
+    fn end_burst(&self, opened: bool) -> bool {
         (**self).end_burst(opened)
     }
 }
@@ -211,7 +213,7 @@ impl<L: ResponseSink, G: ResponseSink> ResponseSink for FaceSink<L, G> {
             Self::Group(sink) => sink.begin_burst(),
         }
     }
-    fn end_burst(&self, opened: bool) {
+    fn end_burst(&self, opened: bool) -> bool {
         match self {
             Self::Link(sink) => sink.end_burst(opened),
             Self::Group(sink) => sink.end_burst(opened),
@@ -355,7 +357,7 @@ impl<S: ResponseSink + ?Sized> ResponseSink for alloc::sync::Arc<S> {
     fn begin_burst(&self) -> bool {
         (**self).begin_burst()
     }
-    fn end_burst(&self, opened: bool) {
+    fn end_burst(&self, opened: bool) -> bool {
         (**self).end_burst(opened)
     }
 }
@@ -438,10 +440,11 @@ mod tests {
             true
         }
 
-        fn end_burst(&self, opened: bool) {
+        fn end_burst(&self, opened: bool) -> bool {
             if opened {
                 self.closed.set(self.closed.get() + 1);
             }
+            false
         }
     }
 

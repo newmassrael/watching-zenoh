@@ -2177,6 +2177,7 @@
 "C1det :: wz-capi-coop|src/lib.rs|tests::plain_put::a_put_with_no_link_up_is_answered_with_nothing_taken" = "replaced by tests::plain_put::a_put_with_no_link_up_is_refused_whatever_its_filter_held_back"
 "C1det :: wz-capi-coop|src/lib.rs|tests::region::a_parked_session_is_held_by_nobody_until_it_is_built_where_it_was_prepared" = "an open declares into the session it prepared: held by wz-capi-coop tests::region::a_prepared_session_is_built_of_what_was_declared_into_it"
 "C1det :: wz-capi-coop|src/lib.rs|tests::row_timers::a_silent_peer_is_held_through_half_its_lease_and_lost_within_two" = "a silent peer is lost within one lease; tests::row_timers::a_silent_peer_is_held_through_half_its_lease_and_lost_within_one holds it"
+"C1det :: wz-capi-coop|src/lib.rs|tests::short_writes::a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking_wait" = "replaced by tests::short_writes::a_clients_flush_whose_peer_reads_nothing_answers_sent_what_leaves_later"
 "C1det :: wz-capi-coop|src/lib.rs|tests::sim::a_named_seed_that_does_not_read_refuses_the_list" = "is wz-host-test-support's seeds::tests, in Layer C1"
 "C1det :: wz-capi-coop|src/lib.rs|tests::sim::a_run_takes_the_fixed_seeds_and_then_the_ones_it_names" = "is wz-host-test-support's seeds::tests, in Layer C1"
 "C1e :: wz-session-core|src/lib.rs|byte_cells::tests::a_heap_table_of_the_atomic_form_keeps_its_count_across_two_threads" = "under the model checker, as byte_cells::tests::schedules"

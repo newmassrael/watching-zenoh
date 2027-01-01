@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-capi-open-table -- the host's library that makes an open table of a config document and tells
+# one as text (`include/zext_tablegen.h`). It is a library of its own and not a function of the
+# device's (`wz-capi-pico`, which reads tables and makes none): it shares no type and no result
+# code with it, and it exports its own names alone, so a program may link both.
+#
+# What a table states is judged as an open judges a config, by the code of the device's library
+# built into this one. Build it with the capabilities of the library that is to open its tables:
+# a table of a part a library lacks is refused there, and a table made to open in one build alone
+# states the digest of this library's capabilities. The capabilities are the ABI crate's features,
+# named through the dependency (`--features abi/<name>`).
+[package]
+name = "wz-capi-open-table"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+# The library's file name, and the prefix of every name it exports: a neutral word in the
+# extension's namespace, since a package carries the library and its names as they are here.
+name = "zext_tablegen"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+# The SONAME, and the link that keeps the names of the code built in out of the exports.
+[build-dependencies]
+wz-cdylib-build = { path = "../wz-cdylib-build" }
+
+[features]
+default = ["abi/default"]
+
+[dependencies]
+abi = { package = "wz-capi-pico", path = "../wz-capi-pico", default-features = false, features = ["open-table-tool"] }
+# The diagnostics of the code built in, which say why a document was refused.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["log"] }
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }

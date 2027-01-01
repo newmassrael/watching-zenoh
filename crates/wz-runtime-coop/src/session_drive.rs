@@ -104,6 +104,12 @@ pub enum CloseTurn {
         /// When the link's close gives up, unless its stack takes bytes first.
         due_us: u64,
     },
+    /// As [`Self::Owes`], of a link no turn of whose close reads its peer, a datagram socket's: what
+    /// that one sends stays with the stack, so a wait for it would end at once each time.
+    OwesUnheard {
+        /// As of [`Self::Owes`].
+        due_us: u64,
+    },
     /// The link wrote all it held and its stream's sending half has ended; its reader reads and
     /// lets go of what its peer still sends until the peer's end of the stream, or until the link's
     /// stack holds nothing more for the peer and the peer was silent for longer than a live one is
@@ -111,7 +117,8 @@ pub enum CloseTurn {
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
     /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13), as the peer's next send
     /// to one let go of does; the peer's own stack may discard what its program had not read too, as
-    /// Windows's does.
+    /// Windows's does. Its reader is told so as well of a link that another thread is in a send on, which
+    /// this turn reached nothing of: a later one may.
     Reads {
         /// When the link lets go of its peer, unless it hears of it first.
         due_us: u64,
@@ -121,8 +128,9 @@ pub enum CloseTurn {
     /// ([`SessionDatagramLink::asking_turn`]), so a close that asks nothing makes neither.
     Asks,
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
-    /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
-    /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
+    /// later turn may, and the place's holder closes it whole as it lets go if none does. A view of a
+    /// face's place answers it (`crate::faces::SiteWire`); a link itself does to its reader, where
+    /// another receive runs on it, or where a send on it holds it still at the limit of the close.
     Held,
 }
 
@@ -156,6 +164,21 @@ pub struct CloseClock {
     stood_us: u64,
     /// The last reading.
     now_us: u64,
+}
+
+/// How many times in the lease a peer said the close that waits for it looks whether it was silent for
+/// all of it: nothing tells of a byte the peer's stack took, so each look hears of those since the one
+/// before, and a peer that falls silent is waited for at most that part of its lease past it.
+const SILENCE_LOOKS: u64 = 64;
+
+/// How long a close may rest without hearing of a peer that is given `silence_us` to be silent in.
+pub const fn hears_within_us(silence_us: u64) -> u64 {
+    let us = silence_us / SILENCE_LOOKS;
+    if us < CloseClock::TICK_US {
+        CloseClock::TICK_US
+    } else {
+        us
+    }
 }
 
 impl CloseClock {
@@ -196,7 +219,54 @@ impl CloseClock {
     /// told by that clock alone, and a wait that ends at once each time still ends the close.
     #[inline]
     pub fn waited(&mut self, bound_us: u64) {
-        self.stood_us = self.stood_us.saturating_add(bound_us.max(Self::TICK_US));
+        self.stood(bound_us.max(Self::TICK_US));
+    }
+
+    /// `us` passed since the last reading that the clock under this one may not have told.
+    fn stood(&mut self, us: u64) {
+        self.stood_us = self.stood_us.saturating_add(us);
+    }
+}
+
+/// The [`CloseClock`] of a close that rests until something comes: while the clock under it stands
+/// still it goes by what the rests took on the host's, since one that something ended says by its bound
+/// nothing of that. Counted a tick each instead, a peer that speaks without pause would have the close
+/// give up on it while it lives, and one that takes a little now and then would hold it for many times
+/// what it is given. Of a host that tells no time each such rest is counted so: no program moves the
+/// clock of such an image.
+pub struct RestClock {
+    clock: CloseClock,
+    host_us: fn() -> Option<u64>,
+    /// The host's time as the last rest was counted.
+    counted_us: Option<u64>,
+}
+
+impl RestClock {
+    /// The clock of a close whose first turn is made as the clock under it reads `clock_us`, on a host
+    /// whose time `host_us` tells, where it does.
+    pub fn begun_at(clock_us: u64, host_us: fn() -> Option<u64>) -> Self {
+        Self {
+            clock: CloseClock::begun_at(clock_us),
+            host_us,
+            counted_us: host_us(),
+        }
+    }
+
+    /// [`CloseClock::at`].
+    pub fn at(&mut self, clock_us: u64) -> u64 {
+        self.clock.at(clock_us)
+    }
+
+    /// A rest bounded at `bound_us` ended, something having come where `came`.
+    #[inline(never)]
+    pub fn rested(&mut self, bound_us: u64, came: bool) {
+        let now_us = (self.host_us)();
+        match (self.counted_us, now_us) {
+            // With what the turn before the rest took.
+            (Some(counted_us), Some(now_us)) => self.clock.stood(now_us.saturating_sub(counted_us)),
+            _ => self.clock.waited(if came { 0 } else { bound_us }),
+        }
+        self.counted_us = now_us;
     }
 }
 
@@ -370,6 +440,15 @@ impl TakeRest {
             more: None,
             by,
         }
+    }
+
+    /// Have the walk this is of, which took nothing yet, go on from what [`Self::unit`] was read of.
+    // Out of line: a walk goes on from a record alone, and what it puts here lies in the walk's frame.
+    #[inline(never)]
+    pub fn go_on(&mut self, unit: Option<HeldUnit>, unread: bool) {
+        self.record = unit.is_some() && !unread;
+        self.unit = unit;
+        self.unread = unread;
     }
 }
 
@@ -10606,6 +10685,33 @@ mod any_set_tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0, "CONTROL: held");
         drop(set);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod take_rest_tests {
+    use super::*;
+
+    /// A walk that goes on holds the unit it ended at a record of as one with a record in it, or the
+    /// one behind as not read, and stays its reader's. CONTROL: a walk that goes on from no unit holds
+    /// no record. Turned red by a go-on that leaves the reader out, or that takes an unread unit for
+    /// one with a record (`TakeRest::go_on`).
+    #[test]
+    fn a_walk_that_goes_on_keeps_its_reader() {
+        let bytes = [0u8; 4];
+        // SAFETY: the bytes outlive the unit, and no link writes them.
+        let unit = unsafe { HeldUnit::at(&bytes, bytes.len()) };
+        for (held, unread, record) in [
+            (Some(unit), false, true),
+            (Some(unit), true, false),
+            (None, false, false),
+        ] {
+            let mut rest = TakeRest::walked_by(WalkedBy::WAITER);
+            rest.go_on(held, unread);
+            assert_eq!((rest.record, rest.unread), (record, unread));
+            assert_eq!(rest.unit.map(HeldUnit::used), held.map(HeldUnit::used));
+            assert_eq!(rest.by, WalkedBy::WAITER);
+        }
     }
 }
 

@@ -1108,7 +1108,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         if now_us < due_us {
             peer.close.due_us.set(due_us);
-            return CloseTurn::Owes { due_us };
+            return CloseTurn::OwesUnheard { due_us };
         }
         peer.close.due_us.set(CLOSE_ENDED);
         peer.close.len.store(0, Ordering::Release);
@@ -1116,7 +1116,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         {
             let left = self.end_kept(peer);
             #[cfg(not(feature = "link-loss-count"))]
-            super::tell_close_left(left, super::Unacknowledged::NONE, LIMIT_US);
+            super::tell_close_left(left, super::Unacknowledged::NONE, true);
             #[cfg(feature = "link-loss-count")]
             let _ = left;
         }
@@ -1140,7 +1140,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let mut stack_us = 0u64;
         loop {
             let now_us = clock.at(stack_us);
-            let CloseTurn::Owes { due_us } = self.close_datagram_turn(peer, now_us) else {
+            let CloseTurn::OwesUnheard { due_us } = self.close_datagram_turn(peer, now_us) else {
                 return;
             };
             let left_us = due_us.min(bound_us).saturating_sub(now_us);

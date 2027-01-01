@@ -3402,6 +3402,17 @@ impl<
         self.facts().generation == generation && !self.has_ended()
     }
 
+    /// A get is asked of the group through `push`: behind a JOIN where a member left one before it with no
+    /// word (`MulticastDispatcher::asks_members`).
+    #[cfg(feature = "query")]
+    #[inline]
+    pub(super) fn asks_behind_join(&self, push: &GroupTx<K, C>) {
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
+        if (self.table()).is_some_and(|table| table.asks_members(now_ms)) {
+            push.ask_join_ahead();
+        }
+    }
+
     /// How many members the group holds now, each of which owes a get asked of the group one Final, at
     /// however many addresses it stands (`MulticastDispatcher::members_met`).
     #[cfg(feature = "query")]
@@ -4957,7 +4968,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         if self.let_go_by() {
-            self.ask_past_the_lease();
+            self.ask_join_ahead();
         }
         let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
         let sent = if !self.cells().awaits(near_a_join) {
@@ -5182,11 +5193,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// Ask a JOIN of the message under way, by whose time the members may have let go of this node, behind what the link keeps, whose numbers it states. Until it leaves, it stays asked
-    /// ([`JOIN_ASKED`]), and the silence it ends goes on ([`Self::join_at_once`]).
+    /// Ask a JOIN of the message under way, which goes ahead of it behind what the link keeps, whose
+    /// numbers it states: where by its time the members may have let go of this node, or where a member
+    /// may not know this node that it asks ([`GroupFace::asks_behind_join`]). Until it leaves, it stays
+    /// asked ([`JOIN_ASKED`]), and the silence it ends goes on ([`Self::join_at_once`]).
     #[cold]
     #[inline(never)]
-    fn ask_past_the_lease(&self) {
+    fn ask_join_ahead(&self) {
         if !self.cells().awaits(JOIN_ASKED) {
             self.drive_held();
             self.cells().ask_join();
@@ -5204,7 +5217,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(always)]
     pub(super) fn join_if_awaited(&self) -> bool {
         if self.let_go_by() {
-            self.ask_past_the_lease();
+            self.ask_join_ahead();
         }
         !self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) || self.join_met()
     }
@@ -9163,20 +9176,20 @@ impl<
     /// room to be told the rest: a declaration it was never told ([`HELD`]), or a datagram its link
     /// keeps, offered again here (`GroupTx::keeps_refused`) under the row's send place, which `key`
     /// names and is waited for. None on a link that carries nothing any more.
+    #[cfg(not(wz_close_hands_on))]
     pub(super) fn waits_for_room(&self, key: PlaceKey<'_>) -> bool {
-        if !(self.place()).is_some_and(|place| place.holds() && place.carries()) {
-            return false;
-        }
-        let notes = self.notes();
-        if notes.cells().holds_declarations() {
-            return true;
+        if let Some(waits) = self.waits_untold() {
+            return waits;
         }
         #[cfg(feature = "multicast-send-hold")]
         {
             let mut keeps = false;
             let take = PlaceTake::Hold;
-            let _lent =
-                notes.lend_row(take, key, LendTx::new(&mut |tx| keeps = tx.keeps_refused()));
+            let _lent = (self.notes()).lend_row(
+                take,
+                key,
+                LendTx::new(&mut |tx| keeps = tx.keeps_refused()),
+            );
             keeps
         }
         #[cfg(not(feature = "multicast-send-hold"))]
@@ -9184,6 +9197,32 @@ impl<
             let _ = key;
             false
         }
+    }
+
+    /// Whether the group's session waits for its link's room to be told the rest, as it does by what its
+    /// row keeps or by a datagram its link keeps, offered again through `tx`, the send part the caller
+    /// holds the row's send place of.
+    #[cfg(wz_close_hands_on)]
+    pub(super) fn waits_for_room_of(&self, tx: &GroupTx<K, C>) -> bool {
+        self.waits_untold().unwrap_or_else(|| {
+            #[cfg(feature = "multicast-send-hold")]
+            let keeps = tx.keeps_refused();
+            #[cfg(not(feature = "multicast-send-hold"))]
+            let keeps = {
+                let _ = tx;
+                false
+            };
+            keeps
+        })
+    }
+
+    /// Whether the group waits for room by what its row keeps alone: never on a link that carries
+    /// nothing any more, and for a declaration it was never told. `None` where its link says.
+    fn waits_untold(&self) -> Option<bool> {
+        if !(self.place()).is_some_and(|place| place.holds() && place.carries()) {
+            return Some(false);
+        }
+        self.notes().cells().holds_declarations().then_some(true)
     }
 
     /// Whether the group's link lies on a transport of the program's, whose room comes of the

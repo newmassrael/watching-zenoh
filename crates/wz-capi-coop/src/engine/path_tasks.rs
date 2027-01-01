@@ -821,7 +821,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "task-deadlines"))]
             let reader = self.past_a_stop();
             #[cfg(feature = "task-deadlines")]
-            let reader = self.past_a_stop(None);
+            let reader = self.past_a_stop(&super::StopBy::within_ms(0));
             if reader.is_err() {
                 return;
             }
@@ -937,7 +937,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         stopped: Option<usize>,
         waits: bool,
-        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+        #[cfg(feature = "task-deadlines")] by: &super::StopBy,
     ) -> StopEnded {
         #[cfg(feature = "task-deadlines")]
         let mut ended = true;
@@ -975,7 +975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // No start or arm begins while the stop is under way, so the place is the
                     // stop's to put the thread back in.
                     #[cfg(feature = "task-deadlines")]
-                    if let Err(thread) = thread.join_by(by) {
+                    if let Err(thread) = thread.join_by(by.deadline()) {
                         lock(&task.held).run = Some(PathRun::Own(thread, id));
                         ended = false;
                     }
@@ -996,7 +996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(feature = "task-deadlines")]
                         {
-                            if by.is_some_and(|by| by.passed()) {
+                            if by.passed() {
                                 ended = false;
                                 break;
                             }
@@ -1340,7 +1340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "task-deadlines"))]
         self.stop_path_tasks(Some(run), true);
         #[cfg(feature = "task-deadlines")]
-        assert!(self.stop_path_tasks(Some(run), true, None));
+        assert!(self.stop_path_tasks(Some(run), true, &super::StopBy::within_ms(0)));
     }
 }
 

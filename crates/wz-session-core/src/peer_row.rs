@@ -228,6 +228,12 @@ impl<W: WordCell, N: Default> PeerCommon<W, N> {
         self.heard_ms.store(now_ms, Ordering::Relaxed);
     }
 
+    /// When the peer was heard last, cut to a word of 32 bits.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn heard_at(&self) -> u32 {
+        self.heard_ms.load(Ordering::Relaxed) as u32
+    }
+
     /// Hold the peer to `lease_ms` from now on: a lease adopted, or restated by a JOIN.
     pub fn hold_to(&self, lease_ms: u64) {
         let markers = self.terms.load(Ordering::Relaxed) & MARKERS;

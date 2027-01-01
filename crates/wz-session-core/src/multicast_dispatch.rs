@@ -966,6 +966,47 @@ const _: () = {
     assert!(NextAsk::PAUSES * NextAsk::MADE <= NextAsk::MADES);
 };
 
+/// The first get asked of the group that a member may have left with no word, and how many JOINs went
+/// ahead of others since ([`MulticastDispatcher::asks_members`]): in the milliseconds of the session's
+/// clock cut to the word, the count in the low bits of it, so the get is read as asked up to 7 ms earlier.
+struct Unanswered(AtomicU32);
+
+impl Unanswered {
+    const JOINS: u32 = 0b111;
+    /// How long a member has to answer the first.
+    const ANSWERS_MS: u32 = 2 * JOIN_APART_MS as u32;
+
+    const fn none() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    /// When that get was asked, where the next is late enough behind it at `now_ms` to go behind a JOIN:
+    /// twice as late after each.
+    #[inline]
+    fn is_late(&self, now_ms: u64) -> Option<u32> {
+        let held = self.0.load(Ordering::Relaxed);
+        let (asked_ms, joins) = (held & !Self::JOINS, held & Self::JOINS);
+        let waited_ms = (now_ms as u32).wrapping_sub(asked_ms);
+        (waited_ms >= Self::ANSWERS_MS << joins).then_some(asked_ms)
+    }
+
+    /// Count a JOIN ahead of the next get: `false` once the word counts no more, and none goes.
+    fn joins(&self) -> bool {
+        let held = self.0.load(Ordering::Relaxed);
+        let counted = held & Self::JOINS != Self::JOINS;
+        if counted {
+            self.0.store(held.wrapping_add(1), Ordering::Relaxed);
+        }
+        counted
+    }
+
+    /// Every member answered those before the one asked at `now_ms`.
+    fn asked(&self, now_ms: u64) {
+        self.0
+            .store(now_ms as u32 & !Self::JOINS, Ordering::Relaxed);
+    }
+}
+
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
 /// One met at an address no member stood at is answered at once, whatever its id, whenever the last
 /// answer left: it heard none of them, and its first ask ends with no answer where the members it
@@ -1690,6 +1731,8 @@ pub struct MulticastDispatcher<
     // In the 16 bits that name a row, beside the two counts of rows above: a count of 32 took the
     // table a word further.
     seated: u16,
+    /// The gets the members may have left with no word.
+    unanswered: Unanswered,
     /// §5.21 routing-namespace — the per-session EGRESS prefix (the master
     /// namespace value). `None` until [`Self::set_namespace`] installs it at
     /// bring-up (mirrors the unicast `SessionLinkActions::set_namespace`
@@ -2350,6 +2393,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 join_refusals: _,
                 incompatible_joins: _,
                 seated: _,
+                unanswered: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
@@ -2395,6 +2439,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             addr_of_mut!((*at).seated).write(0);
+            addr_of_mut!((*at).unanswered).write(Unanswered::none());
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
@@ -3402,6 +3447,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             join_refusals,
             incompatible_joins,
             seated: _,
+            unanswered,
             #[cfg(feature = "routing-namespace")]
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
@@ -3436,6 +3482,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *owed_release = false;
         *owes_join = JoinDebt::none();
         ask_ms.store(0, Ordering::Relaxed);
+        *unanswered = Unanswered::none();
         *join_refusals = 0;
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]

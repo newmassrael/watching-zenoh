@@ -3237,6 +3237,8 @@ struct Unmet {
     knows: Vec<u8>,
     /// Up to where of the group's datagrams it read.
     at: usize,
+    /// Whether the network loses what it says.
+    unheard: bool,
 }
 
 #[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
@@ -3253,11 +3255,15 @@ impl Unmet {
             next: 2,
             knows: Vec::new(),
             at: network.datagrams.lock().unwrap().len(),
+            unheard: false,
         }
     }
 
     /// Hand `datagram` to each session.
     fn hands(&self, network: &Network, datagram: &[u8]) {
+        if self.unheard {
+            return;
+        }
         let joined = network.joined.lock().unwrap();
         let sessions: Vec<_> = joined.iter().map(|joined| joined.member).collect();
         drop(joined);
@@ -3439,6 +3445,164 @@ fn is_drawn_out(was: Option<u8>) {
         }
         assert!(came >= 3, "CONTROL: {came}, seed {seed:#x}");
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// A member of zenoh-pico whose network was cut for 300 ms opens again at another address, and the group
+/// loses what it says for 200 ms, its JOIN and its declarations in it. It reads nothing of a session it
+/// heard no JOIN of, and says nothing of itself before its own next JOIN, which does not come here. What
+/// the session asks goes behind a JOIN once the member it was leaves a get with no word, so each get
+/// asked from [`ANSWERED_MS`] after its return on is answered, whenever the session's own beacon falls,
+/// and though it hears nothing either until the first such JOIN went. It returns by the id it had and, as
+/// zenoh-pico does where no id is set, by another. The CONTROLs are that it answers before the cut, and
+/// how often the session's next beacon is further away than that. Turned red by a get asked behind no
+/// JOIN where an earlier one went unanswered (`MulticastDispatcher::asks_members`), or by one JOIN alone.
+/// Run under each seed of `SEEDS`.
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+#[test]
+fn a_member_back_from_a_cut_answers_soon_whenever_the_next_beacon_is() {
+    use wz_capi_port::GetOf;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyKind;
+    const JOIN_MS: u64 = 2_500;
+    const CUT_MS: u64 = 300;
+    const LOST_MS: u64 = 200;
+    const DEAF_MS: u64 = 300;
+    const ANSWERED_MS: u64 = 900;
+    const ASKS_EACH_MS: u64 = 100;
+    const ASKS_UNTIL_MS: u64 = 2_000;
+    /// How long a get waits: by another id the member it was owes each an end for its lease.
+    const GET_MS: u32 = 1_000;
+    let mut ask = QueryOptions::get();
+    ask.allowed_destination = Locality::Remote;
+    ask.timeout_ms = GET_MS;
+    let answers = |heard: &Heard| {
+        let heard = heard.lock().unwrap();
+        heard.0.iter().any(|(kind, _)| *kind == ReplyKind::Put)
+    };
+    let scenes = [STOCK, STOCK - 1].into_iter().flat_map(|was| {
+        [0, DEAF_MS].into_iter().flat_map(move |deaf_ms| {
+            (0..JOIN_MS)
+                .step_by(250)
+                .map(move |past_ms| (was, deaf_ms, past_ms))
+        })
+    });
+    let scenes: Vec<_> = scenes.collect();
+    each_seed(|seed| {
+        let (mut wrong, mut far) = (Vec::new(), 0);
+        for &(was, deaf_ms, past_ms) in &scenes {
+            let case = format!("was {was}, deaf {deaf_ms}, {past_ms}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let mut config = member_config(1, GROUP);
+            config.groups[0].profile.join_interval_ms = JOIN_MS;
+            config.groups[0].profile.lease_ms = 4 * JOIN_MS;
+            let session = turns.open(&network, 1, config).expect("it joins");
+            let asks = || get(&session, Unmet::ASKED, GetOf::Query(ask.ask()));
+            let mut member = Unmet::opens(&network, was, "udp/192.0.3.1:7447".to_owned());
+            member.hands(&network, &beacon_at(was, member.next));
+            let (mut beacons, mut beacon_ms) = (0, 0);
+            let mut before = Vec::new();
+            let asks_from_ms = 2 * JOIN_MS + past_ms;
+            let cut_from_ms = asks_from_ms + JOIN_MS / 2;
+            for ms in 0..cut_from_ms {
+                if ms >= asks_from_ms && ms % ASKS_EACH_MS == 0 && before.len() < 5 {
+                    before.push(asks());
+                }
+                turns.turn_of(3, 1);
+                member.turn(&network);
+                let left = network.beacons.lock().unwrap().len();
+                if left != beacons {
+                    (beacons, beacon_ms) = (left, ms);
+                }
+            }
+            assert!(before.iter().all(answers), "CONTROL: {case}");
+            turns.for_ms(CUT_MS);
+            far += usize::from(beacon_ms + JOIN_MS > cut_from_ms + CUT_MS + ANSWERED_MS);
+            let mut node = Unmet::opens(&network, STOCK, super::group_stack::source(STOCK));
+            let mut gets = Vec::new();
+            for ms in 0..ASKS_UNTIL_MS + u64::from(GET_MS) + 100 {
+                if ms < ASKS_UNTIL_MS && ms % ASKS_EACH_MS == 0 {
+                    gets.push((ms, asks()));
+                }
+                turns.turn_of(3, 1);
+                node.unheard = ms < LOST_MS;
+                if ms < deaf_ms {
+                    node.at = network.datagrams.lock().unwrap().len();
+                }
+                node.turn(&network);
+            }
+            SessionDrive::close(&*session);
+            let late = gets
+                .iter()
+                .filter(|(ms, heard)| *ms >= ANSWERED_MS && !answers(heard))
+                .map(|(ms, _)| *ms)
+                .collect::<Vec<_>>();
+            if !late.is_empty() {
+                wrong.push(format!("{late:?}: {case}"));
+            }
+        }
+        assert!(far * 2 >= scenes.len(), "CONTROL: {far}, seed {seed:#x}");
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// A get goes behind a JOIN of the session's own where a member left one unanswered, and behind none
+/// where each is answered: in a group asked every 200 ms, a member that answers has the session say as
+/// many JOINs as its interval has it say, and one that is gone no more than a few beside them until its
+/// lease ends, as each waits twice as long as the one before. The CONTROL is that the first is answered
+/// all along. Turned red by a JOIN ahead of each get (`MulticastDispatcher::asks_members`), or by one that
+/// waits no longer than the one before.
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+#[test]
+fn a_member_that_answers_no_get_has_a_few_joins_said() {
+    use wz_capi_port::GetOf;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    const JOIN_MS: u64 = 2_500;
+    const LEASE_MS: u64 = 4 * JOIN_MS;
+    /// One at twice [`JOIN_APART_MS`] of silence, and at each double of it within the lease.
+    const AHEAD: usize = 6;
+    const ASKS_EACH_MS: u64 = 200;
+    let mut ask = QueryOptions::get();
+    ask.allowed_destination = Locality::Remote;
+    ask.timeout_ms = 1_000;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = LEASE_MS;
+        let session = turns.open(&network, 1, config).expect("it joins");
+        let mut member = Unmet::opens(&network, STOCK, super::group_stack::source(STOCK));
+        member.hands(&network, &beacon_at(STOCK, member.next));
+        for _ in 0..2 * JOIN_MS {
+            turns.turn_of(3, 1);
+            member.turn(&network);
+        }
+        let mut joins = [0; 2];
+        for (joins, answers) in joins.iter_mut().zip([true, false]) {
+            let begun = network.beacons.lock().unwrap().len();
+            for ms in 0..LEASE_MS - 100 {
+                if ms % ASKS_EACH_MS == 0 {
+                    let _ = get(&session, Unmet::ASKED, GetOf::Query(ask.ask()));
+                }
+                turns.turn_of(3, 1);
+                if answers {
+                    let said = member.next;
+                    member.turn(&network);
+                    let heard = ms % ASKS_EACH_MS != 0 || member.next > said;
+                    assert!(heard, "CONTROL: {ms}");
+                }
+            }
+            *joins = network.beacons.lock().unwrap().len() - begun;
+        }
+        SessionDrive::close(&*session);
+        let by_interval = (LEASE_MS / JOIN_MS) as usize;
+        assert!(joins[0] <= by_interval, "{joins:?}, seed {seed:#x}");
+        assert!(joins[1] > by_interval, "{joins:?}, seed {seed:#x}");
+        assert!(joins[1] <= by_interval + AHEAD, "{joins:?}, seed {seed:#x}");
     });
 }
 
