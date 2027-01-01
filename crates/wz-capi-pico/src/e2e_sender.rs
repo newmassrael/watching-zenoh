@@ -393,7 +393,7 @@ unsafe fn protect_door(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_e2e_sender_get_next(
+pub unsafe extern "C" fn zext_e2e_sender_get_next_counter(
     this_: *const zext_loaned_e2e_sender_t,
     stream: usize,
     out: *mut u64,

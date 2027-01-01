@@ -466,8 +466,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_frame_size(
 /* The number the next message carries, written to out (zeroed on every error).
  * Z_OK; ZEXT_ERR_NOT_FOUND when the largest was sent and the sender does not
  * restart; ZEXT_ERR_NULL for a NULL or dropped sender or a NULL out. Since
- * revision @abi-revision(one-value-by-its-code). */
-ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_next(
+ * revision @abi-revision(renamed-past-a-changed-answer). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_next_number(
     const zext_loaned_transfer_sender_t *this_, uint64_t *out);
 
 /* Make value the number the next message carries; a value past the transfer
@@ -548,7 +548,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_split_t)(
     zext_transfer_result_t *result, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_frame_size_t)(
     const zext_loaned_transfer_sender_t *this_, size_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_next_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_next_number_t)(
     const zext_loaned_transfer_sender_t *this_, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_set_next_t)(
     zext_loaned_transfer_sender_t *this_, uint64_t value);
