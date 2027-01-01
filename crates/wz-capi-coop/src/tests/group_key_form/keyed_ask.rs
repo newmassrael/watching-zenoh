@@ -264,3 +264,50 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
         }
     });
 }
+
+/// What a member holds on such a key stays known to a session no write filter of which counts it, whose
+/// asks are not for it: the answers that leave it out end nothing. The CONTROL is a subscriber on a key
+/// `**` is for, which the answers leave out as its node took it back unheard. Turned red by a row let go of
+/// by an ask that was not for it (`Session::mark_asked`).
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
+    each_seed(|seed| {
+        for (key, stays) in [("lab/plain/one", false), ("lab/@own/one", true)] {
+            let case = format!("{key} (seed {seed:#x})");
+            let world = World::new(seed);
+            let told = GroupDeclarations::Entities;
+            let session =
+                (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
+            let matches = || {
+                let plane = wz_capi_port::FilterPlane::Subscribers;
+                session.matching_status(plane, key, Locality::Remote)
+            };
+            let mut node = Node {
+                world: &world,
+                next: 0,
+            };
+            node.joins();
+            node.says(holds(key));
+            assert_eq!(matches(), Some(true), "CONTROL: {case}");
+            let _ = asked(&world);
+            // What it says next goes unheard.
+            node.next += 1;
+            let mut answered = 0;
+            for turn in 0..LEASE_MS / 100 {
+                if turn % 20 == 0 {
+                    node.joins();
+                }
+                world.turns.for_ms(100);
+                for ask in asked(&world) {
+                    assert!(!stays || !ask.is_for(key), "{ask:?}, {case}");
+                    node.says(fx::answering(fx::declare(fx::decl_final()), ask.id));
+                    answered += usize::from(ask.subscribers);
+                }
+            }
+            assert!(answered != 0, "CONTROL: asked, {case}");
+            assert_eq!(matches(), Some(stays), "{case}");
+            close(&[&session]);
+        }
+    });
+}
