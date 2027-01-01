@@ -6033,7 +6033,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::lock`] within `wait_ns` of waiting in the lock's line (`RawMutex::try_lock_for`):
     /// `None` once that time ran out with another thread holding the session.
-    #[cfg(wz_session_turns)]
+    #[cfg(any(wz_session_turns, all(wz_close_hands_on, feature = "link-facts")))]
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn lock_within(&self, wait_ns: u64) -> Option<CoreGuard<'_, L, C, Abi>> {
         #[cfg(all(test, feature = "std"))]
@@ -34755,7 +34755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn close(&self) {
         self.close_by(
             #[cfg(wz_close_hands_on)]
-            true,
+            Some(self.close_wait_us()),
         );
     }
 
@@ -34764,13 +34764,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg_attr(not(wz_close_hands_on), inline(always))]
     pub(crate) fn close_to_the_end(&self) {
         #[cfg(wz_close_hands_on)]
-        self.close_by(false);
+        self.close_by(None);
         #[cfg(not(wz_close_hands_on))]
         self.close();
     }
 
-    /// The body of [`Self::close`] and of [`Self::close_to_the_end`], which `gives_up` tells apart.
-    fn close_by(&self, #[cfg(wz_close_hands_on)] gives_up: bool) {
+    /// The body of [`Self::close`] and of [`Self::close_to_the_end`], which gives up on nothing: the
+    /// other does `within` its time.
+    fn close_by(&self, #[cfg(wz_close_hands_on)] within: Option<u64>) {
         if self.standing.over() {
             return;
         }
@@ -34779,6 +34780,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.mark_closed_to_the_program();
         // Ahead of the close's first wait.
         self.rooms.waits().close_began();
+        #[cfg(wz_close_hands_on)]
+        let given_us = within.unwrap_or_else(|| self.close_wait_us());
+        #[cfg(not(wz_close_hands_on))]
         let given_us = self.close_wait_us();
         // Told before the close waits for anything a send holds, with nothing of the session taken.
         #[cfg(wz_close_bounds_sends)]
@@ -34788,7 +34792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = &mut self.close_waits(
             given_us,
             #[cfg(wz_close_hands_on)]
-            gives_up,
+            within.is_some(),
         );
         #[cfg(not(wz_close_waits_place))]
         let wait = &mut direct::HoldersWait::new();
@@ -35502,15 +35506,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session marked closing under that same hold, so a get asked after the reading is refused
     /// as on a closed session and the close ends none. `Err` with nothing done, the session as
     /// it was, while something is owed; a session closed already is closed again, as
-    /// [`Self::close`] is idempotent.
+    /// [`Self::close`] is idempotent. `Err` too where another thread holds the session for all of the
+    /// time a close is given, so nothing is known of what it owes; the close is given what the reading
+    /// left.
     pub fn close_if_settled(&self) -> Result<(), CloseUnsettled> {
+        #[cfg(wz_close_hands_on)]
+        let wait = &mut self.close_waits(self.close_wait_us(), true);
+        #[cfg(not(wz_close_hands_on))]
+        let wait = &mut direct::HoldersWait::new();
         {
-            let guard = self.lock_called();
+            let guard = self.lock_by(wait).ok_or(CloseUnsettled)?;
             if !guard.0.engine.released && self.owes_the_program(&guard.0) {
                 return Err(CloseUnsettled);
             }
             self.closing.store(true, Ordering::Release);
         }
+        #[cfg(wz_close_hands_on)]
+        self.close_by(Some(self.left_of(self.close_wait_us(), wait)));
+        #[cfg(not(wz_close_hands_on))]
         self.close();
         Ok(())
     }
