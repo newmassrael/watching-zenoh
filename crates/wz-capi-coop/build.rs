@@ -1439,11 +1439,7 @@ fn main() {
     // So do a group's sends behind each JOIN its members know this node anew by
     // (`GroupTx::say_tokens_first`), where that JOIN leaves under the row's own place.
     println!("cargo:rustc-check-cfg=cfg(wz_group_tokens_first)");
-    if tokens_first
-        && face_places
-        && set("CARGO_FEATURE_GROUP")
-        && set("CARGO_FEATURE_INTEREST_ANSWER")
-    {
+    if tokens_first && face_places && set("CARGO_FEATURE_GROUP") {
         println!("cargo:rustc-cfg=wz_group_tokens_first");
     }
     if state_turns || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {

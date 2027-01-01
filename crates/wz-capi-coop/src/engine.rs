@@ -16980,7 +16980,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// Whether the session holds a token the group whose row lies at `at` is told of: `None` for a group
     /// no member asks for them, whose dialect answers no Interest.
-    #[cfg(all(feature = "group", feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(all(feature = "group", feature = "liveliness"))]
     fn holds_tokens_of(&self, at: usize) -> Option<bool>
     where
         C: Clone;
@@ -17384,7 +17384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
     }
 
-    #[cfg(all(feature = "group", feature = "interest-answer", feature = "liveliness"))]
+    #[cfg(all(feature = "group", feature = "liveliness"))]
     fn holds_tokens_of(&self, at: usize) -> Option<bool>
     where
         C: Clone,

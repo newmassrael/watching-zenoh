@@ -1217,6 +1217,12 @@ const JOIN_GOES_ALONG: u8 = 0;
 /// A JOIN asked of the session (`RowCells::ask_join`) that has not left: the next message or the
 /// session's next step sends it, whichever comes first.
 const JOIN_ASKED: u8 = 128;
+/// What is sent waits for the session's tokens (`GroupTx::hold_sends`): beside the marks of a JOIN, so that
+/// each message asks of both at once.
+#[cfg(wz_group_tokens_first)]
+const SENDS_HELD: u8 = 64;
+#[cfg(not(wz_group_tokens_first))]
+const SENDS_HELD: u8 = 0;
 /// What the group owes waits for its socket's room (`RowCells::for_room`).
 const NO_ROOM: u8 = 1;
 /// The host was asked for the group's interface for the JOIN that is yet to leave.
@@ -1242,6 +1248,7 @@ const _: () = {
         JOIN_AWAITED,
         JOIN_GOES_ALONG,
         JOIN_ASKED,
+        SENDS_HELD,
     ]));
     assert!(are_apart(&[
         NO_ROOM,
@@ -1261,6 +1268,7 @@ const _: () = {
         GETS_DUE,
         TOKENS_FIRST,
         TOKENS_OWED,
+        GIVES_UP,
     ]));
 };
 
@@ -1290,6 +1298,9 @@ const TOKENS_FIRST: u8 = 1 << 4;
 /// That JOIN left, and the walk that says them is yet to begin (`GroupTx::say_tokens_first`).
 #[cfg(wz_group_tokens_first)]
 const TOKENS_OWED: u8 = 1 << 5;
+/// The put sent now comes back no more (`GroupTx::gives_up`).
+#[cfg(wz_group_tokens_first)]
+const GIVES_UP: u8 = 1 << 6;
 /// A liveliness subscriber hears the group's tokens from here on.
 #[cfg(feature = "liveliness")]
 const HEEDS: u8 = 1;
@@ -4842,11 +4853,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 hand.sent();
                 continue;
             }
-            #[cfg(wz_group_tokens_first)]
-            if self.holds_sends() {
-                past.add(put.written.send.priority);
-                continue;
-            }
             if super::direct::goes_behind_a_chain(&self.actions, &put) {
                 break;
             }
@@ -4869,6 +4875,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 {
                     past.add(put.written.send.priority);
                     hand.note_offered();
+                    continue;
+                }
+                // Behind the session's tokens it is not offered (`Self::settle_join`).
+                #[cfg(wz_group_tokens_first)]
+                PushOutcome::Congested if self.cells().awaits(SENDS_HELD) => {
+                    past.add(put.written.send.priority);
                     continue;
                 }
                 _ => self.cells().count_told_drop(),
@@ -5025,7 +5037,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if self.let_go_by() {
             self.ask_join_ahead();
         }
-        let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
+        let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG | SENDS_HELD;
         let settled = if !self.cells().awaits(near_a_join) {
             Ok((ask, false))
         } else {
@@ -5073,6 +5085,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         message: &OutboundMessage<'_>,
         ask: RoomAsk,
     ) -> Result<(RoomAsk, bool), PushOutcome> {
+        // Neither sent nor counted: a put whose wait is spent is offered once more, and one laid stays so.
+        #[cfg(wz_group_tokens_first)]
+        if ask == RoomAsk::Spent
+            && message.told == wz_session_core::transport_tx::LossAnswer::ByPolicy
+            && (self.comes_back() || self.sends_one_laid())
+        {
+            return Err(self.actions.refuse_message(message, RoomAsk::Tries));
+        }
         let goes = self.join_if_awaited() || self.keeps_a_chain();
         let offered = goes.then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
@@ -5679,6 +5699,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if dropped && ask == RoomAsk::Tries {
             return None;
         }
+        #[cfg(wz_group_tokens_first)]
+        if dropped && ask == RoomAsk::Spent && self.comes_back() {
+            return None;
+        }
         let tells = dropped && self.actions.params.tx_queue.held_drop.tells();
         let refused = cfg!(all(wz_face_places, wz_send_waits))
             && tells
@@ -6056,7 +6080,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(wz_group_tokens_first)]
         if tokens_first {
             self.cells().set_tokens_mark(TOKENS_OWED, true);
-            self.actions.hold_sends(true);
+            self.hold_sends(true);
             // Whoever sent the JOIN may leave them to the row's next turn.
             self.arm_row();
         }
@@ -6618,7 +6642,48 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Whether what is sent on the group waits for the session's tokens.
     #[cfg(wz_group_tokens_first)]
     pub(super) fn holds_sends(&self) -> bool {
-        self.actions.sends_held()
+        self.cells().awaits(SENDS_HELD)
+    }
+
+    /// Have what is sent on the group wait for the session's tokens, or wait no more.
+    #[cfg(wz_group_tokens_first)]
+    fn hold_sends(&self, held: bool) {
+        self.actions.hold_sends(held);
+        if held {
+            self.cells().awaits.fetch_or(SENDS_HELD, Ordering::AcqRel);
+        } else {
+            self.cells().take_awaits(SENDS_HELD);
+        }
+    }
+
+    /// Whether a put refused now, its wait spent, is offered once more: the sends wait for the tokens,
+    /// which its sender says then (`Session::groups_until_room`), and no chain goes on ahead of them.
+    #[cfg(wz_group_tokens_first)]
+    fn comes_back(&self) -> bool {
+        self.holds_sends() && !self.cells().has_tokens_mark(GIVES_UP) && !self.keeps_a_chain()
+    }
+
+    /// Whether the message sent now is a put laid for the group (`Self::send_laid`).
+    #[cfg(wz_group_tokens_first)]
+    fn sends_one_laid(&self) -> bool {
+        #[cfg(wz_lays_on_groups)]
+        {
+            let sender = self.actions.set_chain_sender(0);
+            self.actions.set_chain_sender(sender);
+            self.holds_sends() && sender == super::room_wait::KEPT_PUTS
+        }
+        #[cfg(not(wz_lays_on_groups))]
+        false
+    }
+
+    /// `send`, a put's last offer: one the tokens hold back still is dropped and counted as any that found
+    /// no room.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn gives_up<T>(&self, send: impl FnOnce() -> T) -> T {
+        self.cells().set_tokens_mark(GIVES_UP, true);
+        let sent = send();
+        self.cells().set_tokens_mark(GIVES_UP, false);
+        sent
     }
 
     /// Nothing sent on the group waits for the session's tokens from here on.
@@ -6628,7 +6693,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.cells()
                 .set_tokens_mark(TOKENS_FIRST | TOKENS_OWED, false);
         }
-        self.actions.hold_sends(false);
+        self.hold_sends(false);
     }
 
     /// Say the tokens of `tables` the group's sends wait for, all of them at once whatever pace its
@@ -6647,7 +6712,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let cells = self.cells();
         if cells.set_tokens_mark(TOKENS_OWED, false) {
             if !holds {
-                self.actions.hold_sends(false);
+                self.hold_sends(false);
                 return true;
             }
             let behind = (cells.untold.load(Ordering::Relaxed) & TOKENS_BEHIND) >> TOKENS_BEHIND_AT;
@@ -6662,7 +6727,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             kinds: InterestKinds::TOKENS.bits(),
             most: usize::MAX,
         };
-        self.actions.hold_sends(false);
+        self.hold_sends(false);
         let say = || {
             super::replay::tell_group_again(tables, group, again, from, &mut |change| {
                 tell_group(told, self, change, &|said| self.tells(said, Telling::Again))
@@ -6676,7 +6741,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
         self.steps.turn_ms.set(now_ms as u32);
         if let Some(at) = stopped {
-            self.actions.hold_sends(true);
+            self.hold_sends(true);
             let owes = walk_place_past(at) | (owed & !WALK_PLACE);
             cells.untold.store(owes, Ordering::Release);
             return false;

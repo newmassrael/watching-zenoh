@@ -32283,6 +32283,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_waits)]
         if !refused.is_empty() {
             if self.program_drives() && !self.comes_back() {
+                #[cfg(wz_group_tokens_first)]
+                let sent = self.groups_told_first(&legs, chain.get(), sent, refused);
+                #[cfg(wz_group_tokens_first)]
+                if refused.is_empty() {
+                    return sent;
+                }
                 return self.groups_refuse(put, drops, sent, refused);
             }
             #[cfg(feature = "multicast-beside-unicast")]
@@ -32328,6 +32334,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.count_groups_refused(sent.took, refused, StateTurn::from(legs.drops));
         sent
+    }
+
+    /// The put of `legs`, which came to `first` and left `chain`, on those of `refused` that held it back
+    /// behind the session's tokens alone, once they were told them: what it came to with them, the groups
+    /// that had no room still left in `refused`.
+    #[cfg(wz_group_tokens_first)]
+    #[cold]
+    #[inline(never)]
+    fn groups_told_first(
+        &self,
+        legs: &GroupLegs<'_>,
+        chain: Option<usize>,
+        first: GroupsSent,
+        refused: &mut DroppedOn,
+    ) -> GroupsSent {
+        if !self.tell_groups_first(refused, StateTurn::from(legs.drops)) {
+            return first;
+        }
+        let found = core::mem::replace(refused, DroppedOn::none(0));
+        let again = super::Again::outside_the_lines(found, false);
+        let wait = &super::room_wait::SendWait::of(legs.drops.is_some())
+            .carrying(legs.put.payload.len())
+            .after_first(legs.drops, first.took, chain);
+        let pass = GroupsPass::Waits(wait, Some(&again));
+        self.groups_again(
+            legs,
+            RoomAsk::Tries,
+            pass,
+            first,
+            refused,
+            &mut DroppedOn::none(0),
+        )
     }
 
     /// The put `put`, whose first pass came to `first`, refused on the groups `refused` names in a
@@ -32447,6 +32485,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             no_room.insert(at);
         }
         if self.waits_for_no_room() {
+            #[cfg(wz_group_tokens_first)]
+            self.tell_groups_first(&no_room, wait.turn());
             let last = super::Again::outside_the_lines(no_room, true);
             let mut left = DroppedOn::none(mark);
             let ask = RoomAsk::Spent;
@@ -32647,35 +32687,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && !group.awaits_first_join()
             && (again.is_some() || group.waits_for_room())
             && !self.group_has_room(at, group.program_link());
-        // One whose wait is spent is offered once.
-        #[cfg(wz_group_tokens_first)]
-        let mut tried = ask != RoomAsk::Tries;
-        #[cfg(wz_group_tokens_first)]
-        if tried {
-            let _ = self.group_is_let_send(at, group, legs.drops);
-        }
-        let sent = loop {
-            let sent = if full {
-                #[cfg(wz_read_leaves)]
-                if group.read_left() {
-                    self.pay_what_the_read_left(at, group);
-                }
-                None
-            } else {
-                group.named(sender, || {
-                    self.group_leg_held(group, row, at, legs.put, ask)
-                })
-            };
-            // Held back behind the session's tokens, it says those itself: the step that would may be
-            // its own caller's.
-            #[cfg(wz_group_tokens_first)]
-            if sent.is_none()
-                && !core::mem::replace(&mut tried, true)
-                && self.group_is_let_send(at, group, legs.drops)
-            {
-                continue;
+        let sent = if full {
+            #[cfg(wz_read_leaves)]
+            if group.read_left() {
+                self.pay_what_the_read_left(at, group);
             }
-            break sent;
+            None
+        } else {
+            group.named(sender, || {
+                self.group_leg_held(group, row, at, legs.put, ask)
+            })
         };
         #[cfg(wz_peer_progress)]
         if before.is_some() || sent.is_none() {
@@ -32683,6 +32704,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if sent.is_none() {
             pass.kept(kept, group.kept_chain_sent(sender));
+            #[cfg(wz_group_tokens_first)]
+            if ask != RoomAsk::Tries && !matches!(pass, GroupsPass::First(_)) {
+                #[cfg(wz_peer_progress)]
+                group.put_waits(before, false);
+                return Some(self.group_leg_ends(group, row, at, legs));
+            }
         }
         // The put's call makes no pass after this one, whatever it came to here, so no chain is left
         // under its name as the place is let go of: kept for no one, it would hold back every message
@@ -32693,21 +32720,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent
     }
 
-    /// Say the group at place `at`, through `group`, the tokens a send of `drops` on it waits for, the
-    /// session waited for no longer than that may (`EngineState::let_group_send`): whether it waited
-    /// for some and goes now.
+    /// The put of `legs` held back behind the session's tokens on its last pass, which the group at place
+    /// `at` offered nothing of: what it comes to, dropped there and counted unless they left meanwhile.
     #[cfg(wz_group_tokens_first)]
     #[cold]
     #[inline(never)]
-    fn group_is_let_send(&self, at: usize, group: &GroupTxOf<L, C>, drops: Drops<'_>) -> bool {
-        group.holds_sends()
-            && (self.live_by(StateTurn::from(drops)))
-                .is_ok_and(|held| held.0.let_group_send(at, group))
+    fn group_leg_ends(
+        &self,
+        group: &GroupTxOf<L, C>,
+        row: &DirectFace<L, C, Abi>,
+        at: usize,
+        legs: &GroupLegs<'_>,
+    ) -> GroupsSent {
+        let sent = group.gives_up(|| {
+            group.named(legs.sender, || {
+                self.group_leg_held(group, row, at, legs.put, RoomAsk::Spent)
+            })
+        });
+        if super::room_wait::waits_itself(legs.sender) {
+            group.asks_no_more(legs.sender);
+        }
+        sent.unwrap_or(GroupsSent::MISSED)
     }
 
-    /// [`Self::group_is_let_send`] of a message that waits for its links' room as `turn` says, which holds
-    /// none of their places: one another send holds is left to that send by a message whose waits are
-    /// bounded, and by any while the program keeps a place across its calls (`transmit-hold`).
+    /// Say each group of `faces` the tokens its sends wait for, as `turn` says how long the sender waits
+    /// for the session (`Self::tell_group_first`): whether any goes on now.
+    #[cfg(wz_group_tokens_first)]
+    fn tell_groups_first(&self, faces: &DroppedOn, turn: StateTurn<'_>) -> bool {
+        let (mut goes, mut from) = (false, 0);
+        while let Some(at) = faces.next_from(from) {
+            from = at.saturating_add(1);
+            goes |= self.tell_group_first(at, turn);
+        }
+        goes
+    }
+
+    /// Say the group at place `at` the tokens its sends wait for (`EngineState::let_group_send`), for a
+    /// message that waits for its links' room as `turn` says and holds none of their places: whether it
+    /// waited for some and goes now. A place another send holds is left to that send by a message whose
+    /// waits are bounded, and by any while the program keeps a place across its calls (`transmit-hold`).
     #[cfg(wz_group_tokens_first)]
     pub(super) fn tell_group_first(&self, at: usize, turn: StateTurn<'_>) -> bool {
         use super::group::{LendTx, PlaceTake};
