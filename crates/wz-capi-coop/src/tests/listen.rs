@@ -5258,10 +5258,9 @@ fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
             )
         };
         let session: &IpEngine = &listener;
-        let dropped = beside_a_holder_of(session, 1, || {
-            session.holding_the_send_place_of(0, &publish)
-        })
-        .expect("a client's face holds its link at the first place");
+        let dropped =
+            beside_a_holder_of(session, 1, || session.holding_the_send_place_of(0, publish))
+                .expect("a client's face holds its link at the first place");
         assert_eq!(dropped, Ok(0), "dropped on both faces, each its link's");
         #[cfg(feature = "link-facts")]
         assert_eq!(
