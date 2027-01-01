@@ -149,7 +149,7 @@ Duty(r, name, what, tokens) ==
                      !.late = FALSE, !.short = FALSE]
       [] name = "Call_lease__lines" -> [r EXCEPT !.leased = TRUE]
       [] name = "Call_keep__former" ->
-           [r EXCEPT !.former = r.older, !.older = {}, !.late = FALSE, !.short = FALSE]
+           [r EXCEPT !.former = r.older, !.late = FALSE, !.short = FALSE]
       [] name = "Call_end__life" ->
            LET unsure == (r.recent \cap r.told) \ Hidden
            IN [r EXCEPT !.lines = unsure, !.told = @ \cap unsure, !.sure = {}, !.former = {},
@@ -330,6 +330,10 @@ LateAs ==
             \/ /\ row.late
                /\ Joined("same", FALSE) \/ Joined("same_missed", FALSE)
 
+\* A JOIN by the other address of a member that counts apart at each: of the numbers held where it was
+\* met last it says nothing, and it goes on from those held there.
+AsideAs == Told(JoinOf(Reading("unknown", IF row.short THEN "same_missed" ELSE "same"), FALSE))
+
 BehindAs ==
     \/ Joined("before", FALSE)
     \/ \A k \in Starts, life \in {"same_missed", "unknown"} :
@@ -347,6 +351,7 @@ AsTheChart ==
     [][/\ Read => ReadsAs
        /\ ReadJoin => JoinsAs
        /\ LateJoin => LateAs
+       /\ JoinAside => AsideAs
        /\ ReadOpening => OpensAs
        /\ BehindItsLife => BehindAs
        /\ ReadElsewhere => Elsewhere(Word(FALSE), Front.what)

@@ -222,8 +222,9 @@
     <!-- The node was met where no number of it was held, and none showed since that it is in the life
          it said something in elsewhere. -->
     <data id="apart" sce:type="bool" expr="false"/>
-    <!-- The lines were doubted, and no whole answer came since: they are right again only by one,
-         should the life they are of go on. -->
+    <!-- The lines were doubted, and no answer ended since: they are right again only by one, should the
+         life they are of go on. One to an ask for no token says nothing of those, and `missing`, which an
+         ask of a life in doubt goes out with, keeps them for the subscriber that hears them. -->
     <data id="doubted" sce:type="bool" expr="false"/>
     <data id="due" sce:type="enum:Due" expr="Due.none" sce:direction="out"/>
   </datamodel>
@@ -1109,6 +1110,7 @@
                     target="Awaited">
           <sce:action name="sweep_rest" effect="duty"/>
           <assign location="partial" expr="true"/>
+          <assign location="doubted" expr="false"/>
           <assign location="last" expr="false"/>
         </transition>
         <transition event="answer.end"
@@ -1116,6 +1118,7 @@
                     target="Right">
           <sce:action name="sweep_rest" effect="duty"/>
           <assign location="partial" expr="true"/>
+          <assign location="doubted" expr="false"/>
           <assign location="asks" expr="0"/>
           <assign location="last" expr="false"/>
         </transition>
@@ -1196,12 +1199,14 @@
                     target="Awaited">
           <sce:action name="sweep_rest" effect="duty"/>
           <assign location="partial" expr="true"/>
+          <assign location="doubted" expr="false"/>
         </transition>
         <transition event="answer.end"
                     cond="_event.data.ours &amp;&amp; _event.data.alone"
                     target="Right">
           <sce:action name="sweep_rest" effect="duty"/>
           <assign location="partial" expr="true"/>
+          <assign location="doubted" expr="false"/>
           <assign location="asks" expr="0"/>
         </transition>
         <transition event="answer.end"

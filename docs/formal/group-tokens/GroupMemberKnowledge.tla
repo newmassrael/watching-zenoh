@@ -94,6 +94,9 @@
 (*     which the next does not (Lags).                                     *)
 (*   A JOIN that says the first number there is comes from a node that     *)
 (*     said nothing yet, by any address (FirstOfAll).                      *)
+(*   A node that counts apart at each of two addresses says its JOINs by   *)
+(*     turns, and one by the address it was not met at last goes on from   *)
+(*     the numbers held there (Turns).                                     *)
 (*   The session was made no longer ago than a lease while a member that   *)
 (*     was there before it is met (young).                                 *)
 (*   Of a node that says none, the first number of a new life does not     *)
@@ -151,6 +154,7 @@ CONSTANTS
     Opens,          \* the first JOIN of a life of this design says that it begins one
     FirstOfAll,     \* one that says the first number said nothing by its other address
     Alike,          \* a new life's first number follows the last one heard
+    Turns,          \* a member at two addresses counts apart at each, its JOINs by turns
     AtLeaseEnd,     \* the setting token-end-on-link-loss: a cut link tells no token gone
 
     FrameReturns,   \* a frame of a member in doubt brings it back, as a JOIN does
@@ -167,6 +171,7 @@ CONSTANTS
     StoodTrusted,   \* one that was there before the session is asked for no token nobody wants
     OnceMet,        \* and is asked behind its first JOIN, whatever answer was on its way
     DoubtAsked,     \* a life doubted that goes on is asked
+    RestSettles,    \* till an answer ended, though it was for no token
     HoleUnsures,    \* a hole leaves no line sure
     OwedAsked,      \* the answer owed to a subscriber is asked for where it does not end
     OneAwaited,     \* and as another begins beside it
@@ -373,9 +378,9 @@ Ended(r, named) ==
 \* The number of a frame, or of a JOIN, that follows the one held, with some missing before it or
 \* none. A JOIN may be one more that came late, so it proves nothing of the life it goes on.
 Follows(r, missing, frame) ==
-    LET known == [r EXCEPT !.proved = TRUE, !.late = FALSE, !.older = {}, !.apart = FALSE,
-                           !.former = IF ~LateCancels THEN @
-                                      ELSE IF OlderKept THEN r.older ELSE {}]
+    LET former == IF ~LateCancels THEN r.former ELSE IF OlderKept THEN r.older ELSE {}
+        known == [r EXCEPT !.proved = TRUE, !.late = FALSE, !.apart = FALSE,
+                           !.former = former, !.older = former]
         goes == IF r.late
                 THEN IF known.state = "right" /\ known.doubted /\ DoubtAsked
                      THEN ToAsk([known EXCEPT !.missing = TRUE]) ELSE known
@@ -439,12 +444,13 @@ FinalOfFirst(r, id) ==
 
 FinalOfSecond(r, id) == IF Counts(r, id) THEN Whole(r) ELSE r
 
-\* The end of the answer to an ask for no token: it says nothing of them.
+\* The end of the answer to an ask for no token: it says nothing of them. Nobody heard any as the ask
+\* of a life that was doubted went out, and missing stays for the one who will.
 FinalOfRest(r, id) ==
     IF ~Counts(r, id) THEN r
     ELSE [r EXCEPT !.state = IF r.owed THEN "awaited" ELSE "right", !.since = 0, !.last = FALSE,
                    !.used = IF r.owed THEN 1 ELSE 0, !.asked = {}, !.partial = TRUE,
-                   !.again = FALSE]
+                   !.again = FALSE, !.doubted = @ /\ ~RestSettles]
 
 \* The window of the ask is over. What comes of its answer is read till the next one is made.
 Over(r) == IF r.state = "awaited" THEN ToAsk([r EXCEPT !.last = FALSE])
@@ -944,7 +950,7 @@ SaidElsewhere ==
     /\ MaySayMore
     /\ spent.deaths > 0 /\ spent.ghosts < Ghosts
     /\ Spend("ghosts")
-    /\ \E i \in Tokens, asked \in BOOLEAN :
+    /\ \E i \in ever, asked \in BOOLEAN :
           Takes(IF ~SaidWhereMet THEN Says(row, i, FALSE)
                 ELSE IF row.named THEN ToAsk([row EXCEPT !.missing = TRUE])
                 ELSE OfBefore(row, i, asked))
@@ -955,8 +961,17 @@ EndElsewhere ==
     /\ MaySayMore
     /\ spent.deaths > 0 /\ spent.ghosts < Ghosts
     /\ Spend("ghosts")
-    /\ \E i \in Tokens : Takes(IF EndsWhereMet THEN Hole(row) ELSE Ends(row, i))
+    /\ \E i \in ever : Takes(IF EndsWhereMet THEN Hole(row) ELSE Ends(row, i))
     /\ UNCHANGED <<Life, answer, Path, asks, same, behind, heard, Beside>>
+
+\* A JOIN by the address the member was not met at last, of one that counts apart at each. It goes on
+\* from the numbers held there, so the life they are of is the member's, as behind a JOIN that came
+\* late.
+JoinAside ==
+    /\ Turns /\ TwoPaths /\ alive /\ link /\ same /\ opening # "next"
+    /\ class # "named" /\ ~row.named /\ row.at # "none"
+    /\ Takes(Follows([row EXCEPT !.late = TRUE], Missing(FALSE), FALSE))
+    /\ UNCHANGED <<Life, answer, Path, asks, same, behind, heard, Beside, spent>>
 
 \* The lease of one address of the member runs out while another stands. Of a member in doubt none
 \* does: all of them have. It came back by one, and what it said by another since is still to be
@@ -1105,7 +1120,8 @@ Next == \/ \E i \in Tokens : Declare(i) \/ End(i)
         \/ Hear \/ Answer \/ Die \/ Restart
         \/ Cut \/ Heal \/ Rejoin \/ OtherAsks
         \/ CountAhead \/ BehindItsLife \/ SaidElsewhere \/ EndElsewhere
-        \/ Read \/ ReadElsewhere \/ HoleBeside \/ ReadJoin \/ LateJoin \/ AddressEnd
+        \/ Read \/ ReadElsewhere \/ HoleBeside \/ ReadJoin \/ LateJoin \/ JoinAside
+        \/ AddressEnd
         \/ Ask \/ WindowOver \/ WindowOverEarly \/ BeatOver \/ FormerEnd \/ Suspect
         \/ LinkEnds \/ GiveAway
         \/ ReadOpening \/ LoseOpening \/ OpeningLags
