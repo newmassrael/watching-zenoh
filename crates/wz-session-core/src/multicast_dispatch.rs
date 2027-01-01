@@ -2901,9 +2901,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// one that states the member's role and lease and offers conduits per priority as it did is a
     /// message heard from the member, any other is refused and counted
     /// ([`Self::incompatible_joins`]) and is one the member can no longer be read by. Its
-    /// sequence numbers are left
-    /// where the member's frames moved them: a JOIN is sent apart from the frames, so one that
-    /// arrives late states numbers behind them.
+    /// sequence numbers are left where the member's frames moved them, unless it states one behind
+    /// them and not past what its last JOIN stated: that one came late, or is of another life of the
+    /// member's, and the next frame says which (`docs/group-token-knowledge.md`, rule 8).
     ///
     /// A JOIN of refused terms is counted in [`Self::incompatible_joins`] and is one the member at
     /// its address can no longer be read by where the caller's rule says so (`JoinTerms::Refused`).

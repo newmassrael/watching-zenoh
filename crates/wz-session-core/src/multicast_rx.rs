@@ -3079,36 +3079,42 @@ mod batch_walk_tests {
         heard
     }
 
-    /// A member's JOIN that comes late, after frames its numbers precede, moves nothing back under
-    /// zenoh's rule: a frame already handed on is stale and is not handed on again. Under
-    /// zenoh-pico's rule, which re-copies the numbers of every JOIN, it is: the control that the
-    /// JOIN did state numbers behind the frame. Turned red by a Zenoh rule that re-seeds a known
-    /// member's numbers.
+    /// A JOIN that states what the member's one before it did came late, or is the first word of
+    /// another life of the member's, and the frame behind it says which, under either rule of the
+    /// group (`docs/group-token-knowledge.md`, rule 8): a number the member said already is another
+    /// life's, as none is said twice in one, and is handed on; the next one is of the life that goes
+    /// on, behind which the number said already is stale. The CONTROL is that number ahead of the
+    /// JOIN, stale. Turned red by a JOIN that says nothing of the life, behind which the other life
+    /// is not heard.
     #[test]
-    fn a_late_join_hands_a_members_frame_on_again_under_picos_rule_only() {
-        for (rule, again) in [(GroupJoinRule::Pico, 1), (GroupJoinRule::Zenoh, 0)] {
+    fn a_number_said_again_behind_a_late_join_is_of_another_life() {
+        for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
             let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
                 continue;
             };
-            let mut d = running::<4>();
-            let join = peer_join(&[0x22; 4]);
+            for (behind, handed) in [([0, 0, 1], [1, 0, 1]), ([1, 0, 2], [1, 0, 1])] {
+                let mut d = running::<4>();
+                let join = peer_join(&[0x22; 4]);
+                let shape = alloc::format!("{rule:?}, {behind:?}");
 
-            assert_eq!(heard_of(&mut d, &local, &join, 1).arrived, 1, "{rule:?}");
-            let frame = frame_at(0, true);
-            assert_eq!(heard_of(&mut d, &local, &frame, 2).polls, 1, "{rule:?}");
-            assert_eq!(
-                heard_of(&mut d, &local, &frame, 3).polls,
-                0,
-                "CONTROL {rule:?}: the same frame is stale"
-            );
-            assert_eq!(heard_of(&mut d, &local, &join, 4), Heard::default());
-            assert_eq!(
-                heard_of(&mut d, &local, &frame, 5).polls,
-                again,
-                "{rule:?}: the frame after the late JOIN"
-            );
-            assert_eq!(heard_of(&mut d, &local, &frame_at(1, true), 6).polls, 1);
-            assert_eq!(d.incompatible_joins(), 0, "{rule:?}: no JOIN was refused");
+                assert_eq!(heard_of(&mut d, &local, &join, 1).arrived, 1, "{shape}");
+                let first = frame_at(0, true);
+                assert_eq!(heard_of(&mut d, &local, &first, 2).polls, 1, "{shape}");
+                assert_eq!(
+                    heard_of(&mut d, &local, &first, 3).polls,
+                    0,
+                    "CONTROL {shape}"
+                );
+                assert_eq!(
+                    heard_of(&mut d, &local, &join, 4),
+                    Heard::default(),
+                    "{shape}"
+                );
+                let heard = [(behind[0], 5), (behind[1], 6), (behind[2], 7)]
+                    .map(|(sn, at)| heard_of(&mut d, &local, &frame_at(sn, true), at).polls);
+                assert_eq!(heard, handed, "{shape}");
+                assert_eq!(d.incompatible_joins(), 0, "{shape}: no JOIN was refused");
+            }
         }
     }
 
@@ -3174,11 +3180,11 @@ mod batch_walk_tests {
     /// member's departure is told under the tag its declarations were heard under, by which the
     /// session's observer retracts them as it is told (`MemberRows::of`), and nothing of them is
     /// handed again; the node is admitted as a new member, and its frames are heard from the
-    /// numbers its own JOIN states. It takes a row no member stood in, under that row's tag: the one
-    /// the departure emptied remembers the node whose address was taken, which is known by it where
-    /// it comes back at another. Turned red by a JOIN refused for its id, under which the node's own
-    /// traffic keeps the gone member standing, by a departure that names another tag than the gone
-    /// member's records came under, or by the row of the node replaced given away.
+    /// numbers its own JOIN states. It takes the row the departure emptied and so that row's tag
+    /// (`group_member.scxml`, `node.left`), told only behind the departure that retracted what the
+    /// tag held. Turned red by a JOIN refused for its id, under which the node's own traffic keeps
+    /// the gone member standing, by a departure that names another tag than the gone member's
+    /// records came under, or by an arrival told ahead of it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[test]
     fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
@@ -3198,6 +3204,7 @@ mod batch_walk_tests {
         let mut walked = |unit: &[u8], now_ms: u64| {
             let (mut heard, mut declares, mut departed) =
                 (Heard::default(), Vec::new(), Vec::new());
+            let mut gone_first = None;
             dispatch_multicast_inbound(
                 &mut d,
                 &local,
@@ -3210,16 +3217,19 @@ mod batch_walk_tests {
                             declares.push(record.sender());
                         }
                         IterationEvent::MulticastPeerLost(lost) => departed.push(lost.sender),
+                        IterationEvent::MulticastPeerArrived(_) => {
+                            gone_first = Some(!departed.is_empty());
+                        }
                         _ => {}
                     }
                     heard.of(event);
                 },
                 &(),
             );
-            (heard.lost, heard.arrived, declares, departed)
+            (heard.lost, gone_first, declares, departed)
         };
 
-        assert_eq!(walked(&peer_join(&[0x22; 4]), 1).1, 1);
+        assert_eq!(walked(&peer_join(&[0x22; 4]), 1).1, Some(false));
         let first = walked(&declaring, 2).2;
         assert_eq!(first.len(), 1, "CONTROL: the member's declaration is heard");
         assert!(
@@ -3231,11 +3241,11 @@ mod batch_walk_tests {
             walked(&peer_join(&[0x33; 4]), 4),
             (
                 alloc::vec![MulticastPeerLostReason::Replaced],
-                1,
+                Some(true),
                 Vec::new(),
                 first.clone()
             ),
-            "the departure under the member's tag, and the arrival"
+            "the departure under the member's tag, and the arrival behind it"
         );
         let second = walked(&declaring, 5).2;
         assert_eq!(
@@ -3243,9 +3253,9 @@ mod batch_walk_tests {
             1,
             "the node's frame is heard from its own numbers"
         );
-        assert_ne!(
+        assert_eq!(
             second, first,
-            "past the row that remembers the one it replaced"
+            "under the tag of the row the departure emptied"
         );
 
         let members: Vec<_> = d
