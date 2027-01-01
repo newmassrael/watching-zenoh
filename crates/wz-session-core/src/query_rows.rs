@@ -452,6 +452,20 @@ impl FinalHold {
         self.past() > 0 && self.marks.has(Marks::FIRST_TOLD)
     }
 
+    /// The Final the row owes, of the first query it stands for.
+    fn unsent(&self) -> UnsentFinal {
+        UnsentFinal {
+            query: self.query,
+            at: self.at,
+            qos: self.owed().unwrap_or(QosLevel::DEFAULT),
+            behind: if self.marks.went() == Went::Unasked && !self.first_told() {
+                ErrFirst::Refusal
+            } else {
+                ErrFirst::Nothing
+            },
+        }
+    }
+
     /// The QoS of the Final the query owes, once it owes one.
     fn owed(&self) -> Option<QosLevel> {
         self.marks.has(Marks::OWES).then_some(self.due)
@@ -1994,32 +2008,25 @@ impl<P: Storage> FinalHolds<P> {
     /// The first Final owed to place `at` ([`Self::keeping_finals`]), whichever link of it the query
     /// came on: what the engine sends there before it reads another record of the place.
     pub fn owed_at(&self, at: usize) -> Option<UnsentFinal> {
-        self.owed()
-            .find(|h| usize::from(h.at) == at)
-            .map(|row| UnsentFinal {
-                query: row.query,
-                at: row.at,
-                qos: row.owed().unwrap_or(QosLevel::DEFAULT),
-                behind: if row.marks.went() == Went::Unasked && !row.first_told() {
-                    ErrFirst::Refusal
-                } else {
-                    ErrFirst::Nothing
-                },
-            })
+        let row = self.holds.get(self.owed_row_at(at)?)?;
+        Some(row.unsent())
+    }
+
+    /// The row of the first Final owed to place `at`.
+    fn owed_row_at(&self, at: usize) -> Option<usize> {
+        self.holds
+            .iter()
+            .position(|row| row.owes() && usize::from(row.at) == at)
     }
 
     /// The Final owed to place `at` ([`Self::owed_at`]) and whether its query fell short of a reply,
     /// read in one hold: what the writer of a place's owed answers reads before it sends a Final.
     pub fn row_final_at(&self, at: usize) -> Option<RowFinal> {
-        let of = self.owed_at(at)?;
-        let row = self
-            .holds
-            .iter()
-            .position(|row| row.owes() && row.answers(&of))?;
+        let row = self.owed_row_at(at)?;
         let first = self.holds.get(row)?;
         let went = first.marks.went();
         Some(RowFinal {
-            of,
+            of: first.unsent(),
             short: went != Went::Whole,
             untold: went.ends_as() == Went::Cut && !first.first_told(),
             #[cfg(feature = "link-loss-count")]
@@ -2044,6 +2051,14 @@ impl<P: Storage> FinalHolds<P> {
         if self.holds.get(at).is_none_or(alone) {
             return self.drop_row(at);
         }
+        self.first_goes(at)
+    }
+
+    /// [`Self::end_goes`] of a row that stands for more queries than its own.
+    // Out of line: a row stands for one query but where the table ran out of rows.
+    #[cold]
+    #[inline(never)]
+    fn first_goes(&mut self, at: usize) -> bool {
         let next = (1..=REACH).find_map(|by| Some((by, self.went_past(at, by)?)));
         let (Some((by, (went, more))), Some(row)) = (next, self.holds.get_mut(at)) else {
             return self.drop_row(at);

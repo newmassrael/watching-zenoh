@@ -576,11 +576,70 @@ impl Held {
         }
     }
 
+    /// The latest time handed on beside the notes from `first` on, if any was.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn latest_noted(&self, first: Option<NonZeroU32>) -> Option<u64> {
+        // SAFETY: the first block's head.
+        let latest = first.map_or(0, |id| unsafe { self.notes_at(id).add(3).read() });
+        (latest != 0).then_some(latest)
+    }
+
+    /// The earliest time noted from `first` on.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    #[cold]
+    pub(crate) fn earliest_noted(&self, first: NonZeroU32) -> u64 {
+        let (mut next, mut least) = (Some(first), u64::MAX);
+        while let Some(id) = next {
+            // SAFETY: as [`Self::each_note`]'s, read alone.
+            unsafe {
+                let words = self.notes_at(id);
+                for nth in 0..words.add(1).read() as u32 as usize {
+                    least = least.min(words.add(NOTES_HEAD + nth * NOTE + 1).read());
+                }
+                next = self.listed_notes(id);
+            }
+        }
+        least
+    }
+
+    /// Keep of the notes from `first` on those that begin before `time`, and let no answer go on with one:
+    /// whether any is left.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    #[cold]
+    pub(crate) fn keep_notes_before(&mut self, first: NonZeroU32, time: u64) -> bool {
+        let (mut next, mut any) = (Some(first), false);
+        while let Some(id) = next {
+            // SAFETY: as [`Self::each_note`]'s, no other reference to a note of it. One let go of gives its
+            // place to the block's last, and a note is looked for in all of its block.
+            unsafe {
+                let words = self.notes_at(id);
+                let count = words.add(1).read();
+                let (mut nth, mut len) = (0, count as u32 as usize);
+                while nth < len {
+                    let note = words.add(NOTES_HEAD + nth * NOTE).cast::<[u64; NOTE]>();
+                    let [of, earliest, latest] = note.read();
+                    if earliest < time {
+                        note.write([of & !(goes_on(true) | goes_on(false)), earliest, latest]);
+                        nth += 1;
+                    } else {
+                        len -= 1;
+                        note.write(words.add(NOTES_HEAD + len * NOTE).cast().read());
+                    }
+                }
+                words
+                    .add(1)
+                    .write(count & !u64::from(u32::MAX) | len as u64);
+                any |= len != 0;
+                next = self.listed_notes(id);
+            }
+        }
+        any
+    }
+
     /// Let go of the notes from `first` on: the latest time handed on beside them, if any was.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn let_go_notes(&mut self, first: Option<NonZeroU32>) -> Option<u64> {
-        // SAFETY: the first block's head.
-        let latest = first.map_or(0, |id| unsafe { self.notes_at(id).add(3).read() });
+        let latest = self.latest_noted(first);
         let mut next = first;
         while let Some(id) = next {
             // SAFETY: as [`Self::each_note`]'s, each block given back once and read no more.
@@ -589,7 +648,7 @@ impl Held {
                 give(self.table(), id);
             }
         }
-        (latest != 0).then_some(latest)
+        latest
     }
 
     /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too
@@ -663,7 +722,8 @@ impl Held {
 
     /// An answer brought the sample under `key` that `tree` holds in `order`, whichever way it came first,
     /// having lost something right before it where `loose` says so, and `before` is what the answers said
-    /// of it until now: whether this is the first to say that nothing is missing there.
+    /// of it until now: whether this is the first answer that brought it, and the first to say that nothing
+    /// is missing there where one before did not.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn answered(
         &mut self,
@@ -671,9 +731,9 @@ impl Held {
         (order, key): (Order, u64),
         loose: bool,
         before: Option<Answered>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let Some((_, id)) = self.place_of(tree, order, key) else {
-            return false;
+            return (false, false);
         };
         let record = at(self.area, id);
         let before = before.unwrap_or_else(|| answered(record));
@@ -683,7 +743,8 @@ impl Held {
             _ => Answered::Linked,
         };
         mark_answered(record, now);
-        before == Answered::Loose && now == Answered::Linked
+        let mended = before == Answered::Loose && now == Answered::Linked;
+        (before == Answered::Not, mended)
     }
 
     /// Run `with` over each record `tree` holds, in `order`.
@@ -706,6 +767,21 @@ impl Held {
             }
             next = after;
         }
+    }
+
+    /// Whether the last sample `tree` holds before the time `time` came live, and no answer brought it.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn is_past_live(&self, tree: &Tree, time: u64) -> bool {
+        let (mut below, mut before) = (tree.root, None);
+        while let Some(id) = below {
+            below = if Order::Time.follows(self.key_at(id, Order::Time), time) {
+                before = Some(id);
+                Chain::next(self.area, id)
+            } else {
+                back_of(self.area, id)
+            };
+        }
+        before.is_some_and(|id| answered(at(self.area, id)) == Answered::Not)
     }
 
     /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
@@ -1452,6 +1528,40 @@ mod tests {
                 "the held record is whole"
             );
         }
+    }
+
+    /// Of many notes those that begin before a time stay, each found as before and no answer going on with
+    /// it, and the others are let go of: whether any stays is told, and the earliest. Turned red by a note
+    /// that took another's place and is looked for no more, or by a run the next answer goes on with.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    #[test]
+    fn the_notes_from_before_a_time_stay_and_no_answer_goes_on_with_them() {
+        let mut span = Span::of(4000 * block());
+        let mut held = span.held();
+        let whole = held.free();
+        let first = held.first_notes().expect("room for the notes");
+        let name = |nth: u64| name_of_notes(&alloc::format!("demo/{nth}"), 0);
+        // Every other name is noted late.
+        let at = |nth: u64| 1_000 * (nth % 2) + 10 * nth + 10;
+        const NAMES: u64 = 90;
+        for nth in 0..NAMES {
+            for by in [0, 3] {
+                assert!(held.note(first, (name(nth), at(nth) + by), false, true, true));
+            }
+        }
+        assert_eq!(held.earliest_noted(first), at(0));
+        assert!(held.keep_notes_before(first, 1_000));
+        for nth in 0..NAMES {
+            let seen = held.seen(first, (name(nth), at(nth) + 2), false, false);
+            let stays = nth % 2 == 0;
+            assert_eq!(seen, if stays { Seen::Known } else { Seen::New }, "{nth}");
+        }
+        assert!(held.note(first, (name(0), at(0) + 8), false, true, true));
+        let between = held.seen(first, (name(0), at(0) + 5), false, false);
+        assert_eq!(between, Seen::New, "another answer's run");
+        assert!(!held.keep_notes_before(first, at(0)), "none is left");
+        assert_eq!(held.let_go_notes(Some(first)), None);
+        assert_eq!(held.free(), whole, "every block comes back");
     }
 
     /// Two answers of one cache, one after the other or beside each other in every order their samples can

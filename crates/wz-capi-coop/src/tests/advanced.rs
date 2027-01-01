@@ -1836,6 +1836,8 @@ struct SlowCache {
     endless: bool,
     /// The cache goes on with its answer to the newest question alone.
     newest_alone: bool,
+    /// The first value of an answer comes no sooner after its question than the next one after it.
+    begins_late: bool,
     live: u32,
 }
 
@@ -1888,6 +1890,7 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
         recovers,
         endless,
         newest_alone,
+        begins_late,
         live,
     } = scene;
     let turns = Turns::new(60);
@@ -1935,12 +1938,15 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
     let mut gives = Vec::new();
     for round in 0..2 * (KEPT + live) {
         let rows = kept.lock().unwrap().clone();
+        let met = gives.len();
         gives.resize(rows.len(), 0);
         let from = match rows.len() {
             asks if newest_alone => asks - 1,
             _ => usize::from(asked != Asked::Every),
         };
-        let answered = rows.iter().zip(&mut gives).skip(from);
+        // Those asked since the last round wait for the next one.
+        let met = if begins_late { met } else { rows.len() };
+        let answered = rows[..met].iter().zip(&mut gives).skip(from);
         for (&row, given) in answered {
             if endless || *given < KEPT {
                 let number = *given % KEPT;
@@ -2034,6 +2040,7 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
             recovers: false,
             endless: false,
             newest_alone: false,
+            begins_late: false,
             live: 12,
         };
         let (heard, counted, times) = hears_a_slow_cache(scene);
@@ -2048,13 +2055,14 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
     assert!(short.is_empty(), "{}", short.join("\n"));
 }
 
-/// A subscriber that waits a second for a get takes no answer for silent whose values come under half a
-/// second apart, its process on time or late: it hears them all and what is live, though the cache
-/// answers its newest question alone, from the first value on, and though the cache gives the same values
-/// over and over and never ends. Nothing is counted where the answer ends, and where it does not the history
-/// alone may be. The CONTROL is in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a
-/// get as short. Turned red by an answer taken for silent before a second (`State::note_asking`), which asks
-/// such a cache for its first value again and again.
+/// A cache that answers its newest question alone, from the first value on, gives all of its history,
+/// however far apart its values are within a get's time, and so does one that gives the same values over
+/// and over and never ends, the subscriber's process on time or late: each is heard, and what is live.
+/// Nothing is counted where the answer ends, and where it does not the history alone may be. The CONTROL is
+/// in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a get as short. Turned red by
+/// an answer taken for silent before a second (`State::note_asking`), or for silent again though it
+/// was heard slower than that (`Silence::of_word`), each of which asks such a cache for its first value
+/// again and again, and by a get over while the answer asked again last has its time (`speaks_until`).
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2069,30 +2077,47 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 ))]
 #[test]
 fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
-    const LIVE: u32 = 24;
-    let all: Vec<u32> = (0..KEPT + LIVE).collect();
     let mut short = Vec::new();
-    let paces = [(1_000, 0), (1_000, 350), (2_000, 0)];
-    for at in 0..paces.len() * 32 {
-        let (timeout_ms, late_ms) = paces[at / 32];
-        let is = |mark: usize| at & mark != 0;
-        let scene = SlowCache {
-            lease_ms: 10_000,
-            timeout_ms,
-            apart_ms: 400,
-            late_ms,
-            numbered: is(1),
-            asked: if is(2) { Asked::Late } else { Asked::Every },
-            recovers: is(4),
-            endless: is(8),
-            newest_alone: is(16),
-            live: LIVE,
-        };
-        let (heard, counted, times) = hears_a_slow_cache(scene);
-        if heard != all || counted != 0 && !scene.endless {
-            short.push(format!(
-                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
-            ));
+    // The time of a get, how far apart the values are, how late the subscriber runs, and the scenes of it.
+    for (timeout_ms, apart_ms, late_ms, scenes, live) in [
+        (1_000, 400, 0, 0..32, 24),
+        (1_000, 400, 350, 0..32, 24),
+        (2_000, 400, 0, 0..32, 24),
+        (3_000, 1_200, 0, 0..32, 24),
+        (3_000, 1_200, 1_100, 0..8, 4),
+        (3_000, 2_900, 0, 0..8, 4),
+        (3_000, 2_900, 0, 16..24, 4),
+        (10_000, 3_000, 0, 0..8, 4),
+        (10_000, 9_000, 0, 0..4, 4),
+        (10_000, 9_000, 0, 16..20, 4),
+    ] {
+        for at in scenes.flat_map(|at| [at, at | 64]) {
+            let is = |mark: usize| at & mark != 0;
+            // One asked again before its first value comes, and that forgets what it was asked before,
+            // is told from one the question was lost to by nothing: it has what is left of a get's time.
+            if is(64) && !is(16) && apart_ms > 1_000 {
+                continue;
+            }
+            let scene = SlowCache {
+                lease_ms: 10_000,
+                timeout_ms,
+                apart_ms,
+                late_ms,
+                numbered: !is(1),
+                asked: if is(2) { Asked::Late } else { Asked::Every },
+                recovers: is(4),
+                endless: is(8),
+                newest_alone: !is(16),
+                begins_late: is(64),
+                live,
+            };
+            let (heard, counted, times) = hears_a_slow_cache(scene);
+            let whole = heard == (0..KEPT + live).collect::<Vec<u32>>();
+            if !whole || counted != 0 && !scene.endless {
+                short.push(format!(
+                    "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+                ));
+            }
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
@@ -2144,6 +2169,8 @@ enum Puts {
     BeforeEach,
     /// Two hundred, live and into its cache, one each ten milliseconds from when it was asked first.
     Live,
+    /// One, live and into its cache, ten milliseconds after it was asked first.
+    Once,
 }
 
 /// How long a get of a history waits on its last answer, where nothing else is said of it.
@@ -2234,7 +2261,7 @@ fn histories_over_a_lossy_group(
         let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
         let store = Arc::new(CacheStore::new(CacheConfig {
             max_samples: match puts {
-                Puts::BeforeEach | Puts::Live => 1000,
+                Puts::BeforeEach | Puts::Live | Puts::Once => 1000,
                 Puts::None | Puts::PastItsRoom => 400,
             },
             ..CacheConfig::default()
@@ -2287,11 +2314,14 @@ fn histories_over_a_lossy_group(
     // SAFETY: both places outlive the session, closed below.
     let (subscriber, heard) =
         unsafe { hears_counted(&members[publishers.len()], &options, &mut core, &lost) };
-    if puts == Puts::Live {
-        for number in 400..600 {
-            turns.for_ms(10);
-            put(&members[0], &stores[0], [publishers[0]; 4], number);
-        }
+    let live = match puts {
+        Puts::Live => 400..600,
+        Puts::Once => 400..401,
+        Puts::None | Puts::PastItsRoom | Puts::BeforeEach => 400..400,
+    };
+    for number in live {
+        turns.for_ms(10);
+        put(&members[0], &stores[0], [publishers[0]; 4], number);
     }
     turns.for_ms(40_000);
     drop(subscriber);
@@ -2570,6 +2600,49 @@ fn a_history_that_comes_on_is_asked_for_until_it_is_whole() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A live value waits for all that was kept before it, however many answers that takes, as long as each
+/// brings some of it: of each answer a socket has room for the first datagrams alone, so the last of it
+/// comes long after ten gets' times, and none is counted. Turned red by a live value let go ahead of the
+/// rest ten gets' times after it came (`SourceState::BRINGS_OLDER`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_live_value_waits_for_a_history_as_long_as_each_answer_brings_some_of_it() {
+    const LIMIT_MS: u64 = 1_000;
+    let whole: Vec<u32> = (0..=400).collect();
+    for detects in [false, true] {
+        for room in [14, 20, 26] {
+            // Whether the one live value went by, which its socket has room for.
+            let (mut place, mut is_past) = (0, false);
+            let loses = move |sent: &[u8]| {
+                if sent.windows(6).any(|at| at == b"_anyke") {
+                    place = 0;
+                    return false;
+                }
+                let is_live =
+                    !is_past && sent.windows(8).any(|at| at == [144, 1, 0, 0, 0, 0, 0, 0]);
+                is_past |= is_live;
+                place += 1;
+                place > room && !is_live
+            };
+            let puts = (Puts::Once, LIMIT_MS);
+            let (heard, lost, asked) = histories_over_a_lossy_group(60, loses, detects, &[1], puts);
+            let run = format!("room {room}, detects {detects}: asked {asked}");
+            assert!(asked > 12, "CONTROL: {run}");
+            assert_eq!((heard, lost), (whole.clone(), 0), "{run}");
+        }
+    }
 }
 
 /// Of a history over a group that loses one datagram in ten, or two or three, every value comes, and none

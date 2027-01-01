@@ -4393,8 +4393,17 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     }
 
     #[cfg(all(feature = "transport-batching", wz_data_send))]
-    fn end_burst(&self, opened: bool) {
-        let _ = self.close_burst(opened);
+    fn end_burst(&self, opened: bool) -> bool {
+        let mut waits = false;
+        if opened {
+            self.tx
+                .conduits
+                .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
+                    waits = self.leave_answers().keeps();
+                });
+            let _ = self.tx.conduits.end_burst();
+        }
+        waits
     }
 }
 
@@ -4686,7 +4695,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         ResponseSink::begin_burst(self)
     }
     fn end_answer(&self, opened: bool) {
-        ResponseSink::end_burst(self, opened)
+        let _ = ResponseSink::end_burst(self, opened);
     }
     // The declaration a key is told by first and the reply that names it leave in the answer's
     // frame, in that order. A key told on no link of another form: the reply's maker writes it
@@ -6419,6 +6428,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
             #[cfg(not(wz_data_send))]
             let _ = priority;
+        }
+    }
+
+    /// Count lost with this session's link, which goes with the session, the messages staged for it still,
+    /// which no step of it writes: those the program's own thread was to write among them
+    /// (`Self::left_to_step`).
+    /// Each was answered as sent, so it is told as never left. The caller holds the link's send place, and
+    /// the link's send gate is closed (`LinkTx::sends_nowhere`).
+    #[cfg(feature = "link-loss-count")]
+    pub fn lose_staged(&self) {
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-tx-lend",
+            feature = "session-unicast",
+            wz_data_send
+        ))]
+        for idx in 0..crate::transport_tx::TX_CONDUITS {
+            let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            let lost = (self.tx.conduits)
+                .with_conduit(priority, |batch| batch.place.lose_batch_with_link());
+            if lost.all != 0 {
+                self.link.tx.count_lost_frame();
+                self.link.tx.count_lost_batch(lost);
+            }
         }
     }
 
@@ -14961,6 +14994,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Send the frames the answers left open, each of which was told as sent as it joined one: waited
+    /// for as an answer sent alone is, in the call where the link's sends wait there. Any other link
+    /// keeps a frame it has no room for, to be offered again.
+    #[cfg(feature = "transport-batching")]
+    fn leave_answers(&self) -> WindowSent {
+        // The step of a link that keeps what it refused offers it again, whatever gave it up.
+        #[cfg(any(wz_link_keeps, not(wz_data_send)))]
+        let mut wait = BatchWait::give_up();
+        #[cfg(all(not(wz_link_keeps), wz_data_send))]
+        let mut wait = if self.route().links_wait() {
+            BatchWait::of_queue(&self.params.tx_queue, 0)
+        } else {
+            BatchWait::keep()
+        };
+        self.flush_open(true, &mut wait).sent
+    }
+
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
     /// gathered: whether the link failed a frame of it or let one go for want of room, now or as a
     /// later send of it was made, whose messages the sends that joined them answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
@@ -15083,7 +15133,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !self.tx.conduits.caller_window_open()
                         && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
                     {
-                        let _lost = self.flush_open_batch();
+                        let _lost = self.leave_answers().loses();
                         #[cfg(feature = "query-replies-with-final")]
                         if _lost && R::SENDS_END_IN_CALL {
                             self.note_replies_lost();

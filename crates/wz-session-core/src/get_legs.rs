@@ -915,10 +915,12 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
     fn lost_some(&self) -> bool {
         let groups = rows_of(&self.groups);
-        (0..debts(groups)).any(|nth| {
-            (groups.get(nth)).is_some_and(|debt| GroupDebt(*debt).marks())
-                && upper_bits(groups, nth).is_some_and(|upper| upper != 0)
-        })
+        // A get that owes no group reads one word.
+        groups.first().is_some_and(|debt| *debt != 0)
+            && (0..debts(groups)).any(|nth| {
+                (groups.get(nth)).is_some_and(|debt| GroupDebt(*debt).marks())
+                    && upper_bits(groups, nth).is_some_and(|upper| upper != 0)
+            })
     }
 
     #[cfg(feature = "session-multicast")]

@@ -166,7 +166,7 @@ mod held {
     fn a_put_kept_for_room_as_the_close_ends_its_link_is_heard_or_told_of_the_close() {
         let over = Over::ProgramDatagramsSent;
         let (told, heard, closed_ns) = in_one_order(move |sim| {
-            beside_the_port(sim, over, |scene, port, transport| {
+            beside_the_port(sim, over, None, |scene, port, transport| {
                 let before = scene.router.seen(|seen| seen.pushes);
                 let held = Arc::<Held>::default();
                 *port.1.lock() = Some(Arc::clone(&held));
@@ -211,17 +211,19 @@ const QUEUE: usize = 128 * 1024;
 
 /// `act` on the scene of a session over `over`, one of the program's links.
 pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
-    beside_the_port(sim, over, |scene, _, _| act.on(sim, scene, over))
+    let lease_ms = act.lease_ms();
+    beside_the_port(sim, over, lease_ms, |scene, _, _| act.on(sim, scene, over))
 }
 
-/// `act` on the scene of a session over `over`, with the program that carries its link and the
-/// transport it does so by.
+/// `act` on the scene of a session over `over` that states the lease `lease_ms` (`of_one_link`), with the
+/// program that carries its link and the transport it does so by.
 fn beside_the_port<T>(
     sim: &Sim,
     over: Over,
+    lease_ms: Option<u64>,
     act: impl FnOnce(Scene<AppLinks<SeededEntropy>>, &Port, &TransportHold) -> T,
 ) -> T {
-    let config = of_one_link(sim);
+    let config = of_one_link(sim, lease_ms);
     let (router, kind) = if !matches!(over, Over::Program) {
         (sim.stand_in(CatchAll::Held), "udp")
     } else {

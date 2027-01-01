@@ -190,6 +190,7 @@ about = "The programs and the packaged libraries: a program's last crate, which 
 # the engine its default features choose is no choice made below a program.
 members = [
   "wz-capi-pico-lib",
+  "wz-capi-open-table",
   "wz-capi-pico-ext",
   "wz-capi-dissect",
   "wz-capi-replay",
@@ -619,6 +620,10 @@ about = "The cooperative form with the identity door."
 name = "wz-capi-pico-lib"
 package = "wz-capi-pico-lib"
 about = "The zenoh-pico library of the host."
+
+[[form]]
+name = "wz-capi-open-table"
+package = "wz-capi-open-table"
 
 [[form]]
 name = "wz-capi-pico-ext"

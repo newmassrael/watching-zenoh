@@ -243,6 +243,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_hands_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -329,6 +330,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_paced)");
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_beats_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_samples_say_peer)");
+    // The engine states the node whose link each sample came over: where a message names it to the
+    // program, and to an advanced subscriber, whose order of what another session stamped reads it
+    // (`wz-session-core`'s `sample-link-peer`).
+    if set("CARGO_FEATURE_LINK_PEER") || set("CARGO_FEATURE_ADVANCED") {
+        println!("cargo:rustc-cfg=wz_samples_say_peer");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_looks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_narrows)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
@@ -1300,6 +1308,12 @@ fn main() {
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
             owners = true;
+            // A close whose time ran out leaves the rest of it to the thread that keeps it waiting, as
+            // that thread lets go: a note in the word of the host's lock, for the session's, or the
+            // wake of a face's place, which names the session where each row keeps a record of it.
+            if !send_lock && set("CARGO_FEATURE_TASK_DEADLINES") {
+                println!("cargo:rustc-cfg=wz_close_hands_on");
+            }
             // A path's receive task owns its links' faces.
             if set("CARGO_FEATURE_LINK_TASKS") {
                 println!("cargo:rustc-cfg=wz_path_reads");

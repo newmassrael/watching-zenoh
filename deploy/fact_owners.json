@@ -87,6 +87,10 @@
       "why": "the C ABI of the dissection surface: it reads captured bytes and keeps no session"
     },
     {
+      "crate": "wz-capi-open-table",
+      "why": "the C ABI of the host's library of open tables: it states a config and keeps no session"
+    },
+    {
       "crate": "wz-capi-replay",
       "why": "the C ABI of wz-replay's plan half: it plans a replay and keeps no session"
     },

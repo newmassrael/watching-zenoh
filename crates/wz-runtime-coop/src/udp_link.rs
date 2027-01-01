@@ -7798,7 +7798,7 @@ mod tests {
                 }
                 assert_eq!(close_last(&link), LinkSendOutcome::Sent, "{kept}");
                 let first = link.close_turn(5);
-                let CloseTurn::Owes { due_us } = first else {
+                let CloseTurn::OwesUnheard { due_us } = first else {
                     panic!("{kept} kept: {first:?}");
                 };
                 assert!(due_us > 6, "{kept}");
@@ -7857,17 +7857,17 @@ mod tests {
                 assert_eq!(sent, LinkSendOutcome::Sent);
             }
             assert_eq!(close_last(&link), LinkSendOutcome::Sent);
-            let CloseTurn::Owes { due_us } = link.close_turn(5) else {
+            let CloseTurn::OwesUnheard { due_us } = link.close_turn(5) else {
                 panic!("CONTROL: the close waits");
             };
             #[cfg(feature = "link-loss-count")]
-            assert_eq!(link.take_unwritten(), LostFrames::NONE, "CONTROL");
+            assert_eq!(link.take_unwritten(false), LostFrames::NONE, "CONTROL");
             assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
             #[cfg(feature = "link-loss-count")]
             {
-                let lost = link.take_unwritten();
+                let lost = link.take_unwritten(false);
                 assert_eq!((lost.frames, lost.messages, lost.bytes), (2, 2, 4));
-                assert_eq!(link.take_unwritten(), LostFrames::NONE, "each once");
+                assert_eq!(link.take_unwritten(false), LostFrames::NONE, "each once");
             }
             link.looped().refusing.set(None);
             link.pace_to(1_000_000);

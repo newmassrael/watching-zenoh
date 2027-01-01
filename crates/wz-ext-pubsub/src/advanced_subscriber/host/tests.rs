@@ -5822,17 +5822,13 @@ enum NamedBy {
 }
 
 impl NamedBy {
-    /// Each of them this build tells apart.
-    fn each() -> impl Iterator<Item = Self> {
-        let of = [
-            Self::Number,
-            Self::Time { direct: true },
-            Self::Time { direct: false },
-            Self::AnothersTime,
-        ];
-        let states = wz_session_core::sink::SampleRef::STATES_LINK_PEER;
-        (of.into_iter()).filter(move |by| states || matches!(by, Self::Number))
-    }
+    /// Each of them.
+    const EACH: [Self; 4] = [
+        Self::Number,
+        Self::Time { direct: true },
+        Self::Time { direct: false },
+        Self::AnothersTime,
+    ];
 
     /// The token of the publisher.
     fn token(self) -> String {
@@ -5906,7 +5902,7 @@ fn detecting(script: &Arc<Script>) -> Recorded {
 /// Turned red by a value that goes on past the older ones, which are then late.
 #[test]
 fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_token() {
-    for by in NamedBy::each() {
+    for by in NamedBy::EACH {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -5941,7 +5937,7 @@ fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_toke
 /// what it puts. Turned red by one that goes on for want of a number.
 #[test]
 fn a_first_value_waits_for_its_history_whatever_names_it() {
-    for by in NamedBy::each().filter(|by| *by != NamedBy::Time { direct: false }) {
+    for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         script.telling.store(true, Ordering::SeqCst);
@@ -5968,9 +5964,6 @@ fn a_first_value_waits_for_its_history_whatever_names_it() {
 #[test]
 fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = detecting(&script);
     let puts = |v: u8, over: u8, untold: bool| {
@@ -6001,14 +5994,225 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
     assert_eq!(script.get_count(), 2, "nothing more");
 }
 
+/// What comes of a publisher that nothing names its values by, in
+/// [`what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard`].
+enum Unnamed {
+    /// The value live, through the router.
+    Live(u8),
+    /// The publisher's token, which asks its cache.
+    Token,
+    /// The token of a publisher of the session whose time the values bear, which asks that one's.
+    TokenOfTheTime,
+    /// The cache's answer to the get asked last, whole: these values, each so many times.
+    Answer(core::ops::RangeInclusive<u8>, usize),
+}
+
+/// What a publisher kept that nothing names it by, its values stamped by another session and come through
+/// a router, is counted once each where it is older than the first that session's values were heard from:
+/// whenever that came, and however often an answer brings it. One past that is not, as nothing tells
+/// whether it was heard: a cache that brings again what came live has lost nothing. Turned red by one let
+/// go of and counted by none, by a count of each answer's, or by a count of what was heard.
+#[test]
+fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
+    use Unnamed::{Answer, Live, Token, TokenOfTheTime};
+    let by = NamedBy::AnothersTime;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let scenes: [(&str, &[Unnamed], &[u8], u64); 13] = [
+        ("ahead", &[Live(4), Token, Answer(1..=3, 1)], &[4], 3),
+        ("behind", &[Token, Live(4), Answer(1..=3, 1)], &[4], 3),
+        ("twice each", &[Live(4), Token, Answer(1..=3, 2)], &[4], 3),
+        (
+            "live goes on",
+            &[Live(4), Live(5), Token, Live(6), Answer(1..=6, 1), Live(7)],
+            &[4, 5, 6, 7],
+            3,
+        ),
+        (
+            "asked again",
+            &[
+                Live(4),
+                Token,
+                Answer(1..=3, 1),
+                Live(5),
+                Token,
+                Answer(1..=5, 1),
+            ],
+            &[4, 5],
+            3,
+        ),
+        (
+            "one older comes later",
+            &[Live(4), Token, Answer(2..=3, 1), Token, Answer(1..=4, 1)],
+            &[4],
+            3,
+        ),
+        (
+            "another's come later",
+            &[
+                Live(7),
+                Token,
+                Answer(1..=3, 1),
+                Token,
+                Answer(4..=6, 1),
+                Token,
+                Answer(1..=6, 1),
+            ],
+            &[7],
+            6,
+        ),
+        (
+            "what came between two comes later",
+            &[
+                Live(7),
+                Token,
+                Answer(1..=3, 1),
+                Token,
+                Answer(5..=6, 1),
+                Token,
+                Answer(4..=6, 1),
+            ],
+            &[7],
+            6,
+        ),
+        (
+            "waits for its own after",
+            &[
+                Live(4),
+                Token,
+                Answer(1..=3, 1),
+                TokenOfTheTime,
+                Live(9),
+                Answer(1..=8, 1),
+                Token,
+                Answer(1..=9, 1),
+            ],
+            &[4, 5, 6, 7, 8, 9],
+            3,
+        ),
+        (
+            "its own brings older",
+            &[
+                Live(4),
+                Token,
+                Answer(2..=3, 1),
+                TokenOfTheTime,
+                Live(6),
+                Answer(1..=5, 1),
+            ],
+            &[4, 5, 6],
+            3,
+        ),
+        (
+            "both gets out",
+            &[Live(4), Token, Token, Answer(1..=3, 1)],
+            &[4],
+            3,
+        ),
+        (
+            "all heard live",
+            &[Live(1), Live(2), Live(3), Token, Answer(1..=3, 1)],
+            &[1, 2, 3],
+            0,
+        ),
+        (
+            "some never came",
+            &[Live(1), Live(4), Token, Answer(1..=4, 1)],
+            &[1, 4],
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, comes, heard, lost) in scenes {
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.answer_leg(0, 0);
+            for come in comes {
+                match come {
+                    Live(v) => {
+                        let sample = by.live(*v);
+                        let record = sample.record();
+                        let over = SessionZid::new(&[ROUTER]).ok();
+                        script.callback(0)(&record.stating_link_peer(over));
+                    }
+                    Token | TokenOfTheTime => {
+                        let asked = script.get_count();
+                        let token = match come {
+                            Token => by.token(),
+                            _ => format!("demo/data/@adv/pub/{}/uhlc/_", hex_of(0x05)),
+                        };
+                        token_told(script, LivelinessSampleKind::Put, &token);
+                        assert!(
+                            script.get_count() > asked,
+                            "CONTROL: {name}: its cache is asked"
+                        );
+                    }
+                    Answer(values, times) => {
+                        let get = script.get_count() - 1;
+                        for v in values.clone() {
+                            for _ in 0..*times {
+                                script.reply(get, 0, &by.kept(v));
+                            }
+                        }
+                        script.answer_leg(get, 0);
+                    }
+                }
+            }
+            let (told, counted) = (delivered.lock().unwrap(), losses.load(Ordering::SeqCst));
+            if *told != heard || counted != lost {
+                wrong.push(format!("{name}: {told:?}, {counted} lost"));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What is noted of late values gives its room to samples that wait: from there on the earliest late one
+/// stands for all, so one that came is counted no more, nor is one between it and the first heard. Turned
+/// red by notes that stay while samples are let go of for want of their room, or by a count begun anew once
+/// they went.
+#[test]
+fn the_notes_of_late_values_give_their_room_to_samples() {
+    let by = NamedBy::AnothersTime;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    for full in [false, true] {
+        counting_in(16 * 1024, &options, |script, _delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.answer_leg(0, 0);
+            let over_router = |sample: &Sample| {
+                let over = SessionZid::new(&[ROUTER]).ok();
+                script.callback(0)(&sample.record().stating_link_peer(over));
+            };
+            over_router(&by.live(9));
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            script.reply(1, 0, &by.kept(2));
+            script.answer_leg(1, 0);
+            assert_eq!(losses.load(Ordering::SeqCst), 1, "CONTROL: it came late");
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            let get = script.get_count() - 1;
+            for v in 1..=if full { 30 } else { 1 } {
+                let mut waits = stamped_live(v);
+                waits.payload = RxBytes::from(vec![v; 2000]);
+                over_router(&waits);
+            }
+            let before = losses.load(Ordering::SeqCst);
+            let late = |v: u8| {
+                script.reply(get, 0, &by.kept(v));
+                losses.load(Ordering::SeqCst) - before
+            };
+            assert_eq!(late(2), 0, "full {full}: counted before");
+            assert_eq!(late(5), u64::from(!full), "full {full}");
+            assert_eq!(late(1), 1 + u64::from(!full), "full {full}: older than all");
+        });
+    }
+}
+
 /// The values of a node that forwards what others stamped and never says that it told all go on at once,
 /// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
 #[test]
 fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, _misses) = detecting(&script);
     for v in 1..=3 {
@@ -6024,9 +6228,7 @@ fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
 /// is another publisher's of that node, which its clock names alike. Turned red by a get for it.
 #[test]
 fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
-    for by in NamedBy::each()
-        .filter(|by| matches!(by, NamedBy::Time { direct: true } | NamedBy::AnothersTime))
-    {
+    for by in [NamedBy::Time { direct: true }, NamedBy::AnothersTime] {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -6053,9 +6255,6 @@ fn a_node_is_gone_with_the_last_of_its_tokens() {
         (timed, None, true),
         (number, Some(of(0x02)), true),
     ] {
-        if !NamedBy::each().any(|one| one == by) {
-            continue;
-        }
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -11234,14 +11433,15 @@ fn an_answer_that_speaks_is_silent_as_soon_as_the_one_before_it() {
     }
 }
 
-/// A first sample held for its source's history goes on one get's time after the last answer that
-/// brought a new one, however often the same answer comes again while its end is lost, as each asking
-/// after a silence brings the history from its start: of a source with numbers, which asks for its
-/// own, and of one ordered by time, which every publisher's is for. Turned red by an answer that
-/// brings nothing new and has either wait for a get's time from there (`State::admit`), or by a
+/// A first sample held for its source's history goes on though the same answer comes again each time it is
+/// asked for and its end is lost each time, as each asking after a silence brings the history from its
+/// start: a get's time after the words of the second asking, the last one whose get is not over sooner. A
+/// cache whose values are nearly a get's time apart says no more than that by then, so nothing tells the
+/// one from the other. Of a source with numbers, which asks for its own, and of one ordered by time, which
+/// every publisher's is for. Turned red by a get's time counted from each word (`State::admit`), or by a
 /// sample held already that counts as new (`Outlet::hold_back`).
 #[test]
-fn a_first_sample_waits_one_gets_time_however_often_the_same_answer_comes() {
+fn a_first_sample_goes_on_though_the_same_answer_comes_on_and_on() {
     const NEW: u64 = 1_000;
     let time = |v: u8| Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
     for timed in [false, true] {
@@ -11258,7 +11458,7 @@ fn a_first_sample_waits_one_gets_time_however_often_the_same_answer_comes() {
         let asked = script.get_count();
         let at = handed_on_at(&script, &delivered, 15, NEW, brings);
         assert!(script.get_count() > asked + 1, "CONTROL: it came again");
-        assert_eq!(at, NEW + get_timeout(), "timed {timed}");
+        assert_eq!(at, NEW + 2 * SILENCE + get_timeout(), "timed {timed}");
         assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
         assert!(misses.lock().unwrap().is_empty());
     }
@@ -11840,7 +12040,9 @@ fn waits_for_an_answer(
         while !heard() && nth * every_ms < 20 * get_timeout() {
             nth += 1;
             script.time_comes(FROM + nth * every_ms);
-            script.reply(0, 0, &old_answered(nth));
+            // One with no end gives the same on and on: what is older than `live` has an end.
+            let old = ends_ms.map_or(1, |_| nth);
+            script.reply(0, 0, &old_answered(old));
             if ends_ms.is_some_and(|ends_ms| nth * every_ms >= ends_ms) {
                 script.answer_leg(0, 0);
                 break;
@@ -11855,7 +12057,7 @@ fn waits_for_an_answer(
     went
 }
 
-/// A live sample waits for a history that goes on being answered, and never ends, for ten gets' times
+/// A live sample waits for a history that is answered with the same on and on, for ten gets' times
 /// and no more, whether its publisher numbers it or not and whether an answer may fall silent or not;
 /// what was to come of its history is counted, or the late sample that came. Where the answer ends
 /// before, however long after a get's time, it goes on after all of it and nothing is lost. Turned red
@@ -11891,6 +12093,62 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
             assert_eq!(handed, whole, "{run}: whole");
             assert_eq!(lost, 0, "{run}: whole");
         }
+    }
+}
+
+/// A live sample that waits for a history of samples in the order of their times waits ten gets' times from
+/// each answer that brought some of what lies before it, so a history that comes in parts is heard whole
+/// first, with none counted. Where what an answer brings is newer than the
+/// live one it waits no longer, and the place each answer lost is counted. Turned red by a wait counted from
+/// the live sample however the history goes on, or begun anew by what comes past it
+/// (`SourceState::MET_LIVE`), or by a history given up that counts none of a place its answers lost
+/// (`SourceState::waited_out`).
+#[test]
+fn a_live_sample_waits_on_while_each_answer_brings_some_of_what_is_before_it() {
+    const ROOM: usize = 1 << 20;
+    const FROM: u64 = 1_000;
+    const KEPT: u8 = 60;
+    const PAST: u8 = KEPT + 1;
+    const LAST: u8 = 200;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    for lacks in [None, Some(5u8)] {
+        counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+            script.time_comes(FROM);
+            // Past what the publisher kept, or past its first samples alone.
+            let live = lacks.map_or(PAST, |lacks| lacks + 5);
+            script.callback(0)(&stamped_live(live).record());
+            let heard = || delivered.lock().unwrap().contains(&live);
+            let (mut get, mut last) = (0, 0);
+            while !heard() && last < LAST {
+                assert_eq!(script.get_count(), get + 1, "asked again past {last}");
+                last += 1;
+                script.time_comes(FROM + u64::from(last) * get_timeout() / 2);
+                for v in last.saturating_sub(1).max(1)..=last {
+                    if Some(v) != lacks && v != live {
+                        script.reply_after(
+                            get,
+                            &stamped(v),
+                            lacks.is_some_and(|lacks| v == lacks + 1),
+                        );
+                    }
+                }
+                if lacks.is_none() && last == KEPT {
+                    script.answer_leg(get, 0);
+                } else {
+                    script.hole_leg(get, 0);
+                }
+                get += 1;
+            }
+            let lost = losses.load(Ordering::SeqCst);
+            if lacks.is_none() {
+                let whole: Vec<u8> = (1..=PAST).collect();
+                assert_eq!((delivered.lock().unwrap().clone(), lost), (whole, 0));
+            } else {
+                let most = 24 + 2 * live;
+                assert!((20..=most).contains(&last), "waits no longer: {last}");
+                assert_eq!(lost, 1, "the place each answer lost");
+            }
+        });
     }
 }
 
@@ -11935,6 +12193,53 @@ fn a_numbered_history_is_heard_whole_however_long_it_takes() {
         let most = limit + get_timeout() / 4 + every_ms;
         assert!((limit..=most).contains(&(nth * every_ms)), "answer {nth}");
         assert_eq!(*delivered.lock().unwrap(), [1, LAST as u8]);
+    });
+}
+
+/// So is one whose publisher numbers nothing, as what is older than the live sample that waits has an end
+/// too. Once the answer comes to that one, it is waited for no longer than any other with no end, though
+/// each sample past it is a new one. Turned red by a wait counted from the live sample however the history
+/// goes on (`State::admit`), or by one that what comes past a live sample starts anew
+/// (`SourceState::MET_LIVE`).
+#[test]
+fn a_history_ordered_by_time_is_heard_whole_up_to_what_is_live() {
+    const ROOM: usize = 1 << 20;
+    const FROM: u64 = 1_000;
+    const LAST: u8 = 100;
+    let every_ms = get_timeout() / 4;
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+
+    counting_where_silent((ROOM, 0), &options, |script, delivered, losses| {
+        script.time_comes(FROM);
+        script.callback(0)(&stamped_live(LAST).record());
+        for v in 1..LAST {
+            script.time_comes(FROM + u64::from(v) * every_ms);
+            script.reply(0, 0, &stamped(v));
+            assert!(delivered.lock().unwrap().is_empty(), "held at {v}");
+        }
+        script.answer_leg(0, 0);
+        let whole: Vec<u8> = (1..=LAST).collect();
+        assert_eq!(*delivered.lock().unwrap(), whole);
+        assert_eq!(losses.load(Ordering::SeqCst), 0);
+    });
+
+    counting_where_silent((ROOM, 0), &options, |script, delivered, _losses| {
+        const MET: u8 = 3;
+        script.time_comes(FROM);
+        script.callback(0)(&stamped_live(MET).record());
+        let mut v = 0;
+        while delivered.lock().unwrap().is_empty() && u64::from(v) * every_ms < 20 * get_timeout() {
+            v += 1;
+            script.time_comes(FROM + u64::from(v) * every_ms);
+            script.reply(0, 0, &stamped(v));
+        }
+        let limit = 10 * get_timeout() + u64::from(MET - 1) * every_ms;
+        let most = limit + get_timeout() / 4 + every_ms;
+        assert!(
+            (limit..=most).contains(&(u64::from(v) * every_ms)),
+            "answer {v}"
+        );
+        assert_eq!(delivered.lock().unwrap()[..3], [1, 2, MET]);
     });
 }
 

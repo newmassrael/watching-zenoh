@@ -105,7 +105,7 @@ use wz_runtime_coop::session_drive::LinkListener;
 use wz_runtime_coop::session_drive::{
     AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, HeldUnit, KeepDial, LinkProto, LinkWait,
     LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
-    StackWake, WaitOn, WalkedBy,
+    StackWake, WaitOn, WalkedBy, LOOK_US,
 };
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::{AnySet, ReadySet};
@@ -336,7 +336,7 @@ pub(super) fn in_one_order_of<T: Send + 'static>(
 
 /// Give the calling thread's run a pool of owners of its own (`owned_in_the_search`).
 #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
-fn search_owners() {
+pub(super) fn search_owners() {
     WORLD.with(|world| {
         let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
         world.searched_pool.set(Some(pool));
@@ -941,6 +941,9 @@ struct NetState {
     /// it (`Sim::reset_takes_unread`).
     #[cfg(feature = "push")]
     reset_takes_unread: bool,
+    /// Whether a stream its peer ended takes one write more (`Sim::takes_a_write_past_an_end`).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    takes_past_an_end: bool,
     /// Whether no acknowledgement of what a stream writes comes back
     /// ([`Sim::lose_acknowledgements`]).
     acknowledgements_lost: bool,
@@ -1827,6 +1830,19 @@ impl NetState {
         if self.reset_takes_unread && !self.streams.contains_key(&other) {
             self.reset_stream(id);
             return Ok(bytes.len());
+        }
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if ended && self.takes_past_an_end {
+            let end = self.streams.get_mut(&id).filter(|end| !end.shut);
+            if let Some(end) = end.filter(|_| !self.reset.contains(&id)) {
+                end.held = end.held.wrapping_add(bytes.len() as u32);
+                if self.recorded_from == Some(end.local.ip()) {
+                    self.recorded
+                        .push((id, self.clock.shown_us(), bytes.to_vec()));
+                }
+                self.reset_stream(id);
+                return Ok(bytes.len());
+            }
         }
         if ended
             || self
@@ -2758,6 +2774,12 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
     true
 }
 
+/// What the host of this thread's world tells of its time (`Sim::host_tells`); `None` on a thread of
+/// no world, whose host is the test's own.
+pub(crate) fn host_of_the_world() -> Option<Option<u64>> {
+    WORLD.with(|world| world.live.get().then(|| world.host_us.get()))
+}
+
 /// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep`), on this
 /// thread's world: a wait on no entry, which turns the world as any wait does, and spends its bound
 /// of the clock, as no other thread of the world is there to ring it. `false`, nothing done, on a
@@ -3593,10 +3615,13 @@ impl LinkWaits for SimWaits {
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
-                give_way_in_a_wait();
+                let slept = self.sleeps_in_a_wait(timeout_us);
                 let state = self.net.state();
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
+                }
+                if slept {
+                    return false;
                 }
             }
             return self.net.spend_waiting(&[on], timeout_us);
@@ -3886,8 +3911,28 @@ impl Bell {
 impl SimWaits {
     /// Turn the world if the schedule says so, then sort the ready waits of `on` to its front:
     /// how many are ready.
+    ///
+    /// One of a world whose peers go on beside a wait for room (`Sim::turns_beside_waits`) turns it each
+    /// millisecond of the wait, and not once for the whole of it.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         WORLD.with(|world| world.asked(timeout_us, on.len()));
+        let mut left_us = timeout_us;
+        while left_us > LOOK_US
+            && left_us != u64::MAX
+            && self.for_room(on)
+            && WORLD.with(|world| world.turns_beside.get() && !world.turning.get())
+        {
+            let ready = self.ready_after_one_turn(on, LOOK_US);
+            if ready != 0 {
+                return ready;
+            }
+            left_us -= LOOK_US;
+        }
+        self.ready_after_one_turn(on, left_us)
+    }
+
+    /// [`Self::ready_after_turn`] of a wait the world turns once in at most.
+    fn ready_after_one_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         #[cfg(all(
             feature = "push",
             feature = "listen",
@@ -3923,7 +3968,7 @@ impl SimWaits {
                     let mut state = self.net.state();
                     state.names_closed += state.closed_of(on) - before;
                 }
-                give_way_in_a_wait();
+                self.sleeps_in_a_wait(timeout_us);
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
@@ -5317,6 +5362,10 @@ struct World {
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     responders: RefCell<Vec<Weak<ResponderInner>>>,
     waits: RefCell<Vec<AskedWait>>,
+    /// Whether the peers go on beside a session's wait for room (`Sim::turns_beside_waits`).
+    turns_beside: Cell<bool>,
+    /// The time the world's host tells, in microseconds, where a test moves it (`Sim::host_tells`).
+    host_us: Cell<Option<u64>>,
     /// How many of them were asked as the session's close told its waits it began.
     #[cfg(all(
         feature = "listen",
@@ -5904,6 +5953,8 @@ impl Sim {
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
+            world.turns_beside.set(false);
+            world.host_us.set(None);
             #[cfg(all(
                 feature = "listen",
                 feature = "liveliness",
@@ -7851,6 +7902,27 @@ impl Sim {
         self.net.state().reset_takes_unread = true;
     }
 
+    /// A stream its peer ended takes one write more from now on, as a host's stack does, which learns of
+    /// a peer that went by the reset that answers that write: nothing of it is heard or acknowledged, and
+    /// the next one fails.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "declare",
+        feature = "interest-answer",
+        feature = "lease-beside-read",
+        feature = "listen",
+        feature = "liveliness",
+        feature = "model",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_close_hands_on
+    ))]
+    pub(super) fn takes_a_write_past_an_end(&self) {
+        self.net.state().takes_past_an_end = true;
+    }
+
     /// From now on what a stream writes reaches its peer, and the peer's stack is heard to acknowledge
     /// none of it, as over a path that carries one way alone.
     #[cfg(all(
@@ -9455,6 +9527,34 @@ impl Sim {
             .into_iter()
             .map(|wait| wait.bound_us)
             .collect()
+    }
+
+    /// Have the world's peers go on beside each wait of the session's for room from here on, a turn in
+    /// each millisecond of it, as those of a host do: a wait turns the world once else, however long.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn turns_beside_waits(&self) {
+        WORLD.with(|world| world.turns_beside.set(true));
+    }
+
+    /// Have the world's host tell its time, `us` past where it stood: the world moves it in no wait, as
+    /// it does the session's clock, so the two go apart as they do where the program keeps its own.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn host_tells(us: u64) -> u64 {
+        WORLD.with(|world| {
+            let told = world.host_us.get().unwrap_or(0) + us;
+            world.host_us.set(Some(told));
+            told
+        })
     }
 
     /// The waits the session asked of its links since the last take, in order, each with the

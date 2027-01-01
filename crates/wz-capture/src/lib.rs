@@ -2144,6 +2144,13 @@ fn oldest_body(list: &mut messages::MessageList) -> Option<u64> {
     list.oldest_body()
 }
 
+/// Whether `session` has read a unit of `direction`, on the framing it began
+/// with or on one it found again.
+fn has_read_a_unit(session: &PassiveSession, direction: Direction) -> bool {
+    session.first_framing(direction) == Some(true)
+        || session.resync_accounting(direction).recoveries > 0
+}
+
 /// The packet the oldest unit of `direction` that `list` reads from `source`'s
 /// stream came in: `0` for one no packet can be named for, `None` for no unit.
 fn oldest_unread_unit(
@@ -3765,6 +3772,10 @@ pub struct FlowDissection {
     /// `held[dir][..before_gap[dir]]` is the near side of the hole and the
     /// rest is the far side, and the two must not be handed on as one run.
     opening_gap: [Option<(usize, u64)>; 2],
+    /// The instant no message of a direction is stamped before, `A` then `B`:
+    /// where the direction was once let go of by [`Dissection::settled_ns`],
+    /// which [`Self::pass_time`] records.
+    stamp_floor: [u64; 2],
     /// R311y612 — resynchronisations the ws deframers reported, in order, with
     /// the direction each belongs to.
     ws_resyncs: Vec<(Direction, ws::WsResync)>,
@@ -4075,8 +4086,12 @@ impl FlowDissection {
         // by its reader's clock.
         let clock = self.session.observed_at_nanos();
         let mut earliest: Option<u64> = None;
-        self.each_unread(|unread| {
-            if let Some(at) = unread.at_ns.or(clock) {
+        self.each_unread(|direction, unread| {
+            if self.released(direction) {
+                return;
+            }
+            let floor = self.stamp_floor[dir_index(direction)];
+            if let Some(at) = unread.at_ns.map(|at| at.max(floor)).or(clock) {
                 earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
             }
         });
@@ -4089,16 +4104,64 @@ impl FlowDissection {
     /// Bytes whose packet the flow no longer names may have come in any.
     fn earliest_unread_packet(&self) -> Option<usize> {
         let mut earliest: Option<usize> = None;
-        self.each_unread(|unread| {
+        self.each_unread(|_, unread| {
             let packet = unread.packet.unwrap_or(0);
             earliest = Some(earliest.map_or(packet, |seen| seen.min(packet)));
         });
         earliest
     }
 
+    /// Whether the unread bytes of `direction` do not hold
+    /// [`Dissection::settled_ns`]: the connection was reset or closed by both
+    /// sides, the direction finished, or it has not been read as zenoh: its
+    /// framing is undecided, it is looking for its framing, or it never read a
+    /// unit, and no segment of it waits behind a hole. Those that may yet read
+    /// one are stamped by [`Self::pass_time`] no
+    /// earlier than an instant already answered. A TLS direction holds until it
+    /// ends: a record that completes may be opened and stamped by its packet.
+    fn released(&self, direction: Direction) -> bool {
+        let (low, high) = (&self.low_to_high, &self.high_to_low);
+        if low.rst_seen() || high.rst_seen() || (low.fin_seen() && high.fin_seen()) {
+            return true;
+        }
+        if self.assembler(direction).ended() {
+            return true;
+        }
+        // A segment waiting behind a hole is still to be read when the hole
+        // fills or is stepped over, at its own instant.
+        if self.assembler(direction).waiting_behind_a_hole() {
+            return false;
+        }
+        match &self.framing {
+            Framing::Undecided | Framing::OpeningLost => true,
+            Framing::Stream => {
+                self.session.is_desynchronised(direction)
+                    || !has_read_a_unit(&self.session, direction)
+            }
+            Framing::WebSocket { a, b } => match direction {
+                Direction::A => a.desynchronised(),
+                Direction::B => b.desynchronised(),
+            },
+            Framing::Encrypted(_) => false,
+        }
+    }
+
+    /// Before the flow reads on: `newest` is the latest instant the capture had
+    /// shown, which [`Dissection::settled_ns`] may have answered while a
+    /// direction was let go of, so no message of that direction is stamped
+    /// earlier from now on.
+    fn pass_time(&mut self, newest: u64) {
+        for direction in [Direction::A, Direction::B] {
+            if self.released(direction) {
+                let floor = &mut self.stamp_floor[dir_index(direction)];
+                *floor = (*floor).max(newest);
+            }
+        }
+    }
+
     /// Hand `offer` where every byte this flow holds and has read into no
     /// message came from, over both directions.
-    fn each_unread(&self, mut offer: impl FnMut(tcp::Unread)) {
+    fn each_unread(&self, mut offer: impl FnMut(Direction, tcp::Unread)) {
         for direction in [Direction::A, Direction::B] {
             let side = dir_index(direction);
             let assembler = self.assembler(direction);
@@ -4116,16 +4179,21 @@ impl FlowDissection {
                     if self.session.buffered(direction) > 0 {
                         let opened = &state.opened_records[side];
                         for (&(_, record), &at_ns) in opened.spans.iter().zip(&opened.instants) {
-                            offer(tcp::Unread {
-                                packet: assembler.packet_for_offset(record),
-                                at_ns,
-                            });
+                            offer(
+                                direction,
+                                tcp::Unread {
+                                    packet: assembler.packet_for_offset(record),
+                                    at_ns,
+                                },
+                            );
                         }
                     }
                     state.partial_record_from(side).unwrap_or(end)
                 }
             };
-            assembler.unread(from).for_each(&mut offer);
+            assembler
+                .unread(from)
+                .for_each(|unread| offer(direction, unread));
         }
     }
 
@@ -4220,6 +4288,7 @@ impl FlowDissection {
             held: [Vec::new(), Vec::new()],
             vsock_seq: [0, 0],
             opening_gap: [None, None],
+            stamp_floor: [0; 2],
             ws_resyncs: Vec::new(),
             residue: ByteResidue::default(),
             chain_loss: ChainLoss::default(),
@@ -5397,6 +5466,7 @@ impl FlowDissection {
         while let Some(resync) = deframer.take_resync() {
             resyncs.push(resync);
         }
+        let floor = self.stamp_floor[dir_index(direction)];
         // A Ping or Pong taken in this push is placed now, while the bytes
         // that carried it are still held.
         let assembler = match direction {
@@ -5406,7 +5476,7 @@ impl FlowDissection {
         deframer.place(|offset| {
             (
                 assembler.packet_for_offset(offset),
-                assembler.instant_of_offset(offset),
+                assembler.instant_of_offset(offset).map(|at| at.max(floor)),
             )
         });
         for resync in resyncs {
@@ -5441,6 +5511,7 @@ impl FlowDissection {
             let instant = self
                 .assembler(direction)
                 .instant_of_offset(offset)
+                .map(|at| at.max(floor))
                 .or(self.session.observed_at_nanos());
             let handshake = wz_session_core::passive::LinkHandshake::Present;
             // Model 5 (`docs/flow-zenoh-verdict.md` §6.10) — the message is a
@@ -5537,8 +5608,10 @@ impl FlowDissection {
             low_to_high,
             high_to_low,
             lent,
+            stamp_floor,
             ..
         } = self;
+        let floor = *stamp_floor;
         let start_held = [low_to_high.synced_from_syn(), high_to_low.synced_from_syn()];
         let streams = Streams {
             low_to_high,
@@ -5554,7 +5627,12 @@ impl FlowDissection {
             Fed {
                 direction,
                 bytes,
-                instant_of: &|dir, offset| streams.assembler(dir).instant_of_offset(offset),
+                instant_of: &|dir, offset| {
+                    streams
+                        .assembler(dir)
+                        .instant_of_offset(offset)
+                        .map(|at| at.max(floor[dir_index(dir)]))
+                },
                 entries_from: match keep {
                     Keep::Entries => Some(&streams as &dyn messages::UnitBytes),
                     #[cfg(test)]
@@ -6513,6 +6591,9 @@ mod message_list_census {
             capture_origin_ms: _,
             // An instant, not a list.
             newest_ns: _,
+            newest_before_ns: _,
+            finished: _,
+            serial_floor: _,
             abandoned_chains: _,
             // The census OF discarded messages, which is the opposite of a list
             // a plane should walk: these are gone.
@@ -6573,6 +6654,7 @@ mod message_list_census {
             held: _,
             vsock_seq: _,
             opening_gap: _,
+            stamp_floor: _,
             ws_resyncs: _,
             residue: _,
             chain_loss: _,
@@ -7901,6 +7983,16 @@ pub struct Dissection {
     /// answers when nothing is still being read. The maximum and not the last
     /// one handed in, so the answer never moves back.
     newest_ns: Option<u64>,
+    /// [`Self::newest_ns`] as it stood before the packet being read: an instant
+    /// [`Self::settled_ns`] may have answered with, which a direction let go of
+    /// stamps nothing earlier than.
+    newest_before_ns: Option<u64>,
+    /// [`Self::finish`] was called and no packet followed: nothing is still
+    /// being read.
+    finished: bool,
+    /// The instant no serial message is stamped before: where a capture was
+    /// read on after [`Self::finish`].
+    serial_floor: u64,
     /// R311y655 (§1.1f) — chains still OPEN when the caller said the capture
     /// had ended, abandoned by [`Self::finish`].
     ///
@@ -8050,6 +8142,9 @@ impl Default for Dissection {
             lent: None,
             capture_origin_ms: None,
             newest_ns: None,
+            newest_before_ns: None,
+            finished: false,
+            serial_floor: 0,
             abandoned_chains: 0,
             dropped_frames: DroppedFrameCensus::default(),
             released: ContainersReleased::default(),
@@ -8680,6 +8775,14 @@ impl Dissection {
     /// message that began before the instant has been decoded already, so a
     /// reader ordering messages by time may place every one before it.
     ///
+    /// Bytes nothing may ever read do not hold the instant: those of a
+    /// direction that was reset or finished, or that has not been read as zenoh
+    /// (undecided, looking for its framing, or never read a unit), and every
+    /// byte once the capture has ended. A
+    /// message such a direction reads after all is stamped no earlier than the
+    /// instant the capture stood at when it was let go of, so it is not always
+    /// the instant of the packet that carried its first byte.
+    ///
     /// It holds for packets fed in the order of their instants, each with one.
     /// A packet with none is stamped by its flow's clock, which can stand
     /// before the instant if another flow moved since; an earlier packet fed
@@ -8687,12 +8790,9 @@ impl Dissection {
     /// are stamped by their packets too.
     pub fn settled_ns(&self) -> Option<u64> {
         let newest = self.newest_ns?;
-        // The serial line's messages are stamped by its observer's clock, which
-        // stands for every one still to come off the line.
-        let serial = self
-            .serial
-            .as_ref()
-            .and_then(|_| self.serial_session.observed_at_nanos());
+        if self.finished {
+            return Some(newest);
+        }
         let unread = self
             .flows
             .iter()
@@ -8702,9 +8802,22 @@ impl Dissection {
                     .iter()
                     .filter_map(DatagramDissection::earliest_unread_ns),
             )
-            .chain(serial)
+            .chain(self.serial_earliest_unread_ns())
             .min();
         Some(unread.map_or(newest, |at| at.min(newest)))
+    }
+
+    /// The earliest instant a serial message not read yet can be stamped with:
+    /// the frames held for the direction mapping, and the frame the line is
+    /// inside.
+    fn serial_earliest_unread_ns(&self) -> Option<u64> {
+        let line = self.serial.as_ref()?;
+        self.serial_pending
+            .iter()
+            .filter_map(|frame| frame.first_at_ns)
+            .chain(line.partial_since())
+            .min()
+            .map(|at| at.max(self.serial_floor))
     }
 
     pub fn limits(&self) -> DissectionLimits {
@@ -10487,6 +10600,7 @@ impl Dissection {
     pub fn finish(&mut self) -> usize {
         self.settle_touched();
         let forced = self.finish_flows();
+        self.finished = true;
         // What the exits read is observed at each flow's last packet, and
         // settled like any packet's.
         self.settle_every_flow();
@@ -10642,7 +10756,9 @@ impl Dissection {
         // two exits is only where the numbers are BOOKED: the end of a capture
         // is not a loss, so nothing here is an eviction and the flows stay in
         // their tables.
+        let newest = self.newest_ns.unwrap_or(0);
         for idx in 0..self.flows.len() {
+            self.flows.row_mut(idx).pass_time(newest);
             let tally = self.flows.row_mut(idx).perform_exit();
             forced += tally.gaps_forced;
             self.abandoned_chains += tally.chains.chains;
@@ -10811,6 +10927,16 @@ impl Dissection {
         // The zenoh test's observations of the packet before are settled before
         // this one is read: a row takes them in the order they were made.
         self.settle_touched();
+        // A capture read on after it was said to have ended: what `finish`
+        // answered stands, so nothing it left unread is stamped before it.
+        if core::mem::take(&mut self.finished) {
+            let newest = self.newest_ns.unwrap_or(0);
+            for flow in self.flows.iter_mut() {
+                flow.stamp_floor = [newest; 2];
+            }
+            self.serial_floor = newest;
+        }
+        self.newest_before_ns = self.newest_ns;
         // BEFORE decapsulation, because a declared serial link type has no link
         // header for `decapsulate` to strip -- the bytes ARE the serial stream.
         // Declared and never sniffed: see `serial`'s module doc for why a
@@ -10859,6 +10985,9 @@ impl Dissection {
         ts_nanos: Option<u64>,
         bytes: &[u8],
     ) {
+        if let Some(ns) = ts_nanos {
+            self.newest_ns = Some(self.newest_ns.map_or(ns, |newest| newest.max(ns)));
+        }
         self.touch(Touched::Serial);
         self.serial_ingest.begin_packet(packet_index as u64);
         let limit = self.limits.serial_frames_before_attribution;
@@ -10875,7 +11004,7 @@ impl Dissection {
         // So the whole line is decoded at `finish`, when the mapping is final.
         // The cost is one buffered frame list per line, which is the order a
         // single flow's frames already are.
-        let frames = line.push(interface_id, packet_index, bytes);
+        let frames = line.push(interface_id, packet_index, ts_nanos, bytes);
         // R311y722 — once the mapping is SETTLED, nothing needs holding: the
         // direction of each frame is knowable as it arrives, so the buffer
         // drains here and stops growing. Settled means either a handshake
@@ -10909,11 +11038,13 @@ impl Dissection {
             }
             let direction = line.direction_of(frame.interface);
             let handshake = wz_session_core::passive::LinkHandshake::Present;
-            let Some(unit) = self.serial_session.next_datagram_unit_on(
+            let instant = frame.first_at_ns.map(|at| at.max(self.serial_floor));
+            let Some(unit) = self.serial_session.next_datagram_unit_at(
                 direction,
                 &frame.payload,
                 frame.packet_index,
                 handshake,
+                instant,
             ) else {
                 continue;
             };
@@ -11117,7 +11248,9 @@ impl Dissection {
             tcp::Sighting::Sent
         };
         self.advance_clock(idx, ts_nanos, FlowKind::Stream);
+        let newest_before = self.newest_before_ns.unwrap_or(0);
         let flow = self.flows.row_mut(idx);
+        flow.pass_time(newest_before);
         // Item 252 — recorded for every segment, a pure ACK included: a
         // keepalive that arrived through a different carrier is exactly as much
         // evidence of a second path as one carrying bytes, and gating on
@@ -23859,6 +23992,42 @@ mod tls_flow_tests {
             "the observer's clock stands at the last packet, which is what a \
              stamp taken at decode time would have read for every frame"
         );
+    }
+
+    /// A connection that closed before the keys arrived keeps each record's own
+    /// packet instant: letting its direction go of the settled instant moves no
+    /// record that is opened later.
+    #[test]
+    fn a_closed_flow_decrypted_afterwards_keeps_its_records_instants() {
+        let random = [7u8; 32];
+        let mut d = Dissection::new();
+        let instant = |packet: usize| 1_700_000_000_000_000_000u64 + packet as u64 * 1_234_567;
+        let mut wire: Vec<Vec<u8>> = alloc::vec![hello_with_random(&random)];
+        wire.extend((0..2u8).map(|i| protected(crate::tls::CT_APPLICATION_DATA, &framed_unit(i))));
+        let mut seq = 1000u32;
+        for (packet, bytes) in wire.iter().enumerate() {
+            d.push_packet_at_nanos(
+                LINKTYPE_ETHERNET,
+                packet,
+                Some(instant(packet)),
+                &tcp_packet(1111, 7447, seq, bytes),
+            );
+            seq += bytes.len() as u32;
+        }
+        let mut fin = tcp_packet(1111, 7447, seq, &[]);
+        // The flags byte of the TCP header, past the Ethernet and IPv4 headers.
+        fin[14 + 20 + 13] = 0x11;
+        d.push_packet_at_nanos(LINKTYPE_ETHERNET, 3, Some(instant(3)), &fin);
+        d.push_packet_at_nanos(LINKTYPE_ETHERNET, 4, Some(instant(9)), &fin);
+        d.finish();
+        d.decrypt_with(&mut FakeOpener::new());
+
+        let stamps: Vec<Option<u64>> = d.flows()[0]
+            .frames()
+            .iter()
+            .map(|f| f.observed_at_ns)
+            .collect();
+        assert_eq!(stamps, [Some(instant(1)), Some(instant(2))]);
     }
 
     /// R311y661 — a record whose INNER type is not `application_data` must not

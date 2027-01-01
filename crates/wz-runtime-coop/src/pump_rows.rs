@@ -319,6 +319,14 @@ impl<S: RowStore> PumpRows<S> {
         self.rows.first_slots(self.held.load()).flatten()
     }
 
+    /// Whether a read walks a row beside the first ([`Self::walked`]): the bound alone says no for a
+    /// table whose walks end with its first row, as a session of one link's do.
+    #[inline(always)]
+    pub fn walks_several(&self) -> bool {
+        let rows = self.held.load();
+        rows > 1 && self.rows.first_slots(rows).flatten().nth(1).is_some()
+    }
+
     /// The rows a read walks ([`Self::walked`]), each with its place: a row not made yet is
     /// passed over and keeps its place.
     #[inline(always)]
@@ -644,6 +652,30 @@ mod tests {
             [(0, 0), (2, 2), (4, 4)]
         );
         assert_eq!(places(table.faces()), [0, 4]);
+    }
+
+    /// A read walks several rows where two up to the last one held are made, whatever the first holds.
+    /// CONTROL: the walks beside each answer. Turned red by an answer read off the bound alone, or by
+    /// one that is no whatever the bound (`PumpRows::walks_several`).
+    #[test]
+    fn a_read_walks_several_rows_where_two_it_reaches_are_made() {
+        let table = PumpRows::new(lent(4));
+        assert_eq!(places(table.walked()), [0]);
+        assert!(!table.walks_several(), "the dial role's row alone");
+        table.hold_face(1, true);
+        assert_eq!(places(table.walked()), [0, 1]);
+        assert!(table.walks_several());
+        table.hold_face(1, false);
+        assert!(!table.walks_several(), "the face went");
+        let rows = unmade(3);
+        // SAFETY: the write leaves a whole row.
+        let made = unsafe { rows.made(2, |place| place.as_ptr().write(Row::of(2))) };
+        assert!(made.is_some(), "the row is made");
+        let table = PumpRows::new(rows);
+        table.hold_face(2, true);
+        assert_eq!(places(table.walked()), [2]);
+        assert!(!table.walks_several(), "the rows before it are not made");
+        assert!(!PumpRows::new([Row::of(0)]).walks_several());
     }
 
     /// Each change of what a row holds moves the table's count, a rest set to what it was moves

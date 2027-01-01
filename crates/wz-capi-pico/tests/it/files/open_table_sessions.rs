@@ -33,13 +33,12 @@ use wz_capi_pico::entropy::{
     zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
 use wz_capi_pico::open_table::door::{
-    zext_open_device_t, zext_open_from, zext_open_table_from_config, zext_open_table_t,
-    zext_open_value_t,
+    zext_open_device_t, zext_open_from, zext_open_table_t, zext_open_value_t,
 };
+use wz_capi_pico::open_table::tool;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_config_default, z_config_drop, z_config_loan,
-    z_config_loan_mut, z_config_move, z_owned_bytes_t, z_owned_config_t, z_owned_slice_t, z_put,
-    z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+    z_config_loan_mut, z_config_move, z_owned_bytes_t, z_owned_config_t, z_put, z_session_loan,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, ZResult, Z_OK,
 };
 use wz_host_test_support::program_storage::ProgramStorage;
@@ -137,20 +136,10 @@ fn stated(document: &CStr) -> z_owned_config_t {
 
 /// The table `config` makes, at a multiple of 4 as a program lays one out.
 fn table_of(config: &z_owned_config_t) -> Vec<u32> {
-    // SAFETY: a live config, and a slice of this frame, which the door writes.
-    unsafe {
-        let mut slice: z_owned_slice_t = std::mem::zeroed();
-        assert_eq!(
-            zext_open_table_from_config(&mut slice, z_config_loan(config), 0),
-            Z_OK
-        );
-        let loaned = z_slice_loan(&slice);
-        let bytes = std::slice::from_raw_parts(z_slice_data(loaned), z_slice_len(loaned));
-        let words = bytes.as_chunks().0.iter().copied().map(u32::from_ne_bytes);
-        let table = words.collect();
-        z_slice_drop(z_slice_move(&mut slice));
-        table
-    }
+    // SAFETY: a live config.
+    let bytes = unsafe { tool::table_of_config(z_config_loan(config), 0) }.expect("a table");
+    let words = bytes.as_chunks().0.iter().copied().map(u32::from_ne_bytes);
+    words.collect()
 }
 
 /// The door a session is opened by.

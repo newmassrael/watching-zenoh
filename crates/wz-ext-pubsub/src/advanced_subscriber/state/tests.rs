@@ -2893,9 +2893,6 @@ fn samples_of_no_number_that_went_for_room_are_counted_once() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn samples_stamped_by_another_that_went_for_room_beside_their_node_are_counted_once() {
-    if !SampleRef::STATES_LINK_PEER {
-        return;
-    }
     const NODE: [u8; 1] = [0x77];
     for (own, began) in [(true, true), (true, false), (false, true), (false, false)] {
         full_of(6, &timestamped(0, 0), |state, _, _| {

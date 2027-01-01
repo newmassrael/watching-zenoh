@@ -16,7 +16,6 @@
 
 #include "api.h"
 #include "errors.h"
-#include "open_table.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -245,7 +244,14 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * holds one that may not: it is dropped itself, and the window stays as it was.
  * zp_batch_flush and zp_batch_stop answer as a put of what the window holds
  * would, so not 0 where the host refused it or its wait ran out, except where
- * such a put is answered as sent all the same.
+ * such a put is answered as sent all the same. Not 0 says that some of it was
+ * given up, which never leaves and is counted lost once: another peer, or a batch
+ * of the window that left before, may have been heard. What a stream's link still
+ * holds of it as that wait ends leaves later, once the peer reads: they answer 0,
+ * and it is counted lost if the link or the session ends first. In a callback,
+ * which waits for no room, a window that holds a message that may not be dropped
+ * stays where it finds none: they answer 0, and it leaves ahead of the next
+ * message or by z_close.
  * Over udp/ a peer's Close says nothing of which session it ends, as zenoh's and
  * zenoh-pico's do not, so one the network brings late ends a later session of
  * the same two addresses. A dial takes another port each time, so only an
@@ -434,54 +440,6 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_runtime_limits_apply_document(const char *json5);
 #endif
 
-/* ================================================ a table made of a config
- *
- * For a program of the build, not a device's: the constant bytes
- * zext_open_from opens a session from (session.h).
- *
- * Write what config states as a table into the slice, which owns the bytes;
- * config is lent and stays as it was. flags is 0 or ZEXT_OPEN_TABLE_BOUND: what
- * the table asks is the config's to say.
- *
- * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag only a table's own
- * head holds; ZEXT_ERR_UNSUPPORTED for a bit no ZEXT_OPEN_TABLE_* names;
- * ZEXT_ERR_CONFIG_INVALID_VALUE for a config that states a secret, the log naming
- * its key and never its value; the code z_open refuses the config with. What only
- * the device brings is judged at the open alone: the whole of a config that names
- * a value of a device's, a transport the config waits for and was not handed, an
- * own address it does not have, and its TLS files. The slice is null on every
- * refusal. Since revision @abi-revision(open-table).
- * Requires: open-table-tool. Stable. */
-#if defined(ZEXT_FEATURE_OPEN_TABLE_TOOL) && ZEXT_FEATURE_OPEN_TABLE_TOOL == 1
-ZEXT_API z_result_t ZEXT_CALL zext_open_table_from_config(
-    z_owned_slice_t *table, const z_loaned_config_t *config,
-    zext_open_table_flags_t flags);
-#endif
-
-/* Write the table of len bytes at table as text for a person to read, a line for
- * each thing it says: its table_format, the digest of the library that made it, its
- * flags, then each statement, by the fields it has. A statement this library does
- * not know is told by its number and its length, and one it does not take is said
- * to be refused by it, so the text of a table another library made is had too.
- * After them comes a line for the profile and for each policy and limit the table
- * leaves unsaid, with the value a session opened from the table by this library
- * has of it: another library may give another.
- *
- * A value the device brings is told by its name. A password, a private key and a
- * value a locator hides, which no table this library makes holds, are told by
- * their length. The lines are for reading: a later library may write them
- * otherwise. table may lie at any address.
- *
- * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_UNSUPPORTED for a table of
- * another table_format than this library reads or whose head says what it does not
- * know; Z_EINVAL for bytes that are no table. The string is null on every refusal.
- * Since revision @abi-revision(open-table-text).
- * Requires: open-table-tool. Stable. */
-#if defined(ZEXT_FEATURE_OPEN_TABLE_TOOL) && ZEXT_FEATURE_OPEN_TABLE_TOOL == 1
-ZEXT_API z_result_t ZEXT_CALL zext_open_table_to_text(
-    z_owned_string_t *text, const void *table, size_t len);
-#endif
-
 /* ================================================ function types
  *
  * The type of each function above, for a program that looks the function up in
@@ -500,13 +458,6 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_file_t)(
     z_loaned_config_t *config, const char *path);
 typedef z_result_t (ZEXT_CALL *zext_pfn_runtime_limits_apply_document_t)(
     const char *json5);
-/* Since revision @abi-revision(open-table). */
-typedef z_result_t (ZEXT_CALL *zext_pfn_open_table_from_config_t)(
-    z_owned_slice_t *table, const z_loaned_config_t *config,
-    zext_open_table_flags_t flags);
-/* Since revision @abi-revision(open-table-text). */
-typedef z_result_t (ZEXT_CALL *zext_pfn_open_table_to_text_t)(
-    z_owned_string_t *text, const void *table, size_t len);
 
 #ifdef __cplusplus
 }

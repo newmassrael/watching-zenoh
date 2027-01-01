@@ -82,6 +82,66 @@ pub(super) fn take_of_links() -> Vec<String> {
     LINKS_WARNED.take()
 }
 
+/// How many messages the warnings of the session's links this thread wrote since it last asked say
+/// never left as the session closed, or as the link ended where one `ended`, each of `least` bytes or
+/// more.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "model",
+    feature = "listen",
+    feature = "push",
+    feature = "threads"
+))]
+pub(super) fn never_left(least: usize, ended: bool) -> usize {
+    left(least, ended).0
+}
+
+/// [`never_left`], and the bytes the same warnings say a stream took and its peer's host did not
+/// acknowledge.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "model",
+    feature = "listen",
+    feature = "push",
+    feature = "threads"
+))]
+pub(super) fn left(least: usize, ended: bool) -> (usize, usize) {
+    let said = take_of_links();
+    let taken = said
+        .iter()
+        .filter_map(|line| line.split_once(" bytes the stream took were not acknowledged"))
+        .map(|(told, _)| {
+            let bytes = told
+                .rsplit(' ')
+                .next()
+                .and_then(|word| word.parse::<usize>().ok());
+            bytes.unwrap_or_else(|| panic!("how many were not acknowledged: {told}"))
+        });
+    let unacknowledged = taken.sum::<usize>();
+    let counts = said
+        .iter()
+        .filter_map(|line| line.split_once(" never left"));
+    let never_left = counts
+        .map(|(told, why)| {
+            let mut numbers = told
+                .split(' ')
+                .filter_map(|word| word.parse::<usize>().ok());
+            let count = numbers
+                .next()
+                .unwrap_or_else(|| panic!("how many never left: {told}"));
+            let bytes = numbers.next().unwrap_or(0);
+            assert!(bytes >= count * least, "the bytes of {count}: {told}");
+            assert!(
+                why.starts_with(": the close of their session ended first")
+                    || (ended && why.starts_with(": their link ended first")),
+                "why {told} never left{why}"
+            );
+            count
+        })
+        .sum();
+    (never_left, unacknowledged)
+}
+
 /// A thread that asked for no warnings is kept none, though another test's thread installed the
 /// sink. Turned red by a sink that keeps every thread's, whose text a test that counts what its own
 /// thread takes of the heap would count.

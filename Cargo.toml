@@ -75,6 +75,8 @@ members = [
     "crates/wz-capi-pico",
     # The pico C library: the artifact of wz-capi-pico without `std` that a C program links.
     "crates/wz-capi-pico-lib",
+    # The host's library of open tables, which the device's library neither links nor exports.
+    "crates/wz-capi-open-table",
     # The C runtime that library links on the MSVC targets in Visual Studio's place, so it links
     # with the toolchain's own linker and imports no C runtime DLL.
     "crates/wz-msvc-runtime",

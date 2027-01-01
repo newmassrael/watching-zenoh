@@ -187,7 +187,7 @@ impl Falls {
 
 /// Two closes of a session on two threads, the one that released it unwound by a panic of its
 /// program's, end both, in every order of the two: the other finds the first ended, and lets go of
-/// the link it left. The panicked one is the CONTROL, one of the two in every run. Turned red by an
+/// the link it left, or closes what one that fell before the release left whole. The panicked one is the CONTROL, one of the two in every run. Turned red by an
 /// end of the first said on its last line alone (`EndsForTheOthers`), which the other waits for for
 /// good.
 #[test]
@@ -206,8 +206,9 @@ fn a_close_beside_one_that_panicked_ends() {
             let fell = || {
                 let closes = std::panic::AssertUnwindSafe(|| SessionDrive::close(&*engine));
                 let fell = std::panic::catch_unwind(closes).is_err();
+                // One that fell before it released the session ended nothing: the other does.
                 assert!(
-                    engine.close_ended(),
+                    engine.close_ended() || (fell && !matches!(falls, Falls::PastItsRelease)),
                     "{falls:?}: a close returned, unwound {fell}, that told no other of its end"
                 );
                 fell
@@ -217,6 +218,7 @@ fn a_close_beside_one_that_panicked_ends() {
                 (fell(), other.join())
             });
             assert!(one ^ other, "CONTROL: {falls:?}: {one}, {other}");
+            assert!(engine.close_ended(), "{falls:?}: neither ended it");
             assert_eq!(engine.links_held(), 0, "{falls:?}: a link left");
         });
     }

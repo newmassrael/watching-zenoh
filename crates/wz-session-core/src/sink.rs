@@ -41,7 +41,7 @@ use crate::reliability::Reliability;
 use crate::sample_kind::SampleKind;
 
 /// The node at the far end of the link a message came over, as the engine that read it states it
-/// (`link-peer`): the one fact of that link, held as one value by a sample and by every copy of it.
+/// (`sample-link-peer`): the one fact of that link, held as one value by a sample and by every copy of it.
 /// Built in every build, as a keeper of samples is; only a sample's field is the capability's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkPeer {
@@ -116,7 +116,7 @@ pub struct SampleRef<'a> {
     /// session's own, one a program made, and one whose engine states no link. Not the node a
     /// routed message names as its source (`source_info`): the link's peer is the node that
     /// forwarded it.
-    #[cfg(feature = "link-peer")]
+    #[cfg(feature = "sample-link-peer")]
     pub link_peer: Option<LinkPeer>,
     /// The storage `payload` lies in, when it lies in one a keeper may take a second reference to
     /// rather than copy the bytes out: the range of the frame a received sample arrived in.
@@ -295,7 +295,7 @@ impl<'a> SampleRef<'a> {
             routed: false,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
-            #[cfg(feature = "link-peer")]
+            #[cfg(feature = "sample-link-peer")]
             link_peer: None,
             #[cfg(feature = "alloc")]
             payload_shared: None,
@@ -347,17 +347,17 @@ impl<'a> SampleRef<'a> {
     }
 
     /// The node at the far end of the link the sample came over, as its engine states it: none
-    /// where it states none, and in a build whose samples carry none (`link-peer`). For a keeper
+    /// where it states none, and in a build whose samples carry none (`sample-link-peer`). For a keeper
     /// of samples, which is built whether they carry one or not.
     pub const fn stated_link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         {
             match self.link_peer {
                 Some(of) => Some(of.zid),
                 None => None,
             }
         }
-        #[cfg(not(feature = "link-peer"))]
+        #[cfg(not(feature = "sample-link-peer"))]
         {
             None
         }
@@ -367,7 +367,7 @@ impl<'a> SampleRef<'a> {
     /// ([`Self::is_link_untold`]): unchanged where no link's peer is stated, and in a build whose
     /// samples carry none.
     pub const fn stating_link_untold(self) -> Self {
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         {
             match self.link_peer {
                 Some(of) => Self {
@@ -377,7 +377,7 @@ impl<'a> SampleRef<'a> {
                 None => self,
             }
         }
-        #[cfg(not(feature = "link-peer"))]
+        #[cfg(not(feature = "sample-link-peer"))]
         {
             self
         }
@@ -386,7 +386,7 @@ impl<'a> SampleRef<'a> {
     /// The same sample as one that came over the link of `peer`, as [`Self::stated_link_peer`]
     /// answered it: unchanged in a build whose samples carry none.
     pub const fn stating_link_peer(self, peer: Option<crate::session_zid::SessionZid>) -> Self {
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         {
             let link_peer = match peer {
                 Some(zid) => Some(LinkPeer::told(zid)),
@@ -394,7 +394,7 @@ impl<'a> SampleRef<'a> {
             };
             Self { link_peer, ..self }
         }
-        #[cfg(not(feature = "link-peer"))]
+        #[cfg(not(feature = "sample-link-peer"))]
         {
             let _ = peer;
             self
@@ -404,18 +404,15 @@ impl<'a> SampleRef<'a> {
     /// Whether the node the sample's link reaches may still declare what it held as the link came up
     /// ([`LinkPeer::untold`]): no in a build whose samples carry none of it.
     pub const fn is_link_untold(&self) -> bool {
-        #[cfg(feature = "link-peer")]
+        #[cfg(feature = "sample-link-peer")]
         {
             matches!(self.link_peer, Some(of) if of.untold)
         }
-        #[cfg(not(feature = "link-peer"))]
+        #[cfg(not(feature = "sample-link-peer"))]
         {
             false
         }
     }
-
-    /// Whether a sample of this build has room for the node its link reaches (`link-peer`).
-    pub const STATES_LINK_PEER: bool = cfg!(feature = "link-peer");
 
     /// What tells the sample from every other of its key ([`crate::message_name::MessageName`]).
     #[cfg(feature = "storage-profile")]
@@ -945,7 +942,7 @@ mod tests {
     const RECORD_BYTES: usize = match (
         cfg!(feature = "storage-profile"),
         cfg!(feature = "pubsub-ts-stack"),
-        cfg!(feature = "link-peer"),
+        cfg!(feature = "sample-link-peer"),
     ) {
         (false, _, false) => 112,
         (false, _, true) => 128,
@@ -1252,7 +1249,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "link-peer"))]
+#[cfg(all(test, feature = "sample-link-peer"))]
 mod link_peer_tests {
     use super::*;
     use crate::reliability::Reliability;
@@ -1303,8 +1300,12 @@ mod link_peer_tests {
         for kind in [SampleKind::Put, SampleKind::Del] {
             let bare = SampleRef::new("a/b", b"", kind, Reliability::Reliable);
             for peer in [Some(node(6)), None] {
-                let kept = Sample::from_record(&bare.stating_link_peer(peer));
+                let stated = bare.stating_link_peer(peer);
+                let kept = Sample::from_record(&stated);
                 assert_eq!(kept.record().stated_link_peer(), peer, "{kind:?}");
+                // A kept sample says what the live one said of its node, untold too.
+                let kept = Sample::from_record(&stated.stating_link_untold());
+                assert_eq!(kept.record().is_link_untold(), peer.is_some(), "{kind:?}");
             }
         }
     }

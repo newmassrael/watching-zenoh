@@ -137,7 +137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reached = self.hand_sample_held(
             held,
-            #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
+            #[cfg(any(wz_samples_say_peer, feature = "link-dispatch", wz_two_ways))]
             face,
             sample,
             &came,
@@ -268,7 +268,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.hand_sample_held(
             held,
-            #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))]
+            #[cfg(any(wz_samples_say_peer, feature = "link-dispatch", wz_two_ways))]
             face,
             &mut sample,
             &came,
@@ -341,12 +341,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn hand_sample_held(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        #[cfg(any(feature = "link-peer", feature = "link-dispatch", wz_two_ways))] face: HeldFace,
+        #[cfg(any(wz_samples_say_peer, feature = "link-dispatch", wz_two_ways))] face: HeldFace,
         sample: &mut SampleRef<'_>,
         came: &PushCame,
         #[cfg(wz_two_ways)] record: &InPlaceRecord<'_, '_>,
     ) -> usize {
-        #[cfg(feature = "link-peer")]
+        #[cfg(wz_samples_say_peer)]
         {
             sample.link_peer = link_told_of(&held.0, face);
         }
