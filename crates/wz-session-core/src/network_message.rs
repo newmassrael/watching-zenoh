@@ -2366,6 +2366,21 @@ pub(crate) fn answers(header: u8) -> bool {
     }
 }
 
+/// Whether the network message that begins with `head` ends the replies of a Request, in a build whose
+/// close may ask its peer a question that such a message answers (`CloseQuestion::MAY_ASK`): `false` of
+/// every message in one that asks none.
+#[inline(always)]
+pub fn may_end_a_close(head: &[u8]) -> bool {
+    #[cfg(wz_close_asks)]
+    if crate::close_confirm::CloseQuestion::MAY_ASK {
+        return head
+            .first()
+            .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_RESPONSE_FINAL);
+    }
+    let _ = head;
+    false
+}
+
 /// Whether the network message that begins with `head` is a Declare.
 #[cfg(feature = "codec-declare")]
 #[inline(always)]
@@ -3101,7 +3116,9 @@ pub(crate) trait EachRecord<'f> {
 
     /// Whether the consumer leaves the record at the front of `ahead`, which answers a get
     /// ([`answered_by`]) or is a Declare ([`may_be_left`]), unread where it lies, for a later walk of
-    /// the same bytes. Asked of each such record before it is read, the first of a walk too.
+    /// the same bytes. Asked of each such record before it is read, the first of a walk too, and of a
+    /// first one that may answer a close ([`may_end_a_close`]): one that follows another is asked of by
+    /// [`Self::takes`].
     fn leaves_answer(&mut self, _ahead: &[u8]) -> bool {
         false
     }
@@ -6340,6 +6357,47 @@ mod record_walk_tests {
             assert_eq!(each.taken, 3, "each record once");
             assert_eq!(each.ahead, [left; 3], "asked of the answer each time");
             assert_eq!(each.declared, 2, "and of each Declare once");
+        }
+
+        /// The end of a request's replies at the front of a walk is asked of before it is read, in a
+        /// build whose close may ask its peer, and a consumer that leaves it finds it where it lies:
+        /// behind another record it is asked of as any that follows is. Turned red by a walk that reads
+        /// it unasked, whose closed session would take the answer its close waits for.
+        #[cfg(wz_asked_replies)]
+        #[test]
+        fn an_end_of_replies_at_the_front_is_asked_of_before_it_is_read() {
+            #[derive(Default)]
+            struct Leaves {
+                asked: usize,
+                taken: usize,
+            }
+            impl<'f> EachRecord<'f> for Leaves {
+                fn take_record(
+                    &mut self,
+                    _one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    self.taken += 1;
+                    Ok(())
+                }
+                fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+                    let ends = !declares(ahead);
+                    self.asked += usize::from(ends);
+                    ends
+                }
+            }
+            let end = [wire_const::N_MID_RESPONSE_FINAL, 5];
+            let asks = crate::close_confirm::CloseQuestion::MAY_ASK;
+            let rules = crate::ext_admit::ChainRules::BUILD;
+            let mut each = Leaves::default();
+            let read = pull::hand_records(rules, &end, &mut each);
+            let left = if asks { (0, true) } else { (end.len(), false) };
+            assert_eq!(read.ok(), Some(left), "at the front");
+            assert_eq!((each.asked, each.taken), (asks.into(), (!asks).into()));
+            let behind = [&subscriber(7)[..], &end].concat();
+            let mut each = Leaves::default();
+            let read = pull::hand_records(rules, &behind, &mut each);
+            assert_eq!(read.ok(), Some((behind.len(), false)), "behind another");
+            assert_eq!((each.asked, each.taken), (0, 2));
         }
 
         /// What a message answers is read off its first bytes: the request a Response names, with

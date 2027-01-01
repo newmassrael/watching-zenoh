@@ -1505,11 +1505,13 @@ pub fn on_one_port(
 /// holds, so the links that join hold no table of their own and no copy of an endpoint's text;
 /// a session holds a row for each group it may join, so no group is refused for want of room.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct JoinedGroup<'a> {
     kept: Option<u16>,
     takes: GroupsApart,
     port: &'a core::cell::Cell<Option<u16>>,
+    /// Whether the group is sent to from a port the host chose at this join.
+    sent_from_new: core::cell::Cell<bool>,
 }
 
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
@@ -1526,6 +1528,7 @@ impl<'a> JoinedGroup<'a> {
             kept: None,
             takes: GroupsApart::ByNothing,
             port,
+            sent_from_new: core::cell::Cell::new(false),
         };
         let Some(group) = group else {
             return read;
@@ -1554,6 +1557,18 @@ impl<'a> JoinedGroup<'a> {
             return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
         }
         Ok(self.kept)
+    }
+
+    /// Say that the group is sent to from a port the host chose at this join, which no session before it
+    /// sent from but by chance. A joiner that says nothing may give a port again, as one whose endpoint
+    /// names it does, or a stack that begins its choice anew with each start.
+    pub fn sends_from_new_port(&self) {
+        self.sent_from_new.set(true);
+    }
+
+    /// Whether the joiner said so.
+    pub fn is_sent_from_new_port(&self) -> bool {
+        self.sent_from_new.get()
     }
 
     /// Keep `port` as the one the group was joined on, at its first join.

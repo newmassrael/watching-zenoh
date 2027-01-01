@@ -693,6 +693,20 @@ fn main() {
         println!("cargo:rustc-cfg=wz_close_asks");
     }
 
+    // Whether a link counts the frames that carried what its session says of its own, apart from the
+    // program's messages (`SessionLinkActions::carried_for_the_program`): in the bits a build with an
+    // allocator keeps of the link's sync.
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_own_frames)");
+    if unicast_runtime_items
+        && data_send
+        && on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_CODEC_OPEN_BODY")
+    {
+        println!("cargo:rustc-cfg=wz_counts_own_frames");
+    }
+
     // Whether the link bundle's tests hand a frame to wait behind what the link holds
     // (`session_actions::bundle_tests`: the keepalive's marks, a frame the link did not write):
     // the conditions of their module, so that a test build holds that hand-over where they make

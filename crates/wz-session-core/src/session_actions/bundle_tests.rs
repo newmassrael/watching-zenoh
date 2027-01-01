@@ -455,6 +455,9 @@ struct CountingLink {
     tx_shapes: std::sync::Mutex<alloc::vec::Vec<crate::link::TxQueueShape>>,
     /// The lease the session told the link last.
     lease_ms: core::sync::atomic::AtomicU64,
+    /// How many times the session told the link that its close listens for nothing of the peer.
+    #[cfg(feature = "alloc")]
+    listens_no_more: AtomicUsize,
     /// The longest best-effort frame the link carries apart from its reliable ones; none for a
     /// link that carries both alike. Read once, where the session is made over the link.
     apart: Option<usize>,
@@ -592,6 +595,11 @@ impl BoxedLinkDriver for CountingLink {
 
     fn set_lease(&self, lease_ms: u64) {
         self.lease_ms.store(lease_ms, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "alloc")]
+    fn listen_no_more(&self) {
+        self.listens_no_more.fetch_add(1, Ordering::SeqCst);
     }
 
     fn batch_length_prefixed(&self) -> bool {
@@ -3046,6 +3054,7 @@ fn a_question_goes_ahead_of_the_close_the_link_is_told() {
         )
     };
     let (actions, link) = beside();
+    number_one_of_the_programs(&actions);
     let before = actions.end_question().expect("such a peer is asked");
     actions.tell_link_end(CloseReason::Generic);
     let question = actions.end_question().expect("such a peer is asked");
@@ -3065,6 +3074,107 @@ fn a_question_goes_ahead_of_the_close_the_link_is_told() {
         ends(&actions, CloseReason::Generic);
         assert_eq!(closes_written(&link), 1);
         assert_eq!(link.written.load(Ordering::SeqCst), 1, "the Close alone");
+    }
+}
+
+/// A frame of the link of `actions` takes its number, as one of the program's does when it is sent.
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
+fn number_one_of_the_programs(actions: &SessionLinkActions<PlainRuntime, StillClock>) {
+    let mask = actions.negotiated_sn_mask();
+    let _ = actions.tx.mint(crate::qos::Priority::DEFAULT, true, mask);
+}
+
+/// A link that carried none of the program's messages is told to listen for nothing of its peer as it
+/// ends, and its peer is asked nothing: one that carried nothing, and one that carried what the session
+/// says of its own, the end of its declarations, as often as it did. One that carried a frame of the
+/// program's, before the session's own or after, listens and asks. Each origin of the link's numbers is
+/// alike. Turned red by a tell that listens at every link (`SessionLinkActions::listens_at_end`), by one
+/// that counts the numbers from zero (`SessionLinkActions::numbered_since_open`), or by the session's
+/// own frame counted for the program's (`SessionLinkActions::count_own_since`).
+#[cfg(all(
+    wz_close_asks,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "link-settings",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+#[test]
+fn a_question_is_asked_over_no_link_that_carried_nothing_of_the_programs() {
+    use crate::close_reason::CloseReason;
+    use crate::response_sink::DeclareReplySink;
+    const PROGRAMS: Option<u64> = None;
+    let ends = [Some(crate::extbound::INITIAL_INTEREST_ID), Some(9)];
+    for origin in [0, 0x1234] {
+        for says in [
+            alloc::vec![],
+            ends[..1].to_vec(),
+            ends.to_vec(),
+            alloc::vec![PROGRAMS],
+            alloc::vec![ends[0], PROGRAMS],
+            alloc::vec![PROGRAMS, ends[0], ends[1]],
+        ] {
+            let (actions, link) = bundle_beside(
+                params_asking(),
+                crate::link::LinkKind::Tcp,
+                WhatAmI::Peer,
+                true,
+            );
+            actions.state_initial_sn(origin);
+            actions.open_initial_sn();
+            for said in &says {
+                match said {
+                    Some(id) => actions
+                        .send_declare_final_reply(*id)
+                        .expect("the link takes it"),
+                    None => number_one_of_the_programs(&actions),
+                }
+            }
+            let before = link.written.load(Ordering::SeqCst);
+            actions.tell_link_end(CloseReason::Generic);
+            let wrote = link.written.load(Ordering::SeqCst) - before;
+            let carried = says.contains(&PROGRAMS);
+            assert_eq!(
+                (link.listens_no_more.load(Ordering::SeqCst), wrote),
+                if carried { (0, 2) } else { (1, 1) },
+                "from {origin} {says:?}: the Close, behind the question where one is asked"
+            );
+        }
+    }
+}
+
+/// The end of what a peer is told as its link comes up leaves at once from the window it is sent in,
+/// so nothing of the program's joins its frame, which is counted as the session's own. An end of another
+/// interest stays in the window, whose frame then counts as the program's, whatever joins it.
+/// Turned red by an initial end left in the window (`send_declare_final_reply`), or by a frame counted
+/// as the session's while a send place holds one (`TxConduits::numbered_since`).
+#[cfg(all(
+    wz_close_asks,
+    feature = "codec-init-body",
+    feature = "transport-batching",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+#[test]
+fn a_question_is_asked_for_no_initial_end_which_leaves_its_window_alone() {
+    use crate::response_sink::{DeclareReplySink, ResponseSink};
+    for (id, left, own) in [
+        (crate::extbound::INITIAL_INTEREST_ID, 1, true),
+        (9, 0, false),
+    ] {
+        let (actions, link) = bundle_beside(
+            params_asking(),
+            crate::link::LinkKind::Tcp,
+            WhatAmI::Peer,
+            true,
+        );
+        let opened = actions.begin_burst();
+        assert!(opened, "CONTROL");
+        actions
+            .send_declare_final_reply(id)
+            .expect("the window takes it");
+        assert_eq!(link.written.load(Ordering::SeqCst), left, "interest {id}");
+        actions.end_burst(opened);
+        assert_eq!(link.written.load(Ordering::SeqCst), 1, "interest {id}");
+        assert_eq!(!actions.carried_for_the_program(), own, "interest {id}");
     }
 }
 
@@ -6312,9 +6422,10 @@ mod lent_frame_refusal {
                 let put = KeptPut::of(kept_key, &put, &None, send, ());
                 let by_head = one_frame(&|actions| {
                     let mut room = [0u8; 300];
-                    let write_kept_put = super::super::write_kept_put;
-                    let written = write_kept_put(text, &put, |len| room.get_mut(..len))?;
-                    assert_eq!(write_kept_put(text, &put, |_| None), None, "no room for it");
+                    let written =
+                        super::super::write_kept_put(text, &put, |len| room.get_mut(..len))?;
+                    let none = super::super::write_kept_put(text, &put, |_| None);
+                    assert_eq!(none, None, "no room for it");
                     let ask = EgressAsk::Admission;
                     Some(actions.send_written_put(&written, room.get(..written.len)?, ask))
                 });

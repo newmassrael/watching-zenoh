@@ -3,13 +3,12 @@
 
 //! The puts written for whoever sends on a place of the faces next ([`LaidPuts`]): a ring with any
 //! number of writers and one reader, none of which waits for another. A droppable put another thread's
-//! hold of the place keeps out past its wait is written here whole (`Session::lay_put`), and the next to
-//! take the place sends it ahead of its own, a send or the session's reader, whom the holder wakes as it
-//! lets go: so a holder the system runs no more keeps no other thread out. A put longer than a batch
-//! may not leave before its link was told the end of the declarations it is told as it comes up, whose
-//! peer may join no fragments and end the link at a gap seen before the first Final: such a put, and
-//! every put after it on that link, is written here too (`Session::keep_put`) and leaves once that end
-//! did.
+//! hold of the place keeps out past its wait is written here whole, and the next to take the place sends
+//! it ahead of its own, a send or the session's reader, whom the holder wakes as it lets go: so a holder
+//! the system runs no more keeps no other thread out. A put longer than a batch may not leave before its
+//! link was told the end of the declarations it is told as it comes up, whose peer may join no fragments
+//! and end the link at a gap seen before the first Final: such a put, and every put after it on that link,
+//! is written here too and leaves once that end did.
 //!
 //! It is the claim and publish ring of Agrona's many-producer buffer: a writer claims a row and its
 //! bytes by one compare-and-swap of the ring's one word, writes them, and publishes the row; the
@@ -23,23 +22,25 @@
 //! session over once it published takes its put back ([`LaidRow::take_back`]) where the reader has not
 //! taken it, so each put is answered by one of the two.
 
-use crate::atomic::portable::{AtomicU32, AtomicU64};
-use crate::atomic::Ordering;
+#[cfg(feature = "model")]
+use crate::atomic::AtomicU64;
+use crate::atomic::{AtomicU32, Ordering};
+#[cfg(not(feature = "model"))]
+use crate::atomic64::AtomicU64;
+use crate::qos::Priority;
+use crate::session_actions::WrittenPut;
+use crate::unsent_replies::MESSAGE_HEAD;
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use wz_session_core::qos::Priority;
-use wz_session_core::session_actions::WrittenPut;
-use wz_session_core::unsent_replies::MESSAGE_HEAD;
 
 /// The puts a place's ring holds at most.
-pub(super) const PUT_ROWS: usize = 64;
+pub const PUT_ROWS: usize = 64;
 /// The bytes those puts share: one value of 65,535 bytes with its head, or as many shorter ones as
 /// that holds.
-pub(super) const PUT_BYTES: usize = 65_535 + MESSAGE_HEAD;
+pub const PUT_BYTES: usize = 65_535 + MESSAGE_HEAD;
 
 /// Whether a put of `len` bytes with its head is one no ring of the build ever has the bytes for.
-#[cfg(wz_keeps_puts)]
-pub(super) const fn past_every_ring(len: usize) -> bool {
+pub const fn past_every_ring(len: usize) -> bool {
     len > PUT_BYTES
 }
 
@@ -156,38 +157,38 @@ const VOID: u32 = 3;
 /// The priorities whose first put the link had no room for: the puts of one priority leave in the order
 /// they were laid, and none of them holds back another priority's.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Priorities(u8);
+pub struct Priorities(u8);
 
 impl Priorities {
-    pub(super) const NONE: Self = Self(0);
+    pub const NONE: Self = Self(0);
 
-    pub(super) const fn has(self, priority: Priority) -> bool {
+    pub const fn has(self, priority: Priority) -> bool {
         self.0 & (1 << priority as u8) != 0
     }
 
-    pub(super) fn add(&mut self, priority: Priority) {
+    pub fn add(&mut self, priority: Priority) {
         self.0 |= 1 << priority as u8;
     }
 
-    pub(super) const fn any(self) -> bool {
+    pub const fn any(self) -> bool {
         self.0 != 0
     }
 }
 
 /// A put laid.
 #[derive(Clone, Copy)]
-pub(super) struct LaidPut {
+pub struct LaidPut {
     /// The generation of the link, or of the group's join, it was made for.
-    pub(super) generation: u64,
+    pub generation: u64,
     /// How many replies had been held for the place as it was made, which leave before it.
-    pub(super) behind: u32,
+    pub behind: u32,
     /// The name of its caller's sends, zero for none, under which its link may keep a chain of it no send
     /// goes on with.
-    pub(super) sender: u64,
+    pub sender: u64,
     /// Whether its link was offered it, and had no room: its rules admitted it then.
-    pub(super) offered: bool,
+    pub offered: bool,
     /// What its writer said of it.
-    pub(super) written: WrittenPut,
+    pub written: WrittenPut,
 }
 
 struct Row {
@@ -198,7 +199,7 @@ struct Row {
 }
 
 /// The ring of one place. Memory of all zero bytes is a ring that holds none.
-pub(super) struct LaidPuts {
+pub struct LaidPuts {
     word: AtomicU64,
     rows: [Row; PUT_ROWS],
     bytes: UnsafeCell<[u8; PUT_BYTES]>,
@@ -210,7 +211,7 @@ pub(super) struct LaidPuts {
 unsafe impl Sync for LaidPuts {}
 
 // SAFETY: a word of no rows, rows that are empty, and plain bytes are each all zero.
-unsafe impl wz_session_core::bounded::ZeroEmpty for LaidPuts {}
+unsafe impl crate::bounded::ZeroEmpty for LaidPuts {}
 
 impl Row {
     fn holds(&self) -> u32 {
@@ -240,7 +241,7 @@ impl LaidPuts {
     }
 
     /// Claim a row and `len` bytes for a put to be written there: `None` where the ring has none.
-    pub(super) fn claim(&self, len: usize) -> Option<Claim<'_>> {
+    pub fn claim(&self, len: usize) -> Option<Claim<'_>> {
         // One let go of by its writer has no reader to come for its room.
         self.pass_void();
         let mut word = self.word.load(Ordering::Acquire);
@@ -273,7 +274,7 @@ impl LaidPuts {
 
     /// The first put published whose priority is none of `past`, in the reader's hand until it says what
     /// became of it ([`InHand::sent`]); one let go of with nothing said stays where it lies.
-    pub(super) fn first(&self, past: Priorities) -> Option<InHand<'_>> {
+    pub fn first(&self, past: Priorities) -> Option<InHand<'_>> {
         self.pass_void();
         // The rows are looked at as far as this read of the word names them, so of two puts one of
         // which was published before the other was claimed the first is found whenever the second is.
@@ -298,7 +299,7 @@ impl LaidPuts {
     }
 
     /// Whether a put lies in the ring published, or one is in hand.
-    pub(super) fn holds_any(&self) -> bool {
+    pub fn holds_any(&self) -> bool {
         let span = Span::of(self.word.load(Ordering::Acquire));
         let mut count = span.head;
         while count != span.tail {
@@ -354,7 +355,7 @@ impl LaidPuts {
 
 /// A row and its bytes a writer claimed. Let go of unpublished it leaves nothing for the reader but the
 /// room to pass.
-pub(super) struct Claim<'r> {
+pub struct Claim<'r> {
     ring: &'r LaidPuts,
     row: &'r Row,
     start: usize,
@@ -363,21 +364,20 @@ pub(super) struct Claim<'r> {
 
 impl<'r> Claim<'r> {
     /// The bytes to write.
-    pub(super) fn bytes(&mut self) -> &mut [u8] {
+    pub fn bytes(&mut self) -> &mut [u8] {
         // SAFETY: the claim is held here alone, and its bytes lent for its own borrow.
         unsafe { self.ring.bytes_mut(self.start, self.len) }
     }
 
     /// Publish the put written, whose bytes are the first `put.written.len` of the claim's.
-    #[cfg(any(wz_lays_puts, test))]
-    pub(super) fn publish(self, put: LaidPut) -> LaidRow<'r> {
+    pub fn publish(self, put: LaidPut) -> LaidRow<'r> {
         let row = self.row;
         let state = self.leave(put);
         LaidRow { row, state }
     }
 
     /// [`Self::publish`] by a writer that never takes its put back: what the row's state was made.
-    pub(super) fn leave(self, put: LaidPut) -> u32 {
+    pub fn leave(self, put: LaidPut) -> u32 {
         debug_assert!(put.written.len <= self.len, "no more than was claimed");
         let row = self.row;
         // SAFETY: the row is this writer's until its state is stored below.
@@ -395,47 +395,45 @@ impl Drop for Claim<'_> {
 }
 
 /// The room of a ring lent to the writer of one put, who learns its length as it writes it.
-pub(super) struct PutRoom<'o, 'r> {
-    pub(super) ring: &'r LaidPuts,
-    pub(super) claim: &'o mut Option<Claim<'r>>,
+pub struct PutRoom<'o, 'r> {
+    pub ring: &'r LaidPuts,
+    pub claim: &'o mut Option<Claim<'r>>,
 }
 
 impl<'o> PutRoom<'o, '_> {
     /// `len` bytes to write, `None` where the ring has no room for them.
-    pub(super) fn of(self, len: usize) -> Option<&'o mut [u8]> {
+    pub fn of(self, len: usize) -> Option<&'o mut [u8]> {
         Some(self.claim.insert(self.ring.claim(len)?).bytes())
     }
 }
 
 /// A put published, as its writer names it: the row and what its state was made.
-#[cfg(any(wz_lays_puts, test))]
-pub(super) struct LaidRow<'r> {
+pub struct LaidRow<'r> {
     row: &'r Row,
     state: u32,
 }
 
-#[cfg(any(wz_lays_puts, test))]
 impl LaidRow<'_> {
     /// Take the put back: whether the reader had not taken it, so its writer answers for it.
-    pub(super) fn take_back(self) -> bool {
+    pub fn take_back(self) -> bool {
         self.row.turn(self.state, VOID)
     }
 }
 
 /// The first put of the ring, in the reader's hand.
-pub(super) struct InHand<'r> {
+pub struct InHand<'r> {
     ring: &'r LaidPuts,
     row: &'r Row,
     sent: bool,
 }
 
 impl InHand<'_> {
-    pub(super) fn put(&self) -> LaidPut {
+    pub fn put(&self) -> LaidPut {
         // SAFETY: the row was published, which wrote it, and is the reader's while it is in hand.
         unsafe { (*self.row.put.get()).assume_init() }
     }
 
-    pub(super) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         // SAFETY: as above; the writer let go of the bytes as it published the row.
         unsafe {
             let (start, end) = *self.row.at.get();
@@ -449,13 +447,13 @@ impl InHand<'_> {
     }
 
     /// The put's link was offered it and had no room ([`LaidPut::offered`]).
-    pub(super) fn note_offered(&mut self) {
+    pub fn note_offered(&mut self) {
         // SAFETY: the row is the reader's while it is in hand, and this borrow of the hand is the one.
         unsafe { (*self.row.put.get()).assume_init_mut() }.offered = true;
     }
 
     /// The put is no longer the ring's: it left, or its link is gone.
-    pub(super) fn sent(mut self) {
+    pub fn sent(mut self) {
         self.sent = true;
     }
 }
@@ -472,9 +470,9 @@ impl Drop for InHand<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sample::QosLevel;
+    use crate::session_actions::SendAs;
     use alloc::boxed::Box;
-    use wz_session_core::sample::QosLevel;
-    use wz_session_core::session_actions::SendAs;
 
     fn ring() -> Box<LaidPuts> {
         // SAFETY: a ring of all zero bytes holds none (`ZeroEmpty`).

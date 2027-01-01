@@ -909,6 +909,9 @@ struct NetState {
     /// Whether no acknowledgement of what a stream writes comes back
     /// ([`Sim::lose_acknowledgements`]).
     acknowledgements_lost: bool,
+    /// What the test runs inside the session's next look at its links' input, on whichever thread
+    /// looks (`Sim::beside_the_next_look`).
+    beside_look: Option<Box<dyn FnOnce() + Send>>,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -3280,6 +3283,15 @@ fn run_beside_the_last_receive(net: &Net, at: SocketAddr) {
     }
 }
 
+/// Run what was set beside the session's next look at its links' input (`Sim::beside_the_next_look`),
+/// once, on the thread that looks, before it finds what is there.
+fn run_beside_the_next_look(net: &Net) {
+    let beside = net.state().beside_look.take();
+    if let Some(beside) = beside {
+        beside();
+    }
+}
+
 /// Run what was set beside the drop of the session's stream (`Sim::beside_the_link_drop`), once,
 /// on the thread that lets it go, before the world lets go of it.
 fn run_beside_the_link_drop() {
@@ -3491,6 +3503,7 @@ impl LinkWaits for SimWaits {
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+        run_beside_the_next_look(&self.net);
         uncounted(|| {
             let mut on = on.to_vec();
             self.ready_after_turn(&mut on, timeout_us);
@@ -3499,6 +3512,7 @@ impl LinkWaits for SimWaits {
 
     // A wait's work is the world's: what it allocates is not the session's.
     fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        run_beside_the_next_look(&self.net);
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
@@ -7808,6 +7822,21 @@ impl Sim {
         let end = net.streams.iter().find(|(_, end)| end.local == at);
         let id = end.map(|(&id, _)| id).expect("a stream end is bound there");
         net.outlives.insert(id);
+    }
+
+    /// Run `beside` once inside the session's next look at its links' input, on the thread that looks,
+    /// before it finds what is there: what another thread does between a read's questions of the session
+    /// and what it reads.
+    #[cfg(all(
+        feature = "close-tells-peers",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "threads",
+        feature = "model"
+    ))]
+    pub(super) fn beside_the_next_look(&self, beside: impl FnOnce() + Send + 'static) {
+        self.net.state().beside_look = Some(Box::new(beside));
     }
 
     /// Run `beside` inside each wait a stream makes for its peer's input, which takes no time of its

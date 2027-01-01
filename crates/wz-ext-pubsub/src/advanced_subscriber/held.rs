@@ -717,30 +717,25 @@ impl Held {
     }
 
     /// What the answers said of the samples `tree` holds, taken together: that something is missing before
-    /// one of them, or before none, or nothing where they brought none.
+    /// one of them, or before none, or nothing where they brought none. With it the time of the last up to
+    /// which they said of each that nothing is missing before it, `None` where they did not of the first.
+    // Out of line: whoever asks for either has the tree walked by this one body.
     #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
-    pub(crate) fn all_answered(&self, tree: &Tree, order: Order) -> Answered {
-        let mut all = Answered::Not;
-        self.each_held(tree, order, &mut |record| match (all, answered(record)) {
-            (_, Answered::Not) | (Answered::Loose, _) => {}
-            (_, one) => all = one,
-        });
-        all
-    }
-
-    /// The time of the last record of `tree` up to which the answers said of each that nothing is missing
-    /// before it, or `None` where they did not of the first.
-    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
-    pub(crate) fn joined_to(&self, tree: &Tree) -> Option<u64> {
-        let (mut last, mut joined) = (None, true);
-        self.each_held(tree, Order::Time, &mut |record| {
-            joined &= answered(record) == Answered::Linked;
+    #[inline(never)]
+    pub(crate) fn all_answered(&self, tree: &Tree, order: Order) -> (Answered, Option<u64>) {
+        let (mut all, mut last, mut joined) = (Answered::Not, None, true);
+        self.each_held(tree, order, &mut |record| {
+            let one = answered(record);
+            joined &= one == Answered::Linked;
             if joined {
                 // SAFETY: a record of the hold-back's, kept while its tree names it.
                 last = Some(unsafe { Record::keys(record) }.1);
             }
+            if one != Answered::Not && all != Answered::Loose {
+                all = one;
+            }
         });
-        last
+        (all, last)
     }
 
     /// Whether an answer that begins with the sample of the time `time` says nothing of what lay before that:

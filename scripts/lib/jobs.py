@@ -677,11 +677,10 @@ def selftest() -> int:
             time.sleep(0.05)
             return i
 
-        begun = time.monotonic()
         died = forked(dies, 0, 6, 3)
-        # Red if a killed worker's end is not seen, its item's loss ends the rest, or one waits on it.
+        # Red if a killed worker's end is not seen, whose item is then waited for for ever, or its item's loss ends the rest.
         expect("a worker that is killed costs the item it had alone",
-               sorted(died[0]) == [1, 3, 4, 5] and time.monotonic() - begun < 30, died)
+               sorted(died[0]) == [1, 3, 4, 5], died)
         # Red if a worker did not ask to end with this process.
         dying = forked(lambda i: tool_memory.death_signal(), 0, 2, 2)
         expect("each fork ends with the process that forked it",

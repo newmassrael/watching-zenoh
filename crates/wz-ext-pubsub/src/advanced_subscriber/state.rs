@@ -1304,7 +1304,9 @@ impl SourceState {
     /// another node is still to say is of that one's publishers.
     ///
     /// Or for one it waits beside ([`Self::beside`]).
+    // Out of line: each step asks it in several places, which had both halves laid out at each.
     #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
     fn behind(&self, order: Order, history_pending: bool) -> bool {
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         return history_pending && !self.went.has(Self::heard(order)) || self.beside(order);
@@ -1326,6 +1328,7 @@ impl SourceState {
     /// This timestamped source waits beside the history of the row `bit` names too. One that waited for
     /// none any more ([`Self::SILENT`]) does for that one, but where it is the same wait still.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[cold]
     fn waits_beside(&mut self, bit: u32) {
         if self.over_at == 0 && self.is_silent() && self.delivers() {
             self.went.set(Self::SILENT, false);
@@ -1617,13 +1620,24 @@ impl SourceState {
     /// before no sample of it, and after the last none.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn is_whole(&self, source: &SourceKey, held: Option<&Held>) -> bool {
-        matches!(source, SourceKey::Timestamped(_))
-            && self.links.has(Self::ENDS)
+        self.came_to(source, held).0
+    }
+
+    /// Whether `source`, this one, is whole ([`Self::is_whole`]), and the time of its sample an answer may go
+    /// on from: of the last handed on, or else of the last up to which the answers left nothing out. Neither
+    /// where its samples are not ordered by time.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[cold]
+    #[inline(never)]
+    fn came_to(&self, source: &SourceKey, held: Option<&Held>) -> (bool, Option<u64>) {
+        let (SourceKey::Timestamped(_), Some(held)) = (source, held) else {
+            return (false, None);
+        };
+        let (all, joined) = held.all_answered(&self.held, Order::Time);
+        let whole = self.links.has(Self::ENDS)
             && !self.went_on()
-            && held.is_some_and(|held| {
-                held.all_answered(&self.held, Order::Time)
-                    == crate::advanced_cache::records::Answered::Linked
-            })
+            && all == crate::advanced_cache::records::Answered::Linked;
+        (whole, self.last_delivered().or(joined))
     }
 
     /// No history is asked for.
@@ -1660,10 +1674,10 @@ impl SourceState {
     /// that ran out of its time ([`State::node_to_ask_again`]), `own` being the session's node.
     #[cfg(feature = "engine-host")]
     fn is_asked_again(&self, source: &SourceKey, own: &[u8], held: Option<&Held>) -> bool {
-        !self.is_whole(source, held)
-            && self.behind(source.order(), true)
+        self.behind(source.order(), true)
             && self.begun()
             && !wz_session_core::peer_target::names_node(source.node(), own)
+            && !self.is_whole(source, held)
     }
 
     /// Whether what the source holds back waits for older samples a get is still to bring, while every
@@ -3050,19 +3064,18 @@ fn unanswered(
         };
         keeps_all && state.waits(source, history_pending)
     };
-    // A get of its own asks its own node, which has none of what another's keeps: nothing would bring back
-    // what it let go of.
-    if (sources.tagged_mut(tag)).is_some_and(|(source, state)| {
-        state.pending_queries == 0 && !history_pending && state.beside(source.order())
-    }) {
-        return true;
-    }
-    let Some(of) = (sources.tagged_mut(tag))
-        .filter(|(source, state)| waits(source, state))
-        .map(|(source, _)| source.clone())
-    else {
+    let Some((source, state)) = sources.tagged_mut(tag) else {
         return false;
     };
+    // A get of its own asks its own node, which has none of what another's keeps: nothing would bring back
+    // what it let go of.
+    if state.pending_queries == 0 && !history_pending && state.beside(source.order()) {
+        return true;
+    }
+    if !waits(source, state) {
+        return false;
+    }
+    let of = source.clone();
     let mut slot = 0;
     while let Some((_, source, state)) = sources.next_held(&mut slot) {
         let out = state.behind(source.order(), history_pending) || state.pending_queries != 0;
@@ -3999,6 +4012,7 @@ impl State {
     /// waits beside it, as that may bring older samples the same session stamped, until it is over
     /// ([`Self::next_rest`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[inline(never)]
     fn waits_beside(&mut self, source: &SourceKey, sample: &Delivery<'_>) -> u32 {
         let (SourceKey::Timestamped(stamper), Some(peer)) = (source, sample.0.stated_link_peer())
         else {
@@ -4015,14 +4029,6 @@ impl State {
             .map_or(0, |(slot, _)| row_bit(slot));
         self.rests |= bit != 0;
         bit
-    }
-
-    /// The time the get of the source `of` names asks from, an NTP64 word, where that is for the rest of a
-    /// history ([`Self::next_rest`]).
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn asks_since(&mut self, of: Option<SourceTag>) -> Option<u64> {
-        let (source, state) = self.sources.tagged_mut(of?)?;
-        matches!(source, SourceKey::Timestamped(_)).then(|| state.asks_since())?
     }
 
     /// Admit `sample` ([`Self::admit`]) and hand on what its step says, with the state borrowed.
@@ -4345,19 +4351,15 @@ impl State {
             _ => (false, false),
         };
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-        let let_go = match &ordered {
-            Some((source, key)) if !live => self.begins_past(source, *key, own),
-            _ => false,
+        let (let_go, beside) = match &ordered {
+            Some((source, _)) if live => (false, self.waits_beside(source, &sample)),
+            Some((source, key)) => (self.begins_past(source, *key, own), 0),
+            None => (false, 0),
         };
         #[cfg(feature = "engine-host")]
         let patience_ms = self.patience_ms;
         #[cfg(feature = "engine-host")]
         let patient = patience_ms != 0;
-        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-        let beside = match &ordered {
-            Some((source, _)) if live => self.waits_beside(source, &sample),
-            _ => 0,
-        };
         let (sources, mut out) = self.parts();
         // The one word of what the step hands on, whichever way it ends.
         let mut run = Run::NONE;
@@ -6468,27 +6470,9 @@ impl State {
         }
     }
 
-    /// The end `end` of a get as the machine takes it: an answer whole by itself has a hole where it began
-    /// past what came before it, though nothing was lost of it.
-    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn reads_end(
-        &mut self,
-        of: Option<SourceTag>,
-        end: GetOutcome,
-        now_ms: u64,
-    ) -> GetOutcome {
-        if self.another_speaks(of, end, now_ms) {
-            return end;
-        }
-        if self.losses.take(Self::LET_GO) && end == GetOutcome::Answered {
-            return GetOutcome::HOLED_EARLIER;
-        }
-        end
-    }
-
-    /// Whether the machine takes the end `end` of a get of the need `need`, of the kind
-    /// [`Self::asked`] names: not one of a need that is over, nor one another get of the need
-    /// answers for. An answer ends its need, however many gets of it are out. In a session whose
+    /// The end `end` of a get of the need `need`, of the kind [`Self::asked`] names, as the machine takes
+    /// it: not one of a need that is over, nor one another get of the need answers for. An answer whole by
+    /// itself has a hole where it began past what came before it, though nothing was lost of it. An answer ends its need, however many gets of it are out. In a session whose
     /// answers fall silent a source whose own get was answered waits for no other's: the history of
     /// every publisher is out for as long as one node of them all is not heard to the end.
     #[cfg(feature = "engine-host")]
@@ -6498,16 +6482,29 @@ impl State {
         need: u8,
         end: GetOutcome,
         now_ms: u64,
-    ) -> bool {
+    ) -> Option<GetOutcome> {
+        #[cfg(not(feature = "advanced-history"))]
+        let _ = now_ms;
+        #[cfg(feature = "advanced-history")]
+        let another_speaks = self.another_speaks(of, end, now_ms);
+        #[cfg(feature = "advanced-history")]
+        let end =
+            if !another_speaks && self.losses.take(Self::LET_GO) && end == GetOutcome::Answered {
+                GetOutcome::HOLED_EARLIER
+            } else {
+                end
+            };
         // What one out of its time left is its second's, a hole of it among that.
         let short = end.short();
         let holed = short.has(ShortOf::HOLED) && !short.has(ShortOf::TIMED_OUT);
         let Some(tag) = of else {
             if self.every_attempt.need() != need {
-                return false;
+                return None;
             }
             #[cfg(feature = "advanced-history")]
-            self.note_ends(None, end, now_ms);
+            if !another_speaks {
+                self.note_ends(None, end);
+            }
             let debt = usize::from(self.marks.has(Self::HISTORY_OWED));
             let out = self.global_pending_queries.saturating_sub(debt);
             let left = holed && self.every_attempt.step() != 0;
@@ -6522,19 +6519,21 @@ impl State {
                 self.links_asked = 0;
             }
             self.global_pending_queries = debt + takes.unwrap_or_else(|| out - 1);
-            return takes.is_some();
+            return takes.map(|_| end);
         };
         let watched = self.silence_ms != 0;
         #[cfg(feature = "advanced-history")]
-        if (self.sources.tagged_mut(tag)).is_some_and(|(_, state)| state.attempt.need() == need) {
-            self.note_ends(of, end, now_ms);
+        if !another_speaks
+            && (self.sources.tagged_mut(tag)).is_some_and(|(_, state)| state.attempt.need() == need)
+        {
+            self.note_ends(of, end);
         }
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
-            return true;
+            return Some(end);
         };
         let is_numbered = matches!(source, SourceKey::Sequenced(_));
         if state.attempt.need() != need {
-            return false;
+            return None;
         }
         if watched
             && matches!(
@@ -6559,7 +6558,7 @@ impl State {
             state.owed = Owes::Nothing;
         }
         state.pending_queries = takes.unwrap_or_else(|| out - 1) as u16;
-        takes.is_some()
+        takes.map(|_| end)
     }
 
     /// Whether the engine takes an answer that says nothing for silent, so what is not whole is asked
@@ -6736,8 +6735,9 @@ impl State {
     /// Whether an answer, to a get of the source's `own` or of every publisher's history, begins with the
     /// sample of `source` under `key` past what came of that before. One begins with the oldest its cache
     /// keeps, or with the one it was asked from, so nothing tells then of what lay between, which the cache
-    /// let go of since: the answer has a hole there, whole as it is by itself ([`Self::reads_end`]).
+    /// let go of since: the answer has a hole there, whole as it is by itself ([`Self::takes_end`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[inline(never)]
     fn begins_past(&mut self, source: &SourceKey, key: u64, own: bool) -> bool {
         let speaks = if own {
             SourceState::OWN_SPEAKS
@@ -6806,10 +6806,7 @@ impl State {
     /// each source it brought a sample of has none after its last one, where nothing was lost past that
     /// and no other get may have brought it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn note_ends(&mut self, of: Option<SourceTag>, end: GetOutcome, now_ms: u64) {
-        if self.another_speaks(of, end, now_ms) {
-            return;
-        }
+    fn note_ends(&mut self, of: Option<SourceTag>, end: GetOutcome) {
         let every = of.is_none();
         let (loss, speaks) = if every {
             (Self::LOSS, SourceState::SPEAKS)
@@ -6860,7 +6857,7 @@ impl State {
             if state.delivers() || state.untold != 0 || left {
                 return (None, mended);
             }
-            let whole = match held.all_answered(&state.held, source.order()) {
+            let whole = match held.all_answered(&state.held, source.order()).0 {
                 crate::advanced_cache::records::Answered::Not => continue,
                 said => {
                     said == crate::advanced_cache::records::Answered::Linked
@@ -6872,56 +6869,50 @@ impl State {
         (told, mended)
     }
 
-    /// Have `names` told the samples a history asked for again is asked for from, by their words
-    /// ([`from_word`](wz_session_core::selector_params::from_word)): of the source `of` names, or of each the
-    /// answers of every node, or of the one a `link` reaches, brought, the last up to which they left nothing
-    /// out. What an answer lost it loses again where a socket is full, as that is at the same place of each:
-    /// one that begins where those before were whole to has its loss further on (as a sender goes back to
-    /// the first not acknowledged, RFC 6582). One that is whole is named too, or its answer would take the
-    /// room of the others': one the get has no room to name is answered from its first. None is the first time, and once more before the history is given up.
+    /// What a history's get is asked from. Of the source `of` names whose rest is asked for
+    /// ([`Self::next_rest`]), the time past the last of it. Of a history asked for again, of that source or
+    /// of each that the answers of every node, or of the one a `link` reaches, brought, the words
+    /// ([`from_word`](wz_session_core::selector_params::from_word)) of the last sample up to which they left
+    /// nothing out. What an answer lost it loses again where a socket is full, as that is at the same place of
+    /// each: one that begins where those before were whole to has its loss further on (as a sender goes back
+    /// to the first not acknowledged, RFC 6582). One that is whole is named too, or its answer would take
+    /// the room of the others': one the get has no room to name is answered from its first. None is the
+    /// first time, and once more before the history is given up.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[cold]
+    #[inline(never)]
     pub(super) fn asks_from(
         &mut self,
         of: Option<SourceTag>,
         link: bool,
-        names: &mut dyn FnMut(u64),
-    ) {
-        let again = match of {
-            Some(tag) => {
-                (self.sources.tagged_mut(tag)).is_some_and(|(_, state)| state.attempt.step() != 0)
-            }
+    ) -> super::plans::AsksFrom {
+        let mut from = super::plans::AsksFrom::default();
+        let again = match of.map(|tag| self.sources.tagged_mut(tag)) {
+            Some(row) => row.is_some_and(|(source, state)| {
+                if matches!(source, SourceKey::Timestamped(_)) {
+                    from.since = state.asks_since();
+                }
+                state.attempt.step() != 0
+            }),
             None if link => !self.unheard.has(Self::BRINGS),
             None => self.every_attempt.step() != 0,
         };
-        let Some(held) = self
-            .held
-            .filter(|_| again && !self.losses.has(Self::BARREN_LAST))
-        else {
-            return;
-        };
-        // A get has room for few: those that lack something first.
-        for lacks in [true, false] {
-            let mut slot = 0;
-            while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
-                let done = state.went_on() || state.is_whole(source, Some(&held));
-                let SourceKey::Timestamped(id) = source else {
-                    continue;
-                };
-                if done == lacks || state.lets_go() || of.is_some_and(|of| of != tag) {
-                    continue;
-                }
-                // Of one that goes on already nothing older than the last handed on can.
-                let last = state
-                    .last_delivered()
-                    .or_else(|| held.joined_to(&state.held));
-                let word = last.and_then(|time| {
-                    wz_session_core::selector_params::from_word(time, id.as_slice())
-                });
-                if let Some(word) = word {
-                    names(word);
-                }
+        if !again || from.since.is_some() || self.losses.has(Self::BARREN_LAST) {
+            return from;
+        }
+        let (held, mut slot) = (self.held, 0);
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            if state.lets_go() || of.is_some_and(|of| of != tag) {
+                continue;
+            }
+            let (whole, last) = state.came_to(source, held.as_ref());
+            let word = last
+                .and_then(|time| wz_session_core::selector_params::from_word(time, source.node()));
+            if let Some(word) = word {
+                from.name(word, whole || state.went_on());
             }
         }
+        from
     }
 
     /// Whether a history asked for again that brought nothing new is asked for once more, as it is a few

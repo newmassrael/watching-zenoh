@@ -54,6 +54,24 @@ fn behind_under(
     peer: Peer,
     states: impl Fn(&mut SessionPolicy),
 ) -> (Rc<StandIn>, EngineHold<IpEngine>, SocketAddr) {
+    let (stand_in, engine, at) = beside_under(sim, peer, states);
+    stand_in.freeze();
+    let opts = PublishOptions::put().with_locality(Locality::Remote);
+    for n in 0..PUTS {
+        let value = [u8::try_from(n).expect("a few puts")];
+        engine
+            .publish_on_wire_all(KEY, &WireKey::literal(), &value, &opts)
+            .expect("the session sends the put");
+    }
+    (stand_in, engine, at)
+}
+
+/// [`behind_under`], its peer reading and sent nothing by the program.
+fn beside_under(
+    sim: &Sim,
+    peer: Peer,
+    states: impl Fn(&mut SessionPolicy),
+) -> (Rc<StandIn>, EngineHold<IpEngine>, SocketAddr) {
     let open = |config: super::Stated| {
         let mut policy = crate::engine::resolve_policy(&config);
         states(&mut policy);
@@ -73,6 +91,7 @@ fn behind_under(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
+                        initial_final: crate::InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
                         ..config
                     })
                     .asking(|asks| crate::OpenAsks {
@@ -91,14 +110,6 @@ fn behind_under(
     };
     let stand_in = Rc::new(stand_in);
     sim.rest(&engine);
-    stand_in.freeze();
-    let opts = PublishOptions::put().with_locality(Locality::Remote);
-    for n in 0..PUTS {
-        let value = [u8::try_from(n).expect("a few puts")];
-        engine
-            .publish_on_wire_all(KEY, &WireKey::literal(), &value, &opts)
-            .expect("the session sends the put");
-    }
     (stand_in, engine, at)
 }
 
@@ -785,6 +796,62 @@ fn a_close_with_nothing_stated_ends_as_its_build_says() {
         assert!(took_ms <= ROUND_TRIP_MS, "the close took {took_ms} ms");
     } else {
         assert_eq!(took_ms * 1_000, LINGER_US, "{build:?}");
+    }
+}
+
+/// The close of a session waits for no peer whose link carried none of the program's messages, and asks
+/// it nothing, whatever `close-confirm` says: there is nothing of the program's the peer may not have
+/// read. The link carried the session's own end of its declarations, which is the CONTROL. A peer told a
+/// subscriber of the program's is waited for.
+/// Turned red by a close that waits for every peer that keeps its socket
+/// (`SessionLinkActions::carried_for_the_program`), one that takes the session's own end for a message
+/// of the program's, or one that takes a declaration for the session's.
+#[cfg(all(feature = "close-tells-peers", feature = "query", wz_initial_final))]
+#[test]
+fn a_close_waits_for_no_peer_it_carried_nothing_of_the_programs_to() {
+    use wz_session_core::policy::CloseConfirm;
+    for confirm in [CloseConfirm::Wait, CloseConfirm::Query] {
+        for declares in [false, true] {
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (stand_in, engine, at) = beside_under(&sim, PICO, |policy| {
+                policy
+                    .select_close_confirm(confirm)
+                    .expect("a host build allows every value");
+            });
+            if declares {
+                engine
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(
+                                |_: &wz_session_core::sink::SampleRef<'_>| {},
+                            ),
+                        ),
+                    )
+                    .expect("a session with ids left declares");
+            }
+            sim.turns_to_rest();
+            let ends = stand_in.seen(|s| s.interest_finals.len());
+            assert_eq!(ends, 1, "CONTROL {confirm:?}");
+            let asked = stand_in.seen(|s| s.request_wire.len());
+            let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
+            sim.turns_to_rest();
+            let asks = stand_in.seen(|s| s.request_wire.len()) - asked;
+            match (declares, confirm) {
+                (false, _) => {
+                    assert!(took_ms <= ROUND_TRIP_MS, "{confirm:?}: {took_ms} ms");
+                    assert_eq!(asks, 0, "{confirm:?}");
+                }
+                (true, CloseConfirm::Wait) => assert_eq!(took_ms * 1_000, LINGER_US),
+                (true, _) => {
+                    assert!(took_ms <= ROUND_TRIP_MS, "{took_ms} ms");
+                    assert_eq!(asks, 1);
+                }
+            }
+        }
     }
 }
 
