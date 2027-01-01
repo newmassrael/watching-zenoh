@@ -2411,6 +2411,150 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
     });
 }
 
+/// A session's unicast link beside its group is the node it was as another member comes: a value over it
+/// says it came up no later than it did, by which an advanced subscriber asks a node that may still tell
+/// what it declared once of that link, and not again for each member. The CONTROL is the member, counted
+/// as a node that came. Turned red by a count read as the session's last where a group stands beside its
+/// one link (`GetRoom::link_came`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query"
+))]
+#[test]
+fn a_member_that_comes_makes_the_link_beside_its_group_no_later_one() {
+    use super::sim::{each_seed, SESSION_HOST, STAND_IN_AT};
+    use super::CatchAll;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/beside";
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.stand_in_announcing(STAND_IN_AT, 0xc3, WhatAmI::Peer, CatchAll::None);
+        let own = open_member_under(
+            &sim,
+            SESSION_HOST,
+            0xa1,
+            |config| {
+                config.set_dial([format!("udp/{STAND_IN_AT}")]);
+            },
+            |_| {},
+        );
+        let links: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let into = links.clone();
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().push(sample.stated_untold_link());
+        });
+        own.declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(Locality::Any, sink),
+        )
+        .expect("the session declares the subscriber");
+        let _own_turned = sim.beside(&own);
+        sim.turns_until("the link to be up", || own.faces_up() == 1);
+        peer.push(KEY, b"first");
+        sim.turns_until("the first value", || links.lock().unwrap().len() == 1);
+        let came = own.nodes_came();
+
+        let other = open_member_under(
+            &sim,
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            0xc5,
+            |_| {},
+            |_| {},
+        );
+        let _other_turned = sim.beside(&other);
+        sim.turns_with_time(5, "the member to be known", || {
+            own.group_member_zids().len() == 1
+        });
+        assert!(own.nodes_came() != came, "CONTROL: seed {seed:#x}");
+        peer.push(KEY, b"second");
+        sim.turns_until("the second value", || links.lock().unwrap().len() == 2);
+        let links = links.lock().unwrap();
+        assert!(links[0] != 0, "CONTROL: seed {seed:#x}, told all of");
+        assert_eq!(links[0], links[1], "seed {seed:#x}");
+        SessionDrive::close(&*own);
+        SessionDrive::close(&*other);
+    });
+}
+
+/// The answer of the node at the end of a session's unicast link is read as whole at its Final beside a
+/// group whose member says nothing: an advanced subscriber hands on what that node keeps, and waits for no
+/// other's answer first. The CONTROL is the member, which owes its own. Turned red by a link whose answer
+/// is read in a build with a listener alone (`Session::node_answered`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "advanced",
+    feature = "multicast-beside-unicast",
+    feature = "query"
+))]
+#[test]
+fn the_answer_over_a_link_beside_a_group_waits_for_no_member() {
+    use super::get::remote_get;
+    use super::sim::{each_seed, SESSION_HOST, STAND_IN_AT};
+    use super::{CatchAll, Command};
+    use wz_capi_port::{GetsOwner, PeerLists, SessionDrive, WireKey};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.stand_in_announcing(STAND_IN_AT, 0xc3, WhatAmI::Peer, CatchAll::None);
+        let own = open_member_under(
+            &sim,
+            SESSION_HOST,
+            0xa1,
+            |config| {
+                config.set_dial([format!("udp/{STAND_IN_AT}")]);
+            },
+            |_| {},
+        );
+        let _own_turned = sim.beside(&own);
+        let other = open_member_under(
+            &sim,
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            0xc5,
+            |_| {},
+            |_| {},
+        );
+        let other_turned = sim.beside(&other);
+        sim.turns_with_time(5, "the link and the member", || {
+            own.faces_up() == 1 && own.group_member_zids().len() == 1
+        });
+        drop(other_turned);
+        peer.send(Command::Answer("demo/beside", b"kept"));
+        let place: &'static u64 = Box::leak(Box::default());
+        let owner = GetsOwner::of_place(place);
+        let nodes = own.nodes_came();
+        let issued = own.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                "demo/beside",
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk {
+                    owner: Some(owner),
+                    ..remote_get().ask()
+                }),
+            ),
+            None,
+            wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
+        );
+        assert!(issued.is_ok(), "seed {seed:#x}: {issued:?}");
+        sim.turns_until("the answer over the link", || {
+            own.node_answered(owner, &[0xc3; 4], Some(nodes))
+        });
+        assert!(
+            !own.node_answered(owner, &[0xc5; 4], Some(nodes)),
+            "CONTROL: seed {seed:#x}"
+        );
+        SessionDrive::close(&*own);
+        SessionDrive::close(&*other);
+    });
+}
+
 /// A get no member answers ends at its deadline in a read whose own wait is longer, one that waits in the
 /// group's receive, where the session's wake does not reach it, as one that waits beside the session's
 /// links: what the session knows to be due bounds either. Turned red by a wait in the receive bounded by
