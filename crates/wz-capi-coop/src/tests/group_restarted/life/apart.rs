@@ -49,6 +49,20 @@ fn asked_on(world: &Hears) -> Vec<(u64, String)> {
 /// The node goes on for `ms`, and answers what it is asked but for the next `lost` of the asks on a key
 /// apart, whose datagrams the group loses: how many were made.
 fn goes_on_as_pico(world: &mut Hears, node: &mut Living, ms: u64, lost: &mut usize) -> usize {
+    goes_on_losing(world, node, ms, |_| {
+        let loses = *lost > 0;
+        *lost -= usize::from(loses);
+        loses
+    })
+}
+
+/// The same, where the group loses each ask on a key apart that `loses` is true of.
+fn goes_on_losing(
+    world: &mut Hears,
+    node: &mut Living,
+    ms: u64,
+    mut loses: impl FnMut(Ask) -> bool,
+) -> usize {
     let mut apart = 0;
     for ms in 1..=ms {
         world.passes_heard(1);
@@ -61,8 +75,7 @@ fn goes_on_as_pico(world: &mut Hears, node: &mut Living, ms: u64, lost: &mut usi
             let of_apart = key.is_some_and(|key| key.contains('@'));
             if of_apart {
                 apart += 1;
-                if *lost > 0 {
-                    *lost -= 1;
+                if loses(ask) {
                     continue;
                 }
             }
@@ -159,6 +172,45 @@ fn a_node_that_holds_a_token_apart_alone_is_known_to_answer() {
     goes_on_as_pico(&mut world, &mut node, 3 * LEASE_MS, &mut 0);
     assert_eq!(kinds(&world.takes_told()), [(Delete, APART)]);
     SessionDrive::close(&*world.session);
+}
+
+/// A subscriber its node took back unheard is told gone by the answers to the asks that are for it, though
+/// the group loses every ask for the tokens on the keys apart, which the same turns make ahead of them. The
+/// CONTROL is one on a key apart that stands, and whose own asks are lost: the end of the others tells
+/// nothing of it. Turned red by the end of what the members subscribe to read as one only where the asks
+/// for their tokens ended too, or the ask on its own key did not (`GroupNotes::answer_ended`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[test]
+fn a_subscriber_is_told_gone_by_the_asks_for_it_alone() {
+    const PLAIN: &str = "demo/plain/held";
+    for (key, stands) in [(PLAIN, false), (APART, false), (APART, true)] {
+        let case = format!("{key}, stands {stands}");
+        let (mut world, mut node) = settled_apart(&[(1, APART), (2, OLD)]);
+        world.watches_subscribers(key);
+        node.says(&world, true, |sn| {
+            says(sn, Kind::Subscriber, (3, key), None)
+        });
+        let told = world.takes_told();
+        assert_eq!(kinds(&told), [(Put, key)], "CONTROL: {case}");
+        // What it says next goes unheard: the end of its subscriber, where that no longer stands.
+        node.next += 1;
+        let mut lost = 0;
+        goes_on_losing(&mut world, &mut node, 3 * LEASE_MS, |ask| {
+            let loses = ask.tokens != stands;
+            lost += usize::from(loses);
+            loses
+        });
+        assert!(lost > 2, "CONTROL: {case}: asked again, {lost}");
+        let told = world.takes_told();
+        let gone = [(Delete, key)];
+        let expected: &[_] = if stands { &[] } else { &gone };
+        assert_eq!(kinds(&told), expected, "{case}");
+        SessionDrive::close(&*world.session);
+    }
 }
 
 /// A session whose rules refuse it the ask on one of the keys apart waits for the answers to the others
