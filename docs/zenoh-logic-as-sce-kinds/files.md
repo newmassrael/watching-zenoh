@@ -1925,6 +1925,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/seams/transport_generated/transport_seam.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/transport_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
 | `crates/wz-session-core/src/seams/transport_generated/tx_result.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/transport_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
 | `crates/wz-session-core/src/selector_params.rs` | S2 | |
+| `crates/wz-session-core/src/send_as.rs` | S2 | |
 | `crates/wz-session-core/src/send_declare_error.rs` | S3 | |
 | `crates/wz-session-core/src/send_deferral.rs` | S1 | |
 | `crates/wz-session-core/src/send_gate.rs` | S1 | |
