@@ -208,6 +208,25 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     #[cfg(feature = "shared-key-ids")]
     fn link_keys(&self) -> Option<wz_session_core::shared_key_ids::LinkKeys>;
 
+    /// Tells the face's link that the peer named a key by `id`, a number of its own it was not heard
+    /// to declare, on its `reliable` channel or not: how its ids are read from there on, `None` where
+    /// it showed nothing by it (`SessionLinkActions::hear_number`).
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_number(
+        &self,
+        id: wz_session_core::wire_id::ExprId,
+        reliable: bool,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
+    /// Tells the face's link that the peer declared `key` under `id`: as [`Self::hear_number`]
+    /// (`SessionLinkActions::hear_key_declared`).
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_key_declared(
+        &self,
+        id: wz_session_core::wire_id::ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
     /// How the face's peer's ids of the build's key table are read, as its link's handshake left
     /// it (`SessionLinkActions::key_table_reading`): the router holds a face only once its
     /// handshake is done, so it reads it once, as the face registers. Ungated: a router built
