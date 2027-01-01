@@ -937,8 +937,9 @@ impl NotOpened {
             // multicast bind), the entropy of its multilink key, its auth segment.
             #[cfg(feature = "peer-scouting")]
             Self::Engine(OpenError::ScoutAnswer) => Z_ENETWORK,
-            // The completion port or the timer of the session's waits, which the host did not make.
-            #[cfg(windows)]
+            // The completion port, the timer or the descriptor of the session's waits, which the host
+            // did not make.
+            #[cfg(any(unix, windows))]
             Self::Engine(OpenError::NoWait { .. }) => Z_ENETWORK,
             #[cfg(feature = "transport_multilink")]
             Self::Engine(OpenError::MultiLinkKey) => Z_ENETWORK,
@@ -2574,7 +2575,7 @@ mod tests {
             Z_ENETWORK
         );
         assert_eq!(NotOpened::Engine(OpenError::HeapRefused).code(), Z_ENETWORK);
-        #[cfg(windows)]
+        #[cfg(any(unix, windows))]
         assert_eq!(
             NotOpened::Engine(OpenError::NoWait { code: 1450 }).code(),
             Z_ENETWORK

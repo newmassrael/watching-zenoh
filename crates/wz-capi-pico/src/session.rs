@@ -9719,7 +9719,7 @@ fn open_refusal_why(refused: &wz_capi_coop::OpenError) -> Option<crate::call_cau
         OpenError::PartialConnectivity(at) => at.last.as_ref().map(Why::of_endpoint),
         OpenError::NoEndpoint => Some(Why::of(LinkCauseKind::Endpoint)),
         OpenError::EntropyUnavailable => Some(Why::of(LinkCauseKind::NoEntropy)),
-        #[cfg(windows)]
+        #[cfg(any(unix, windows))]
         OpenError::NoWait { code } => Some(Why::with_native(
             LinkCauseKind::NoSocket,
             i32::from_ne_bytes(code.to_ne_bytes()),
@@ -9781,7 +9781,7 @@ pub(crate) fn open_refusal_code(refused: &wz_capi_coop::OpenError) -> ZResult {
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // The host made none of what the session's waits are made of: a refusal of the system's
         // that is no task's and no memory's.
-        #[cfg(windows)]
+        #[cfg(any(unix, windows))]
         OpenError::NoWait { .. } => crate::result::Z_ERR_SYSTEM_GENERIC,
         // A peer told to fail on a connect locator it did not reach, which opened something else.
         OpenError::PartialConnectivity(_) => {
@@ -10384,9 +10384,9 @@ mod coop_open_refusal_tests {
     }
 
     /// Waits the host made none of answer a refusal of the system's, told as the host's that gave no
-    /// port with the system's number. Turned red by the refusal left to the arm of every other one, a
+    /// port, or no descriptor, with the system's number. Turned red by the refusal left to the arm of every other one, a
     /// failed transport, or told of a cause unknown.
-    #[cfg(windows)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn waits_the_host_made_none_of_are_a_refusal_of_the_system() {
         assert_eq!(
