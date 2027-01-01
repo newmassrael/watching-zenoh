@@ -34019,6 +34019,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // them.
         #[cfg(feature = "group")]
         self.leave_group_rows();
+        // A get still pending, or ended and not yet handed out, ends with its session as a
+        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
+        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
+        // for the callbacks in flight; from inside a delivery by the call that ends last. Before the
+        // session is released, which writes each link's Close and, where a send ends in its call,
+        // waits there for the link's room: no answer reaches it from here on, and a peer that reads
+        // no more would hold its end past the time it was asked with.
+        #[cfg(feature = "query")]
+        self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        self.let_go_of_watches(joins);
         // Out of this frame: what the session is released in lies under none of the waits and the
         // drops behind it.
         #[cfg(feature = "threads")]
@@ -34043,19 +34057,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no call to wait for, and what this one leaves is a read's, whose frame lies below it.
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::OVER);
-        // A get still pending, or ended and not yet handed out, ends with its session as a
-        // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
-        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
-        // for the callbacks in flight; from inside a delivery by the call that ends last. Before the
-        // waits for the peers below: no answer reaches it from here on, and a peer that reads no
-        // more would hold its end past the time it was asked with.
-        #[cfg(feature = "query")]
-        self.retire_gets_by(GetsPicked::Each, joins, self.lock_called());
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        self.let_go_of_watches(joins);
         // The sends that waited in their links beside this close had their part of its time.
         #[cfg(wz_close_bounds_sends)]
         let _left_us = self.close_time.left_us().unwrap_or(u64::MAX).min(_left_us);
