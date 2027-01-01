@@ -1037,7 +1037,8 @@ fn instant(by: u32, now_ms: u64) -> u64 {
 /// are still to bring. A get is over that long after its last answer (an idle timeout), which bounds an
 /// answer that stops and none that goes on for ever: this is the total one beside it. Ten is a
 /// judgment: ten of the longest pauses an answer may make let a slow history end, and are not for ever. A
-/// history of numbers is not cut by it, as each that comes begins the time anew (`State::admit`).
+/// history of numbers is not cut by it, as each that comes begins the time anew (`State::admit`), nor is
+/// one ordered by time until it comes to what is live ([`SourceState::MET_LIVE`]): there is an end to both.
 #[cfg(feature = "engine-host")]
 const WAITS_GETS: u32 = 10;
 
@@ -1250,6 +1251,10 @@ impl SourceState {
     /// a sample that comes ahead of the token of a publisher that is back is the first word of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const GONE: Marks = Marks(1);
+    /// The answers came to a sample of this timestamped source that came live, since the first live one
+    /// it holds back began to wait: what is older than that one came, so there is an end to it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const MET_LIVE: Marks = Marks(1 << 2);
     /// A get of the source's history that a sample of it asked ahead of its token
     /// ([`State::first_source`]) is out: the token that follows asks for the same.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -1481,25 +1486,26 @@ impl SourceState {
     }
 
     /// An answer brought the sample this source holds under `at`, `before` being what the answers said of
-    /// one it took the place of ([`Held::answered`]).
+    /// one it took the place of ([`Held::answered`]): whether it is the first to bring that.
     #[cfg(feature = "advanced-history")]
     fn answered(
         &mut self,
         held: &mut Held,
         at: (Order, u64),
         before: Option<crate::advanced_cache::records::Answered>,
-    ) {
+    ) -> bool {
         #[cfg(feature = "engine-host")]
         let loose = self.links.has(Self::AFTER_LOSS);
         #[cfg(not(feature = "engine-host"))]
         let loose = false;
-        let mended = held.answered(&self.held, at, loose, before);
+        let (first, mended) = held.answered(&self.held, at, loose, before);
         #[cfg(feature = "engine-host")]
         if mended {
             self.links.set(Self::MENDED, true);
         }
         #[cfg(not(feature = "engine-host"))]
         let _ = mended;
+        first
     }
 
     /// Let go of this timestamped source's notes: the latest time handed on beside them, if any was.
@@ -2669,9 +2675,13 @@ impl Outlet<'_> {
                 }
                 #[cfg(feature = "advanced-history")]
                 Order::Time if held.holds_key(&state.held, order, key) => {
-                    if !live {
-                        state.answered(held, (order, key), None);
+                    let met = !live && state.answered(held, (order, key), None);
+                    #[cfg(feature = "engine-host")]
+                    if met {
+                        state.said.set(SourceState::MET_LIVE, true);
                     }
+                    #[cfg(not(feature = "engine-host"))]
+                    let _ = met;
                     return Hold::Again;
                 }
                 #[cfg(feature = "advanced-history")]
@@ -2697,7 +2707,7 @@ impl Outlet<'_> {
                 state.came_back(key, known);
             }
             if let Some(held) = self.held.as_mut() {
-                state.answered(held, (order, key), before);
+                let _ = state.answered(held, (order, key), before);
             }
         }
         if held {
@@ -2933,6 +2943,19 @@ impl Drain {
 pub(crate) struct Out {
     pub(crate) miss: Option<Miss>,
     pub(crate) kept: Kept,
+}
+
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+impl Out {
+    /// The numbered source `source` whose numbers tell by this record what a history that came short left
+    /// out of it ([`State::numbers_tell`]), where that is `untold`: its publisher put the record after all
+    /// that, as it came live and no answer brought it. As [`State::note_following`] of one not held back.
+    fn came_live(&self, untold: bool, source: &SourceKey, held: &Held) -> Option<SourceKey> {
+        let live = untold
+            && matches!(source, SourceKey::Sequenced(_))
+            && held.answer_of(&self.kept) == crate::advanced_cache::records::Answered::Not;
+        live.then(|| source.clone())
+    }
 }
 
 /// The next record of the source `source`, whose state is `state`, that a drain hands on as
@@ -3850,10 +3873,20 @@ impl State {
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn next_out(&mut self, drain: &mut Drain) -> Option<Out> {
         let mut held = self.held?;
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let untold = self.unheard.has(Self::NUMBERED);
         match &mut drain.at {
             DrainAt::One(tag) => {
                 let (source, state) = self.sources.tagged_mut(*tag)?;
                 let out = next_of(&mut held, source, state, &mut drain.how);
+                #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+                if let Some(source) = out
+                    .as_ref()
+                    .and_then(|out| out.came_live(untold, source, &held))
+                {
+                    self.numbers_tell(&source);
+                    return out;
+                }
                 #[cfg(feature = "advanced-history")]
                 if out.is_none() && !drain.how.passes() {
                     let (lost, rests) = state.drained(source, &mut held);
@@ -3888,6 +3921,10 @@ impl State {
                     if let Some(out) = next_of(&mut held, source, state, &mut drain.how) {
                         // The next step goes on with this source.
                         *slot = tag.slot();
+                        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+                        if let Some(source) = out.came_live(untold, source, &held) {
+                            self.numbers_tell(&source);
+                        }
                         return Some(out);
                     }
                     let (lost, rests) = state.drained(source, &mut held);
@@ -4721,8 +4758,15 @@ impl State {
                     state.waits_from = 0;
                 }
                 begins = live && patient && state.waits_from == 0;
-                // A number more of its history is one less to come, and its places come to an end.
+                // One more of its history is one less to come: its numbers come to an end, and so does
+                // what is older than the first live one.
                 let fewer = brings && matches!(source, SourceKey::Sequenced(_));
+                #[cfg(feature = "advanced-history")]
+                let fewer = fewer || brings && !state.said.has(SourceState::MET_LIVE);
+                #[cfg(feature = "advanced-history")]
+                if begins {
+                    state.said.set(SourceState::MET_LIVE, false);
+                }
                 if begins || (fewer && state.waits_from != 0) {
                     state.waits_from = part_mark(now_ms, patience_ms);
                 }

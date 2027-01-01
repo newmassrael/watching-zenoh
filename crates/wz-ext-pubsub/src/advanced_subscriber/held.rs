@@ -663,7 +663,8 @@ impl Held {
 
     /// An answer brought the sample under `key` that `tree` holds in `order`, whichever way it came first,
     /// having lost something right before it where `loose` says so, and `before` is what the answers said
-    /// of it until now: whether this is the first to say that nothing is missing there.
+    /// of it until now: whether this is the first answer that brought it, and the first to say that nothing
+    /// is missing there where one before did not.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn answered(
         &mut self,
@@ -671,9 +672,9 @@ impl Held {
         (order, key): (Order, u64),
         loose: bool,
         before: Option<Answered>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let Some((_, id)) = self.place_of(tree, order, key) else {
-            return false;
+            return (false, false);
         };
         let record = at(self.area, id);
         let before = before.unwrap_or_else(|| answered(record));
@@ -683,7 +684,8 @@ impl Held {
             _ => Answered::Linked,
         };
         mark_answered(record, now);
-        before == Answered::Loose && now == Answered::Linked
+        let mended = before == Answered::Loose && now == Answered::Linked;
+        (before == Answered::Not, mended)
     }
 
     /// Run `with` over each record `tree` holds, in `order`.
