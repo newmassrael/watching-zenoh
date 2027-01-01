@@ -2415,18 +2415,18 @@ const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 const CLOSE_BEGINS_AT: u64 = 1 << 31;
 
 /// Tell the library's log what a close that gave up on its link's peer left: `unwritten` of what the link
-/// was handed, and `unacknowledged` of what its stream took, the close's limit being `limit_us`. In a
+/// was handed, and `unacknowledged` of what its stream took, where the peer `lives` or ended first. In a
 /// build whose links count what they lose (`link-loss-count`) the link's owner says it instead, once for
 /// all its links and by the number of the messages.
 #[cfg(not(feature = "link-loss-count"))]
-fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, limit_us: u64) {
+fn tell_close_left(unwritten: Unwritten, unacknowledged: Unacknowledged, lives: bool) {
     let left = wz_session_core::link::CloseLeft {
         never_left: unwritten.frames as u64,
         of: "frames",
         bytes: unwritten.bytes as u64,
-        session_closed: false,
+        // A link whose peer lived ended by its session's close and by nothing else.
+        session_closed: lives,
         unacknowledged,
-        limit_us,
     };
     if !left.is_none() {
         wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
@@ -2978,6 +2978,14 @@ mod stream_state {
                 #[cfg(not(feature = "keeps-rest"))]
                 waits => waits >> 32,
             }
+        }
+
+        /// Whether a session told the link how long it waits, be it for nothing: one that came to none has
+        /// its handshake alone to lose.
+        pub(in crate::stream_link) fn served_a_session(&self) -> bool {
+            self.close_wait_us
+                .load(core::sync::atomic::Ordering::Relaxed)
+                != 0
         }
 
         /// How long a write waits for a stream that takes nothing: zenoh's `wait_before_close` as its
@@ -3702,7 +3710,7 @@ mod tx_half {
     /// A close that has ended its stream's sending half (`StreamState::close_due_us`).
     pub(super) const CLOSE_ENDED: u64 = u64::MAX;
 
-    /// One that has, at its limit, with a peer that lived and whose host had not acknowledged every
+    /// One that has, whose peer's host had not acknowledged every
     /// byte, as far as this end can tell (`StreamState::end_unacknowledged`).
     pub(super) const CLOSE_ENDED_UNACKNOWLEDGED: u64 = CLOSE_ENDED - 1;
 
@@ -6056,8 +6064,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_unwritten()
     }
 
-    /// What the peer's host had not acknowledged as the link's close came to its limit with that peer
-    /// living, since this was last asked ([`BoxedLinkDriver::take_unacknowledged`]).
+    /// What the peer's host had not acknowledged as the link closed, since this was last asked ([`BoxedLinkDriver::take_unacknowledged`]).
     #[cfg(feature = "link-loss-count")]
     pub(crate) fn take_unacknowledged(&self) -> Unacknowledged {
         (self.stream()).map_or(Unacknowledged::NONE, |state| state.take_unacknowledged())
@@ -6647,20 +6654,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let limit = now_us <= CLOSE_OVER_US;
         // Asked of the stream only where it is told: to the log, or to who counts what links lose.
         let told = cfg!(feature = "link-loss-count") || wz_session_core::diag::WRITES;
-        let left = if told && shaped && lives && limit && !self.error.held() {
+        let left = if !(told && state.served_a_session()) {
+            Unacknowledged::NONE
+        } else if shaped && lives && limit && !self.error.held() {
             self.unacknowledged(undelivered)
         } else {
-            Unacknowledged::NONE
+            // A peer that ended the stream, fell silent or was given no time is told of by its count
+            // alone: a stack that counts nothing would say of each such link that nothing tells.
+            Unacknowledged {
+                bytes: (self.stream_socket().peer_counts()).map_or(0, |counts| counts.held),
+                untold: false,
+            }
         };
         #[cfg(not(feature = "link-loss-count"))]
         {
             if gave_up {
-                let limit_us = if CLOSE_LINGER_US != 0 {
-                    CLOSE_LINGER_US
-                } else {
-                    wait_us
-                };
-                tell_close_left(unwritten, left, limit_us);
+                tell_close_left(unwritten, left, lives);
             }
             state.set_close_due_us(&tx, CLOSE_ENDED);
         }
@@ -17037,6 +17046,35 @@ mod tests {
                 assert_eq!(link.read_out_turn(due_us), CloseTurn::Ended, "{case}");
                 assert_eq!(take(), left, "{case}");
                 assert_eq!(take(), Unacknowledged::NONE, "told once: {case}");
+            }
+        }
+
+        /// A close whose peer ended the stream first tells once what that peer's host had not acknowledged,
+        /// where the stack counts some, and nothing of a stack that counts none. Turned red by a close that
+        /// asks it of a living peer alone (`StreamFlow::close_turn_by`).
+        #[cfg(all(feature = "codec-close", feature = "link-loss-count"))]
+        #[test]
+        fn a_close_behind_its_peers_end_tells_once_what_the_host_did_not_acknowledge() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            use wz_session_core::link::{BoxedLinkDriver, Unacknowledged};
+            for (held, bytes) in [(Some(7), 7), (Some(0), 0), (None, 0)] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, parts) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { parts.pump().reference() };
+                pipe(&link).counts.set(held.map(|held| PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held,
+                }));
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                assert_ne!(link.close_turn(5), CloseTurn::Ended, "CONTROL {held:?}");
+                pipe(&link).ends.set(true);
+                assert_eq!(link.read_out_turn(6), CloseTurn::Ended, "{held:?}");
+                let untold = false;
+                let take = || BoxedLinkDriver::take_unacknowledged(&*link);
+                assert_eq!(take(), Unacknowledged { bytes, untold }, "{held:?}");
+                assert_eq!(take(), Unacknowledged::NONE, "told once: {held:?}");
             }
         }
 

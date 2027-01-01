@@ -1944,10 +1944,10 @@ pub trait BoxedLinkDriver {
         LostFrames::NONE
     }
 
-    /// What the link's stream took and the peer's host had not acknowledged as the link's close came
-    /// to its limit with a peer that lived and had not ended its stream, since this was last asked:
-    /// none, too, where the peer's host has every byte. The default is a link whose close waits for no
-    /// peer.
+    /// What the link's stream took and the peer's host had not acknowledged as the link closed, at the
+    /// limit of its close or behind a peer that ended the stream or fell silent first, since this was last
+    /// asked: none, too, where the peer's host has every byte. The default is a link whose close waits for
+    /// no peer.
     #[cfg(feature = "link-loss-count")]
     fn take_unacknowledged(&self) -> Unacknowledged {
         Unacknowledged::NONE
@@ -2318,7 +2318,7 @@ pub struct NeverLeft {
     pub messages: u64,
     /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
     pub bytes: u64,
-    /// What did leave, of the links whose close gave up on a peer that lived
+    /// What did leave, of the links that closed before their peers' hosts acknowledged it
     /// ([`BoxedLinkDriver::take_unacknowledged`]).
     pub unacknowledged: Unacknowledged,
 }
@@ -2333,8 +2333,9 @@ impl NeverLeft {
     }
 }
 
-/// What the streams of closed links took for peers that lived at the close's limit, and those peers'
-/// hosts had not acknowledged then. An acknowledgement is the host's: what its program read of it only
+/// What the streams of closed links took and their peers' hosts had not acknowledged as each link closed:
+/// at the close's limit, where the peer lived then, or as the peer ended the stream or fell silent first,
+/// which is told of where the stack counts it. An acknowledgement is the host's: what its program read of it only
 /// the end of its stream tells, and what it did not acknowledge may reach it yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Unacknowledged {
@@ -2374,13 +2375,11 @@ pub struct CloseLeft {
     pub session_closed: bool,
     /// What did leave.
     pub unacknowledged: Unacknowledged,
-    /// The close's limit, in microseconds, which the peer's host did not acknowledge it within.
-    pub limit_us: u64,
 }
 
 impl CloseLeft {
-    /// Whether there is nothing to say: all that was sent left, and each peer that lived at the limit
-    /// has it in its host.
+    /// Whether there is nothing to say: all that was sent left, and no peer's host is known to lack any of
+    /// it.
     pub fn is_none(&self) -> bool {
         self.never_left == 0 && self.unacknowledged == Unacknowledged::NONE
     }
@@ -2394,9 +2393,7 @@ impl core::fmt::Display for CloseLeft {
             bytes,
             session_closed,
             unacknowledged,
-            limit_us,
         } = *self;
-        let limit_ms = limit_us / 1_000;
         if never_left != 0 {
             write!(f, "{never_left} {of}")?;
             // No message is of no byte, so none counted says that none could be.
@@ -2422,15 +2419,14 @@ impl core::fmt::Display for CloseLeft {
         if unacknowledged.bytes != 0 {
             write!(
                 f,
-                "{} bytes the stream took were not acknowledged by the peer's host within \
-                 {limit_ms} ms: whether they reach it is not known; ",
+                "{} bytes the stream took were not acknowledged by the peer's host before the link \
+                 closed: whether they reach it is not known; ",
                 unacknowledged.bytes
             )?;
         }
         if unacknowledged.untold {
-            write!(
-                f,
-                "nothing tells what the peer's host has acknowledged within {limit_ms} ms; "
+            f.write_str(
+                "nothing tells what the peer's host had acknowledged before the link closed; ",
             )?;
         }
         f.write_str("what it did acknowledge, its program may not have read")
@@ -4585,13 +4581,12 @@ mod tests {
             bytes: 40,
             session_closed: false,
             unacknowledged: Unacknowledged { bytes, untold },
-            limit_us: 10_000_000,
         };
         assert!(left(0, 0, false).is_none());
         let never = "2 messages of 40 bytes, taken to be sent, never left: their link ended first";
-        let held = "7 bytes the stream took were not acknowledged by the peer's host within \
-                    10000 ms: whether they reach it is not known";
-        let untold = "nothing tells what the peer's host has acknowledged within 10000 ms";
+        let held = "7 bytes the stream took were not acknowledged by the peer's host before the \
+                    link closed: whether they reach it is not known";
+        let untold = "nothing tells what the peer's host had acknowledged before the link closed";
         let read = "what it did acknowledge, its program may not have read";
         for (left, parts) in [
             (left(2, 0, false), &[never][..]),
@@ -4617,7 +4612,6 @@ mod tests {
             bytes,
             session_closed,
             unacknowledged: Unacknowledged::NONE,
-            limit_us: 10_000_000,
         };
         for (left, line) in [
             (

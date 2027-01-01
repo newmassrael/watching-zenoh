@@ -18834,10 +18834,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             of: "messages",
             bytes: left.bytes,
             session_closed: self.engine.released,
-            unacknowledged: left.unacknowledged,
-            limit_us: match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
-                0 => self.engine.config.tx_queue.wait_before_close_us,
-                linger_us => linger_us,
+            // A link that ends under a session that stands is told as lost, its stream's bytes with it.
+            unacknowledged: if self.engine.released {
+                left.unacknowledged
+            } else {
+                wz_session_core::link::Unacknowledged::NONE
             },
         };
         if !left.is_none() {

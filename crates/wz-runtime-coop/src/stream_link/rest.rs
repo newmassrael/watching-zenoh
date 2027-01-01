@@ -371,6 +371,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.read_peer(reading.right.lend()) != PeerRead::Quiet {
             return;
         }
+        // What a close that ended counted lies in the same word.
+        if close_ended(state.close_due_us(&tx)) {
+            return;
+        }
         if let Some(counts) = self.stream_socket().peer_counts() {
             state.counted(&tx, counts);
             state.silent_for(&tx, silent_us);

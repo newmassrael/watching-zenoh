@@ -657,8 +657,11 @@ impl Act for Stood {
                 let untold = |put: &&Answered| {
                     let taken = PAYLOADS.iter().zip(taken_by_then);
                     let given_up = put.payload != STANDS || handed_on.load(Ordering::Relaxed);
+                    // One that waited on a link its peer ended is told that one's end.
+                    let refused = matches!(put.told, Err(FanoutError::SessionClosed))
+                        || (ends != PeerEnds::Never && put.told == Err(FanoutError::LinkLost));
                     (put.late && given_up)
-                        && put.told != Err(FanoutError::SessionClosed)
+                        && !refused
                         && !taken
                             .into_iter()
                             .any(|(of, taken)| *of == put.payload && taken)
