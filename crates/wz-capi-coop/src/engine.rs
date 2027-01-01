@@ -16076,7 +16076,10 @@ fn next_verbatim<Abi: EngineCallbacks>(
     let rows = (1..).zip(tables.liveliness_subscribers().iter()).skip(from);
     rows.filter(|(_, (_, row))| link_sets::reaches_group(row.links(), nth))
         .map(|(past, (_, row))| (past, row.key().as_str()))
-        .find(|(_, key)| key.split('/').any(|chunk| chunk.starts_with('@')))
+        .find(|(_, key)| {
+            let ahead = core::iter::once(b'/').chain(key.bytes());
+            ahead.zip(key.bytes()).any(|pair| pair == (b'/', b'@'))
+        })
 }
 
 /// The group a write addressed to `node`, which falls back to its groups, is sent on, as `reach`
@@ -30117,9 +30120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let mut taken = None;
             let handed = self.hand_tokens(None, snapshot, Some(places), true, &mut taken);
-            if let Some(end) = replies::kept_call_ended::<Abi>(&mut taken) {
-                self.get_call_ended(end);
-            }
+            self.end_kept_call(taken, false);
             if handed {
                 return registry::LinkLegs::NONE;
             }
@@ -30148,12 +30149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut taken = None;
         let _ = self.hand_tokens(None, snapshot, Some(&places), false, &mut taken);
-        if let Some(end) = replies::kept_call_ended::<Abi>(&mut taken) {
-            // What waited for that call meanwhile is the next of the walk this is made in.
-            if !matches!(end, CallEnd::Again) {
-                self.get_call_ended(end);
-            }
-        }
+        self.end_kept_call(taken, true);
     }
 
     /// Whether write filter `id` holds what it filters back: a filter is created suppressing,
