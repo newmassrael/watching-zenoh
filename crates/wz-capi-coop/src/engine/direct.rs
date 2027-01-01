@@ -31545,7 +31545,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return !walk.whole || walk.judged;
             }
             Err(why) => {
-                let told = self.dropped_unplaced(at, why);
+                let told = self.dropped_unplaced(at, why, walk.tries);
                 leg.dropped_at(at);
                 walk.dropped = Some(told || walk.dropped.unwrap_or(false));
                 if walk.whole {
@@ -31564,9 +31564,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_face_writes)]
     #[cold]
     #[inline(never)]
-    fn dropped_unplaced(&self, at: usize, why: LegUnplaced) -> bool {
+    fn dropped_unplaced(&self, at: usize, why: LegUnplaced, drops: Drops<'_>) -> bool {
         let told = self.tells_no_place(why);
-        self.note_dropped_on(at, told);
+        self.note_dropped_on(at, told, drops);
         told
     }
 
