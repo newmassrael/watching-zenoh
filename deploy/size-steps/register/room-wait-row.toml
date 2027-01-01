@@ -10,3 +10,8 @@ owner = "size-030"
 # pump_wait's frame is measured): sleep_for_room, sleep_on_what_is_named, read_on_by.
 deletes = ["Session::sleep_for_room", "Session::sleep_reading_on", "Session::sleep_on_what_is_named", "Session::read_on_by", "Session::rest_for_group", "Session::rest_for_room", "LaterPass", "EachPass"]
 after = ["ONE-group"]
+# Read 2027-01-02 at 0b4236a869 (ship symbols, not built): of the waits' bodies only rest_for_room
+# (503 B), write_each_left (1,165 B) and pump_wait (5,664 B) are bodies of their own; the rest are
+# inlined into their callers, so R3.1's copies are no symbol to take back and making them one out of
+# line adds a call to the put's path. No measured gain for R3.1. R3.2 is not started: pump_wait's
+# stack frame is not in any receipt and reading it takes a build of the delivered form.
