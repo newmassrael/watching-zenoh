@@ -160,6 +160,87 @@ fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
     );
 }
 
+/// A droppable put on a group is answered within its one wait before a drop, and a look beside it, wherever
+/// it stood as another thread took the session and runs no more: on a group that has room, and on a full
+/// one. It leaves, or is counted lost once. CONTROL: in some order it did not leave, and from a group
+/// that has room in some it did. Turned red by a take of the session that no time bounds on the put's way
+/// (`Session::live_in_turn`, `Session::count_missed_on`).
+#[cfg(feature = "send-wait")]
+#[test]
+fn a_put_on_the_group_is_answered_in_its_wait_wherever_the_session_is_kept_from_it() {
+    use super::super::sim::in_one_order;
+    use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+    use wz_host_sync::Parker;
+    const MS_NS: u64 = 1_000_000;
+    /// The put's wait, a look, and the two turns of the clock a wait may end within.
+    const MOST_NS: u64 = DROP_WAIT * 1_000 + 3 * MS_NS;
+    let (mut late, mut runs) = (Vec::new(), Vec::new());
+    for full in [false, true] {
+        let mut came_to = [0; 2];
+        for points in 0.. {
+            let (stood, took_ns, own, left) = in_one_order(move |sim| {
+                let member = filling_member_of(sim, |_| {}, |_| {});
+                sim.spend_idle_waits();
+                let mut reader = group_reader();
+                if full {
+                    sim.fill_group(GROUP_AT);
+                }
+                let clock = sim.clock();
+                let answered = Parker::new();
+                let (stood, took_ns, own) = scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        member.holding_as_a_step(|| {
+                            // The session's clock goes by as the host's does.
+                            for _ in 0..200 {
+                                if answered.park_timeout_ns(MS_NS) {
+                                    break;
+                                }
+                                clock.advance_ms(1);
+                            }
+                        });
+                    });
+                    stand_back_after(points, 0);
+                    let began = now_ns();
+                    let own = put(&member, 0xd, CongestionControl::Drop);
+                    let took_ns = now_ns() - began;
+                    let stood = stood_back();
+                    answered.unpark();
+                    holder.join();
+                    (stood, took_ns, own)
+                });
+                let _ = SessionDrive::read(&*member, false);
+                let left = marks_read(&mut reader).len();
+                let lost = member.messages_lost().expect("no call of the session's");
+                assert_eq!(
+                    left + lost as usize,
+                    1,
+                    "full {full}, {points}: {own:?}, {lost} lost"
+                );
+                SessionDrive::close(&*member);
+                (stood, took_ns, own, left != 0)
+            });
+            came_to[usize::from(left)] += 1;
+            if took_ns > MOST_NS {
+                late.push((full, points, took_ns / 1_000, own));
+            }
+            if !stood {
+                break;
+            }
+        }
+        runs.push((came_to, full));
+    }
+    assert!(
+        late.is_empty(),
+        "answered late (full, points, us, answer): {late:?}"
+    );
+    for ([unheard, heard], full) in runs {
+        assert!(
+            unheard > 0 && (full || heard > 0),
+            "CONTROL: {full}: {heard} left"
+        );
+    }
+}
+
 /// A droppable put that finds the place of its group held and then that of the link beside it, each until
 /// the put answered, is given one wait before a drop for the two and a look for the second, and not a
 /// wait for each: it is answered as sent and laid for both, and both hear it. What is read is how long
