@@ -475,13 +475,13 @@ impl WalkedBy {
 
     /// Whether the walk ends where its link gives its buffer back ([`Self::awaited`]).
     #[cfg(feature = "session-unicast-accept")]
-    pub const fn leaves_buffer(self) -> bool {
+    pub(crate) const fn leaves_buffer(self) -> bool {
         self.awaited
     }
 
     /// Never: the links of a session that only dials hold their buffers for their life.
     #[cfg(not(feature = "session-unicast-accept"))]
-    pub const fn leaves_buffer(self) -> bool {
+    pub(crate) const fn leaves_buffer(self) -> bool {
         false
     }
 

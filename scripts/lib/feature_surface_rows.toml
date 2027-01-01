@@ -259,6 +259,7 @@
 "axis_reachable wz-runtime-coop serial" = ""
 "axis_reachable wz-runtime-coop session-slot" = ""
 "axis_reachable wz-runtime-coop session-unicast" = ""
+"axis_reachable wz-runtime-coop session-unicast-accept" = ""
 "axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
 
@@ -1348,6 +1349,7 @@
 "off_axis wz-runtime-coop serial" = ""
 "off_axis wz-runtime-coop session-slot" = ""
 "off_axis wz-runtime-coop session-unicast" = ""
+"off_axis wz-runtime-coop session-unicast-accept" = ""
 "off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
 "off_axis wz-runtime-coop time-base" = ""
