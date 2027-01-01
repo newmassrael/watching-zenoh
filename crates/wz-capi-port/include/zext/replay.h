@@ -491,7 +491,8 @@ zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
  * callback of the library's for this subscriber is still running then, on
  * another thread too, as it also may be where this is called inside a callback.
  * So do not free or reuse the storage because this returned: do it in the
- * closure's drop, or after that ran. */
+ * closure's drop, or after that ran. Give the closure a drop: without one,
+ * nothing tells when the storage is free. */
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
 ZEXT_API void ZEXT_CALL

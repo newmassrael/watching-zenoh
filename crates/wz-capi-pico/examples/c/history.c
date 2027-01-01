@@ -290,8 +290,8 @@ int main(void) {
 
             /* The subscriber's table of publishers, and room for eight live frames that arrive
              * while history is still coming, held only under the replay-live-before-answer
-             * policy hold-back: both in one storage, the program's, left to the subscriber while
-             * it lives. */
+             * policy hold-back: both in one storage, the program's, left to the subscriber until
+             * the drop of its closure has run. */
             zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
             zext_replay_subscriber_options_default(&options);
             options.slot_count = PUBLISHER_ROWS;
@@ -305,8 +305,8 @@ int main(void) {
             CHECK(rc == Z_OK, "zext_replay_subscriber_storage_size answered %d", (int)rc);
             void *rows = malloc(rows_len);
             CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
-            /* The receiver is taken on every path, and so is the closure: on a refusal the
-             * receiver is dropped and on_context_drop has run before this returns. */
+            /* The receiver is taken on every path, and so is the closure: a refusal drops both, and
+             * on_context_drop, which frees the storage, runs on that path too. */
             zext_owned_closure_replay_sample_t on_frames;
             CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, rows) == Z_OK,
                   "zext_closure_replay_sample");

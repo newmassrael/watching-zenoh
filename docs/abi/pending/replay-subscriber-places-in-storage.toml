@@ -4,7 +4,7 @@ The place of each publisher's query of a replay subscriber lies in the program's
 the library's memory for them. The storage is the program's again once the `drop` of the subscriber's closure has run,
 not once `zext_replay_subscriber_drop` returned. That call does not wait for the `drop`, which may run after it returns,
 whenever a callback of the library's for the subscriber is still running then, on another thread too. A program that
-frees or reuses the storage does so in that `drop` or after it ran.
+frees or reuses the storage does so in that `drop` or after it ran. A closure given no `drop` is never told, so give it one.
 '''
 change = "meaning"
 reason = '''the memory of a subscriber is the program's to give, each publisher's query with it.'''
