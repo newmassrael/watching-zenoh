@@ -960,29 +960,25 @@ mod made {
     #[cfg(feature = "link-settings")]
     #[test]
     fn a_secret_within_a_row_makes_no_table() {
-        // A lease of its own.
-        let settings = counted(&joined(&[word(2), word(7), word(0)]));
-        let path = |link: &str| {
-            [
-                text("a"),
-                counted(&joined(&[text(link)])),
-                settings.clone(),
-                word(1),
-                [word(0), word(0), word(0)].concat(),
-                [word(0), word(0), word(0)].concat(),
-                text("block"),
-            ]
-            .to_vec()
-        };
-        let link = |link: &str| [text(link), settings.clone()].to_vec();
-        for (number, row) in [(13, &link as &dyn Fn(&str) -> Vec<Vec<u8>>), (15, &path)] {
+        use wz_session_core::link_settings::{LinkSettings, PathTasks};
+        let lease = LinkSettings::default().with_lease_ms(Some(7_000));
+        for of_path in [false, true] {
             let made = |value: &str| {
                 let locator = format!("tcp/192.0.2.1:7447#connect_private_key_base64={value}");
-                let table = table(&[part(number, &[joined(&row(&locator))])]);
-                let config = stated(&table, &zext_open_device_t::NOTHING);
-                table_from(config.expect("a statement this library has").state())
+                let mut config = Config::new();
+                let links = &mut config.state_mut().beside_mut().link_settings;
+                if of_path {
+                    links
+                        .state_path("cell", &[&locator], lease, PathTasks::NONE)
+                        .expect("a path");
+                } else {
+                    links.state(&locator, lease).expect("a link's own");
+                }
+                table_from(config.state())
             };
-            assert_eq!(made("QUJD"), Err(Z_ERR_CONFIG_INVALID_VALUE), "{number}");
+            assert_eq!(made("QUJD"), Err(Z_ERR_CONFIG_INVALID_VALUE), "{of_path}");
+            let table = made("${device:key}").expect("a value the device brings");
+            assert_eq!(u32::from_le(table[FLAGS]), ZEXT_OPEN_TABLE_ASKS_VALUES);
         }
     }
 
