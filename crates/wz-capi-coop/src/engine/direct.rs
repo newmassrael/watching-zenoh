@@ -2988,9 +2988,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "query"))]
         let node = self.node_of(sender);
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "query")))]
         let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
@@ -12977,15 +12977,16 @@ pub(super) struct DirectWords<
     /// under the session's lock.
     #[cfg(wz_joins_apart)]
     close_left: AtomicBool,
+    /// How the wait for room of what the face's link owes stands (`DirectFace::mark_owed`):
+    /// [`OWED_WAITS`] or [`OWED_SPENT`]. When it ends is read of `Self::progress`. Among the
+    /// flags of a byte, in room the alignment of the words after them leaves.
+    #[cfg(wz_owes_answers)]
+    owed_wait: AtomicU8,
     /// The slot of the row's link, which a put sent as a take kept it tells its report
     /// (`Session::narrow_kept`): told by the holder of the row's read slot as the link comes up,
     /// before a take can keep a put for it.
     #[cfg(any(wz_kept_reports, feature = "call-cause"))]
     link_slot: super::link_sets::SlotWord,
-    /// How the wait for room of what the face's link owes stands (`DirectFace::mark_owed`):
-    /// [`OWED_WAITS`] or [`OWED_SPENT`]. When it ends is read of `Self::progress`.
-    #[cfg(wz_owes_answers)]
-    owed_wait: AtomicU8,
     /// What the row's link was last found to have had of its peer, as the peer's lease ended with
     /// the read of the link stopped (`Session::step_front`): one that moved since says that the
     /// peer lives. Left as it is for the next link of the row, whose peer it may count heard once.
@@ -13383,6 +13384,8 @@ fn join_answered<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     #[cfg(not(feature = "app-transport"))]
     {
         let _ = (state, face, slot);
+        #[cfg(wz_lays_on_groups)]
+        let _ = answers_owed;
         #[cfg(wz_place_waits)]
         let _ = placing;
         LinkInput::DialMade
@@ -13795,6 +13798,27 @@ fn first_byte_set<T>(value: &T) -> Option<usize> {
         // SAFETY: the byte lies in `value`, borrowed for the read, in memory made zero before.
         unsafe { from.add(*at).read_volatile() != 0 }
     })
+}
+
+/// How the wait of a face's owed answers stands is a flag of a byte among the row's others, ahead of
+/// the words after them: between two words it took the room of one. Turned red by the flag declared
+/// past the row's link slot.
+#[cfg(all(
+    test,
+    feature = "std",
+    any(feature = "listen", feature = "group"),
+    wz_owes_answers,
+    any(wz_kept_reports, feature = "call-cause")
+))]
+#[test]
+fn the_flag_of_an_owed_wait_lies_among_the_rows_flags() {
+    use core::mem::offset_of;
+    type Words = DirectWords<
+        crate::tests::HostLinks,
+        wz_runtime_posix::host::Clock,
+        wz_capi_port::PortCallbacks,
+    >;
+    assert!(offset_of!(Words, owed_wait) < offset_of!(Words, link_slot));
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it

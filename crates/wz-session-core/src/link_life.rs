@@ -1270,18 +1270,9 @@ struct LinkData {
     /// How many rounds ended since the open or since the link was last lost.
     #[cfg(feature = "link-times")]
     rounds: u32,
-    /// Whether the departure the life waits for is of a link cut while another face holds its
-    /// node, which stands by once it is told rather than dial (`UnicastLink::held_up`).
-    #[cfg(all(
-        feature = "face-departures",
-        feature = "link-dial-walk",
-        feature = "session-unicast-accept"
-    ))]
-    held_after_departure: bool,
-    /// Whether the departure the life waits for is of a link whose first dial waits
-    /// (`UnicastLink::lost`), which backs off once it is told for the wait `until_us` holds.
-    #[cfg(all(feature = "face-departures", feature = "carries-reconnect-pace"))]
-    waits_after_departure: bool,
+    /// What the life goes on with once the departure it waits for is told.
+    #[cfg(feature = "face-departures")]
+    after_departure: AfterDeparture,
     /// Whether the peer ended the link that is up with a Close ([`UnicastLink::closed_by_peer`]).
     #[cfg(feature = "carries-peer-close-final")]
     peer_closed: bool,
@@ -1299,6 +1290,22 @@ struct LinkData {
     /// ([`UnicastLink::stand_by`]).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept"))]
     stood_by: Option<(SessionZid, bool)>,
+}
+
+/// What a life goes on with once the departure of the link it lost is told
+/// (`LinkData::after_departure`).
+#[cfg(feature = "face-departures")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterDeparture {
+    /// It dials again.
+    Dials,
+    /// It backs off for the wait `until_us` holds, as its session waits before its first dial after a
+    /// loss (`UnicastLink::lost`).
+    #[cfg(feature = "carries-reconnect-pace")]
+    Waits,
+    /// It stands by for the node, which another face holds (`UnicastLink::held_up`).
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
+    StandsBy,
 }
 
 /// What of the time an open's retry has ([`OpenRetry::For`]) bounds a dial and its handshake
@@ -1751,14 +1758,8 @@ impl UnicastLink {
                 round: RoundWait::NEW,
                 #[cfg(feature = "link-times")]
                 rounds: 0,
-                #[cfg(all(
-                    feature = "face-departures",
-                    feature = "link-dial-walk",
-                    feature = "session-unicast-accept"
-                ))]
-                held_after_departure: false,
-                #[cfg(all(feature = "face-departures", feature = "carries-reconnect-pace"))]
-                waits_after_departure: false,
+                #[cfg(feature = "face-departures")]
+                after_departure: AfterDeparture::Dials,
                 #[cfg(feature = "carries-peer-close-final")]
                 peer_closed: false,
                 #[cfg(feature = "carries-connect-holds-endpoint")]
@@ -2622,24 +2623,30 @@ impl UnicastLink {
                 },
                 #[cfg(feature = "face-departures")]
                 UnicastLinkState::Departing => match input {
-                    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))]
-                    LinkInput::DepartureTold
-                        if core::mem::take(&mut self.data.held_after_departure) =>
-                    {
-                        Some(UnicastLinkEvent::DepartureHeld)
-                    }
-                    // The wait of a session that waits before its first dial after a loss is
-                    // counted from the departure, so the next arrival still comes after it.
-                    #[cfg(feature = "carries-reconnect-pace")]
-                    LinkInput::DepartureTold
-                        if core::mem::take(&mut self.data.waits_after_departure) =>
-                    {
-                        self.data.until_us = now_us.saturating_add(self.data.until_us);
-                        Some(UnicastLinkEvent::DepartureWaits)
-                    }
                     LinkInput::DepartureTold => {
-                        self.dial_row(self.data.row_again());
-                        Some(UnicastLinkEvent::DepartureTold)
+                        let after = core::mem::replace(
+                            &mut self.data.after_departure,
+                            AfterDeparture::Dials,
+                        );
+                        Some(match after {
+                            AfterDeparture::Dials => {
+                                self.dial_row(self.data.row_again());
+                                UnicastLinkEvent::DepartureTold
+                            }
+                            // The wait of a session that waits before its first dial after a loss
+                            // is counted from the departure, so the next arrival still comes after
+                            // it.
+                            #[cfg(feature = "carries-reconnect-pace")]
+                            AfterDeparture::Waits => {
+                                self.data.until_us = now_us.saturating_add(self.data.until_us);
+                                UnicastLinkEvent::DepartureWaits
+                            }
+                            #[cfg(all(
+                                feature = "link-dial-walk",
+                                feature = "session-unicast-accept"
+                            ))]
+                            AfterDeparture::StandsBy => UnicastLinkEvent::DepartureHeld,
+                        })
                     }
                     _ => None,
                 },
@@ -2893,7 +2900,7 @@ impl UnicastLink {
             // Held as a wait until the departure is told, then counted from there.
             #[cfg(feature = "face-departures")]
             {
-                self.data.waits_after_departure = true;
+                self.data.after_departure = AfterDeparture::Waits;
                 self.data.until_us = first_us;
             }
             #[cfg(not(feature = "face-departures"))]
@@ -2933,7 +2940,7 @@ impl UnicastLink {
             self.data.restart_rounds();
             #[cfg(feature = "face-departures")]
             {
-                self.data.held_after_departure = true;
+                self.data.after_departure = AfterDeparture::StandsBy;
             }
             return UnicastLinkEvent::LinkHeld;
         }
