@@ -267,6 +267,7 @@
         "wz-capi-coop::engine::HeldLinks",
         "wz-capi-coop::engine::link_report::ReportedLegs.waits",
         "wz-capi-coop::engine::IssueKept.after",
+        "wz-capi-coop::engine::BatchSteps",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
         "wz-capi-coop::engine::Line",
