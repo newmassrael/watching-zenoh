@@ -722,8 +722,7 @@ impl Held {
 
     /// An answer brought the sample under `key` that `tree` holds in `order`, whichever way it came first,
     /// having lost something right before it where `loose` says so, and `before` is what the answers said
-    /// of it until now: whether this is the first answer that brought it, and the first to say that nothing
-    /// is missing there where one before did not.
+    /// of it until now: whether this is the first to say that nothing is missing there.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn answered(
         &mut self,
@@ -731,9 +730,9 @@ impl Held {
         (order, key): (Order, u64),
         loose: bool,
         before: Option<Answered>,
-    ) -> (bool, bool) {
+    ) -> bool {
         let Some((_, id)) = self.place_of(tree, order, key) else {
-            return (false, false);
+            return false;
         };
         let record = at(self.area, id);
         let before = before.unwrap_or_else(|| answered(record));
@@ -743,8 +742,7 @@ impl Held {
             _ => Answered::Linked,
         };
         mark_answered(record, now);
-        let mended = before == Answered::Loose && now == Answered::Linked;
-        (before == Answered::Not, mended)
+        before == Answered::Loose && now == Answered::Linked
     }
 
     /// Run `with` over each record `tree` holds, in `order`.
@@ -767,21 +765,6 @@ impl Held {
             }
             next = after;
         }
-    }
-
-    /// Whether the last sample `tree` holds before the time `time` came live, and no answer brought it.
-    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
-    pub(crate) fn is_past_live(&self, tree: &Tree, time: u64) -> bool {
-        let (mut below, mut before) = (tree.root, None);
-        while let Some(id) = below {
-            below = if Order::Time.follows(self.key_at(id, Order::Time), time) {
-                before = Some(id);
-                Chain::next(self.area, id)
-            } else {
-                back_of(self.area, id)
-            };
-        }
-        before.is_some_and(|id| answered(at(self.area, id)) == Answered::Not)
     }
 
     /// Each sample `tree` holds by its time is to be brought by an answer again ([`Self::answered`]).
