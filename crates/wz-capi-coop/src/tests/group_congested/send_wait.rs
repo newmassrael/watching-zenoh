@@ -113,6 +113,61 @@ fn a_wait_ends_as_the_groups_socket_took_what_it_was_handed() {
     });
 }
 
+/// A wait for a group whose socket is full, or for the batch a program keeps open that a full socket
+/// took nothing of, sleeps until the socket has room and asks no more often while it is full for twice as
+/// long. The CONTROLs are the look that finds the put held, and the reader, which gets it once. Turned red
+/// by a wait that looks at the group again each millisecond, or by one that names no room for the open
+/// batch, which ends at its time.
+#[cfg(feature = "push")]
+#[test]
+fn a_wait_makes_no_look_between_its_beginning_and_the_groups_room() {
+    use wz_capi_port::BatchStep;
+    /// A few for the room that came, and one in each bound of a read's wait of the time given.
+    const MOST_WAITS: usize = 10;
+    let open: fn(u64) -> (Sim, EngineHold<MemberEngine>);
+    #[cfg(feature = "multicast-send-hold")]
+    {
+        open = open_holding;
+    }
+    #[cfg(not(feature = "multicast-send-hold"))]
+    {
+        open = |seed| open_filling(seed, |_| {});
+    }
+    each_seed(|seed| {
+        for (batched, full_us) in [
+            (false, FULL_FOR),
+            (false, 2 * FULL_FOR),
+            (true, FULL_FOR),
+            (true, 2 * FULL_FOR),
+        ] {
+            let case = format!("seed {seed:#x}, batched {batched}, full for {full_us} us");
+            // Without a hold a put its group has no room for is refused, and none is waited for.
+            if !batched && cfg!(not(feature = "multicast-send-hold")) {
+                continue;
+            }
+            let (sim, member) = open(seed);
+            sim.spend_idle_waits();
+            let mut reader = group_reader();
+            if batched && member.batch_all(BatchStep::Start) != 1 {
+                continue;
+            }
+            sim.fill_group_for(GROUP_AT, full_us);
+            put_with(&sim, &member, CongestionControl::Block);
+            assert_eq!(waited(&member, 0), Some(1), "CONTROL {case}: held");
+            let _ = sim.take_waits();
+            assert_eq!(waited(&member, GIVEN_MS), Some(0), "{case}");
+            let asked = sim.take_waits().len();
+            let heard = read_all(&mut reader);
+            let puts = heard
+                .iter()
+                .filter(|datagram| datagram.windows(PAYLOAD.len()).any(|part| part == PAYLOAD));
+            assert_eq!(puts.count(), 1, "CONTROL {case}");
+            assert!(asked <= MOST_WAITS, "{case}: {asked} waits asked");
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
 /// Each member of a group is a receiver the session knows, from its JOIN until it leaves. The CONTROL
 /// is the member alone in its group, which knows none. Turned red by a count of the links alone.
 #[cfg(feature = "push")]

@@ -28,6 +28,9 @@ const GIVEN_MS: u32 = 500;
 const GIVEN_US: u64 = GIVEN_MS as u64 * 1_000;
 /// How long after a wait begins the peer reads again.
 const READS_AGAIN_US: u64 = 20_000;
+/// The most waits a wait asks for while nothing comes of what it waits for: a few for the room that came,
+/// and one in each bound of a read's wait of the time given.
+const MOST_WAITS: usize = 10;
 /// Whether a link keeps what its stream did not take of a put, which is then waited for. Where none
 /// does, a put is written whole in its own call.
 const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
@@ -130,6 +133,33 @@ fn a_wait_ends_as_the_link_took_what_it_was_handed() {
         sim.turns_to_rest();
         assert_eq!(heard(&router), 1, "seed {seed:#x}");
         SessionDrive::close(&*engine);
+    });
+}
+
+/// A wait for a link whose stream has no room sleeps until something comes, and asks the session's links
+/// and the world no more often for a peer that reads again after twice as long. The CONTROL is the put,
+/// heard. Turned red by a wait that looks at the link again each millisecond.
+#[test]
+fn a_wait_makes_no_look_between_its_beginning_and_the_room() {
+    if !KEEPS_REST {
+        return;
+    }
+    each_seed(|seed| {
+        for reads_again_us in [READS_AGAIN_US, 2 * READS_AGAIN_US] {
+            let case = format!("seed {seed:#x}, read again after {reads_again_us} us");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + reads_again_us);
+            let _ = sim.take_waits();
+            assert_eq!(waited(&engine, GIVEN_MS), Some(0), "{case}");
+            let asked = sim.take_waits().len();
+            assert!(asked <= MOST_WAITS, "{case}: {asked} waits asked");
+            sim.turns_to_rest();
+            assert_eq!(heard(&router), 1, "CONTROL {case}");
+            SessionDrive::close(&*engine);
+        }
     });
 }
 
