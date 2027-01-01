@@ -2825,7 +2825,11 @@ fn the_tokens_lost_on_each_of_many_keys_are_told() {
                 says(&members[1], key);
             }
             turns.for_ms(5);
-            assert_eq!(of_each(), vec![vec![]; keys.len()], "CONTROL: {case}");
+            assert_eq!(
+                of_each(),
+                vec![Vec::<bool>::new(); keys.len()],
+                "CONTROL: {case}"
+            );
             network.unheard.lock().unwrap().clear();
             if answer_lost {
                 // Till the session asked, so its JOIN is heard and what the ask brings is not.

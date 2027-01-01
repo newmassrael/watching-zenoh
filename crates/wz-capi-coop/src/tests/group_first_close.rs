@@ -243,7 +243,7 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
             .open_holding_under(&network, NODE, config, policy, crate::OpenKeyIds::none())
             .expect("the node joins");
         turns.for_ms(300);
-        assert_eq!(kinds(&network, 0), [], "CONTROL: seed {seed:#x}");
+        assert_eq!(kinds(&network, 0), [] as [u8; 0], "CONTROL: seed {seed:#x}");
         network.full.lock().unwrap().clear();
         turns.until("the first JOIN", || {
             network.writable(NODE);

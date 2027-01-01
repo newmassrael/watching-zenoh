@@ -189,7 +189,7 @@ fn a_put_laid_for_a_full_group_waits_for_its_room() {
         laid_beside_a_holder(sim, &member, &[1]);
         sim.fill_group(GROUP_AT);
         SessionDrive::read(&*member, false).expect("the session reads");
-        assert_eq!(marks_read(&mut reader), [], "CONTROL: no room");
+        assert_eq!(marks_read(&mut reader), [] as [u8; 0], "CONTROL: no room");
         assert_eq!(member.messages_lost_on_the_books(), 0);
         sim.drain_group(GROUP_AT);
         SessionDrive::read(&*member, false).expect("the session reads");
@@ -223,7 +223,7 @@ fn a_close_sends_what_is_laid_for_its_group_or_counts_it_lost() {
                     }
                 })
                 .expect("the group's row holds its send part");
-            assert_eq!(marks_read(&mut reader), [], "CONTROL: {case}");
+            assert_eq!(marks_read(&mut reader), [] as [u8; 0], "CONTROL: {case}");
             sim.fill_group_for(GROUP_AT, full_us);
             SessionDrive::close(&*member);
             assert_eq!(marks_read(&mut reader), [1, 2][left..], "{case}");

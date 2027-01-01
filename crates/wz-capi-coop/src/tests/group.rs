@@ -7403,7 +7403,7 @@ mod alive {
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), of_life(!goes_on), "by its word, {case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -7572,7 +7572,7 @@ mod alive {
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), once(Put), "{case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
-                assert_eq!(leaves_for, [], "{case}");
+                assert_eq!(leaves_for, [] as [u64; 0], "{case}");
                 SessionDrive::close(&*session);
             }
         });
