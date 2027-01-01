@@ -4335,7 +4335,13 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 /// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(
+        not(wz_lays_puts),
+        feature = "link-facts",
+        feature = "admission-retry",
+        all(feature = "shared-key-ids", not(feature = "host-sys"))
+    )
 ))]
 fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
     config.tx_queue.wait_before_drop_us = 0;

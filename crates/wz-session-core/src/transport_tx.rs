@@ -3548,7 +3548,7 @@ impl Outbound {
     /// publications carry none (`pubsub-qos`), and one left in a window its sender asked it past would be
     /// answered as sent with nothing to send it.
     pub fn publication(
-        send: crate::publish_options::SendAs,
+        send: crate::send_as::SendAs,
         qos: crate::sample::QosLevel,
         size: SizeHint,
     ) -> Self {
@@ -3705,7 +3705,7 @@ impl<'a> OutboundMessage<'a> {
 
     /// A publication, sent as `send` says and by its own QoS ([`Outbound::publication`]).
     pub fn publication(
-        send: crate::publish_options::SendAs,
+        send: crate::send_as::SendAs,
         qos: crate::sample::QosLevel,
         size: SizeHint,
         class: crate::stats::NetworkStatsClass,
@@ -6440,8 +6440,8 @@ mod group_conduit_tests {
 #[cfg(all(test, feature = "transport-stats", feature = "codec-push"))]
 mod outbound_message_tests {
     use super::{size_hint, Conduit, Outbound, OutboundMessage, Priority};
-    use crate::publish_options::SendAs;
     use crate::sample::QosLevel;
+    use crate::send_as::SendAs;
     use crate::stats::{MessageLabel, NetworkStatsClass};
 
     /// The one constructor of a message keeps what the message is before its body and its class,
