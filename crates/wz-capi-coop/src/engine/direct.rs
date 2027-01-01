@@ -18881,15 +18881,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = run.is_some_and(|run| !self.run_over(Some(run)));
             #[cfg(not(feature = "threads"))]
             let goes_on = run.is_some();
+            // The read task keeps the seat past its pass.
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
             if looked || !goes_on {
                 break Ok(walk.took);
             }
-            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
-            self.rooms.pass_ended();
         };
-        // The read task keeps the seat past its read.
-        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
-        self.rooms.pass_ended();
         let read = self.read_ends(read);
         if tells_what_is_held(self.rooms.waits()) && stands != 0 && read.is_ok() {
             self.leaves_look(stands);
