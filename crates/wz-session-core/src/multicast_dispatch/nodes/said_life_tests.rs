@@ -40,7 +40,7 @@ fn next_join(zenoh: bool, (life, changes): (u32, u32), next: u64) -> Vec<Duty> {
 /// is sure any more behind a JOIN that counts a word no row heard. The CONTROL is the JOIN that says the
 /// life held and what was heard of it, which has nothing done. So it is under either rule: which numbers a
 /// member's JOIN seeds is the rule's, and what it says of its node's life is not. Turned red by a rule
-/// under which a member's JOIN is not read for its life (`MulticastDispatcher::hears_join`).
+/// under which a member's JOIN is not read for its life (`MulticastDispatcher::judges_join`).
 #[test]
 fn the_life_a_members_join_says_is_read_under_either_rule() {
     let mut unread = Vec::new();

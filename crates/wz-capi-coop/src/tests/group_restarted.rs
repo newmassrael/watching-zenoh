@@ -375,9 +375,9 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// says at each address apart: the one of a life no
 /// JOIN tells from the next as the first the node says does
 /// (`docs/group-token-knowledge.md`, rows 3 and 11). Turned red by a token of the address that ended held at the new one
-/// (`MulticastDispatcher::moved_to`), by a number said again that shows nothing
-/// (`MulticastDispatcher::note_number_again`), by a life
-/// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
+/// (`MulticastDispatcher::renumbers`), by a number said again that shows nothing
+/// (`group_member.scxml`), by a life begun again where the old one was asked of at a JOIN alone (the
+/// same), or by the
 /// old one's id said on another key read as the old one said again (`registry::name_entity`).
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
@@ -419,7 +419,7 @@ fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
 /// The same of a node that loses the first ask or answers none, and under zenoh-pico's own lease: the
 /// end of the old life comes from the lease, and not from how often the node says a JOIN. Turned red by an ask made once
 /// (`MulticastDispatcher::takes_ask`), or by what no answer named held on
-/// (`DirectSink::let_go_overdue`).
+/// (`group_member.scxml`).
 #[test]
 fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
     let mut wrong = Vec::new();
@@ -493,7 +493,7 @@ fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
 /// many leases pass, as the next JOIN goes on within one. The CONTROLs are the same node begun again, whose JOIN states less than the one
 /// before, told gone as the lease of the life before ends, and one that leaves. Turned red by what no
 /// answer named let go of where the JOIN says no more than the one before
-/// (`MulticastDispatcher::next_waited`).
+/// (`group_member.scxml`).
 #[test]
 fn what_a_silent_node_declared_stands_where_a_join_of_it_came_late() {
     for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
@@ -1098,7 +1098,7 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
 /// or is let go of. So it is asked for its tokens, and what it said as it came is told to a subscriber
 /// that asked for no history. One met within the lease may have stood before, and what it holds is told to
 /// none that asked for none. Turned red by a lease counted from the first node met
-/// (`MulticastDispatcher::stood_before`).
+/// (`JoinDebt::stood`).
 #[test]
 fn a_token_lost_of_a_node_that_comes_to_a_session_long_alone_is_told() {
     let mut wrong = Vec::new();
@@ -1270,7 +1270,7 @@ enum Shown {
 /// hearing of each, and the node's own word, which ends its token whatever it answers. What it answers
 /// another member's ask is of that ask's form, and shows nothing of this one. Turned red by an answer's
 /// end that lets go of the tokens of a node that said none in one (`MulticastDispatcher::told_tokens`),
-/// or by a token of any answer read as one of the group's last ask (`GroupNotes::note_said_in_answer`).
+/// or by a token of any answer read as one of the group's last ask (`TokenSaid::ours`).
 #[test]
 fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
     use wz_session_core::multicast_dispatch::group_ask_id;

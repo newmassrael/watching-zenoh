@@ -346,7 +346,7 @@ fn members_that_open_together_say_no_join_for_each_ask() {
 /// that answers none, which it asks four times; and members that open together say what they do as they
 /// open and none for asking one another again. The groups' own beats lie past what the test reads. The
 /// CONTROLs are the asks. Turned red by a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
-/// `MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
+/// `MulticastDispatcher::takes_ask`). Run under each seed of `SEEDS`.
 #[test]
 fn an_ask_made_again_takes_no_join_ahead() {
     const WINDOW_MS: u64 = 1_000;
@@ -602,7 +602,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// they bore go with the number of the members: which are lost is drawn, so the seeds are held to it
 /// by their mean ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members'
 /// own values. Turned red by a member that takes no other's ask as its own
-/// (`MulticastDispatcher::takes_anothers`), by an answer to each ask (`GroupNotes::keep_asked`), or by
+/// (`group_member.scxml`), by an answer to each ask (`GroupNotes::keep_asked`), or by
 /// an asker that answers ahead of its last ask (`Groups::ask_returned`), which the others read as
 /// one that lost its end. Run under each seed of `SEEDS`.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
@@ -1548,8 +1548,8 @@ fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group(
 /// within a lease of its start. No JOIN says of such a life that it sent anything, so the one that
 /// begins the next may be taken for one of the same life come late. The CONTROLs are the token told
 /// there, and that no JOIN left the node behind it. Turned red by a life so begun taken for the same
-/// (`PeerSlot::life`), or by the group not asked then for its members' tokens
-/// (`NodeDebt::may_have_said`). Run under each seed of `SEEDS`.
+/// (`member_join.scxml`), or by the group not asked then for its members' tokens
+/// (`group_member.scxml`). Run under each seed of `SEEDS`.
 #[test]
 fn a_token_said_behind_the_last_join_ends_with_its_life() {
     const JOIN_MS: u64 = 1_000;
@@ -1605,7 +1605,7 @@ fn a_token_said_behind_the_last_join_ends_with_its_life() {
 /// A node that ends without a word and is there again under its zid within its lease, with the token
 /// it held and one more, is told gone at neither, and each token alive once: it says the first by
 /// another id than before. The end of each is told once as it takes it back. Turned red by a token
-/// said by another id read as another of its key (`RemoteDeclPeer::heard_as`). Run under each seed of
+/// said by another id read as another of its key (`RemoteDeclPeer::heard`). Run under each seed of
 /// `SEEDS`.
 #[test]
 fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
@@ -1757,9 +1757,9 @@ fn token_at(number: u64, id: u64) -> Vec<u8> {
 /// past the last heard than a silence bears. One of another life has its own told by its word. The
 /// CONTROLs are the asks for the rest, made again of a node that answers none, and none of one that
 /// begins. Turned red by an ask that
-/// waits for a life known (`MulticastDispatcher::asks_tokens_that_stand`), by a life told by its number's
-/// half of the ring (`member_life`), by one of any address (`PeerSlot::life_from`), or by a
-/// loss that asks for nothing in the life it lies in (`NodeDebt::is_unread`). Run under each seed of
+/// waits for a life known (`group_member.scxml`), by a life told by its number's
+/// half of the ring (`member_join.scxml`), by one of any address (`MulticastDispatcher::judges_join`), or
+/// by a loss that asks for nothing in the life it lies in (`group_member.scxml`). Run under each seed of
 /// `SEEDS`.
 #[test]
 fn a_member_met_again_is_asked_for_its_tokens_where_it_may_have_said_some() {
@@ -2505,8 +2505,8 @@ fn a_member_that_comes_back_under_another_id_is_another_member() {
 /// the key no more, leaves the key alive where another member says it, and is told nothing of. The
 /// CONTROLs are the same with no other member: the token its member says no more is told gone, once, and one said again stands; and the key told gone at last, as every member closes. Turned red by a
 /// token its node did not say again told gone whoever else says its key
-/// (`DirectSink::let_go_unsaid`), or by a member that began again at its address asked for nothing
-/// (`NodeDebt::began_again`). Run under each seed of `SEEDS`.
+/// (`pinned::still_said`), or by a member that began again at its address asked for nothing
+/// (`group_member.scxml`). Run under each seed of `SEEDS`.
 #[test]
 fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2623,7 +2623,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
 /// transport, and what it declared before is told gone at once and what it declares now told there
 /// (`docs/group-token-knowledge.md`, rule 10). One away for longer than its lease is told gone with all it
 /// declared, and come again, what it holds no more until it ends its answer (row 2). Turned red by an
-/// address whose declarations end with it (`DirectSink::retract_member`), by a life that goes on taken for
+/// address whose declarations end with it (`MulticastDispatcher::departs`), by a life that goes on taken for
 /// another (`member_join.scxml`), or by an address told as a transport of its own
 /// (`GroupFace::announced_in`). Run under each seed of `SEEDS`.
 #[cfg(all(
@@ -2775,8 +2775,8 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 /// 1 and rule 3). It is so right after the two opened and once they stood, whether or not the
 /// subscriber asked for history, and at a JOIN each second and at zenoh-pico's interval alike. The
 /// CONTROL is nothing told before that JOIN. Turned red by a JOIN's number read past (`MulticastDispatcher::meet_join_seated`),
-/// by an ask ahead of which none for the tokens goes (`NodeDebt::may_have_said`), or by one lost before
-/// the member answered read as one that stood before the session joined (`NodeDebt::lost`). Run under
+/// or by one lost before the member answered read as one that stood before the session joined
+/// (`group_member.scxml`, `partial`). Run under
 /// each seed of `SEEDS`.
 #[test]
 fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
@@ -2876,7 +2876,7 @@ fn the_tokens_lost_on_each_of_many_keys_are_told() {
 /// A token whose end the group lost, one on its key told gone after it, and a third there, whose own
 /// datagram the group loses too or not: the subscriber is told the key alive last, as the third stands.
 /// So it is whether or not one came and went between. The CONTROLs are the ends told before. Turned red
-/// by the third held as the first under another id, which tells nothing (`RemoteDeclPeer::heard_as`),
+/// by the third held as the first under another id, which tells nothing (`RemoteDeclPeer::heard`),
 /// as only one its member said in a life that is over is. Run under each seed of `SEEDS`.
 #[test]
 fn a_token_on_the_key_of_one_whose_end_was_lost_is_told() {
@@ -3166,7 +3166,7 @@ fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
 /// zenoh-pico tells either so of every token it did not know. The group is asked once more for the
 /// loss, at the member's next JOIN.
 /// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
-/// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
+/// history's, or by an answer that is news with nothing lost (`group_member.scxml`, `partial`). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn what_stood_is_told_late_where_its_member_lost_something_alone() {
@@ -3347,8 +3347,8 @@ fn a_late_members_value_heard_before_its_token_waits_for_its_history() {
 /// address apart, as zenoh does for each group it joins. The CONTROL is what it puts from the first
 /// address alone. Turned red by a member met at another address let go of at the one it stood at
 /// (`MulticastDispatcher::meet_join_seated`), by its rows read under one tag
-/// (`MulticastDispatcher::sender_at`), or by the numbers of one address not named at the other
-/// (`DirectSink::name_as_beside`). Run under each seed of `SEEDS`.
+/// (`MulticastDispatcher::sender_at`), or by the numbers of one address not found at the other
+/// (`id_map::said_elsewhere`). Run under each seed of `SEEDS`.
 #[cfg(feature = "push")]
 #[test]
 fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
