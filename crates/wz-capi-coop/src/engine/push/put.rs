@@ -2741,7 +2741,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn goes_on_past_a_drop(&self) -> Result<usize, FanoutError> {
-        if self.drops_told || self.program_drives() {
+        if self.tells_drops() {
             return Err(FanoutError::HeldConduit);
         }
         #[cfg(feature = "call-cause")]

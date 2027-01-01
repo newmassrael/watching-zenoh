@@ -8156,7 +8156,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(

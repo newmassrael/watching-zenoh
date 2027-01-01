@@ -268,6 +268,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_windows_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
@@ -861,6 +862,11 @@ fn main() {
     let send_waits = (send_legs || plans) && !in_place;
     if send_waits {
         println!("cargo:rustc-cfg=wz_send_waits");
+    }
+    // What a batch window holds waits so too for the room its link refused it
+    // (`Session::end_windows`). A link that waits in its call waits for that batch there.
+    if send_waits && !one_link {
+        println!("cargo:rustc-cfg=wz_windows_wait");
     }
     // A face's link lent with its place waited for (`DirectRow::lend_actions`): by a send written
     // after its take, a plan or the router, and by an order to close and a reading of the counts.
