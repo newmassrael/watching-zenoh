@@ -1281,7 +1281,16 @@ fn a_put_behind_a_late_flush_tells_the_room() {
     };
     assert!(taken > 0, "CONTROL: a flush the link takes");
     assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED);
-    assert_eq!(last(), next(before, code, LinkCauseKind::SendRoom));
+    // The first failure told since: no flush was one.
+    let put = Failure {
+        why: Why {
+            links_failed: 1,
+            slot: LinkSlot::dial(0).map(LinkSlot::get),
+            ..Why::of(LinkCauseKind::SendRoom)
+        },
+        ..next(before, code, LinkCauseKind::SendRoom)
+    };
+    assert_eq!(last(), put);
     world.read_again();
     world.end([client, listening]);
 }
