@@ -556,6 +556,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted/life.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_restarted/life/apart.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted/life/gets.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted/life/numbers.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_start.rs` | excluded: test | Test-only file by its name. |

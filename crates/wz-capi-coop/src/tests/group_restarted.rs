@@ -580,6 +580,11 @@ impl Hears {
 
     /// With a subscriber that asks for what stands as it is declared (`history`) or not.
     fn watches(self, history: bool) -> Self {
+        self.watches_on(WATCHED, history)
+    }
+
+    /// [`Self::watches`], of the tokens `key` meets.
+    fn watches_on(self, key: &str, history: bool) -> Self {
         let (into, at) = (Arc::clone(&self.told), Arc::clone(&self.now));
         let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
             let at = *at.lock().unwrap();
@@ -589,7 +594,7 @@ impl Hears {
         });
         self.session
             .declare_entity_on_wire(
-                WATCHED,
+                key,
                 WireKey::literal(),
                 None,
                 ListenerAsk::liveliness_subscriber(history, sink),

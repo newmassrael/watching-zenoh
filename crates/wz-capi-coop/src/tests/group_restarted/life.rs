@@ -9,6 +9,7 @@
 use super::*;
 use crate::tests::group_wire::saying_life;
 
+mod apart;
 #[cfg(feature = "liveliness-get")]
 mod gets;
 #[cfg(feature = "push")]
