@@ -75,8 +75,9 @@ static int join(member_t *member, const char *locator) {
     z_view_keyexpr_from_str(&ke, KEY);
     z_owned_closure_sample_t callback;
     z_closure_sample(&callback, on_value, NULL, member);
-    rc = z_declare_subscriber(z_session_loan(&member->session), &member->subscriber, z_view_keyexpr_loan(&ke),
-                              z_closure_sample_move(&callback), NULL);
+    const z_loaned_session_t *session = z_session_loan(&member->session);
+    rc = z_declare_subscriber(session, &member->subscriber, z_view_keyexpr_loan(&ke), z_closure_sample_move(&callback),
+                              NULL);
     CHECK(rc == Z_OK, "the subscriber was not declared (rc %d)", (int)rc);
     if (rc != Z_OK) ex_close(&member->session);
     return rc == Z_OK;
