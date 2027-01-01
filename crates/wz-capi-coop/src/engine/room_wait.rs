@@ -367,7 +367,7 @@ impl<'w> From<Option<&'w DropWait>> for StateTurn<'w> {
 ))]
 impl StateTurn<'_> {
     /// Whether the take, and every other lock taken for the message, is waited for within a bound.
-    const fn is_bounded(self) -> bool {
+    pub(super) const fn is_bounded(self) -> bool {
         #[cfg(wz_session_turns)]
         {
             self.drops.is_some()
