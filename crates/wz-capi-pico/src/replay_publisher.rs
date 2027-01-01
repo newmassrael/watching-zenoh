@@ -276,17 +276,6 @@ impl Default for zext_replay_serve_options_t {
     }
 }
 
-impl zext_replay_serve_options_t {
-    /// The options at `at`, read under the size rule (`crate::sized_in`): its codes.
-    ///
-    /// # Safety
-    /// As `crate::sized_in::read_in`'s.
-    unsafe fn read(at: *const Self) -> Result<Self, ZResult> {
-        // SAFETY: the caller's.
-        unsafe { crate::sized_in::read_in(at) }
-    }
-}
-
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
 crate::sized_in::sized_in!(unsafe zext_replay_serve_options_t);
 
@@ -2157,7 +2146,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         let options = if options.is_null() && !shared.is_segmented() {
             None
         } else {
-            match zext_replay_serve_options_t::read(options) {
+            match crate::sized_in::read_in(options) {
                 Ok(options) => Some(options),
                 Err(code) => return code,
             }
@@ -2406,7 +2395,7 @@ mod tests {
             Z_OK,
             |at| {
                 // SAFETY: the rule's buffers hold their `struct_size` bytes.
-                unsafe { zext_replay_serve_options_t::read(at) }.map_or_else(|code| code, |_| Z_OK)
+                unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
             },
         );
     }
