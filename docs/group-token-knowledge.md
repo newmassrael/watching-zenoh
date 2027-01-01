@@ -79,6 +79,11 @@ what it declared alive again as the member is heard (row 2).
 7. **An answer is known to be whole** where it is one to rule 5, where the member's JOINs say which life
    it is in (rule 10), or where it said a token in answer to rule 3 in that life. A node that names its keys by a list ends its answer to rule 3
    with no token though it holds some, in the same bytes as one that holds none.
+   None is whole some word of which was dropped while it was asked for. A late frame of the life before
+   takes the numbers up to its own from a node that says no life, so the words the node says by those are
+   dropped, and the end of an answer may be read with nothing ahead of it. A word that came twice is
+   dropped alike, so a dropped one counts only where numbers were passed over and no end was read since.
+   The turn is then made again, as row 10 has it.
 8. **A number said again shows another life.** A JOIN that states what the one before it did is the first
    word of a life begun again, or came late. The frame behind it says which: a node says no number twice
    in one life. Until one comes the member is held to go on, and nothing of row 11 ends.

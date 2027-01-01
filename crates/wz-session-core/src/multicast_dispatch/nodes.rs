@@ -53,6 +53,11 @@ pub(super) struct NodeSeat {
 /// and the group may lose an ask on a key apart alone: no number of the node's shows that, but the end of an
 /// answer to one behind it does. So it holds how many of those asks it ended, from the first on, and whether
 /// one is known to have been missed.
+///
+/// A word of an answer may go unread too, and its end be read: behind a late frame of the life before no
+/// word of the life the node is in is read by a number up to that frame's. One that came twice is dropped
+/// alike, and is no word missed, so a dropped one counts only where numbers were passed over, till an end is
+/// read.
 struct TurnEnds(Cell<u16>);
 
 impl TurnEnds {
@@ -60,21 +65,45 @@ impl TurnEnds {
     const TOKENS: u16 = 1 << 15;
     /// One of those for the rest it declares was.
     const REST: u16 = 1 << 14;
+    /// Numbers were passed over, and no end was read since.
+    const SKIPPED: u16 = 1 << 13;
+    /// A word said by one of them went unread in this turn.
+    const UNREAD: u16 = 1 << 12;
     /// The count of those ended.
-    const ENDED: u16 = Self::REST - 1;
+    const ENDED: u16 = Self::UNREAD - 1;
 
     fn none() -> Self {
         Self(Cell::new(0))
     }
 
     fn anew(&self) {
-        self.0.set(0);
+        self.0.set(self.0.get() & Self::SKIPPED);
+    }
+
+    /// A frame of the node's was read past numbers none was read by.
+    fn skips(&self) {
+        self.0.set(self.0.get() | Self::SKIPPED);
+    }
+
+    /// One went unread, its number behind the last one read.
+    fn drops(&self) {
+        if self.0.get() & Self::SKIPPED != 0 {
+            self.0.set(self.0.get() | Self::UNREAD);
+        }
+    }
+
+    /// An end is read: what is held of the turn by then.
+    fn read(&self) -> u16 {
+        let held = self.0.get() & !Self::SKIPPED;
+        self.0.set(held);
+        held
     }
 
     /// The `nth` of them, the first of those for the rest where it `begins`. An end that is not the next
     /// one is none that counts; of those for its tokens one missing is nothing to those for the rest.
     fn apart(&self, nth: u16, begins: bool) {
-        let (missed, ended) = (self.0.get() & !Self::ENDED, self.0.get() & Self::ENDED);
+        let held = self.read();
+        let (missed, ended) = (held & !Self::ENDED, held & Self::ENDED);
         let missed = if ended == nth {
             missed
         } else if begins && ended < nth {
@@ -91,21 +120,22 @@ impl TurnEnds {
     /// the node missed it, and no end of the turn is read behind this one: a turn that ended is not made
     /// again.
     fn rest(&self, apart: core::ops::Range<u16>) -> bool {
-        let whole = apart.is_empty() || self.0.get() & Self::ENDED == apart.end;
+        let held = self.read();
+        let whole = apart.is_empty() || held & Self::ENDED == apart.end;
         if !whole {
-            self.0.set(self.0.get() | Self::REST);
+            self.0.set(held | Self::REST);
         }
-        whole
+        whole && held & Self::UNREAD == 0
     }
 
     /// The ask for its tokens on every key, behind the first `apart` of them, or where that is `None` the one
     /// to say them all again, on whatever key: whether that is the end of the turn. A node that names its
     /// keys by a list ends no ask for the rest, which says nothing of one it missed.
     fn tokens(&self, apart: Option<u16>) -> bool {
-        let held = self.0.get();
+        let held = self.read();
         let each =
             apart.is_none_or(|apart| held & Self::TOKENS == 0 && held & Self::ENDED >= apart);
-        held & Self::REST == 0 && each
+        held & (Self::REST | Self::UNREAD) == 0 && each
     }
 }
 
@@ -1185,6 +1215,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if met.judged.skips() {
             slot.list().missed();
         }
+        if let Some(seat) = self.seat(home) {
+            match met.judged.verdict() {
+                Some(sn::RxAdmit::Gap { .. }) => seat.ended.skips(),
+                Some(sn::RxAdmit::Stale) => seat.ended.drops(),
+                _ => {}
+            }
+        }
         met
     }
 
@@ -1828,6 +1865,43 @@ mod tests {
         d.asked_apart();
         assert!(!d.tokens_ended(a, Some(2)), "asked anew");
         assert!(d.tokens_ended(a, Some(0)), "none was made");
+    }
+
+    /// An answer whose words were dropped but for its end is not taken for the whole of it, whichever its asks
+    /// were: of a node behind a late frame of its life before, until an ask it answers by numbers past that
+    /// one's. The CONTROLs are a word that came twice where no number was passed over, or an end was read
+    /// since, and another node's. Turned red by a word dropped that is not held against the turn
+    /// (`TurnEnds::drops`), by one that came twice held against it (`TurnEnds::read`), or by either kept over
+    /// the ask behind (`TurnEnds::anew`).
+    #[test]
+    fn an_answer_heard_in_part_is_no_whole_one() {
+        let stale = |met: HeadMet| met.judged.verdict() == Some(RxAdmit::Stale);
+        let ends: [fn(&Table<2>, u64) -> bool; 3] = [
+            |d, of| d.tokens_ended(of, None),
+            |d, of| d.tokens_ended(of, Some(0)),
+            |d, of| d.rest_ended(of, 0..0),
+        ];
+        for (nth, whole) in ends.into_iter().enumerate() {
+            let mut d = table::<2>();
+            let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            let _ = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_000);
+            let [a, b] = [d.sender_at(0), d.sender_at(1)];
+            let _ = says(&mut d, SRC_A, 0, 1_001);
+            d.asked_apart();
+            assert!(stale(says(&mut d, SRC_A, 0, 1_002)), "CONTROL: twice");
+            assert!(whole(&d, a), "{nth}: nothing was passed over");
+            let _ = says(&mut d, SRC_A, 4, 1_003);
+            for turn in [1, 3] {
+                d.asked_apart();
+                assert!(stale(says(&mut d, SRC_A, turn, 1_004)), "{turn}");
+                assert!(whole(&d, b), "CONTROL: {nth}: another's");
+            }
+            let _ = says(&mut d, SRC_A, 5, 1_005);
+            assert!(!whole(&d, a), "{nth}: heard in part");
+            d.asked_apart();
+            assert!(stale(says(&mut d, SRC_A, 5, 1_006)), "CONTROL: twice");
+            assert!(whole(&d, a), "{nth}: an end was read since");
+        }
     }
 
     /// A node met first is asked for what it declares only where it said something that no row heard: one
