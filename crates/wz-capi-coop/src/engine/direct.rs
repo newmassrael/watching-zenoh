@@ -11304,6 +11304,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Refuse every leg of a publish whose take came before, each on the word it reads with its face's
+    /// place held (`DirectWords::up_from_take`): what a close does as it gives its time up, so a publish
+    /// that goes on behind it is sent nowhere and told of the close. A leg that read the word already is
+    /// one the face's holder sends, and what it came to is heard or counted as its link ends.
+    ///
+    /// The mark the close leaves next publishes the word to the holder that reads the mark.
+    #[cfg(wz_close_hands_on)]
+    pub(super) fn refuse_the_decided(&self) {
+        #[cfg(any(wz_face_places, wz_send_lock))]
+        for face in self.direct.slots().flatten() {
+            face.words.up_from_take.store(u64::MAX, Ordering::Relaxed);
+        }
+    }
+
     /// What a holder of a face's place does of a session closed beside it, once it let go and told whoever
     /// waited: the row a close that ended passed over is its to let go of (`Self::finish_the_close`).
     ///
@@ -12996,6 +13010,7 @@ pub(super) struct DirectWords<
     /// nothing of an earlier one that did not. Written under the session's lock, which the takes
     /// are drawn under, before the link is placed; read with no order of its own, since the
     /// place's hold orders a link's placing, and the word written before it, ahead of the reading.
+    /// Past every take once the session's close gave its time up (`Session::refuse_the_decided`).
     #[cfg(any(wz_face_places, wz_send_lock))]
     up_from_take: AtomicU64,
     /// The word the room the row's links promise is counted in, lent to each link as it is placed

@@ -33812,6 +33812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn leave_the_close(&self) {
+        self.refuse_the_decided();
         if !self.lock.leave_held(left_to_holder::CLOSE) {
             self.finish_the_close();
         }
@@ -33830,6 +33831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and the next tries of the places, is paired with the one there.
     #[cfg(wz_close_hands_on)]
     fn leave_the_rows(&self) {
+        self.refuse_the_decided();
         let _again = self.seat.leave(seat::LEFT_ROWS);
         crate::atomic::fence(Ordering::SeqCst);
     }
