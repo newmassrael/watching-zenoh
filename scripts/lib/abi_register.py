@@ -1492,14 +1492,14 @@ def token_findings(path: str, text: str, numbers: dict[str, int], family: Family
 
 
 def record_numbers(root: Path, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict[str, int]]:
-    """The revision of each record of the checkout at 'root', by family: the registers' records and
-    the pending records numbered as a landing on this tree would number them."""
-    read = read_fs(root)
-    trees = _trees(read, families)
-    records = pending_records(read, pending_fs(root), trees)
-    return {family.name: record_revisions(assign(trees[family.name]["register"],
-                                                 [r for r in records if r["family"] == family.name], family))
-            for family in families}
+    """The revision of each record of the checkout at 'root', by family, as its generated files state it
+    (stated_registers), which a library built of the tree says of itself: a pending record 'generate' has
+    not numbered is there with the last revision they state, and never with one past it."""
+    numbers = {}
+    for name, (preview, stated) in stated_registers(root, families).items():
+        last = stated["revisions"][-1]["revision"]
+        numbers[name] = {record: min(revision, last) for record, revision in record_revisions(preview).items()}
+    return numbers
 
 
 def generated(register: dict, family: Family | None = None) -> dict[Path, str]:
@@ -2183,18 +2183,27 @@ def records_fs(root: Path, family: str = DEFAULT_FAMILY,
             if record["family"] == family]
 
 
-def stated_register(root: Path, family: str) -> dict:
-    """The register of 'family' as the generated files of the checkout at 'root' state it: with the
-    family's pending records numbered when `generate` has numbered them (a verification tree,
-    section 6.1 of the design), else as filed. What a gate of the built library pins."""
+def stated_registers(root: Path, families: tuple[Family, ...] = FAMILIES) -> dict[str, tuple[dict, dict]]:
+    """Of each of 'families', by its name, the register with the pending records of the checkout at
+    'root' numbered as a landing on it would number them, and the register as the checkout's generated
+    files state it: that one when `generate` has numbered them (a verification tree, section 6.1 of
+    the design), else as filed."""
     read = read_fs(root)
-    trees = _trees(read)
-    chosen = BY_NAME[family]
-    register = trees[family]["register"]
-    preview = assign(register, pending_records(read, pending_fs(root), trees), chosen)
-    if preview is not register and all(read(path) == text for path, text in generated(preview, chosen).items()):
-        return preview
-    return register
+    trees = _trees(read, families)
+    records = pending_records(read, pending_fs(root), trees)
+    out = {}
+    for family in families:
+        filed = trees[family.name]["register"]
+        preview = assign(filed, records, family)
+        numbered = all(read(path) == text for path, text in generated(preview, family).items())
+        out[family.name] = (preview, preview if numbered else filed)
+    return out
+
+
+def stated_register(root: Path, family: str) -> dict:
+    """The register of 'family' as the generated files of the checkout at 'root' state it
+    (stated_registers). What a gate of the built library pins."""
+    return stated_registers(root)[family][1]
 
 
 def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES,
