@@ -12622,22 +12622,18 @@ fn batch_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     (at, told): (usize, bool),
     steps: &BatchSteps,
 ) -> bool {
-    use wz_session_core::session_actions::{WindowPart, WindowSent};
-    const OPENED: WindowSent = WindowSent {
-        kept: WindowPart::None,
-        lost: WindowPart::None,
-    };
-    let (spent_us, at_most_us) = (steps.spent_us.get(), steps.at_most_us);
+    use wz_session_core::session_actions::WindowSent;
+    let (spent_us, at_most_us) = (steps.spent_us(), steps.at_most_us);
     let mut opened = false;
     let stepped = match step {
         BatchStep::Start => actions.open_batch_window().map(|opens| {
             opened = opens;
-            OPENED
+            WindowSent::WHOLE
         }),
         BatchStep::Flush => actions.batch_flush_after(spent_us, at_most_us),
         BatchStep::Stop => actions.batch_stop_after(spent_us, at_most_us),
     };
-    steps.note(at, told, &stepped);
+    steps.note(at, told, stepped);
     opened
 }
 
@@ -12652,6 +12648,7 @@ struct BatchSteps {
     /// window opened.
     opened: core::cell::Cell<bool>,
     /// How much of the wait for the links' room is over (`SessionLinkActions::batch_flush_after`).
+    #[cfg(wz_windows_wait)]
     spent_us: core::cell::Cell<u64>,
     /// How long the step waits for that room in all, whatever its messages would.
     at_most_us: u64,
@@ -12668,15 +12665,14 @@ struct BatchSteps {
 }
 
 impl BatchSteps {
-    /// A step that waits for its links' room `at_most_us` in all. Where neither the links nor the
-    /// session wait for it, that wait is over as it begins.
+    /// A step that waits for its links' room `at_most_us` in all.
     const fn within(at_most_us: u64) -> Self {
-        let waits = cfg!(any(wz_windows_wait, wz_links_wait));
         Self {
             took: core::cell::Cell::new(0),
             lost: core::cell::Cell::new(false),
             opened: core::cell::Cell::new(false),
-            spent_us: core::cell::Cell::new(if waits { 0 } else { u64::MAX }),
+            #[cfg(wz_windows_wait)]
+            spent_us: core::cell::Cell::new(0),
             at_most_us,
             #[cfg(wz_windows_wait)]
             drops: core::cell::Cell::new(DroppedOn::none(0)),
@@ -12684,6 +12680,22 @@ impl BatchSteps {
             blocks: core::cell::Cell::new(DroppedOn::none(0)),
             #[cfg(wz_windows_wait)]
             found: core::cell::Cell::new(DroppedOn::none(0)),
+        }
+    }
+
+    /// How much of the wait for the links' room is over, for the pass at hand: where neither the links
+    /// nor the session wait for it, all of it as the step begins.
+    #[inline(always)]
+    fn spent_us(&self) -> u64 {
+        #[cfg(wz_windows_wait)]
+        {
+            self.spent_us.get()
+        }
+        #[cfg(not(wz_windows_wait))]
+        if cfg!(wz_links_wait) {
+            0
+        } else {
+            u64::MAX
         }
     }
 
@@ -12695,50 +12707,40 @@ impl BatchSteps {
         &self,
         at: usize,
         told: bool,
-        stepped: &Result<
+        stepped: Result<
             wz_session_core::session_actions::WindowSent,
             wz_session_core::send_wire_error::SendWireError,
         >,
     ) {
-        use wz_session_core::send_wire_error::SendWireError;
-        use wz_session_core::session_actions::WindowPart;
-        let (kept, lost, there) = match stepped {
-            Ok(sent) => {
-                // Nobody is told of the drop, so its cause is no later call's.
-                #[cfg(feature = "call-cause")]
-                if sent.lost == WindowPart::Droppable && !told {
-                    wz_session_core::write_failure::forget();
-                }
-                let lost = match sent.lost {
-                    WindowPart::None => false,
-                    WindowPart::Droppable => told,
-                    WindowPart::Blocks => true,
-                };
-                (sent.kept, lost, true)
-            }
-            Err(error) => {
-                let lost = *error == SendWireError::TransportUnavailable;
-                (WindowPart::None, lost, false)
-            }
+        let (sent, lost) = match stepped {
+            Ok(sent) => (Some(sent), sent.loses_blocking() || (told && sent.loses())),
+            Err(error) => (
+                None,
+                error == wz_session_core::send_wire_error::SendWireError::TransportUnavailable,
+            ),
         };
-        let keeps = kept != WindowPart::None;
+        let held = sent.unwrap_or_default();
+        // Nobody is told of the drop, so its cause is no later call's.
+        #[cfg(feature = "call-cause")]
+        if held.loses() && !lost {
+            wz_session_core::write_failure::forget();
+        }
         #[cfg(wz_windows_wait)]
         {
             let (mut drops, mut blocks) = (self.drops.get(), self.blocks.get());
-            drops.set(at, kept == WindowPart::Droppable);
-            blocks.set(at, kept == WindowPart::Blocks);
+            drops.set(at, held.keeps() && !held.keeps_blocking());
+            blocks.set(at, held.keeps_blocking());
             self.drops.set(drops);
             self.blocks.set(blocks);
-            if keeps {
+            if held.keeps() {
                 self.finds_no_room(at);
             }
         }
         #[cfg(not(wz_windows_wait))]
-        let (_, lost) = (at, lost || keeps);
+        let (_, lost) = (at, lost || held.keeps());
         if lost {
             self.lost.set(true);
-        }
-        if there && !keeps && !lost {
+        } else if sent.is_some() && !held.keeps() {
             self.took.set(self.took.get().saturating_add(1));
         }
     }

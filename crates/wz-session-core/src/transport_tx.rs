@@ -21,7 +21,7 @@
 use crate::link::SessionRuntime;
 use crate::qos::Priority;
 #[cfg(feature = "transport-batching")]
-use crate::send_place::{BatchFlushed, BatchWait};
+use crate::send_place::{BatchWait, WindowSent};
 
 // A link's transport as a send place's wire, and the bytes one conduit's batches are written in.
 #[cfg(wz_data_send)]
@@ -2604,19 +2604,19 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         batch: &mut BatchTx,
         wait: &mut BatchWait,
-    ) -> BatchFlushed {
+    ) -> WindowSent {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         let flushed = batch.place.flush_within(&LinkWire::new(self), wait);
         #[cfg(not(wz_data_send))]
         let flushed = {
             let _ = (batch, wait);
-            BatchFlushed::Done
+            WindowSent::WHOLE
         };
         // Lowered under the lock that keeps a control message from being staged meanwhile:
         // whatever control message the mark stood for is gone, unless its frame stays open.
         #[cfg(feature = "transport-qos")]
-        if matches!(flushed, BatchFlushed::Kept { .. }) {
+        if flushed.keeps() {
             self.tx.conduits.set_window(LEFT_OPEN, true);
         } else if TxConduits::<R>::conduit_index(priority)
             == TxConduits::<R>::conduit_index(crate::qos::Priority::Control)
@@ -2659,17 +2659,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 self.tx.conduits.try_with_conduit(priority, drain)
             };
             drained.every &= flushed.is_some();
-            match flushed {
-                Some(BatchFlushed::Lost { blocks }) => {
-                    drained.lost = true;
-                    drained.lost_blocks |= blocks;
-                }
-                Some(BatchFlushed::Kept { blocks }) => {
-                    drained.kept = true;
-                    drained.kept_blocks |= blocks;
-                }
-                Some(BatchFlushed::Done) | None => {}
-            }
+            drained.sent = drained.sent.with(flushed.unwrap_or_default());
         }
         drained
     }
@@ -2831,7 +2821,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 .try_with_conduit(priority, |batch| {
                     self.flush_conduit(priority, batch, &mut BatchWait::keep())
                 })
-                .is_some_and(|flushed| !matches!(flushed, BatchFlushed::Kept { .. }));
+                .is_some_and(|flushed| !flushed.keeps());
         }
         taken
     }
@@ -3009,39 +2999,40 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 link.stamp_sent(clock.call());
             }
         }
-        let (outcome, carried) = match hand {
-            #[cfg(wz_ring_offers)]
-            ring_lend::RecordHand::Offer { parks } => {
-                let Some(record) = claim.as_ref() else {
-                    return Some(Took::Lost);
-                };
-                let carried = record.carried();
-                let outcome = crate::link::BoxedLinkDriver::ring_offer(
-                    driver,
-                    record,
-                    len,
-                    reliability,
-                    priority,
-                    parks,
-                )?;
-                // The link's now: nothing is given back by it.
-                *claim = None;
-                (outcome, carried)
-            }
-            ring_lend::RecordHand::Commit => {
-                let Some(record) = claim.take() else {
-                    return Some(Took::Lost);
-                };
-                let carried = record.carried();
-                let outcome = crate::link::BoxedLinkDriver::ring_commit(
-                    driver,
-                    record,
-                    len,
-                    reliability,
-                    priority,
-                );
-                (outcome, carried)
-            }
+        #[cfg(wz_ring_offers)]
+        let (outcome, carried) = {
+            let Some(record) = claim.as_ref() else {
+                return Some(Took::Lost);
+            };
+            let carried = record.carried();
+            let outcome = crate::link::BoxedLinkDriver::ring_offer(
+                driver,
+                record,
+                len,
+                reliability,
+                priority,
+                hand.parks,
+                hand.keeps,
+            )?;
+            // The link's now: nothing is given back by it.
+            *claim = None;
+            (outcome, carried)
+        };
+        #[cfg(not(wz_ring_offers))]
+        let (outcome, carried) = {
+            let _ = hand;
+            let Some(record) = claim.take() else {
+                return Some(Took::Lost);
+            };
+            let carried = record.carried();
+            let outcome = crate::link::BoxedLinkDriver::ring_commit(
+                driver,
+                record,
+                len,
+                reliability,
+                priority,
+            );
+            (outcome, carried)
         };
         let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
         Some(link.lost_unless(took, carried))
@@ -3417,16 +3408,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
 #[cfg(feature = "transport-batching")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Drained {
-    /// Whether the link failed a frame the walk handed it.
-    pub(crate) lost: bool,
-    /// Whether one of those held a message that may not be dropped.
-    pub(crate) lost_blocks: bool,
     /// Whether every conduit walked was taken.
     pub(crate) every: bool,
-    /// Whether a frame its link had no room for is open still.
-    pub(crate) kept: bool,
-    /// Whether one of those holds a message that may not be dropped.
-    pub(crate) kept_blocks: bool,
+    /// What the frames of those taken came to.
+    pub(crate) sent: WindowSent,
 }
 
 /// The limits a group's frames are cut and numbered by, settled when the group is joined: a

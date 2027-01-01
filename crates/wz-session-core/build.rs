@@ -620,7 +620,7 @@ fn main() {
     println!("cargo:ring_offers={}", u8::from(ring_offers));
 
     // Whether a send waits in its call for the room its link refused a batch of messages answered as
-    // sent (`BoxedLinkDriver::wait_after_refusal`). Said to the runtime crates (`links`) too, whose links
+    // sent (`BoxedLinkDriver::let_wait`). Said to the runtime crates (`links`) too, whose links
     // wait.
     println!("cargo:rustc-check-cfg=cfg(wz_batches_wait)");
     let batches_wait_in_call = data_send && batching;

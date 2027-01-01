@@ -31,17 +31,14 @@ pub struct RingLend {
 
 /// How a claimed record is handed to its link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RecordHand {
-    /// Whatever room the link has: the record is the link's
-    /// ([`BoxedLinkDriver::ring_commit`]).
-    Commit,
-    /// Only where the link has room for it, the record the claim's still otherwise
-    /// ([`BoxedLinkDriver::ring_offer`]).
+pub(super) struct RecordHand {
+    /// Only where the link has room for it, the record the claim's still otherwise. The record is
+    /// the link's whatever room that has where this is not said.
     #[cfg(wz_ring_offers)]
-    Offer {
-        /// Whether it may wait in the link's ring for the batches behind it.
-        parks: bool,
-    },
+    pub(super) keeps: bool,
+    /// Whether it may wait in the link's ring for the batches behind it.
+    #[cfg(wz_ring_offers)]
+    pub(super) parks: bool,
 }
 
 impl core::fmt::Debug for RingLend {
@@ -242,7 +239,13 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        self.hand_on(wire, len, priority, reliable, RecordHand::Commit)
+        let hand = RecordHand {
+            #[cfg(wz_ring_offers)]
+            keeps: false,
+            #[cfg(wz_ring_offers)]
+            parks: false,
+        };
+        self.hand_on(wire, len, priority, reliable, hand)
     }
 
     /// As [`Self::offer`], the record the claim's still where the link has no room for it
@@ -255,13 +258,11 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        self.hand_on(
-            wire,
-            len,
-            priority,
-            reliable,
-            RecordHand::Offer { parks: false },
-        )
+        let hand = RecordHand {
+            keeps: true,
+            parks: false,
+        };
+        self.hand_on(wire, len, priority, reliable, hand)
     }
 
     /// As [`Self::offer_kept`], the record left in the link's ring for the batches behind it while the
@@ -274,13 +275,11 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        self.hand_on(
-            wire,
-            len,
-            priority,
-            reliable,
-            RecordHand::Offer { parks: true },
-        )
+        let hand = RecordHand {
+            keeps: true,
+            parks: true,
+        };
+        self.hand_on(wire, len, priority, reliable, hand)
     }
 
     fn release(&mut self, wire: &LinkWire<'r, 'a, R>) {

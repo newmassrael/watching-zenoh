@@ -32,10 +32,9 @@ type Handed = core::convert::Infallible;
 pub(in crate::engine) fn holds_window<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
 ) -> bool {
-    use wz_session_core::session_actions::WindowPart;
     actions
         .batch_flush_after(0, u64::MAX)
-        .is_ok_and(|sent| sent.kept != WindowPart::None)
+        .is_ok_and(wz_session_core::session_actions::WindowSent::keeps)
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>

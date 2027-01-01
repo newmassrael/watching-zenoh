@@ -6784,7 +6784,7 @@ mod tests {
 
     /// Turned red by a group's send that is lost where its socket has no room at once
     /// (`StreamFlow::sent_with_room` not reached), by one that waits with no sender's leave, by a
-    /// wait left for the next datagram (`send_datagram_frame`'s end of it), or by one that waits
+    /// wait left for the next datagram (`hand_datagram_frame`'s end of it), or by one that waits
     /// past what it was let.
     #[cfg(wz_group_links)]
     fn a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may<P: LoopPlace>() {
@@ -6868,7 +6868,7 @@ mod tests {
     /// the build's sessions keep one past the call (`SESSION_KEEPS_REFUSED`). A group's link leaves its
     /// batch its session's too and owes nothing. Turned red
     /// by a refused batch answered as let go, whose messages were answered
-    /// as sent (`offer_datagram_frame`), by a link that owes nothing for one, or by one that owes it
+    /// as sent (`hand_datagram_frame`), by a link that owes nothing for one, or by one that owes it
     /// still once it left, whoever finds the room, a step of the link or a sender's wait
     /// (`StreamFlow::kept_none`, `StreamFlow::room_came`).
     #[cfg(all(wz_sends_wait, feature = "keeps-rest"))]

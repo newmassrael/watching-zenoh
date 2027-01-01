@@ -193,7 +193,6 @@ enum SendsTo {
 type BehindGate = LookGate<u8, 7>;
 
 /// What becomes of a datagram the socket has no room for.
-#[cfg(any(wz_sends_wait, wz_batches_wait, wz_datagram_close_waits))]
 pub(super) const NO_ROOM: LinkSendOutcome = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
@@ -931,48 +930,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if may_us == 0 {
             return false;
         }
-        let left = match self.wait_after_refusal(may_us) {
-            (true, waited_us) => may_us.saturating_sub(waited_us),
-            (false, _) => 0,
+        let turn_us = self.turn_us(may_us);
+        let (room, took_us) = self.datagram_socket().wait_writable(turn_us);
+        // Counted at least a tick, as a stream's wait is, so a socket whose answer of room its send
+        // does not bear out still spends the wait; a turn that ended for its time took it.
+        let took_us = took_us.max(if room {
+            super::SERVICE_WAIT_US
+        } else {
+            turn_us
+        });
+        let left = match self.close_over(took_us) {
+            true => 0,
+            false => may_us.saturating_sub(took_us),
         };
         peer.let_wait(left);
         *left_us = Some(left);
         true
-    }
-
-    /// Wait `wait_us` at most, and no longer than what is left of a close of the session that stands,
-    /// for the socket to have room for the datagram it refused: whether it has, and how long that took
-    /// (`BoxedLinkDriver::wait_after_refusal`). A stream refuses no frame, so it waits for none.
-    #[cfg(any(wz_sends_wait, wz_batches_wait))]
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn wait_after_refusal(&self, wait_us: u64) -> (bool, u64) {
-        if self.datagram().is_none() {
-            return (true, wait_us);
-        }
-        let mut waited_us = 0u64;
-        loop {
-            let left_us = wait_us.saturating_sub(waited_us);
-            if left_us == 0 {
-                return (false, waited_us);
-            }
-            let turn_us = self.turn_us(left_us);
-            let (room, took_us) = self.datagram_socket().wait_writable(turn_us);
-            // Counted at least a tick, as a stream's wait is, so a socket whose answer of room its
-            // send does not bear out still spends the wait; a turn that ended for its time took it.
-            let took_us = took_us.max(if room {
-                super::SERVICE_WAIT_US
-            } else {
-                turn_us
-            });
-            waited_us = waited_us.saturating_add(took_us);
-            if self.close_over(took_us) {
-                return (false, waited_us);
-            }
-            if room {
-                return (true, waited_us);
-            }
-        }
     }
 
     /// A frame lent to the session for a datagram: the socket writes the datagram's own headers,
@@ -988,65 +961,38 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             .lend_for(want, 0, TxLane::of(priority))
     }
 
-    /// The frame `start .. start + len` of the reservation lent as `slot`, sent as one datagram.
+    /// The frame `frame` of the reservation lent as `slot`, sent as one datagram: what became of it.
     /// UDP is unreliable, and a datagram its receiver's socket has no room for is lost: the
     /// reliable channel numbers its frames and retransmits none, as upstream's does not
     /// (`io/zenoh-transport/src/common/seq_num.rs` @ `once reliability is implemented`), so the
     /// receiver reads the drop as numbers missing.
-    pub(super) fn send_datagram_frame(
+    ///
+    /// The half is held only as each try reads the frame, so the wait of a send is made with no hold of
+    /// it: another send, or the link's reader, takes it meanwhile. One the socket has no room for past
+    /// that wait is let go, or answered `None` where its sender `keeps` it, the slot still lent
+    /// (`BoxedLinkDriver::tx_offer`). The link then owes its stack a write, where its stack says when it
+    /// has room ([`DatagramPeer::owes_room`]), so whoever drives it waits for that room: one whose
+    /// session offers what it keeps again (`SESSION_KEEPS_REFUSED`) until that keeps none
+    /// ([`Self::kept_none`]), what a socket that blocked did for a batch whose messages were answered
+    /// as sent.
+    // One body for every frame a session hands a datagram link: inlined at each of the link's entries
+    // the socket's send came with it.
+    #[inline(never)]
+    pub(super) fn hand_datagram_frame(
         &self,
         peer: &DatagramPeer,
         slot: TxSlot,
-        start: usize,
-        len: usize,
+        frame: core::ops::Range<usize>,
         carried: Carried,
-    ) -> LinkSendOutcome {
+        keeps: bool,
+    ) -> Option<LinkSendOutcome> {
+        let (start, len) = (frame.start, frame.end.wrapping_sub(frame.start));
         #[cfg(feature = "fragment-pacing")]
         if let Some(outcome) = self.keep_paced(peer, slot, start, len, carried) {
-            return outcome;
+            return Some(outcome);
         }
         // One the link does not keep is its sender's to answer for.
         let _ = carried;
-        // Where the half is held apart from the session's lock, the wait is made with no hold of it:
-        // another send, or the link's reader, takes it meanwhile.
-        #[cfg(feature = "keeps-rest")]
-        {
-            let sent = self.send_lent(peer, slot, start, len);
-            let tx = self.tx.hold();
-            tx.ring_moves().abort(slot);
-            if sent == NO_ROOM && peer.owes_room() && !SESSION_KEEPS_REFUSED {
-                tx.note_for_room(true);
-            }
-            sent
-        }
-        #[cfg(not(feature = "keeps-rest"))]
-        {
-            let sent = self
-                .tx
-                .hold()
-                .ring_moves()
-                .send_now(slot, start, len, |frame| {
-                    self.sent_with_room(peer, || self.send_datagram(peer, frame))
-                })
-                .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
-            // The wait was this frame's: the next asks for its own.
-            #[cfg(wz_sends_wait)]
-            peer.let_wait(0);
-            sent
-        }
-    }
-
-    /// Send the frame `start .. start + len` of the reservation lent as `slot`, which stays lent,
-    /// waiting for the socket's room as its sender may, the half held only as each try reads the
-    /// frame. The wait is this frame's: the next asks for its own.
-    #[cfg(any(feature = "keeps-rest", wz_batches_wait))]
-    fn send_lent(
-        &self,
-        peer: &DatagramPeer,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-    ) -> LinkSendOutcome {
         let sent = self.sent_with_room(peer, || {
             self.tx
                 .hold()
@@ -1054,65 +1000,32 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .read(slot, start, len, |frame| self.send_datagram(peer, frame))
                 .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
         });
+        // The wait was this frame's: the next asks for its own. What a frame its sender keeps left of
+        // it is that sender's to take back (`Self::let_wait`).
         #[cfg(wz_sends_wait)]
-        peer.let_wait(0);
-        sent
-    }
-
-    /// [`Self::send_datagram_frame`] of a batch its session keeps where the link cannot take it
-    /// (`BoxedLinkDriver::tx_offer`): `None`, the slot still lent, where the socket has no room
-    /// for it, with no wait. Where the session offers it again as its link has room
-    /// ([`DatagramPeer::kept_in_place`]) its sender's wait is spent first, and the link then owes its
-    /// stack a write until the session keeps
-    /// none ([`Self::kept_none`]), so whoever drives it waits for that room and offers the batch
-    /// again: what a socket that blocked did for a batch whose messages were answered as sent. Any
-    /// other session's senders wait for that room, and the link owes the write as for a datagram it
-    /// was refused.
-    #[cfg(any(feature = "keeps-rest", wz_batches_wait))]
-    pub(super) fn offer_datagram_frame(
-        &self,
-        peer: &DatagramPeer,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        carried: Carried,
-    ) -> Option<LinkSendOutcome> {
-        #[cfg(feature = "fragment-pacing")]
-        if let Some(outcome) = self.keep_paced(peer, slot, start, len, carried) {
-            return Some(outcome);
+        if !keeps {
+            peer.let_wait(0);
         }
-        // One the link does not keep is its session's to answer for.
-        let _ = carried;
-        // What the frame's room was asked with is no wait of a batch offered later.
-        #[cfg(wz_sends_wait)]
-        {
-            #[cfg(feature = "keeps-rest")]
-            let waits = peer.kept_in_place();
-            #[cfg(not(feature = "keeps-rest"))]
-            let waits = false;
-            if !waits {
-                peer.let_wait(0);
-            }
-        }
-        let sent = self.send_lent(peer, slot, start, len);
         let tx = self.tx.hold();
-        // A link that keeps nothing for its close to write waits for no room past its senders.
+        let no_room = sent == NO_ROOM;
+        // A link whose close gave up keeps its sender nothing, and owes its stack nothing more.
         #[cfg(feature = "keeps-rest")]
-        let gave_up = peer.close.gave_up();
+        let gave_up = no_room && keeps && peer.close.gave_up();
         #[cfg(not(feature = "keeps-rest"))]
         let gave_up = false;
-        if sent == NO_ROOM && !gave_up {
-            #[cfg(feature = "keeps-rest")]
-            if peer.owes_room() {
-                tx.note_for_room(true);
-            }
+        #[cfg(feature = "keeps-rest")]
+        if no_room && !gave_up && peer.owes_room() && (keeps || !SESSION_KEEPS_REFUSED) {
+            tx.note_for_room(true);
+        }
+        if no_room && keeps && !gave_up {
             return None;
         }
         tx.ring_moves().abort(slot);
-        Some(match sent {
-            // The close gave up: its session counts what a link that ended did not take.
-            NO_ROOM => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
-            sent => sent,
+        // Its session counts what a link that ended did not take.
+        Some(if gave_up {
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        } else {
+            sent
         })
     }
 
@@ -1249,7 +1162,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The session keeps no batch for the link now (`BoxedLinkDriver::tx_kept_none`), so it owes
-    /// its stack nothing for one ([`Self::offer_datagram_frame`]).
+    /// its stack nothing for one ([`Self::hand_datagram_frame`]).
     #[cfg(feature = "keeps-rest")]
     pub(crate) fn kept_none(&self) {
         let Some(peer) = self.datagram() else {

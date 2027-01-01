@@ -8771,7 +8771,7 @@ mod drain_at_close {
                 true,
                 &mut crate::send_place::BatchWait::keep(),
             );
-            assert!(!drained.lost && !drained.kept, "nothing was held");
+            assert_eq!(drained.sent, WindowSent::WHOLE, "nothing was held");
             !conduits.control_left_open()
         };
         assert!(!walks(), "nothing is open");
@@ -18944,7 +18944,6 @@ mod room_ask {
     fn an_express_put_with_no_room_in_a_window_is_counted_once_and_alone() {
         use crate::qos::CongestionControl::{Block, Drop};
         use crate::sample::QosLevel;
-        use crate::session_actions::{WindowPart, WindowSent};
         let express = super::super::SendAs {
             express: true,
             ..SEND
@@ -18972,22 +18971,16 @@ mod room_ask {
             assert_eq!(hurried(), alone, "in the window as alone");
             assert_eq!(lost(), Some(2), "itself, and not what the window holds");
             let flushed = |spent| actions.batch_flush_after(spent, u64::MAX);
-            let kept = WindowSent {
-                kept: WindowPart::Blocks,
-                lost: WindowPart::None,
-            };
+            let kept = WindowSent::kept(true);
             // A link that waits in its call has none to come.
             if !actions.route().links_wait() {
                 assert_eq!(flushed(0), Ok(kept), "with its wait to come");
             }
             link.untaken.store(!room_comes, Ordering::SeqCst);
-            let ended = WindowSent {
-                kept: WindowPart::None,
-                lost: if room_comes {
-                    WindowPart::None
-                } else {
-                    WindowPart::Blocks
-                },
+            let ended = if room_comes {
+                WindowSent::WHOLE
+            } else {
+                WindowSent::lost(true)
             };
             assert_eq!(flushed(u64::MAX), Ok(ended), "room comes: {room_comes}");
             assert_eq!(lost(), Some(3 - u64::from(room_comes)));

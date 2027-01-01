@@ -365,11 +365,12 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         reliability: Reliability,
         priority: Priority,
         parks: bool,
+        keeps: bool,
     ) -> Option<LinkSendOutcome> {
         let flow = match self {
             LinkBody::Flow(flow) => flow,
             LinkBody::Added(link) => {
-                return link.ring_offer(record, len, reliability, priority, parks);
+                return link.ring_offer(record, len, reliability, priority, parks, keeps);
             }
         };
         let (grant, carried) = (record.lent().grant, record.carried());
@@ -384,19 +385,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
                 carried,
             ));
         }
-        flow.tx_offer(
-            grant.slot,
-            grant.headroom,
-            len,
-            reliability,
-            priority,
-            carried,
-        )
+        let (start, lane) = (grant.headroom, (reliability, priority));
+        flow.hand_frame(grant.slot, start, len, lane, carried, keeps)
     }
 
     #[cfg(wz_batches_wait)]
-    fn wait_after_refusal(&self, wait_us: u64) -> (bool, u64) {
-        on_flow!(self, flow => flow.wait_after_refusal(wait_us))
+    fn let_wait(&self, wait_us: u64) -> Option<u64> {
+        on_flow!(self, flow => flow.let_wait(wait_us))
     }
 
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.

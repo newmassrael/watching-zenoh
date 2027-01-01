@@ -3156,38 +3156,8 @@ macro_rules! answer_no_room {
 }
 
 /// What became of what a batch window held once its link was asked for it
-/// ([`SessionLinkActions::batch_flush_after`]). The conduits of one window come to an end each on its
-/// own, so some of it may be lost and some held still.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WindowSent {
-    /// What of it the link has no room for, which the window holds still.
-    pub kept: WindowPart,
-    /// What of it was lost. Whatever a link that ended loses is answered as [`WindowPart::Blocks`]:
-    /// a message that may be dropped is lost with its link then, and not dropped.
-    pub lost: WindowPart,
-}
-
-/// Some of the messages of a batch window, by whether each may be dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowPart {
-    /// None of them.
-    None,
-    /// Messages that may be dropped alone.
-    Droppable,
-    /// One that may not be dropped among them.
-    Blocks,
-}
-
-impl WindowPart {
-    #[cfg(feature = "transport-batching")]
-    fn of(some: bool, blocks: bool) -> Self {
-        match (some, blocks) {
-            (false, _) => Self::None,
-            (true, false) => Self::Droppable,
-            (true, true) => Self::Blocks,
-        }
-    }
-}
+/// ([`SessionLinkActions::batch_flush_after`]).
+pub use crate::send_place::WindowSent;
 
 /// Which open batches a message does not pass ([`SessionLinkActions::sent_ahead`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13673,7 +13643,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 crate::transport_tx::Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Pushed))
             )
         {
-            let _ = self.settle_drained(route.send_batches_before(priority, true).lost);
+            let drained = route.send_batches_before(priority, true);
+            self.settle_drained(drained.sent.loses());
         }
         self.answer_push(stage, message, &route, priority, droppable, pushed)
     }
@@ -14211,11 +14182,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// in their own SN order because a conduit is emitted whole, in one pass,
     /// under one lock hold.
     ///
-    /// A frame the link has no room for waits as `wait` says. Whether the link failed a frame so
-    /// drained, or it was given up, which loses what it held.
+    /// A frame the link has no room for is given up. Whether one so drained was, or the link failed it,
+    /// which loses what it held.
+    // Out of line: the wait is written in this one frame.
     #[cfg(feature = "transport-batching")]
-    fn flush_open_batch(&self, wait: &mut BatchWait) -> bool {
-        self.flush_open(true, wait).lost
+    #[inline(never)]
+    fn flush_open_batch(&self) -> bool {
+        self.flush_open(true, &mut BatchWait::give_up())
+            .sent
+            .loses()
     }
 
     /// The one walk of [`Self::flush_open_batch`], which waits for a conduit a sender holds
@@ -14232,7 +14207,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // walk's.
         let drained = self.route().drain_conduits(&|_| true, locks, wait);
         if locks {
-            self.settle_drained(drained.lost);
+            self.settle_drained(drained.sent.loses());
         }
         drained
     }
@@ -14306,15 +14281,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let of_control = matches!(ahead, Ahead::Control);
             let drained =
                 route.drain_conduits(&|idx| (idx == control) == of_control, locks, &mut wait);
-            self.settle_drained(drained.lost);
-            if !drained.every || drained.kept {
+            self.settle_drained(drained.sent.loses());
+            if !drained.every || drained.sent.keeps() {
                 return None;
             }
         }
         if express {
             let drained = route.drain_ahead_of_express(priority, locks, &mut wait);
-            self.settle_drained(drained.lost);
-            if drained.kept {
+            self.settle_drained(drained.sent.loses());
+            if drained.sent.keeps() {
                 return None;
             }
         }
@@ -14401,8 +14376,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<WindowSent, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            let mut wait = BatchWait::of_queue(&self.params.tx_queue, spent_us).within(at_most_us);
-            Ok(self.answer_drained(self.flush_open(true, &mut wait)))
+            Ok(self.flush_window(spent_us, at_most_us))
         }
         #[cfg(not(feature = "transport-batching"))]
         {
@@ -14411,14 +14385,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// What a drain of the window its caller asked for is answered.
+    /// The drain of the window its caller asked for, and what that is answered: a loss as
+    /// [`Self::answer_loss`] says, and whatever a link that ended loses as a message that may not be
+    /// dropped, as one that may be is lost with its link then, and not dropped.
     #[cfg(feature = "transport-batching")]
-    fn answer_drained(&self, drained: crate::transport_tx::Drained) -> WindowSent {
-        let lost = self.answer_loss(drained.lost).is_err();
-        let ended = !self.link.tx.transport_available.is_open();
-        WindowSent {
-            kept: WindowPart::of(drained.kept, drained.kept_blocks),
-            lost: WindowPart::of(lost, drained.lost_blocks || ended),
+    #[inline(never)]
+    fn flush_window(&self, spent_us: u64, at_most_us: u64) -> WindowSent {
+        let mut wait = BatchWait::of_queue(&self.params.tx_queue, spent_us).within(at_most_us);
+        let sent = self.flush_open(true, &mut wait).sent;
+        if !sent.loses() {
+            return sent;
+        }
+        if self.answer_loss(true).is_ok() {
+            return sent.but_lost();
+        }
+        if self.link.tx.transport_available.is_open() {
+            sent
+        } else {
+            sent.with(WindowSent::lost(true))
         }
     }
 
@@ -14426,9 +14410,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// left ([`Self::batch_flush`]).
     fn told_of_window(sent: Result<WindowSent, SendWireError>) -> Result<(), SendWireError> {
         let sent = sent?;
-        if sent.lost != WindowPart::None {
+        if sent.loses() {
             Err(SendWireError::TransportUnavailable)
-        } else if sent.kept != WindowPart::None {
+        } else if sent.keeps() {
             Err(SendWireError::NoRoom)
         } else {
             Ok(())
@@ -14469,8 +14453,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<WindowSent, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            let mut wait = BatchWait::of_queue(&self.params.tx_queue, spent_us).within(at_most_us);
-            let mut drained = crate::transport_tx::Drained::default();
+            let mut sent = WindowSent::WHOLE;
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
@@ -14479,9 +14462,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                             link.tx_staged();
                         }
                     }
-                    drained = self.flush_open(true, &mut wait);
+                    sent = self.flush_window(spent_us, at_most_us);
                 });
-            Ok(self.answer_drained(drained))
+            Ok(sent)
         }
         #[cfg(not(feature = "transport-batching"))]
         {
@@ -14634,7 +14617,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let open = self.link.tx.transport_available.is_open();
         #[cfg(feature = "transport-batching")]
         if open {
-            self.flush_open_batch(&mut BatchWait::give_up());
+            self.flush_open_batch();
         }
         #[cfg(feature = "codec-close")]
         if let Some(close) = last.filter(|_| open) {
@@ -14786,7 +14769,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
-                    lost = self.flush_open_batch(&mut BatchWait::give_up());
+                    lost = self.flush_open_batch();
                 });
             lost |= self.tx.conduits.end_burst();
         }
@@ -14893,7 +14876,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !self.tx.conduits.caller_window_open()
                         && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
                     {
-                        let _lost = self.flush_open_batch(&mut BatchWait::give_up());
+                        let _lost = self.flush_open_batch();
                         #[cfg(feature = "query-replies-with-final")]
                         if _lost && R::SENDS_END_IN_CALL {
                             self.note_replies_lost();
@@ -14964,7 +14947,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .conduits
             .close_and_drain(crate::transport_tx::WINDOW_LINK, || {
                 if !self.tx.conduits.caller_window_open() {
-                    self.flush_open_batch(&mut BatchWait::give_up());
+                    self.flush_open_batch();
                 }
             });
     }
@@ -14981,7 +14964,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn begin_told_window(&self, room: bool) {
         if !self.tx.conduits.caller_window_open() {
             let before = self.flush_open(true, &mut BatchWait::keep());
-            self.tx.conduits.begin_told(room && !before.kept);
+            self.tx.conduits.begin_told(room && !before.sent.keeps());
         }
     }
 
@@ -15027,7 +15010,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn end_paced_window(&self) {
         if self.tx.conduits.paced() {
             self.tx.conduits.end_pace(|| {
-                let _ = self.flush_open_batch(&mut BatchWait::give_up());
+                let _ = self.flush_open_batch();
             });
         }
     }
@@ -15170,7 +15153,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn step_writes(&self) {
         if !self.tx.conduits.caller_window_open() {
-            self.flush_open_batch(&mut BatchWait::give_up());
+            self.flush_open_batch();
         }
         if let Some(link) = self.link.tx.hold() {
             crate::link::BoxedLinkDriver::step_writes(&*link);
@@ -22277,7 +22260,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.tx.transport_available.close();
         // What is staged leaves ahead of an end that says nothing, as it leaves ahead of a Close.
         #[cfg(feature = "transport-batching")]
-        self.flush_open_batch(&mut BatchWait::give_up());
+        self.flush_open_batch();
     }
 
     /// End this link from outside the session machine, on a thread that reads no other link of the
@@ -22368,7 +22351,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         return;
                     }
                     #[cfg(feature = "transport-batching")]
-                    self.flush_open_batch(&mut BatchWait::keep());
+                    let _ = self.flush_open(true, &mut BatchWait::keep());
                     #[cfg(all(feature = "codec-frame", wz_data_send))]
                     if crate::sn::GAPS_ARE_REACTED_TO {
                         if let Some(repeated) = self.send_repeated_number() {

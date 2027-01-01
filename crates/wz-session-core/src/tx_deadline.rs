@@ -511,7 +511,7 @@ impl PushDeadline {
 
     /// This deadline, of a sender that offers the message again where its link has no room for it, and
     /// so has not waited for it to its end: [`Self::spent`]'s with no wait of its own, and what it
-    /// finds in front of the message is not its to give up ([`Self::gives_up_batches`]).
+    /// finds in front of the message is not its to give up ([`Self::gives_up_batch`]).
     #[cfg(feature = "alloc")]
     #[must_use]
     pub fn comes_back(self) -> Self {
@@ -524,14 +524,15 @@ impl PushDeadline {
     /// Whether a push at this deadline, once it waited as long as it may where its wire waits in the
     /// push (`waits`), gives up the batch in front of its message, whose messages were answered as
     /// sent: not a sender that comes back, and one that waits with nothing held only once that wait is
-    /// spent.
+    /// spent. A message that may be dropped waits no longer than that, so it gives up none that holds one
+    /// that may not (`blocks`): it goes itself, and the batch at a send of its own class or at a flush.
     #[cfg(feature = "transport-batching")]
-    pub(crate) fn gives_up_batches(&self, waits: bool) -> bool {
+    pub(crate) fn gives_up_batch(&self, waits: bool, blocks: bool) -> bool {
         #[cfg(feature = "alloc")]
         let (spent, back) = (self.marked(SPENT), self.marked(COMES_BACK));
         #[cfg(not(feature = "alloc"))]
         let (spent, back) = (false, false);
-        !(self.is_probe() || back) && (waits || spent)
+        !(self.is_probe() || back) && (waits || spent) && !(blocks && self.droppable())
     }
 
     /// Whether this is the deadline of a blocking message whose sender spent its whole wait before

@@ -185,30 +185,28 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         self.hand_bytes(datagram, priority, reliable, true)
     }
 
-    /// Where the route's link waits for its room in the call (`TxRoute::links_wait`), for the room it
-    /// refused the batch. No wait behind any other: a send holds its conduit's lock here, and the
-    /// room a kept batch lacks is made by
+    /// As the one link of the route is let (`BoxedLinkDriver::let_wait`), where that waits for its room
+    /// in the call (`TxRoute::links_wait`).
+    #[cfg(wz_batches_wait)]
+    fn let_wait(&self, wait_us: u64) -> Option<u64> {
+        if !self.route.links_wait() {
+            return None;
+        }
+        let driver = self.route.own.hold()?;
+        crate::link::BoxedLinkDriver::let_wait(&*driver, wait_us)
+    }
+
+    /// No wait here: a link that waits for its room in the call did in the hand-over
+    /// ([`Self::let_wait`]), so what is asked of one is over. Behind any other a send holds its conduit's
+    /// lock, and the room a kept batch lacks is made by
     /// the link's own writes of the frame before it, which no wait under that lock may hold up.
     /// The place offers the batch once more, and a message behind one still kept finds no room,
     /// for its sender to wait for with nothing held (`TxRoute::offer_kept` offers it
     /// once the link wrote its way clear).
     fn wait_room(&self, wait_us: u64) -> Waited {
-        #[cfg(wz_batches_wait)]
-        if self.route.links_wait() {
-            let Some(driver) = self.route.own.hold() else {
-                return Waited {
-                    room: false,
-                    waited_us: 0,
-                };
-            };
-            let (room, waited_us) =
-                crate::link::BoxedLinkDriver::wait_after_refusal(&*driver, wait_us);
-            return Waited { room, waited_us };
-        }
-        let _ = wait_us;
         Waited {
             room: true,
-            waited_us: 0,
+            waited_us: if self.route.links_wait() { wait_us } else { 0 },
         }
     }
 

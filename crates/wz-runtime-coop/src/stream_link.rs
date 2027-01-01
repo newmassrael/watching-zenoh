@@ -5963,16 +5963,53 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         carried: Carried,
     ) -> Option<LinkSendOutcome> {
-        // A datagram socket takes each datagram whole at its send, or none of it: only a stream has a
-        // frame to finish before it begins another.
+        self.hand_frame(slot, start, len, (reliability, priority), carried, true)
+    }
+
+    /// [`Self::tx_offer`] where its sender `keeps` a frame the link has no room for, and
+    /// [`Self::tx_slot_send_carrying`] otherwise, which answers every frame.
+    // A datagram socket takes each datagram whole at its send, or none of it: only a stream has a
+    // frame to finish before it begins another.
+    #[inline(always)]
+    pub(crate) fn hand_frame(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        (reliability, priority): (Reliability, Priority),
+        carried: Carried,
+        keeps: bool,
+    ) -> Option<LinkSendOutcome> {
         if let Some(peer) = self.datagram() {
-            #[cfg(any(feature = "keeps-rest", wz_batches_wait))]
-            return self.offer_datagram_frame(peer, slot, start, len, carried);
-            #[cfg(not(any(feature = "keeps-rest", wz_batches_wait)))]
-            return Some(self.send_datagram_frame(peer, slot, start, len, carried));
+            return self.hand_datagram_frame(
+                peer,
+                slot,
+                start..start.wrapping_add(len),
+                carried,
+                keeps,
+            );
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         Some(self.hand_over(slot, at, reliability, priority, last, carried))
+    }
+
+    /// Let the datagrams handed over next wait `wait_us` at most between them for the socket's room
+    /// (`BoxedLinkDriver::let_wait`): what the last ones left of what they were let. A stream's wait
+    /// is its frame's ask of the ring's room, and its hand-over makes none.
+    #[cfg(wz_batches_wait)]
+    pub(crate) fn let_wait(&self, wait_us: u64) -> Option<u64> {
+        #[cfg(wz_sends_wait)]
+        {
+            let peer = self.datagram()?;
+            let left_us = peer.may_wait_us();
+            peer.let_wait(wait_us);
+            Some(u64::from(left_us))
+        }
+        #[cfg(not(wz_sends_wait))]
+        {
+            let _ = wait_us;
+            None
+        }
     }
 
     /// Whether the link ended as a send waited in it ([`BoxedLinkDriver::ended_a_wait`]).
@@ -6022,11 +6059,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         carried: Carried,
     ) -> LinkSendOutcome {
-        if let Some(peer) = self.datagram() {
-            return self.send_datagram_frame(peer, slot, start, len, carried);
-        }
-        let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
-        self.hand_over(slot, at, reliability, priority, last, carried)
+        // Only a frame its sender keeps is answered nothing.
+        self.hand_frame(slot, start, len, (reliability, priority), carried, false)
+            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::NoRoom))
     }
 
     /// The frames answered sent that the link dropped unwritten since this was last asked
