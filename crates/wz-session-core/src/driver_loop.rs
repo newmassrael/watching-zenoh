@@ -3671,7 +3671,9 @@ fn takes_late<'f, F: EventSink + ?Sized>(
         feature = "storage-profile"
     )
 ))]
-#[inline(always)]
+// One body for every kind's read and every consumer, where a walk of the build is shown to a look.
+#[cfg_attr(any(wz_keeps_unmet, wz_hears_lists), cold, inline(never))]
+#[cfg_attr(not(any(wz_keeps_unmet, wz_hears_lists)), inline(always))]
 fn pass_over<'f>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: &RecordPlace<'f, 'f>,

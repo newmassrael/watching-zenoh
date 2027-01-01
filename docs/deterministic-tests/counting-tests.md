@@ -100,7 +100,7 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
    first test that used it (a joined session's Close). The harness needs `wz_owners` and
    `driven-reader` alone; narrowed to those, it builds in the full form, where the flakes were
    seen.
-2. **The pool read a second clock.** `take_stuck` read the host's monotonic clock beside the
+2. **The pool read a second clock.** The watch of a stuck turn read the host's monotonic clock beside the
    clock the session was opened on: two clocks in one engine. It now judges a turn on the clock
    of the session the turn is in (`PooledSession::now_us`, the session's `TimeBase`), so a
    pool the world drives reads the world's clock with no seam of its own and no test-only branch

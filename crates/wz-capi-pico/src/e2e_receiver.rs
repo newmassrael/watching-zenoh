@@ -188,7 +188,9 @@ pub(crate) fn adopt_receiver(this_: &mut zext_owned_e2e_receiver_t, receiver: Re
 /// # Safety
 /// `receiver` is null or a moved receiver of this library.
 #[cfg(any(feature = "replay-cache", feature = "transfer-receiver"))]
-pub(crate) unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> Option<Receiver> {
+pub(crate) unsafe fn take_boxed_receiver(
+    receiver: *mut zext_moved_e2e_receiver_t,
+) -> Option<alloc::boxed::Box<crate::e2e::ThreadsMutex<Receiver>>> {
     if receiver.is_null() {
         return None;
     }
@@ -196,9 +198,16 @@ pub(crate) unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> 
     if raw.is_null() {
         return None;
     }
-    let held: crate::e2e::ThreadsMutex<Receiver> =
-        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::ThreadsMutex<Receiver>>());
-    Some(crate::e2e::unlocked(held))
+    Some(alloc::boxed::Box::from_raw(raw.cast()))
+}
+
+/// [`take_boxed_receiver`]'s, as a value.
+///
+/// # Safety
+/// As [`take_boxed_receiver`]'s.
+#[cfg(feature = "transfer-receiver")]
+pub(crate) unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> Option<Receiver> {
+    take_boxed_receiver(receiver).map(|held| crate::e2e::unlocked(*held))
 }
 
 /// The sender keying the options state; `ZEXT_ERR_UNSUPPORTED` in a build without the

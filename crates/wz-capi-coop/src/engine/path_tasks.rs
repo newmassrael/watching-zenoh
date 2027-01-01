@@ -1311,6 +1311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     feature = "std",
     wz_owners,
     feature = "driven-reader",
+    feature = "link-tasks",
     feature = "listen",
     feature = "model",
     feature = "push",
