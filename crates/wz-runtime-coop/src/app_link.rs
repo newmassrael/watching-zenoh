@@ -371,10 +371,11 @@ mod wait_parked {
     unsafe fn wake_word_by_ref(word: *const ()) {
         // SAFETY: the waker's count holds the wake for this call.
         let wake = unsafe { wake_at(word).as_ref() };
+        // A waker is of one kind (`waker_of`), so the stack's, which every move of the session's
+        // clock wakes, is not asked whether it is the bell's.
         if word.addr() & STACK_BIT != 0 {
             wake.woken.store(true, Ordering::Release);
-        }
-        if word.addr() & BELL_BIT != 0 {
+        } else if word.addr() & BELL_BIT != 0 {
             wake.gate.ring();
         }
         wake.wake();
