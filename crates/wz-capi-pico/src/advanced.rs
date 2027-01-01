@@ -3215,7 +3215,7 @@ mod tests {
     /// heartbeat's publisher, whatever their own rows name. A publisher whose row names none keeps
     /// none, and so does each part of it, though their rows name a set (the CONTROL). The `@adv`
     /// keys hold the session's zid and each publisher's id, and a session of a stated zid counts
-    /// its ids from a place it draws (`counts_apart` of the engine). So a first session of the same
+    /// its ids from a place it draws (`entities_from` of the engine). So a first session of the same
     /// zid, over an entropy source of the program's that gives both sessions the same bytes,
     /// declares the same publishers in the same order to learn the keys, for the second's key set.
     /// Turned red by a door that reads no row (`ze_declare_advanced_publisher`), a part declared

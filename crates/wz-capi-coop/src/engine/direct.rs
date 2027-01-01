@@ -31385,38 +31385,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
     ) -> Result<Option<Option<FanoutError>>, LegUnplaced> {
-        // A leg that comes back stands in the face's line already, which its send reads
-        // (`Self::passes_over_owing`).
+        // One slot of the frame the leg is sent from, whichever asking it was had by. A leg that comes back
+        // stands in the face's line already, which its send reads (`Self::passes_over_owing`).
         #[cfg(wz_lays_puts)]
-        let place = match drops.filter(|_| back) {
+        let mut place = match drops.filter(|_| back) {
             Some(wait) => self.tried_place_of(face, at, wait),
             None => self.leg_place_of(face, at, drops),
         };
         #[cfg(not(wz_lays_puts))]
-        let place = self.leg_place_of(face, at, drops);
+        let mut place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
-        let place = match place {
-            Err(LegUnplaced::Held) => match leg.lays_at(at) {
-                Ok(()) => return Ok(Some(None)),
-                Err(why) => Err(why),
-            },
-            place => place,
-        };
-        #[cfg(wz_lays_puts)]
-        let place = match place {
-            Err(why)
-                if drops.is_some()
-                    && !matches!(why, LegUnplaced::Closing)
-                    && (judged || leg.has_begun()) =>
-            {
-                self.leg_place_of(face, at, None)
+        if let Err(why) = place {
+            let why = match why {
+                LegUnplaced::Held => match leg.lays_at(at) {
+                    Ok(()) => return Ok(Some(None)),
+                    Err(why) => why,
+                },
+                why => why,
+            };
+            let goes_on = judged || leg.has_begun();
+            if !goes_on || drops.is_none() || matches!(why, LegUnplaced::Closing) {
+                return Err(why);
             }
-            place => place,
-        };
-        let mut send = match place {
+            self.place_of_judged(face, at, &mut place);
+        }
+        let send = match &mut place {
             Ok(Some(send)) => send,
             Ok(None) => return Ok(None),
-            Err(why) => return Err(why),
+            Err(why) => return Err(*why),
         };
         // Read with the place held: a link given the place since the take is not the one it found.
         // On one thread the walk read it already (`Self::send_on_place`), and nothing ran since: a
@@ -31438,6 +31434,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             pass,
         )))
+    }
+
+    /// The place of `face`, at `at`, put in `place` for the leg of a publish judged to go to every face,
+    /// which had none within its wait and was not laid: waited for as one that may not be dropped is.
+    // Out of line: no leg that had its place asks for it again.
+    #[cfg(all(wz_face_writes, wz_lays_puts))]
+    #[cold]
+    #[inline(never)]
+    fn place_of_judged<'f>(
+        &self,
+        face: &'f DirectFace<L, C, Abi>,
+        at: usize,
+        place: &mut Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced>,
+    ) {
+        *place = self.leg_place_of(face, at, None);
     }
 
     /// The send place of `row`, a face's or a group's, at place `at`, held for one leg of a
