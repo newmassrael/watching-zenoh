@@ -3485,7 +3485,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 if group {
                     // Held as a link's socket is: the group's link lies in the row's place too.
-                    unnamed |= !(held.hold(at) && self.names_group(&core.0, at, &mut on));
+                    unnamed |= !(held.hold(at) && self.names_group(at, &mut on));
                     continue;
                 }
                 #[cfg(wz_runtime_link_owes)]
@@ -4101,15 +4101,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have `on` name the room of the group in row `at`, by the socket it sends by or the link of the
     /// program's it runs over: whether a wait on it ends as the group has room. Not where the stack's
-    /// waits end before that room comes (`LinkWaits::parks_for_room`), nor where the group's link keeps
-    /// what its socket refused, which the session's next step writes.
+    /// waits end before that room comes (`LinkWaits::parks_for_room`). What the group's link keeps of
+    /// what its socket refused waits for the same room, and the send that waited offers it first.
     #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
-    fn names_group(&self, core: &EngineState<L, C, Abi>, at: usize, on: &mut Owing) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        if core.engine.policy.multicast_send_hold() {
-            return false;
-        }
-        let _ = core;
+    fn names_group(&self, at: usize, on: &mut Owing) -> bool {
         let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.parks_for_room(on));
         room.is_some_and(|room| names(on, wz_runtime_coop::session_drive::LinkWait::room(room)))
     }
@@ -4138,7 +4133,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| waited.contains(at)) {
             if core.faces.kind(at) == Some(FaceKind::Group) {
                 groups = groups.saturating_add(1);
-                named &= self.names_group(core, at, owing);
+                named &= self.names_group(at, owing);
             } else {
                 links = true;
             }
