@@ -3206,6 +3206,30 @@ mod tests {
             assert_eq!(counts(), [3, 1], "the reader alone");
         }
 
+        /// The bell a wake of the program's links rang is the sends' it was rung for until each of them
+        /// woke; the session alone rings one stack's. Turned red by a bell owed to none while one of them
+        /// still sleeps (`JoinedWaits::bell_owed`), and by one owed after the last.
+        #[test]
+        fn a_bell_the_programs_links_rang_is_owed_until_each_send_woke() {
+            let (system, program) = (system(), program());
+            let alone: JoinedWaits<Kept, Kept> = JoinedWaits::system(system.clone());
+            assert_eq!(alone.bell_owed(), None);
+            let waits = JoinedWaits::joined(system, program.clone());
+            let Sides::Both(_, side) = &waits.0 else {
+                panic!("joined over both");
+            };
+            let beside = side.beside().expect("a wake beside the links");
+            let asleep = [(); 2].map(|()| beside.send_sleeps());
+            assert_eq!(waits.bell_owed(), Some(false), "rung for none");
+            let woken = program.beside.lock().unwrap().clone();
+            woken.expect("kept beside the links").wake();
+            assert_eq!(waits.bell_owed(), Some(true));
+            beside.send_wakes(Some(asleep[0]));
+            assert_eq!(waits.bell_owed(), Some(true), "the other's");
+            beside.send_wakes(Some(asleep[1]));
+            assert_eq!(waits.bell_owed(), Some(false));
+        }
+
         /// A link of the program's with what it waits for ends the wait before it parks; the
         /// system's are looked at. Turned red by a wait that parks first.
         #[test]
