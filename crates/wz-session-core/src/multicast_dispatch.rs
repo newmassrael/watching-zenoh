@@ -926,6 +926,14 @@ impl NextAsk {
         self.has(Self::MADES | Self::SET | Self::WANTED, false);
         self.has(made.saturating_mul(Self::MADE), true);
     }
+
+    /// Let go of the time drawn for frames of no member alone, which hid when the last was made: the next
+    /// waits for no pause after that one.
+    fn unset_unwanted(&self) {
+        if self.is(Self::SET) && !self.is(Self::WANTED) {
+            self.has(Self::SET | Self::MADES, false);
+        }
+    }
 }
 
 // The last pause is a beat, so a session's asks in a lease are no more than its pauses and beats,
@@ -976,12 +984,101 @@ impl JoinDebt {
     const LATER: u8 = 2;
     /// Beside either: the host is yet to be told of it ([`MulticastDispatcher::tells_owed_join`]).
     const UNTOLD: u8 = 4;
+    /// Beside any: a frame came from an address no member holds, whose node is to be asked to say who it
+    /// is ([`MulticastDispatcher::note_unmet`]).
+    const UNMET: u8 = 1 << 4;
+    /// Beside any: the ask for it is due, and the host has yet to make it.
+    const UNMET_ASKS: u8 = 1 << 5;
+    /// Beside any, as a count of two bits: the asks made for such frames since a member was met, or for
+    /// two leases.
+    const UNMET_MADE: u8 = 1 << 6;
+    /// What of the word is no JOIN's.
+    const UNMETS: u8 = Self::UNMET | Self::UNMET_ASKS | (3 * Self::UNMET_MADE);
 
     const AGAIN_MS: u8 = JOIN_AGAIN_MS as u8;
     const APART_MS: u8 = JOIN_APART_MS as u8;
 
     fn is(&self, when: u8) -> bool {
-        self.owes.load(Ordering::Relaxed) & !Self::UNTOLD == when
+        self.owes.load(Ordering::Relaxed) & (Self::NOW | Self::LATER) == when
+    }
+
+    /// Owe `what` of a JOIN from here on, whatever was owed. What the word holds beside it is left as it
+    /// is, so no other body writes what is owed of one.
+    fn owes(&self, what: u8) {
+        let beside = self.owes.load(Ordering::Relaxed) & Self::UNMETS;
+        self.owes.store(beside | what, Ordering::Relaxed);
+    }
+
+    fn holds(&self, bits: u8) -> bool {
+        self.owes.load(Ordering::Relaxed) & bits != 0
+    }
+
+    /// A frame of no member came, or the ask made for such ones found no room to leave by.
+    fn meets_unmet(&self) {
+        let held = self.owes.load(Ordering::Relaxed) & !Self::UNMET_ASKS;
+        self.owes.store(held | Self::UNMET, Ordering::Relaxed);
+    }
+
+    /// How long after the last ask of the group, whatever it was for, one for frames of no member may
+    /// leave: a part of the lease longer at each, as the address may be one that is refused, or none
+    /// that answers, and every member answers the ask; a lease in the end.
+    fn unmet_pause_ms(&self, lease_ms: u64) -> u64 {
+        match self.owes.load(Ordering::Relaxed) / Self::UNMET_MADE {
+            0 => 0,
+            1 => lease_ms / 32,
+            2 => lease_ms / 4,
+            _ => lease_ms,
+        }
+    }
+
+    /// The next such ask leaves with no pause where the last of any was made two leases ago, `since_ms`
+    /// before.
+    fn rests_unmet(&self, since_ms: u64, lease_ms: u64) {
+        const MADES: u8 = 3 * JoinDebt::UNMET_MADE;
+        if self.holds(MADES) && !self.next.is(NextAsk::SET) && since_ms > lease_ms.saturating_mul(2)
+        {
+            let held = self.owes.load(Ordering::Relaxed);
+            self.owes.store(held & !MADES, Ordering::Relaxed);
+        }
+    }
+
+    /// The frames of no member that came ask for nothing.
+    fn unmet_over(&self) {
+        let held = self.owes.load(Ordering::Relaxed);
+        let over = Self::UNMET | Self::UNMET_ASKS;
+        self.owes.store(held & !over, Ordering::Relaxed);
+        self.next.unset_unwanted();
+    }
+
+    /// A member was met, which may be the node the frames were of: any that come from here on tell of
+    /// another.
+    fn met_any(&self) {
+        let held = self.owes.load(Ordering::Relaxed);
+        self.owes.store(held & !Self::UNMETS, Ordering::Relaxed);
+        self.next.unset_unwanted();
+    }
+
+    /// From when on, the last ask having been made at `last_ms`, the time of the next such ask is drawn,
+    /// the while a node's JOIN is waited for ahead of it. Not before the JOINs the session opens with are
+    /// over, which tell its node as soon: a frame more between them, lost, has the next state more than the
+    /// session was heard to say in a life before, and so taken for that life gone on.
+    #[cold]
+    #[inline(never)]
+    fn unmet_from_ms(&self, last_ms: u64, lease_ms: u64) -> u64 {
+        const OPENING_MS: u64 = 2 * JOIN_APART_MS + (JOIN_BEGUN_MS << JOINS_BEGUN);
+        let pause_ms = self.unmet_pause_ms(lease_ms).saturating_sub(JOIN_APART_MS);
+        let opened_ms = self.opened_ms.saturating_add(OPENING_MS);
+        last_ms.saturating_add(pause_ms).max(opened_ms)
+    }
+
+    /// An ask left that has such a node say who it is: this session's, which is to make it (`own`), or
+    /// another member's. Counted towards the pause ahead of the next.
+    fn unmet_asked(&self, own: bool) {
+        let held = self.owes.load(Ordering::Relaxed);
+        let made = (held / Self::UNMET_MADE).saturating_add(1).min(3);
+        let beside = held & !Self::UNMETS | made.saturating_mul(Self::UNMET_MADE);
+        let asks = if own { Self::UNMET_ASKS } else { 0 };
+        self.owes.store(beside | asks, Ordering::Relaxed);
     }
 
     fn none() -> Self {
@@ -1065,7 +1162,7 @@ impl JoinDebt {
         let again = again || self.soon_left == 0;
         let waits = again && now_ms < self.due_ms();
         let owes = if waits { Self::LATER } else { Self::NOW };
-        *self.owes.get_mut() = owes | Self::UNTOLD;
+        self.owes(owes | Self::UNTOLD);
         if waits {
             return;
         }
@@ -1090,11 +1187,11 @@ impl JoinDebt {
             self.from_ms = now_ms.saturating_add(JOIN_AGAIN_MS);
         }
         let now_owed = self.is(Self::NOW);
-        *self.owes.get_mut() = match (to_all, now_owed) {
+        self.owes(match (to_all, now_owed) {
             (true, _) => Self::NONE,
             (false, true) => Self::NOW,
             (false, false) => Self::LATER,
-        };
+        });
         if self.opened_ms == 0 {
             self.opened_ms = now_ms.max(1);
         }
@@ -3330,8 +3427,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn take_owed_join(&self) -> bool {
         let owed = self.owes_join.is(JoinDebt::NOW);
         if owed {
-            let owes = &self.owes_join.owes;
-            owes.store(JoinDebt::NONE, Ordering::Relaxed);
+            self.owes_join.owes(JoinDebt::NONE);
         }
         owed
     }
@@ -3410,8 +3506,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The link had no room for the JOIN [`Self::take_owed_join`] owed: it is owed still, to the
     /// session's next step.
     pub fn owe_join(&self) {
-        let owes = &self.owes_join.owes;
-        owes.store(JoinDebt::NOW, Ordering::Relaxed);
+        self.owes_join.owes(JoinDebt::NOW);
     }
 
     /// The row `row`, where a member stands in it.
