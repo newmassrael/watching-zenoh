@@ -1251,6 +1251,17 @@ const _: () = {
         JOIN_UNTOLD,
         BEACON_UNSET,
     ]));
+    #[cfg(wz_group_tokens_first)]
+    assert!(are_apart(&[
+        HEEDS,
+        HEEDS_HELD,
+        #[cfg(feature = "liveliness-get")]
+        GETS_AGAIN,
+        #[cfg(feature = "liveliness-get")]
+        GETS_DUE,
+        TOKENS_FIRST,
+        TOKENS_OWED,
+    ]));
 };
 
 /// Whether no two of `marks` share a bit.
@@ -1272,6 +1283,13 @@ const GETS_AGAIN: u8 = 1 << 2;
 /// That JOIN left.
 #[cfg(feature = "liveliness-get")]
 const GETS_DUE: u8 = 1 << 3;
+/// The members know this node anew by its next JOIN, and the session holds tokens: what is sent behind
+/// that JOIN waits for them (`GroupTx::tokens_go_first`).
+#[cfg(wz_group_tokens_first)]
+const TOKENS_FIRST: u8 = 1 << 4;
+/// That JOIN left, and the walk that says them is yet to begin (`GroupTx::say_tokens_first`).
+#[cfg(wz_group_tokens_first)]
+const TOKENS_OWED: u8 = 1 << 5;
 /// A liveliness subscriber hears the group's tokens from here on.
 #[cfg(feature = "liveliness")]
 const HEEDS: u8 = 1;
@@ -1644,7 +1662,8 @@ pub(super) struct RowCells {
     changes: crate::atomic::AtomicU32,
     /// What the session's liveliness subscribers heed of the group since its last step, which tells its
     /// member table (`GroupHost::heeds_tokens`): [`HEEDS`] and [`HEEDS_HELD`]. Beside them, whether a liveliness
-    /// get is asked once more behind the next JOIN ([`GETS_AGAIN`], [`GETS_DUE`]).
+    /// get is asked once more behind the next JOIN ([`GETS_AGAIN`], [`GETS_DUE`]), and whether that JOIN has the
+    /// tokens said ahead of what is sent ([`TOKENS_FIRST`], [`TOKENS_OWED`]).
     #[cfg(feature = "liveliness")]
     heeds: AtomicU8,
     /// Whether the group is named keys by the numbers of the session's list: every member that
@@ -2023,6 +2042,23 @@ impl RowCells {
         let owes = walk_place_past(0) | marks | behind;
         self.untold.store(owes, Ordering::Release);
         self.owe_tokens_behind(joins);
+    }
+
+    /// Whether `mark` stands in `Self::heeds`.
+    #[cfg(wz_group_tokens_first)]
+    fn has_tokens_mark(&self, mark: u8) -> bool {
+        self.heeds.load(Ordering::SeqCst) & mark != 0
+    }
+
+    /// Have `mark` stand there or not: whether it did.
+    #[cfg(wz_group_tokens_first)]
+    fn set_tokens_mark(&self, mark: u8, stands: bool) -> bool {
+        let before = if stands {
+            self.heeds.fetch_or(mark, Ordering::SeqCst)
+        } else {
+            self.heeds.fetch_and(!mark, Ordering::SeqCst)
+        };
+        before & mark != 0
     }
 
     /// Name the group keys by the numbers of the session's list from here on, or in full.
@@ -4806,6 +4842,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 hand.sent();
                 continue;
             }
+            #[cfg(wz_group_tokens_first)]
+            if self.holds_sends() {
+                past.add(put.written.send.priority);
+                continue;
+            }
             if super::direct::goes_behind_a_chain(&self.actions, &put) {
                 break;
             }
@@ -5899,6 +5940,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// open takes nothing, and one with no room drops it as a congested put is dropped.
     #[cfg(feature = "router")]
     pub(super) fn relay(&self, send: &OwnedSend) -> bool {
+        // The router says the tokens itself, in the order of what it routes.
+        #[cfg(wz_group_tokens_first)]
+        self.let_sends_go();
         self.is_live()
             && matches!(
                 with_send(send, self.actions.declare_form(), |message| self
@@ -5956,6 +6000,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Behind the first, whatever its address, the next few go sooner than the group's interval
     /// ([`JOIN_BEGUN_MS`]): a member that lost the first knows nothing of this node until another. So do
     /// those behind one that ends a silence by which the members may have let go of this node.
+    ///
+    /// What is sent behind one the members know this node anew by waits for the tokens the session holds
+    /// ([`Self::tokens_go_first`]).
     fn join_at_once(&self) -> bool {
         let marks = self.cells().for_room.load(Ordering::Relaxed);
         let ends_former = marks & BEGUN == 0 && !self.facts().new_port;
@@ -6000,8 +6047,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
+        #[cfg(wz_group_tokens_first)]
+        let tokens_first = self.cells().has_tokens_mark(TOKENS_FIRST)
+            && self.cells().set_tokens_mark(TOKENS_FIRST, false);
         if ends_former {
             let _ = self.join_or_owe();
+        }
+        #[cfg(wz_group_tokens_first)]
+        if tokens_first {
+            self.cells().set_tokens_mark(TOKENS_OWED, true);
+            self.actions.hold_sends(true);
+            // Whoever sent the JOIN may leave them to the row's next turn.
+            self.arm_row();
         }
         true
     }
@@ -6528,6 +6585,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// place and the session's lock.
     #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn say_tokens(&self, holds: bool) {
+        // Said ahead of this, or being said (`Self::say_tokens_first`).
+        #[cfg(wz_group_tokens_first)]
+        if self.cells().untold.load(Ordering::Relaxed) & TOKENS_BEHIND != 0 {
+            return;
+        }
         let begun = self.cells().beacons_near() > JOINS_ANSWERED + 1 && !self.facts().new_port;
         if holds {
             self.cells().say_tokens(if begun { 2 } else { 1 });
@@ -6535,6 +6597,106 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         } else if begun {
             self.cells().owe_tokens_behind(2);
         }
+    }
+
+    /// Ahead of a JOIN: where the members know this node anew by it, the group's first or one from
+    /// another address, what is sent behind it waits for the tokens if the session `holds` some
+    /// (`Self::say_tokens_first`). A member that hears a value before the token of its publisher holds
+    /// that publisher for one it knows nothing of, and asks it for no history. Asked of no JOIN
+    /// besides. Under the row's send place and the session's lock.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn tokens_go_first(&self, holds: impl FnOnce() -> bool) {
+        let marked = self.cells().has_tokens_mark(TOKENS_FIRST);
+        if marked || self.awaits_first_join() {
+            let holds = holds();
+            if holds != marked {
+                self.cells().set_tokens_mark(TOKENS_FIRST, holds);
+            }
+        }
+    }
+
+    /// Whether what is sent on the group waits for the session's tokens.
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn holds_sends(&self) -> bool {
+        self.actions.sends_held()
+    }
+
+    /// Nothing sent on the group waits for the session's tokens from here on.
+    #[cfg(all(wz_group_tokens_first, feature = "router"))]
+    fn let_sends_go(&self) {
+        if self.cells().has_tokens_mark(TOKENS_FIRST | TOKENS_OWED) {
+            self.cells()
+                .set_tokens_mark(TOKENS_FIRST | TOKENS_OWED, false);
+        }
+        self.actions.hold_sends(false);
+    }
+
+    /// Say the tokens of `tables` the group's sends wait for, all of them at once whatever pace its
+    /// other declarations are told at, and let the sends go: whether they go. Those the socket had no
+    /// room for are said from there on the next time, and the sends wait on. A session that `holds` none
+    /// lets them go at once. The tokens are owed behind the JOINs to come as ever
+    /// (`GroupNotes::say_tokens_owed`). Under the row's send place and the session's lock.
+    #[cfg(wz_group_tokens_first)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn say_tokens_first<Abi: EngineCallbacks>(
+        &self,
+        tables: &super::CoopTables<Abi>,
+        holds: bool,
+    ) -> bool {
+        let cells = self.cells();
+        if cells.set_tokens_mark(TOKENS_OWED, false) {
+            if !holds {
+                self.actions.hold_sends(false);
+                return true;
+            }
+            let behind = (cells.untold.load(Ordering::Relaxed) & TOKENS_BEHIND) >> TOKENS_BEHIND_AT;
+            let begun = cells.beacons_near() > JOINS_ANSWERED + 1 && !self.facts().new_port;
+            cells.say_tokens(behind.checked_sub(1).unwrap_or(if begun { 2 } else { 1 }));
+        }
+        let owed = cells.untold.load(Ordering::Relaxed);
+        let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
+        let Answering { group, told, .. } = self.facts().answering;
+        let again = super::replay::ToldAgain {
+            asks: false,
+            kinds: InterestKinds::TOKENS.bits(),
+            most: usize::MAX,
+        };
+        self.actions.hold_sends(false);
+        let say = || {
+            super::replay::tell_group_again(tables, group, again, from, &mut |change| {
+                tell_group(told, self, change, &|said| self.tells(said, Telling::Again))
+            })
+        };
+        // A put laid meanwhile goes behind them.
+        #[cfg(wz_lays_on_groups)]
+        let stopped = self.steps.wake.laid.with_none_among(say);
+        #[cfg(not(wz_lays_on_groups))]
+        let stopped = say();
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        self.steps.turn_ms.set(now_ms as u32);
+        if let Some(at) = stopped {
+            self.actions.hold_sends(true);
+            let owes = walk_place_past(at) | (owed & !WALK_PLACE);
+            cells.untold.store(owes, Ordering::Release);
+            return false;
+        }
+        // The walk of the other kinds they were said in the midst of begins again, without them.
+        let left_out = owed & LEAVES_OUT
+            | (u32::from(InterestKinds::TOKENS.bits()) << LEAVES_OUT_AT) & LEAVES_OUT;
+        let all = (u32::from(u8::MAX) << LEAVES_OUT_AT) & LEAVES_OUT;
+        let walk = if left_out == all {
+            0
+        } else {
+            walk_place_past(0) | (owed & DECLARATIONS_ALONE) | left_out
+        };
+        let beside = owed & (NEWCOMERS | HELD | ANSWERED | TOKENS_BEHIND);
+        cells.untold.store(walk | beside, Ordering::Release);
+        #[cfg(wz_lays_on_groups)]
+        if self.steps.wake.laid.any() {
+            let _ = self.send_laid(RoomAsk::Tries);
+        }
+        true
     }
 
     /// `send`, a send of a message of the session, whose frame is left open for the messages after
@@ -8532,6 +8694,9 @@ impl<
     pub(super) fn owes_members(&self) -> bool {
         // SAFETY: as `Self::owed`'s: no body of the notes that reaches it runs meanwhile.
         let owes_answer = KEEPS_ANSWERS && unsafe { &*self.owed_place() }.is_some();
+        // So are the tokens its sends wait for.
+        #[cfg(wz_group_tokens_first)]
+        let owes_answer = owes_answer || self.cells().has_tokens_mark(TOKENS_OWED);
         owes_answer || self.cells().untold.load(Ordering::Acquire) & !TOKENS_BEHIND != 0
     }
 
@@ -9137,6 +9302,9 @@ impl<
         }
         let met_again = back || laid.is_some();
         if met_again {
+            // Ahead of the ask, which a send beside this step may answer with the JOIN at once.
+            #[cfg(wz_group_tokens_first)]
+            row.row().cells().set_tokens_mark(TOKENS_FIRST, true);
             row.row().cells().ask_join();
         }
         (met_again, laid)

@@ -21418,6 +21418,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
+                    #[cfg(wz_group_tokens_first)]
+                    let _ = held.0.let_group_send(face.at(), tx);
                     held.0.ask_group(face.at(), tx);
                 }
             }),
@@ -21770,7 +21772,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_read_leaves)]
         if left {
+            #[cfg(wz_group_tokens_first)]
+            tx.tokens_go_first(|| session.says_tokens_first(notes.at()));
             tx.join_if_awaited();
+        }
+        #[cfg(wz_group_tokens_first)]
+        if !session.let_group_send(notes.at(), tx) {
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            tx.relay_kept();
+            return;
         }
         #[cfg(feature = "interest-answer")]
         notes.answers_kept(tx, false);
@@ -22271,6 +22281,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             GroupTime::Stops(_) => (0, None),
         };
         let ends_us = ends_us.map(|us| now_us.saturating_add(us));
+        #[cfg(wz_group_tokens_first)]
+        let mut held = held;
+        #[cfg(wz_group_tokens_first)]
+        if let Some(tx) = held.as_mut().and_then(|held| held.tx()) {
+            tx.tokens_go_first(|| {
+                #[cfg(feature = "threads")]
+                let holds = core.0.says_tokens_first(face.at());
+                #[cfg(not(feature = "threads"))]
+                let holds = (self.live()).is_some_and(|core| core.0.says_tokens_first(face.at()));
+                holds
+            });
+        }
         let Some(now_ms) = pump.walk_begins(
             #[cfg(feature = "reassembly-router")]
             router.as_mut(),
@@ -32547,16 +32569,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && !group.awaits_first_join()
             && (again.is_some() || group.waits_for_room())
             && !self.group_has_room(at, group.program_link());
-        let sent = if full {
-            #[cfg(wz_read_leaves)]
-            if group.read_left() {
-                self.pay_what_the_read_left(at, group);
+        // One whose wait is spent is offered once.
+        #[cfg(wz_group_tokens_first)]
+        let mut tried = ask != RoomAsk::Tries;
+        #[cfg(wz_group_tokens_first)]
+        if tried {
+            let _ = self.group_is_let_send(at, group, legs.drops);
+        }
+        let sent = loop {
+            let sent = if full {
+                #[cfg(wz_read_leaves)]
+                if group.read_left() {
+                    self.pay_what_the_read_left(at, group);
+                }
+                None
+            } else {
+                group.named(sender, || {
+                    self.group_leg_held(group, row, at, legs.put, ask)
+                })
+            };
+            // Held back behind the session's tokens, it says those itself: the step that would may be
+            // its own caller's.
+            #[cfg(wz_group_tokens_first)]
+            if sent.is_none()
+                && !core::mem::replace(&mut tried, true)
+                && self.group_is_let_send(at, group, legs.drops)
+            {
+                continue;
             }
-            None
-        } else {
-            group.named(sender, || {
-                self.group_leg_held(group, row, at, legs.put, ask)
-            })
+            break sent;
         };
         #[cfg(wz_peer_progress)]
         if before.is_some() || sent.is_none() {
@@ -32572,6 +32613,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.asks_no_more(sender);
         }
         sent
+    }
+
+    /// Say the group at place `at`, through `group`, the tokens a send of `drops` on it waits for, the
+    /// session waited for no longer than that may (`EngineState::let_group_send`): whether it waited
+    /// for some and goes now.
+    #[cfg(wz_group_tokens_first)]
+    #[cold]
+    #[inline(never)]
+    fn group_is_let_send(&self, at: usize, group: &GroupTxOf<L, C>, drops: Drops<'_>) -> bool {
+        group.holds_sends()
+            && (self.live_by(StateTurn::from(drops)))
+                .is_ok_and(|held| held.0.let_group_send(at, group))
+    }
+
+    /// [`Self::group_is_let_send`] of a message that waits for its links' room as `turn` says, which holds
+    /// none of their places: one another send holds is left to that send by a message whose waits are
+    /// bounded, and by any while the program keeps a place across its calls (`transmit-hold`).
+    #[cfg(wz_group_tokens_first)]
+    pub(super) fn tell_group_first(&self, at: usize, turn: StateTurn<'_>) -> bool {
+        use super::group::{LendTx, PlaceTake};
+        let Some(face) =
+            (self.direct.get(at)).filter(|face| face.words.read.marks.kind() == RowKind::Group)
+        else {
+            return false;
+        };
+        #[cfg(wz_transmit_hold)]
+        let kept = self
+            .transmit_holder
+            .load(core::sync::atomic::Ordering::Acquire)
+            != 0;
+        #[cfg(not(wz_transmit_hold))]
+        let kept = false;
+        let take = if kept || turn.is_bounded() {
+            PlaceTake::Try
+        } else {
+            PlaceTake::Hold
+        };
+        let mut goes = false;
+        let _lent = lend_group(
+            face,
+            take,
+            PlaceKey::unlocked(),
+            LendTx::new(&mut |tx| {
+                goes = tx.holds_sends()
+                    && (self.live_by(turn)).is_ok_and(|held| held.0.let_group_send(at, tx));
+            }),
+        );
+        goes
     }
 
     /// The hold `Self::group_leg` sends under, or what the put comes to on the row with none.
