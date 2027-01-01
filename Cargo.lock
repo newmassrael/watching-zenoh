@@ -4589,6 +4589,7 @@ dependencies = [
  "wz-capi-pico",
  "wz-cdylib-build",
  "wz-session-core",
+ "wz-test-panics",
 ]
 
 [[package]]

@@ -38,3 +38,6 @@ default = ["abi/default"]
 abi = { package = "wz-capi-pico", path = "../wz-capi-pico", default-features = false, features = ["open-table-tool"] }
 # The diagnostics of the code built in, which say why a document was refused.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["log"] }
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }

@@ -12,12 +12,8 @@ use std::process::Command;
 /// The shared library this test was built beside.
 fn library() -> PathBuf {
     let test = std::env::current_exe().expect("the test's own path");
-    let deps = test.parent().expect("a directory");
-    [Some(deps), deps.parent()]
-        .into_iter()
-        .flatten()
-        .map(|dir| dir.join("libwz_open_table.so"))
-        .find(|path| path.exists())
+    let mut dirs = test.ancestors().skip(1).take(2);
+    dirs.find_map(|dir| Some(dir.join("libwz_open_table.so")).filter(|path| path.exists()))
         .expect("cargo builds the cdylib beside the test")
 }
 
