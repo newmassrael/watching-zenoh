@@ -2894,6 +2894,20 @@ pub(super) fn room_for_one_write(peer: SocketAddr) {
     WORLD.with(World::net).state().one_write.insert(peer);
 }
 
+/// Withhold the room of the streams to `peer` on this thread's world, as [`Sim::withhold_room`]
+/// does, where no borrow of the simulation reaches: inside what a test set beside a look of the
+/// session's (`Takes::after_bring_up`), as a link that is full as soon as it is up.
+#[cfg(all(
+    feature = "push",
+    feature = "liveliness",
+    wz_send_waits,
+    not(wz_one_link),
+    not(wz_told_at_once)
+))]
+pub(super) fn room_gone(peer: SocketAddr) {
+    WORLD.with(World::net).state().withheld.insert(peer);
+}
+
 /// Give back the room [`Sim::withhold_room`] withheld from the streams to `peer` on this thread's
 /// world, where no borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`), as a peer that starts reading again while a sender waits.
