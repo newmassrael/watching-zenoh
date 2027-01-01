@@ -2709,15 +2709,16 @@
 "wz-capi-coop:tests::close_rest:::d6b26028 std" = ""
 
 # What a close says of a put cut for room, whose frames a build that counts a session's tells.
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875" = "wz-capi-coop|hook|tests::close_rest::a_close_says_nothing_|"
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 -default" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 connectivity" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 listen" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 push" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 query" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 queryable" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 session-counts" = ""
-"wz-capi-coop:tests::close_rest::a_close_says_nothing_:481f4875 std" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8" = "wz-capi-coop|hook|tests::close_rest::a_close_says_nothing_|"
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 -default" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 connectivity" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 listen" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 push" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 query" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 queryable" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 reader-never-waits" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 session-counts" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 std" = ""
 
 # The Close of a session closed beside another call of it, under every schedule of the two
 # (`model`), on a session whose sends take their face's place alone (`listen` beside the default

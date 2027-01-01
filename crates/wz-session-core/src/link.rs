@@ -2278,8 +2278,17 @@ impl Carried {
         })
     }
 
-    /// The fragment at `place` of a chain sent at `priority`.
-    #[cfg(feature = "link-loss-count")]
+    /// The fragment at `place` of a chain sent at `priority`, which a send place cuts.
+    #[cfg(all(
+        feature = "link-loss-count",
+        any(
+            test,
+            all(
+                feature = "storage-profile",
+                any(feature = "session-multicast", feature = "session-unicast")
+            )
+        )
+    ))]
     pub(crate) const fn fragment(place: ChainPlace, priority: crate::qos::Priority) -> Self {
         let places = (place as u16).wrapping_mul(Self::PRIORITIES);
         let at = places.wrapping_add(priority.wire_byte() as u16);
