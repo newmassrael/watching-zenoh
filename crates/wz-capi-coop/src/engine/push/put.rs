@@ -667,16 +667,6 @@ pub(in crate::engine) struct Decided<'r, 't> {
     pub(in crate::engine) reach: Reach<'r>,
 }
 
-/// What the take of a put whose legs are each sent apart reads out for its sends, in the sender's
-/// frame: the put's record, the faces it reaches and the groups it goes to.
-#[cfg(wz_face_places)]
-struct TakeRead<'p> {
-    record: Option<Publication<'p>>,
-    reached: DroppedOn,
-    #[cfg(feature = "group")]
-    groups_to: Option<filter_scope::GroupPlaces>,
-}
-
 /// What the take of a put whose legs are each sent apart leaves to be done once the session is let
 /// go of (`Session::take_put`): all its sends need, and nothing it was decided in. Its record, and the
 /// faces and the groups it goes to, lie in the sender's frame (`'t`), and this names them there.
@@ -4463,19 +4453,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
         #[cfg(feature = "router")] routed: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
-        let mut read = TakeRead {
-            record: None,
-            reached: DroppedOn::none(0),
-            #[cfg(feature = "group")]
-            groups_to: None,
-        };
+        let mut record = None;
+        let mut reached = DroppedOn::none(0);
+        #[cfg(feature = "group")]
+        let mut groups_to = None;
         let taken = self.take_put(
             put,
             #[cfg(wz_session_turns)]
             droppable.then_some(began),
             #[cfg(not(wz_session_turns))]
             droppable,
-            &mut read,
+            &mut record,
+            &mut reached,
+            #[cfg(feature = "group")]
+            &mut groups_to,
             #[cfg(wz_write_reports)]
             report,
             #[cfg(feature = "router")]
@@ -4575,23 +4566,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// none.
     // Out of line, so that nothing a put is decided in lies under its sends: what they need is this
     // call's answer.
+    // The places it writes are the sender's own locals, not one record: a record of them would keep
+    // the faces' rows in a layer that owns no fact of them.
     #[cfg(wz_face_places)]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn take_put<'p, 't>(
         &self,
         put: &PutOn<'p>,
         #[cfg(wz_session_turns)] drops: crate::engine::room_wait::Drops<'_>,
         #[cfg(not(wz_session_turns))] droppable: bool,
-        read: &'t mut TakeRead<'p>,
+        record: &'t mut Option<Publication<'p>>,
+        reached: &'t mut DroppedOn,
+        #[cfg(feature = "group")] groups_at: &'t mut Option<filter_scope::GroupPlaces>,
         #[cfg(wz_write_reports)] report: Option<&'t link_report::ReportedLegs<'_>>,
         #[cfg(feature = "router")] routed: bool,
     ) -> LeftToSend<'p, 't> {
-        let TakeRead {
-            record,
-            reached,
-            #[cfg(feature = "group")]
-                groups_to: groups_at,
-        } = read;
         // A session whose transport is its group builds no face's leg: its put is the group's one
         // write, and no face's row is looked at.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
