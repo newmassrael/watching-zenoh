@@ -7804,7 +7804,7 @@ impl<
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
-    #[cfg(any(feature = "interest-answer", feature = "query"))]
+    #[cfg(feature = "interest-answer")]
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         let table = self.member_table()?;
         Some(table.sender_at(table.row_of(addr)?))
