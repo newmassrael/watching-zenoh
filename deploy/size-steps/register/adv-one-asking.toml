@@ -8,6 +8,5 @@ owner = "size-030"
 # Library .text of the delivered form: gross MT 29,619, ST 29,633; net 3,000 to 12,000 in both,
 # estimated, not built. ADV-1, ADV-2, ADV-3 and ADV-K1 are landed and are not this. SourceState must
 # not grow.
-# Step 1 is adv-one-asking-1. Not built: the one record, silent_every and asks_silent as one, the
-# two halves of takes_end, and the host's one issuer.
+# Steps: adv-one-asking-1 and -2 (the record). Not built: the host's one issuer.
 deletes = ["State::silent_every", "State::asks_silent", "ask_again", "asks_begun", "ask_opening", "ask_node", "ask_silent", "ask_unasked", "ask_node_unasked", "ask_holed", "ask_detected", "ask_rests", "ask_recovery", "pay_history"]
