@@ -2169,6 +2169,8 @@ enum Puts {
     BeforeEach,
     /// Two hundred, live and into its cache, one each ten milliseconds from when it was asked first.
     Live,
+    /// One, live and into its cache, ten milliseconds after it was asked first.
+    Once,
 }
 
 /// How long a get of a history waits on its last answer, where nothing else is said of it.
@@ -2259,7 +2261,7 @@ fn histories_over_a_lossy_group(
         let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
         let store = Arc::new(CacheStore::new(CacheConfig {
             max_samples: match puts {
-                Puts::BeforeEach | Puts::Live => 1000,
+                Puts::BeforeEach | Puts::Live | Puts::Once => 1000,
                 Puts::None | Puts::PastItsRoom => 400,
             },
             ..CacheConfig::default()
@@ -2312,11 +2314,14 @@ fn histories_over_a_lossy_group(
     // SAFETY: both places outlive the session, closed below.
     let (subscriber, heard) =
         unsafe { hears_counted(&members[publishers.len()], &options, &mut core, &lost) };
-    if puts == Puts::Live {
-        for number in 400..600 {
-            turns.for_ms(10);
-            put(&members[0], &stores[0], [publishers[0]; 4], number);
-        }
+    let live = match puts {
+        Puts::Live => 400..600,
+        Puts::Once => 400..401,
+        Puts::None | Puts::PastItsRoom | Puts::BeforeEach => 400..400,
+    };
+    for number in live {
+        turns.for_ms(10);
+        put(&members[0], &stores[0], [publishers[0]; 4], number);
     }
     turns.for_ms(40_000);
     drop(subscriber);
@@ -2595,6 +2600,49 @@ fn a_history_that_comes_on_is_asked_for_until_it_is_whole() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A live value waits for all that was kept before it, however many answers that takes, as long as each
+/// brings some of it: of each answer a socket has room for the first datagrams alone, so the last of it
+/// comes long after ten gets' times, and none is counted. Turned red by a live value let go ahead of the
+/// rest ten gets' times after it came (`SourceState::BRINGS_OLDER`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_live_value_waits_for_a_history_as_long_as_each_answer_brings_some_of_it() {
+    const LIMIT_MS: u64 = 1_000;
+    let whole: Vec<u32> = (0..=400).collect();
+    for detects in [false, true] {
+        for room in [14, 20, 26] {
+            // Whether the one live value went by, which its socket has room for.
+            let (mut place, mut is_past) = (0, false);
+            let loses = move |sent: &[u8]| {
+                if sent.windows(6).any(|at| at == b"_anyke") {
+                    place = 0;
+                    return false;
+                }
+                let is_live =
+                    !is_past && sent.windows(8).any(|at| at == [144, 1, 0, 0, 0, 0, 0, 0]);
+                is_past |= is_live;
+                place += 1;
+                place > room && !is_live
+            };
+            let puts = (Puts::Once, LIMIT_MS);
+            let (heard, lost, asked) = histories_over_a_lossy_group(60, loses, detects, &[1], puts);
+            let run = format!("room {room}, detects {detects}: asked {asked}");
+            assert!(asked > 12, "CONTROL: {run}");
+            assert_eq!((heard, lost), (whole.clone(), 0), "{run}");
+        }
+    }
 }
 
 /// Of a history over a group that loses one datagram in ten, or two or three, every value comes, and none

@@ -580,15 +580,21 @@ const DIALLER_HOST: u8 = 3;
 trait Act {
     type Out;
 
+    /// The lease the session states, where it is not the scene's own.
+    fn lease_ms(&self) -> Option<u64> {
+        None
+    }
+
     fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Self::Out;
 }
 
 /// The config of a session that holds one link and no more: its open lays out what each face it
 /// admits is lent, and writes all of it, so one that admits the build's own number spends a run on
-/// links no scene has.
-fn of_one_link(sim: &Sim) -> Stated {
+/// links no scene has. It states the lease `lease_ms`, or the scene's own.
+fn of_one_link(sim: &Sim, lease_ms: Option<u64>) -> Stated {
     let mut config = sim.config();
     config.max_faces = 1;
+    config.lease_ms = lease_ms.unwrap_or(config.lease_ms);
     config
 }
 
@@ -598,7 +604,7 @@ fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
     if over.is_the_programs() {
         return program::on_scene(sim, over, act);
     }
-    let config = of_one_link(sim);
+    let config = of_one_link(sim, act.lease_ms());
     #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
     if matches!(over, Over::TcpListened) {
         let config = config
@@ -631,6 +637,22 @@ fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
         up(sim, &engine, || ());
         engine
     } else {
+        #[cfg(all(
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "local-subscriber"
+        ))]
+        {
+            // Its put asks the session's own subscribers too, of which the scene has none.
+            let policy = super::super::delivering_locally(&config);
+            sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens")
+        }
+        #[cfg(not(all(
+            feature = "app-transport",
+            feature = "lease-beside-read",
+            feature = "local-subscriber"
+        )))]
         sim.open_ip(config)
     };
     let scene = scene(router, engine, |engine| sim.rest(engine));

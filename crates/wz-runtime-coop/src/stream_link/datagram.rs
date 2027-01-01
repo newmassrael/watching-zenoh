@@ -1116,7 +1116,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         {
             let left = self.end_kept(peer);
             #[cfg(not(feature = "link-loss-count"))]
-            super::tell_close_left(left, super::Unacknowledged::NONE, LIMIT_US);
+            super::tell_close_left(left, super::Unacknowledged::NONE, true);
             #[cfg(feature = "link-loss-count")]
             let _ = left;
         }

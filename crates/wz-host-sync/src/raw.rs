@@ -60,6 +60,18 @@ pub unsafe trait RawMutex: Sized {
     /// # Safety
     /// The calling thread holds the lock.
     unsafe fn unlock(&self);
+
+    /// Let the lock go for a wait on a condition paired with it: whether it was. A lock whose word
+    /// keeps a note left to the hold ([`NotedRawMutex`]) is kept, its note in its word, and the wait
+    /// ends at once: a holder asleep would make the note only once it was told.
+    ///
+    /// # Safety
+    /// The calling thread holds the lock.
+    unsafe fn unlock_to_wait(&self) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.unlock() };
+        true
+    }
 }
 
 /// The bits a note left to a lock's holder may set ([`NotedRawMutex`]): four, the rest of a note's

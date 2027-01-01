@@ -14,7 +14,9 @@ use crate::advanced::{
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 use crate::pubsub::{z_timestamp_new, z_timestamp_t};
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
-use crate::query::{z_query_reply, z_query_reply_options_default, z_query_reply_options_t};
+use crate::query::{
+    z_query_loan, z_query_reply, z_query_reply_options_default, z_query_reply_options_t,
+};
 use crate::session::{engine_held, session_handle};
 
 const EVERY: &CStr = c"demo/beside/*";
