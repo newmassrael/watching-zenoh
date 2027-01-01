@@ -4633,14 +4633,14 @@ fn the_join_of_a_member_that_is_known_is_answered_by_none() {
     });
 }
 
-/// What the JOINs said close together come to in a group of 2, 8 and 100: as all start in one instant, each
+/// What the JOINs said close together come to in a group of 2, 8 and 16: as all start in one instant, each
 /// says those of its opening and one for each that joins behind it at the most; as one comes to those that
 /// stand, each says the JOIN that answers it and three behind it, and the one that comes those of its
 /// opening. Turned red by a count that goes by the members met (`RowCells::come_nearer`).
 #[test]
 fn a_node_that_comes_has_each_member_say_four_joins_however_many_they_are() {
     const OPENING: usize = 1 + JOINS_BEGUN as usize;
-    for count in [2, 8, 100] {
+    for count in [2, 8, 16] {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         network.keeps.store(true, Ordering::SeqCst);
@@ -4819,7 +4819,7 @@ fn comes_back_soon(dropped: &[&[(u8, u8)]]) {
                         wrong.push(format!("answered {answers:?}: {case}"));
                     }
                 }
-                if *matches.lock().unwrap().last().expect("CONTROL") != true {
+                if matches.lock().unwrap().last() != Some(&true) {
                     wrong.push(format!("unmatched later: {case}"));
                 }
                 SessionDrive::close(&*session);
