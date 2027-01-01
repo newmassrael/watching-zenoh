@@ -33,7 +33,7 @@ use wz_node_time::observation::Refusal;
 
 use crate::closures::{zext_moved_closure_supervision_t, zext_supervision_expiry_t as Lent};
 use crate::ffi::InCallback;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_GENERIC, Z_OK};
 
 /// The state of a checkpoint, one of the `ZEXT_SUPERVISION_*` below.
 #[allow(non_camel_case_types)]
@@ -47,9 +47,6 @@ pub const ZEXT_SUPERVISION_ARMED: zext_supervision_state_t = supervisor::STATE_A
 pub const ZEXT_SUPERVISION_EXPIRING: zext_supervision_state_t = supervisor::STATE_EXPIRING;
 /// A checkpoint whose callback has run.
 pub const ZEXT_SUPERVISION_EXPIRED: zext_supervision_state_t = supervisor::STATE_EXPIRED;
-/// What `zext_supervision_get_state` answers for a checkpoint there is none of.
-pub const ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT: zext_supervision_state_t =
-    supervisor::STATE_NO_SUCH_CHECKPOINT;
 
 /// A checkpoint that missed its deadline, lent to the callback for the call only.
 #[allow(non_camel_case_types)]
@@ -153,18 +150,31 @@ pub extern "C" fn zext_supervision_check() -> ZResult {
     })
 }
 
-/// Whether the node is healthy: at least one checkpoint is supervised and every supervised one is
-/// armed. A node that feeds a hardware watchdog feeds it when this is true.
+/// Write to `out` whether the node is healthy: every supervised checkpoint is armed. A node that
+/// feeds a hardware watchdog feeds it when this is true. `ZEXT_ERR_NOT_FOUND` with no checkpoint
+/// supervised, `Z_ERR_NULL` for a null `out`; false on every error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn zext_supervision_get_healthy() -> bool {
-    supervisor::healthy()
+pub unsafe extern "C" fn zext_supervision_get_healthy(out: *mut bool) -> ZResult {
+    crate::ffi::guarded(|| {
+        crate::ffi::value_into(out, supervisor::healthy().ok_or(ZEXT_ERR_NOT_FOUND))
+    })
 }
 
-/// The state of `checkpoint`: `ZEXT_SUPERVISION_DISARMED`, `_ARMED`, `_EXPIRING` or `_EXPIRED`,
-/// or `ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT`.
+/// Write the state of `checkpoint` to `out`: `ZEXT_SUPERVISION_DISARMED`, `_ARMED`, `_EXPIRING` or
+/// `_EXPIRED`. `Z_EINVAL` for a checkpoint the process does not watch, `Z_ERR_NULL` for a null
+/// `out`; zeroed on every error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn zext_supervision_get_state(checkpoint: u8) -> zext_supervision_state_t {
-    supervisor::state(checkpoint)
+pub unsafe extern "C" fn zext_supervision_get_state(
+    checkpoint: u8,
+    out: *mut zext_supervision_state_t,
+) -> ZResult {
+    crate::ffi::guarded(|| crate::ffi::value_into(out, supervisor::state(checkpoint).map_err(code)))
 }
 
 #[cfg(test)]
@@ -244,7 +254,11 @@ mod tests {
         assert_eq!(zext_supervision_start(checkpoint, 1), Z_OK);
         wz_host_test_support::stall::until("the checkpoint's expiry", || {
             assert_eq!(zext_supervision_check(), Z_OK);
-            zext_supervision_get_state(checkpoint) == ZEXT_SUPERVISION_EXPIRED
+            let mut state = ZEXT_SUPERVISION_DISARMED;
+            // SAFETY: a writable state.
+            let code = unsafe { zext_supervision_get_state(checkpoint, &mut state) };
+            assert_eq!(code, Z_OK);
+            state == ZEXT_SUPERVISION_EXPIRED
         });
         assert_eq!(zext_supervision_stop(checkpoint), Z_OK);
     }

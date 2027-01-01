@@ -119,7 +119,6 @@ typedef uint8_t zext_supervision_state_t;
 #define ZEXT_SUPERVISION_EXPIRED ((zext_supervision_state_t)3)  /* its
                                                                    callback has
                                                                    run */
-#define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT ((zext_supervision_state_t)255)
 
 /* Which readings a resource source answers (zext_resource_reading_t's
  * available), one bit each. */
@@ -365,10 +364,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
  * revision @abi-revision(zext-final-form). */
 ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 
-/* How many events a full log refused under drop-newest, stopping at the
- * highest; 0 with no ring, which refused nothing. Since revision
- * @abi-revision(zext-final-form). */
-ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
+/* Write to out how many events a full log refused under drop-newest, which
+ * stops at 4294967295; 0 under overwrite-oldest. Z_OK;
+ * ZEXT_ERR_PROCESS_NOT_OPEN or ZEXT_ERR_PROCESS_RELEASED with no ring;
+ * ZEXT_ERR_NULL for a NULL out. Zeroed on every error. Since revision
+ * @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL zext_event_get_dropped(uint64_t *out);
 #endif /* ZEXT_FEATURE_EVENT_RING */
 
 /* ================================================ the library's log
@@ -458,7 +459,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
  * cadence: the library holds no thread and no timer. The supervisor is
  * healthy only while every checkpoint that is supervised has been fed in
  * time, so a node that feeds a hardware watchdog feeds it when
- * zext_supervision_get_healthy is true, and from nowhere else. Time is
+ * zext_supervision_get_healthy wrote true, and from nowhere else. Time is
  * milliseconds on the monotonic clock.
  *
  * THE CALLBACK is a closure the library owns once it is set. It runs on the
@@ -501,15 +502,18 @@ ZEXT_API z_result_t ZEXT_CALL zext_supervision_stop(uint8_t checkpoint);
  * whose deadline has passed. Z_OK. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_check(void);
 
-/* True when at least one checkpoint is supervised and every supervised one is
- * armed. Nothing under watch is not healthy. Since revision
- * @abi-revision(zext-final-form). */
-ZEXT_API bool ZEXT_CALL zext_supervision_get_healthy(void);
+/* Write to out whether every supervised checkpoint is armed. Z_OK;
+ * ZEXT_ERR_NOT_FOUND with none supervised, which is no health to tell;
+ * ZEXT_ERR_NULL for a NULL out. False on every error. Since revision
+ * @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL zext_supervision_get_healthy(bool *out);
 
-/* The state of a checkpoint, a ZEXT_SUPERVISION_*. Since revision
- * @abi-revision(zext-final-form). */
-ZEXT_API zext_supervision_state_t ZEXT_CALL
-zext_supervision_get_state(uint8_t checkpoint);
+/* Write to out the state of a checkpoint, a ZEXT_SUPERVISION_*. Z_OK;
+ * Z_EINVAL for a checkpoint the process does not watch; ZEXT_ERR_NULL for a
+ * NULL out. Zeroed on every error. Since revision
+ * @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL
+zext_supervision_get_state(uint8_t checkpoint, zext_supervision_state_t *out);
 #endif /* ZEXT_FEATURE_SUPERVISION */
 
 /* ================================================ the resource snapshot
@@ -552,11 +556,12 @@ zext_snapshot_set_source(zext_snapshot_source_fn *read,
                          z_closure_drop_callback_t drop, void *context);
 
 /* Take a snapshot if the build's period has passed since the last, of the
- * session's received messages and whatever the source answers. 1 when one was
- * taken, 0 when none was due, ZEXT_ERR_NULL for a null or spent session. The
- * first call takes one. */
+ * session's received messages and whatever the source answers; out_taken
+ * (which may be NULL) receives whether one was. Z_OK; ZEXT_ERR_NULL for a
+ * null or spent session. False on every error. The first call takes one.
+ * Since revision @abi-revision(one-value-by-its-code). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_snapshot_poll(const z_loaned_session_t *session);
+zext_snapshot_poll(const z_loaned_session_t *session, bool *out_taken);
 
 /* The most bytes zext_snapshot_read writes: the size of a record of the
  * build's SNAPSHOT_HISTOGRAM_BUCKETS, which a record of fewer buckets stays
@@ -742,7 +747,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_event_read_t)(uint64_t *cursor,
                                                       uint64_t *args,
                                                       size_t args_capacity);
 typedef z_result_t (ZEXT_CALL *zext_pfn_event_advance_t)(uint64_t upto);
-typedef uint32_t (ZEXT_CALL *zext_pfn_event_get_dropped_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_event_get_dropped_t)(uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_callback_t)(
     const zext_log_sink_t *sink);
 typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_level_t)(
@@ -756,14 +761,14 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_feed_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_stop_t)(
     uint8_t checkpoint);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_check_t)(void);
-typedef bool (ZEXT_CALL *zext_pfn_supervision_get_healthy_t)(void);
-typedef zext_supervision_state_t (ZEXT_CALL *zext_pfn_supervision_get_state_t)(
-    uint8_t checkpoint);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_get_healthy_t)(bool *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_get_state_t)(
+    uint8_t checkpoint, zext_supervision_state_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_set_source_t)(
     zext_snapshot_source_fn *read, z_closure_drop_callback_t drop,
     void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_poll_t)(
-    const z_loaned_session_t *session);
+    const z_loaned_session_t *session, bool *out_taken);
 typedef size_t (ZEXT_CALL *zext_pfn_snapshot_get_size_t)(void);
 typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_read_t)(uint8_t *out,
                                                          size_t capacity,

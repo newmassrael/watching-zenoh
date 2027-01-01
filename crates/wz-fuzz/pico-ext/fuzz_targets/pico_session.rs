@@ -1001,11 +1001,10 @@ fn snapshot(far: &FarEnd, source: &Source, taken: &mut bool, a: &mut Reader) {
         }
         1 => {
             // SAFETY: a live session.
-            let rc = unsafe { zext_snapshot_poll(far.session()) };
-            stated("snapshot_poll", rc, &[0, 1]);
-            if rc == 1 {
-                *taken = true;
-            }
+            let mut took = false;
+            let rc = unsafe { zext_snapshot_poll(far.session(), &mut took) };
+            stated("snapshot_poll", rc, &[Z_OK]);
+            *taken |= took;
         }
         _ => {
             let size = zext_snapshot_get_size();

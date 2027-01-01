@@ -422,6 +422,15 @@ value directly (`size_t`, `bool`). A computation that can overflow is a
 `z_result_t zext_X_storage_size(..., size_t *out)` (L5); none returns a
 `size_t` in which 0 means "overflowed".
 
+A getter that takes a handle, an index or the process's state can fail, so
+it returns a code and writes its value to `out`. No value of a type stands
+for "there is none": an enum names only the states there are, and a code
+says why none was read. `ZEXT_ERR_NOT_FOUND` is the code of a value that
+does not exist now (no checkpoint supervised, a number spent, no report
+due), `Z_EINVAL` that of an index past the last. One value an `out`
+receives is zero on every error, so a program that reads it without the code
+reads "no" or "none", never what its variable held.
+
 **Rationale.** A return that is sometimes a count and sometimes an error
 makes `if (rc < 0)` and `if (rc != Z_OK)` disagree.
 

@@ -470,8 +470,9 @@ int main(int argc, char **argv) {
         }
         CHECK(rc == Z_OK, "zext_message_catalog_new refused the sample (rc %d)", (int)rc);
         if (rc == Z_OK) {
-            size_t messages = zext_message_catalog_len(zext_loan(catalog));
-            CHECK(messages > 0, "the sample catalog declares no message");
+            size_t messages = 0;
+            CHECK(zext_message_catalog_get_len(zext_loan(catalog), &messages) == Z_OK && messages > 0,
+                  "the sample catalog declares no message");
             zext_drop(zext_move(catalog));
         }
         free(text);

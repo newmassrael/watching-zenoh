@@ -3869,8 +3869,9 @@ impl Doors {
     #[cfg(feature = "resource-snapshot")]
     unsafe fn resource_snapshot(&mut self) {
         use wz_capi_pico::snapshot::{zext_snapshot_poll, zext_snapshot_read};
-        assert!(
-            zext_snapshot_poll(z_session_loan(self.pair.dialler())) >= 0,
+        assert_eq!(
+            zext_snapshot_poll(z_session_loan(self.pair.dialler()), std::ptr::null_mut()),
+            Z_OK,
             "a snapshot is polled"
         );
         let mut length = 0usize;
@@ -4533,7 +4534,9 @@ unsafe fn supervision() {
     );
     assert_eq!(zext_supervision_feed(0), Z_OK);
     assert_eq!(zext_supervision_check(), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_ARMED);
+    let mut state = 0;
+    assert_eq!(zext_supervision_get_state(0, &mut state), Z_OK);
+    assert_eq!(state, ZEXT_SUPERVISION_ARMED);
     assert_eq!(zext_supervision_stop(0), Z_OK, "a checkpoint is disarmed");
 }
 

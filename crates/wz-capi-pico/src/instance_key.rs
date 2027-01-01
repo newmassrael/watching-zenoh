@@ -41,8 +41,8 @@ use crate::refusal_slot::refuse_document;
 #[cfg(any(feature = "e2e-receiver", feature = "e2e-sender"))]
 use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
-    Z_RES_CHANNEL_NODATA,
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_OK, Z_RES_CHANNEL_NODATA,
 };
 use crate::sized::Out;
 
@@ -599,9 +599,10 @@ pub unsafe extern "C" fn zext_instance_keyer_index(
 }
 
 /// The report of the drops held since the last one, when the description's interval has passed at
-/// `now_ms`: `true`, with `out` saying why the latest of them was dropped and how many there were.
-/// `false`, with `out` zeroed, when none is due, and for a null argument or the gravestone; `false`
-/// with nothing written or taken for a `struct_size` short of the base.
+/// `now_ms`, written to `out`: why the latest of them was dropped and how many there were.
+/// `ZEXT_ERR_NOT_FOUND` when none is due and `Z_ERR_NULL` for a null keyer or the gravestone, `out`
+/// zeroed then; `Z_ERR_NULL` for a null `out` and `Z_EINVAL` for a `struct_size` short of the base,
+/// nothing written or taken then.
 ///
 /// # Safety
 /// `this_` is null or a loaned keyer; `out` is null or a struct of `struct_size` writable bytes.
@@ -610,23 +611,24 @@ pub unsafe extern "C" fn zext_instance_keyer_flush(
     this_: *const zext_loaned_instance_keyer_t,
     now_ms: u64,
     out: *mut zext_instance_key_t,
-) -> bool {
-    guard_val(|| {
-        let Ok(out) = Out::of(out) else {
-            return false;
+) -> ZResult {
+    guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
         };
         out.put(&zext_instance_key_t::default());
         let Some(held) = behind::<Held>(word(this_)) else {
-            return false;
+            return Z_ERR_NULL;
         };
         let Some(due) = locked(held).keyer.flush(now_ms) else {
-            return false;
+            return ZEXT_ERR_NOT_FOUND;
         };
         let mut key = zext_instance_key_t::default();
         refused(&mut key, due.latest);
         write_report(&mut key, due);
         out.put(&key);
-        true
+        Z_OK
     })
 }
 
@@ -1054,7 +1056,7 @@ mod tests {
                 // SAFETY: as above.
                 unsafe { zext_instance_keyer_flush(core::ptr::null(), 0, out) }
             },
-            false,
+            Z_EINVAL,
         );
     }
 
