@@ -1467,11 +1467,10 @@ pub struct Within {
 enum Row<Q> {
     /// The thread that sends the answers has it, or it is none.
     Sent,
-    /// It stopped with its query kept here: until its link has room where it `waits`, and else until
-    /// the thread that sends the answers comes to it. [`Within`]'s fields lie apart, so the row has no
-    /// word for the kind alone.
+    /// It stopped with its query kept here: until its link has room where it [`AnswerLine::waits`], and
+    /// else until the thread that sends the answers comes to it. [`Within`]'s fields lie apart, so the
+    /// row has no word for the kind alone.
     Stopped {
-        waits: bool,
         pieces: u32,
         transfer: u64,
         query: Q,
@@ -1499,16 +1498,20 @@ pub struct AnswerLine<Q> {
     rows: [Row<Q>; MOST_ANSWERS],
     /// The query that came last of those that wait for a place.
     waiting: Option<Q>,
+    /// The places of the answers that stopped and are ready to go on, a bit each.
+    ready: u32,
+    /// The places of those that stopped until their link has room.
+    waits: u32,
     /// A thread sends them.
     sending: bool,
-    /// How many more of them that thread goes on with in its turn.
-    left: u32,
-    /// How many more of the queries that wait for a place it begins in its turn.
-    begins: u32,
+    /// How many more of them that thread goes on with in its turn, [`MOST_ANSWERS`] at most.
+    left: u8,
+    /// How many more of the queries that wait for a place it begins in its turn, as many at most.
+    begins: u8,
     /// The place behind that of the answer gone on with last, from which the next is looked for: the
     /// place of one that is over is taken at once by the next question of whoever asks fastest, so one
     /// looked for from the first place on would be that peer's each time.
-    next: usize,
+    next: u8,
 }
 
 /// What becomes of a query as it comes ([`AnswerLine::arrives`]).
@@ -1564,6 +1567,8 @@ impl<Q: Waits> AnswerLine<Q> {
     pub fn write_at(at: &mut MaybeUninit<Self>) {
         crate::write_fields!(at.as_mut_ptr(), AnswerLine {
             waiting: None,
+            ready: 0,
+            waits: 0,
             sending: false,
             left: 0,
             begins: 0,
@@ -1584,17 +1589,22 @@ impl<Q: Waits> AnswerLine<Q> {
     /// as many as there are places ([`Self::next_ready`]).
     fn take_turn(&mut self, most: u32) {
         self.sending = true;
-        self.left = most;
-        self.begins = MOST_ANSWERS as u32;
+        self.left = most as u8;
+        self.begins = MOST_ANSWERS as u8;
     }
 
     fn stop(&mut self, answer: Answer, waits: bool, query: Q, at: Within) {
         if let Some(row) = self.rows.get_mut(answer.index()) {
             *row = Row::Stopped {
-                waits,
                 pieces: at.pieces,
                 transfer: at.transfer,
                 query,
+            };
+            let bit = answer.bit();
+            (self.ready, self.waits) = if waits {
+                (self.ready & !bit, self.waits | bit)
+            } else {
+                (self.ready | bit, self.waits & !bit)
             };
         }
     }
@@ -1666,16 +1676,11 @@ impl<Q: Waits> AnswerLine<Q> {
     /// A link had room: each answer that waits is ready to try. Whether the caller sends them, as many
     /// as are under way: each once, unless its place is another's by then.
     pub fn room_came(&mut self) -> bool {
-        let (mut ready, mut under_way) = (false, 0_u32);
-        for row in &mut self.rows {
-            if let Row::Stopped { waits, .. } = row {
-                ready |= core::mem::take(waits);
-                under_way = under_way.saturating_add(1);
-            }
-        }
-        let turn = ready && !self.sending;
+        let waited = core::mem::take(&mut self.waits);
+        self.ready |= waited;
+        let turn = waited != 0 && !self.sending;
         if turn {
-            self.take_turn(under_way);
+            self.take_turn(self.ready.count_ones());
         }
         turn
     }
@@ -1708,25 +1713,26 @@ impl<Q: Waits> AnswerLine<Q> {
             self.hand_on(asks);
             next = self.goes_on();
         }
-        if next.is_none() && !self.awaits_room() {
+        // The run of an answer that waits for its link's room comes.
+        if next.is_none() && self.waits == 0 {
             next = self.leaves_the_queue(&mut place);
         }
         self.sending = next.is_some();
         next
     }
 
-    /// Whether an answer waits for its link's room, whose run comes.
-    fn awaits_room(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|row| matches!(row, Row::Stopped { waits: true, .. }))
-    }
-
     /// Leave each answer that is ready until its link has room, where `asks` says that is told.
     fn hand_on(&mut self, mut asks: impl FnMut(&Q) -> bool) {
-        for row in &mut self.rows {
-            if let Row::Stopped { waits, query, .. } = row {
-                *waits = *waits || asks(query);
+        let mut left = self.ready;
+        while left != 0 {
+            let at = left.trailing_zeros();
+            let bit = 1_u32.rotate_left(at);
+            left &= !bit;
+            if let Some(Row::Stopped { query, .. }) = self.rows.get(at as usize) {
+                if asks(query) {
+                    self.ready &= !bit;
+                    self.waits |= bit;
+                }
             }
         }
     }
@@ -1752,21 +1758,22 @@ impl<Q: Waits> AnswerLine<Q> {
 
     /// The answer that is ready and was gone on with longest ago, by the order of the places.
     fn goes_on(&mut self) -> Option<NextAnswer<Q>> {
-        let ready =
-            |at: &usize| matches!(self.rows.get(*at), Some(Row::Stopped { waits: false, .. }));
-        let at = (0..MOST_ANSWERS)
-            .map(|past| self.next.wrapping_add(past) % MOST_ANSWERS)
-            .find(ready)?;
-        self.next = at.wrapping_add(1);
-        match core::mem::replace(self.rows.get_mut(at)?, Row::Sent) {
+        if self.ready == 0 {
+            return None;
+        }
+        let next = u32::from(self.next);
+        let past = self.ready.rotate_right(next).trailing_zeros();
+        let answer = Answer(next.wrapping_add(past) % u32::BITS);
+        self.ready &= !answer.bit();
+        self.next = answer.0.wrapping_add(1) as u8;
+        match core::mem::replace(self.rows.get_mut(answer.index())?, Row::Sent) {
             Row::Stopped {
                 pieces,
                 transfer,
                 query,
-                ..
             } => {
                 let within = Within { transfer, pieces };
-                Some(NextAnswer::GoesOn(Answer::at(at)?, query, within))
+                Some(NextAnswer::GoesOn(answer, query, within))
             }
             Row::Sent => None,
         }
@@ -2210,6 +2217,32 @@ mod tests {
         assert_eq!(line.next_ready(none, UNASKED), None);
         assert!(!line.room_came(), "nothing waits");
         assert_eq!(line.line_up(third, || Some((3, ()))), LinedUp::Turn, "free");
+    }
+
+    /// Of the answers that are ready the one gone on with longest ago is next, by the order of the
+    /// places: behind the last place comes the first. Turned red by one looked for from the first place
+    /// on each time, or by a place behind the last that is none.
+    #[test]
+    fn the_ready_answer_behind_the_last_one_sent_is_next() {
+        let places = [0, MOST_ANSWERS - 2, MOST_ANSWERS - 1].map(|at| Answer::at(at).unwrap());
+        let taken = || AnswerPlace::Taken;
+        let begun = Within::default();
+        let mut line = AnswerLine::<u32>::new();
+        for answer in places {
+            line.waits(answer, answer.0, begun);
+        }
+        assert!(line.room_came(), "the turn is the caller's");
+        let mut went = Vec::new();
+        for _ in 0..5 {
+            let next = line.next_ready(taken, |_| false);
+            let Some(NextAnswer::GoesOn(answer, query, _)) = next else {
+                unreachable!("each is ready again as it went");
+            };
+            went.push(query);
+            line.is_ready(answer, query);
+        }
+        let [first, second, last] = places.map(|answer| answer.0);
+        assert_eq!(went, [first, second, last, first, second]);
     }
 
     /// A query that finds no place waits behind those that came before it, though one is free as it
