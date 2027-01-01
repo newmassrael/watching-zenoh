@@ -9048,6 +9048,16 @@
 "wz-capi-pico:files::open_declared_sessions:::06d64013 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::06d64013 time-base" = ""
 
+# What a close tells in its report (`link-facts`), which every other leg of these has refused.
+"wz-capi-pico:files::open_declared_sessions:::239beac8" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::239beac8 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 link-facts" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 time-base" = ""
+
 # A session read prepared until its start and a close left closing at a failed step
 # (`session-state`, `files::open_declared_sessions::`), beside the doors it reads.
 "wz-capi-pico:files::open_declared_sessions:::416211b0" = "wz-capi-pico|hook|files::open_declared_sessions::|"
@@ -9873,6 +9883,11 @@
 "wz-capi-pico:object_slot:::a031b592 object-pool" = ""
 "wz-capi-pico:open_declared:::0c666147" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::0c666147 open-declared" = ""
+
+# What the engine tells of a close, by the members of its report (`link-facts`).
+"wz-capi-pico:open_declared:::685bfffd" = "wz-capi-pico|hook|open_declared::|"
+"wz-capi-pico:open_declared:::685bfffd link-facts" = ""
+"wz-capi-pico:open_declared:::685bfffd open-declared" = ""
 
 # The close way that leaves a session closing, named in the build that reads its state
 # (`session-state`, `open_declared::`).

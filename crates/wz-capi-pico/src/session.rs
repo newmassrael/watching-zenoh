@@ -10672,6 +10672,19 @@ pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
     session_handle(zs).is_none_or(|handle| handle.drive.is_settled())
 }
 
+/// What the close of the session `zs` left ([`wz_capi_coop::Session::close_report`]): nothing told
+/// where no close may be asked of it here either ([`closing_handle`]), as the reading takes the
+/// session's lock.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(all(feature = "open-declared", feature = "link-facts"))]
+pub(crate) unsafe fn close_report(zs: *const z_loaned_session_t) -> wz_capi_coop::CloseReport {
+    closing_handle(zs).map_or(wz_capi_coop::CloseReport::Stands, |handle| {
+        engine_ref(handle).close_report()
+    })
+}
+
 /// Begin, or go on with, the close of the session `zs` that waits for its threads under one
 /// deadline ([`wz_capi_coop::Session::hold_close`]): `ZEXT_ERR_BUSY` while another call of it is
 /// under way, and from a callback of the session's own, nothing done; `ZEXT_ERR_CLOSE_PENDING`
