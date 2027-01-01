@@ -2830,8 +2830,6 @@ OPPROF_PROGRAM_OPS=put,put-step,step,none
 # The operations over the program's transport measured only where [ops] names them: the put in the batch window, and
 # a put and the two turns after it between two sessions of one process on one thread (scripts/host-bench/node_pair.h),
 # each counted inside its own function alone (opprofile_collects), so that nothing of the second session is in it.
-# PICO_CMP_OPPROF_SESSION_PROFILE names the session profile the two open under; without it they open at the build's
-# defaults, and op_probe's line says which of the two it was.
 OPPROF_PROGRAM_NAMED_OPS=put-batched,pair-put,pair-steps
 
 # The turns of a session with nothing to read (op_probe.c, THE STEP), over tcp where [ops] names them and the programs
@@ -3108,10 +3106,7 @@ opprofile_trial() {
     case "$op" in
         open) peer_args=(-N 0) ;;
         # Of the pair's ops the peer is in op_probe itself, and count_sub holds the gate alone.
-        pair-put | pair-steps)
-            peer_args=(-N 0)
-            [ -z "${PICO_CMP_OPPROF_SESSION_PROFILE:-}" ] || op_args=(-P "$PICO_CMP_OPPROF_SESSION_PROFILE")
-            ;;
+        pair-put | pair-steps) peer_args=(-N 0) ;;
         declare-recv) peer_args=(-N 0 -D "$count") ;;
         put-batched) op_args=(-b "${PICO_CMP_OPPROF_WINDOW:-16}") ;;
     esac

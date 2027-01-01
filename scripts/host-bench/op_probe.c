@@ -28,8 +28,7 @@
 //   put-step     a put and one such turn after it;
 //   pair-put, pair-steps  a put and two turns of a session whose peer is a second session of this program, over a
 //                stream and a time the program keeps in memory (node_pair.h); the two do the same, and the one who
-//                counts collects inside the put or inside the turns. -P names the session profile both open under;
-//   declare-recv no loop: the declarations the session is told, COUNT of them (see below);
+//                counts collects inside the put or inside the turns.//   declare-recv no loop: the declarations the session is told, COUNT of them (see below);
 //   queryable    no count: a queryable on KEY that answers each query with SIZE bytes, for -d SECONDS.
 // Every OP but open opens one session first and waits -w SECONDS (1) for the peer's
 // declarations before the count (declare-recv and queryable do not wait); a key is KEY (thr, which count_sub
@@ -657,7 +656,7 @@ static const struct {
 static int usage(void) {
     fprintf(stderr,
             "usage: op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] "
-            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT] [-T NAME] [-P PROFILE]\n");
+            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT] [-T NAME]\n");
     return 2;
 }
 
@@ -961,9 +960,8 @@ int main(int argc, char **argv) {
     unsigned margin_ms = 0;
     unsigned long window = 0;
     unsigned long relay = 0;
-    const char *profile = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:u:T:P:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:u:T:")) != -1) {
         switch (opt) {
             case 'o':
                 op = optarg;
@@ -1018,9 +1016,6 @@ int main(int argc, char **argv) {
             case 'T':
                 transport_name = optarg;
                 break;
-            case 'P':
-                profile = optarg;
-                break;
             default:
                 return usage();
         }
@@ -1034,10 +1029,6 @@ int main(int argc, char **argv) {
     const int receives = strcmp(op, "declare-recv") == 0;
     const int pairs = strcmp(op, "pair-put") == 0 || strcmp(op, "pair-steps") == 0;
     if (run == NULL && !serves && !receives && !pairs) return usage();
-    if (profile != NULL && !pairs) {
-        printf("op_probe: -P names the profile of the two sessions of pair-put and pair-steps\n");
-        return 1;
-    }
     const int steps = run == op_step || run == op_put_step;
     const int puts = run == op_put || run == op_put_step;
     if (steps && !HAS_STEP) {
@@ -1104,9 +1095,9 @@ int main(int argc, char **argv) {
 
     if (pairs) {
 #if defined(BENCH_PROGRAM_TRANSPORT) && NP_BUILT
-        return np_run(op, count, size, keyexpr, profile, start_on_input, begin_ns);
+        return np_run(op, count, size, keyexpr, start_on_input, begin_ns);
 #else
-        printf("op_probe: %s needs a build with BENCH_PROGRAM_TRANSPORT over a library with a time base and a step\n", op);
+        printf("op_probe: %s needs a build with BENCH_PROGRAM_TRANSPORT over a library with a time base, a document and a step\n", op);
         return 1;
 #endif
     }

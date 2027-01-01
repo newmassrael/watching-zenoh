@@ -7,14 +7,14 @@
 // The first session listens and holds a publisher whose put waits for room (BLOCK), every other option the default; the
 // second dials it and subscribes. Their link is a stream the program keeps in memory: a send leaves its bytes for the
 // other end, and the program hands them in between two operations. The time both run on stands until the program moves
-// it, NP_TICK_MS an operation, and says so. Neither scouts, a step waits for no input, and where the build has shared
-// key ids both hold one list with the key in it. Both open under the session profile the program is given, where it is
-// given one, and under the build's defaults where it is not.
+// it, NP_TICK_MS an operation, and says so. Neither scouts, and both take one document, which
+// states no policy and that a step waits for no input; every other setting is the build's default.
 //
 // One operation is a put of a static buffer and two turns of the first session: of a library of one thread zp_spin_once,
 // of one with threads zext_session_step of a session the application drives. The put is made in np_puts and the two
-// turns in np_steps, each out of line, so that a counter told to collect inside one of them alone
-// (valgrind --toggle-collect) counts the first session and nothing of the second, of the stream or of the time.
+// turns in np_steps, which says first that the time moved, each out of line, so that a counter told to collect inside
+// one of them alone (valgrind --toggle-collect) counts the first session, what the calls of the program it makes cost,
+// and nothing of the second session.
 #ifndef NODE_PAIR_H
 #define NODE_PAIR_H
 
@@ -29,7 +29,8 @@
 #if Z_FEATURE_MULTI_THREAD == 1 && (!defined(ZEXT_FEATURE_CONFIG_DRIVE) || ZEXT_FEATURE_CONFIG_DRIVE != 1 || \
                                     !defined(ZEXT_FEATURE_SESSION_STEP) || ZEXT_FEATURE_SESSION_STEP != 1)
 #define NP_BUILT 0
-#elif !defined(ZEXT_FEATURE_TIME_BASE) || ZEXT_FEATURE_TIME_BASE != 1
+#elif !defined(ZEXT_FEATURE_TIME_BASE) || ZEXT_FEATURE_TIME_BASE != 1 || !defined(ZEXT_FEATURE_CONFIG_DOCUMENT) || \
+    ZEXT_FEATURE_CONFIG_DOCUMENT != 1
 #define NP_BUILT 0
 #else
 #define NP_BUILT 1
@@ -43,6 +44,7 @@
 // The bytes an end may have waiting for it, and how many are handed in by one call.
 #define NP_ROOM 65536
 #define NP_PART 1024
+#define NP_DOCUMENT "{ zext: { version: 1, policies: {}, limits: { PICO_SOCKET_TIMEOUT_MS: 0 } } }"
 // The most passes an open's answer, or the peer's subscriber, is turned for.
 #define NP_TURNS 1000
 
@@ -77,10 +79,7 @@ static uint64_t np_now(void *context) {
     return np.now_ns;
 }
 
-static void np_time_goes(void) {
-    np.now_ns += NP_TICK_MS * 1000000ULL;
-    if (zext_time_base_advanced(zext_time_base_loan(&np.time)) != Z_OK) np.refused = 1;
-}
+static void np_time_goes(void) { np.now_ns += NP_TICK_MS * 1000000ULL; }
 
 static int np_step(struct np_end *end) {
 #if Z_FEATURE_MULTI_THREAD == 1
@@ -175,7 +174,7 @@ static void np_on_sample(z_loaned_sample_t *sample, void *context) {
 }
 
 // The session of ends[at] opened, the first listening and the second dialling: 0, or the code of what refused it.
-static int np_open_session(int at, const char *keyexpr, const char *profile) {
+static int np_open_session(int at) {
     struct np_end *end = &np.ends[at];
     zext_transport_t calls;
     memset(&calls, 0, sizeof calls);
@@ -193,24 +192,11 @@ static int np_open_session(int at, const char *keyexpr, const char *profile) {
     rc = BENCH_CONFIG_INSERT(config, Z_CONFIG_MODE_KEY, "peer");
     if (rc == Z_OK) rc = BENCH_CONFIG_INSERT(config, Z_CONFIG_MULTICAST_SCOUTING_KEY, "false");
     if (rc == Z_OK) rc = BENCH_CONFIG_INSERT(config, at == 0 ? Z_CONFIG_LISTEN_KEY : Z_CONFIG_CONNECT_KEY, NP_LOCATOR);
-#if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
-    if (rc == Z_OK && profile != NULL) rc = zext_config_set_profile(to, profile);
-#else
-    if (profile != NULL) rc = ZEXT_ERR_UNSUPPORTED;
-#endif
+    if (rc == Z_OK) rc = zext_config_apply_document(to, NP_DOCUMENT);
     if (rc == Z_OK) rc = zext_config_set_transport(to, zext_transport_loan(&end->transport));
     if (rc == Z_OK) rc = zext_config_set_time_base(to, zext_time_base_loan(&np.time));
 #if Z_FEATURE_MULTI_THREAD == 1
     if (rc == Z_OK) rc = zext_config_set_drive(to, ZEXT_DRIVE_APPLICATION);
-#elif defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
-    if (rc == Z_OK) rc = zext_config_apply_document(to, "{ zext: { limits: { PICO_SOCKET_TIMEOUT_MS: 0 } } }");
-#endif
-#if defined(ZEXT_FEATURE_SHARED_KEY_IDS) && ZEXT_FEATURE_SHARED_KEY_IDS == 1
-    const uint16_t ids[] = {1};
-    const char *const keys[] = {keyexpr};
-    if (rc == Z_OK) rc = zext_config_set_key_ids(to, ids, keys, 1);
-#else
-    (void)keyexpr;
 #endif
     if (rc != Z_OK) {
         z_drop(z_move(config));
@@ -239,15 +225,16 @@ __attribute__((noinline)) static int np_puts(void) {
 }
 
 __attribute__((noinline)) static int np_steps(void) {
+    const int told = zext_time_base_advanced(zext_time_base_loan(&np.time));
     const int first = np_step(&np.ends[0]);
     const int second = np_step(&np.ends[0]);
-    return first != 0 ? first : second;
+    return told != 0 ? told : first != 0 ? first : second;
 }
 
 // The operation `op` done `count` times with a payload of `size` bytes, once the start was given where it is read
 // from standard input: the program's exit status, its last line printed (op_probe.c).
-static int np_run(const char *op, unsigned long count, size_t size, const char *keyexpr, const char *profile,
-                  int start_on_input, uint64_t begin_ns) {
+static int np_run(const char *op, unsigned long count, size_t size, const char *keyexpr, int start_on_input,
+                  uint64_t begin_ns) {
     if (size > sizeof np.value) {
         printf("op_probe: %s puts at most %zu bytes\n", op, sizeof np.value);
         return 1;
@@ -257,8 +244,8 @@ static int np_run(const char *op, unsigned long count, size_t size, const char *
     np.now_ns = 1000000000ULL;
     const zext_time_base_t time = {.struct_size = sizeof time, .context = NULL, .now_ns = np_now, .drop = NULL};
     int rc = zext_time_base_new(&np.time, &np.time_storage, &time);
-    if (rc == Z_OK) rc = np_open_session(0, keyexpr, profile);
-    if (rc == Z_OK) rc = np_open_session(1, keyexpr, profile);
+    if (rc == Z_OK) rc = np_open_session(0);
+    if (rc == Z_OK) rc = np_open_session(1);
     if (rc != Z_OK || np.refused) {
         printf("op_probe: %s did not open its two sessions (%d)\n", op, rc);
         return 1;
@@ -304,8 +291,8 @@ static int np_run(const char *op, unsigned long count, size_t size, const char *
             first_error = rc;
         }
     }
-    printf("op_probe op=%s done=%lu failed=%lu late=0 replies=0 overrun_us=0 samples=%lu profile=%s", op, done, count - done,
-           np.samples, profile != NULL ? "stated" : "none");
+    printf("op_probe op=%s done=%lu failed=%lu late=0 replies=0 overrun_us=0 samples=%lu", op, done, count - done,
+           np.samples);
     if (first_error != 0) printf(" first_error=%d", first_error);
     printf("\n");
     // A count whose puts did not all arrive is of another path than a put that is sent.
