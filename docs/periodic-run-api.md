@@ -81,7 +81,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 | either, from one of the session's callbacks | refused, `Z_EINVAL`, nothing changes |
 | `zp_start_lease_task`, `zp_stop_lease_task` | `Z_OK`, nothing |
 | `zp_read` (single-threaded) | waits for input up to the socket timeout, steps the session once and runs the callbacks on the caller's thread |
-| `zp_send_keep_alive` (single-threaded) | sends a keep-alive on every link that is up |
+| `zp_send_keep_alive` (single-threaded) | sends a keep-alive on every link that is up and in every group joined |
 | `zp_send_join` (single-threaded) | `Z_OK` for a live session; nothing to send (no group) |
 | `zp_spin_once` (single-threaded) | one step, as `zp_read`; `false` once the session is closed |
 | `zext_session_step` | one step on the caller's thread, waiting for input no longer than its bound (not at all in a session the application drives), and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs (multi-threaded); `_Z_ERR_SESSION_CLOSED` once the session is closed |
