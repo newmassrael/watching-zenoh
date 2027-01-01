@@ -63,6 +63,9 @@ struct Late {
     stops: Option<usize>,
     /// How many more samples each puts while the history comes, one for each few turns.
     live: usize,
+    /// How many samples each put, which it keeps too, that the link still carries to a plain subscriber
+    /// of the same session as the history is asked for.
+    ahead: usize,
     /// The subscriber's session, a client, dials its lost link no more, driven by the program where so.
     ends: Option<bool>,
 }
@@ -84,6 +87,7 @@ impl Late {
         cuts: &[],
         stops: None,
         live: 0,
+        ahead: 0,
         ends: None,
     };
 
@@ -136,7 +140,7 @@ unsafe fn publisher(of: &Late, serving: &Node, key: &CStr) -> ze_owned_advanced_
     let key = view(key);
     let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
-    options.cache.max_samples = of.kept + of.live + usize::from(of.stops.is_some());
+    options.cache.max_samples = of.kept + of.ahead + of.live + usize::from(of.stops.is_some());
     options.cache.is_enabled = options.cache.max_samples != 0;
     options.cache.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
     options.publisher_detection = true;
@@ -157,6 +161,25 @@ unsafe fn publisher(of: &Late, serving: &Node, key: &CStr) -> ze_owned_advanced_
     );
     assert_eq!(declared, Z_OK);
     publisher
+}
+
+/// A subscriber of `node`'s to `key` that asks for no history, for as long as its session stands.
+unsafe fn hears_plainly(node: &Node, key: &CStr) {
+    let mut closure = z_moved_closure_sample_t {
+        _this: z_owned_closure_sample_t {
+            context: Arc::into_raw(Heard::default()).cast_mut().cast(),
+            call: Some(on_heard),
+            drop: Some(on_heard_done),
+        },
+    };
+    let key = view(key);
+    let declared = crate::z_declare_background_subscriber(
+        z_session_loan(node.place()),
+        z_view_keyexpr_loan(&key),
+        &mut closure,
+        core::ptr::null(),
+    );
+    assert_eq!(declared, Z_OK);
 }
 
 /// The values of every publisher of `of`, put in turn before a subscriber of all of them comes, which
@@ -209,8 +232,19 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
         }
     });
     world.turns_to_rest();
+    if of.ahead != 0 {
+        hears_plainly(&asking, c"demo/late/*");
+        world.turns_to_rest();
+    }
     world.pace_sends(of.takes, of.every_ms);
     let sent = world.sends_of(&serving);
+    let (mut next, mut ahead) = (of.kept * of.publishers, 0);
+    for _ in 0..of.ahead * of.publishers {
+        // One the link has no room for is its cache's alone.
+        ahead += usize::from(put(next));
+        next += 1;
+    }
+    assert!(of.ahead == 0 || ahead != 0, "CONTROL: one is on its way");
 
     let heard = Heard::default();
     let told: Arc<Mutex<u32>> = Arc::default();
@@ -276,8 +310,8 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
         world.take_sends_whole();
         world.turns_to_rest();
     }
-    let (mut next, mut refused) = (of.kept * of.publishers, Vec::new());
-    let live = of.live + usize::from(of.stops.is_some());
+    let mut refused = Vec::new();
+    let live = of.ahead + of.live + usize::from(of.stops.is_some());
     let every = (of.kept + live) * of.publishers;
     // The world rests until something is due, so a silence so long is the end of all that waits.
     let mut quiet_from = (count(), world.now_ms());
@@ -417,14 +451,48 @@ fn a_message_longer_than_the_timeout_is_heard_whole() {
     }
 }
 
-/// A cache that is asked and never answers keeps no live value past the subscriber's timeout, though the
-/// link it would answer on brings some byte of a live value all along, each longer in coming than that
-/// timeout: the first is heard as its last byte comes, and each after it. The CONTROL is that the cache
-/// was asked. Turned red by a get that waits on for bytes that answer nothing.
+/// A history behind live values that the link takes longer over than the subscriber's timeout is heard
+/// whole, where they were sent ahead of its first answer and where they come between two. The CONTROL is
+/// a timeout longer than all of it. Turned red by a wait that only an answer puts off
+/// (`SessionTables::part_ahead`).
 #[test]
-fn a_cache_that_never_answers_beside_slow_values_is_waited_for_no_longer() {
-    const LIVE: usize = 5;
-    // Longer than the link takes over a value, by less than the subscriber waits.
+fn a_history_behind_slow_live_values_is_heard_whole() {
+    // Under what the link takes over a value; ten of them are over what it takes over all of a run.
+    const SHORT_MS: u64 = 1_000;
+    for timeout_ms in [60_000, SHORT_MS] {
+        for (publishers, kept, ahead, live) in
+            [(1, 3, 1, 0), (1, 3, 0, 2), (1, 2, 1, 1), (2, 1, 1, 0)]
+        {
+            let of = Late {
+                timeout_ms,
+                kept,
+                ahead,
+                live,
+                ..Late::WHOLE
+            };
+            each_is_whole(forms(of).filter(|form| form.publishers == publishers));
+        }
+    }
+}
+
+/// A cache that is asked and never answers keeps no live value past the subscriber's timeout where the
+/// link is quick, and past ten of them where it brings some byte of a live value in each: no answer may be
+/// behind them for longer. The CONTROL is that the cache was asked. Turned red by a get that waits on for
+/// as long as anything comes, or that a value that came whole puts off.
+#[test]
+fn a_cache_that_never_answers_beside_live_values_is_waited_for_ten_times_at_most() {
+    let timeout_ms = Late::WHOLE.timeout_ms;
+    let (quick, slow) = (let_by_a_silent_cache(false), let_by_a_silent_cache(true));
+    let within = |at: u64, by: u64| (by..by + 300).contains(&at);
+    assert!(within(quick[0], timeout_ms), "{quick:?}");
+    assert!(within(slow[0], 10 * timeout_ms), "{slow:?}");
+}
+
+/// When each of a few live values was heard, in milliseconds since a subscriber of them asked a cache that
+/// never answers, over a link `slow` or quick.
+fn let_by_a_silent_cache(slow: bool) -> Vec<u64> {
+    const LIVE: usize = 6;
+    // Longer than a slow link takes over a value, by less than the subscriber waits.
     const EVERY_MS: u64 = 1_600;
     // The publisher keeps none, so no answer takes the link from the values.
     let of = Late {
@@ -452,7 +520,9 @@ fn a_cache_that_never_answers_beside_slow_values_is_waited_for_no_longer() {
         let mut publisher = publisher(&of, &serving, KEYS[0]);
         let asking = world.dialling();
         world.turns_to_rest();
-        world.pace_sends(of.takes, of.every_ms);
+        if slow {
+            world.pace_sends(of.takes, of.every_ms);
+        }
         let from_ms = world.now_ms();
         let (subscriber, heard) = asks_history(&asking, c"demo/late/*", |options| {
             options.query_timeout_ms = of.timeout_ms;
@@ -470,12 +540,7 @@ fn a_cache_that_never_answers_beside_slow_values_is_waited_for_no_longer() {
         }
         let asks = queries.lock().expect("no test failed in it").len();
         assert_ne!(asks, 0, "CONTROL: the silent cache was asked");
-        // Each is heard before the next is put.
-        let by_ms: Vec<u64> = (1..).take(LIVE).map(|nth| nth * EVERY_MS).collect();
-        assert!(
-            at_ms.len() == LIVE && at_ms.iter().zip(&by_ms).all(|(at, by)| at < by),
-            "{at_ms:?}, by {by_ms:?}"
-        );
+        assert_eq!(at_ms.len(), LIVE, "{at_ms:?}");
         world.take_sends_whole();
         for mut query in core::mem::take(&mut *queries.lock().expect("no test failed in it")) {
             z_query_drop(z_query_move(&mut query));
@@ -485,6 +550,7 @@ fn a_cache_that_never_answers_beside_slow_values_is_waited_for_no_longer() {
         let moved = ze_advanced_publisher_move(&mut publisher);
         assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
         world.end([asking, serving]);
+        at_ms
     }
 }
 
