@@ -15,7 +15,7 @@ use crate::config::ConfigState;
 use crate::object_slot::Placed;
 use crate::process_pool::{Held, OpenRefusal};
 use crate::result::ZResult;
-use wz_capi_coop::arena::AnyMemory;
+use wz_capi_coop::arena::{AnyMemory, ArenaRefused};
 use wz_capi_coop::OpenError;
 use wz_session_core::process_limits::{held_rows, taken_rows, ProcessRows};
 
@@ -115,11 +115,16 @@ impl OpenPurpose {
         memory
     }
 
-    /// The code the open answers when the engine refused it, which a plan records the refusal of.
+    /// The code the open answers when the engine refused it, which a plan records the refusal of. The
+    /// memory a measure's open asks is the measure, whose refusal is no word of the system's: it is
+    /// answered and told to no log.
     pub(crate) fn refused(self, refused: &OpenError) -> ZResult {
         #[cfg(feature = "config-plan")]
         if let Some(measure) = self.measure {
             measure.refused(refused);
+        }
+        if !self.opens() && matches!(refused, OpenError::Arena(ArenaRefused::NoMemory { .. })) {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         }
         crate::session::coop_open_refusal(refused)
     }
