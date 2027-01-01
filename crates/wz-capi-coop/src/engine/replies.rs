@@ -190,16 +190,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut why = Dropped::Unread;
         match named {
             LongKeyRead::Long(key) => {
-                let left = self.hand_under_key(held, key, record, &mut |held, named| {
-                    self.hand_reply(
-                        held,
-                        face,
-                        from,
-                        #[cfg(wz_leaves_answers)]
-                        &mut *taken,
-                        named,
-                    );
-                });
+                let left = self.hand_under_key(
+                    held,
+                    key,
+                    record,
+                    super::KeyedHand::new(&mut |held, named| {
+                        self.hand_reply(
+                            held,
+                            face,
+                            from,
+                            #[cfg(wz_leaves_answers)]
+                            &mut *taken,
+                            named,
+                        );
+                    }),
+                );
                 let Some(left) = left else {
                     return;
                 };

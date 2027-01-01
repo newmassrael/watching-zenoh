@@ -778,10 +778,17 @@ use {
 type FacePlane<Abi> =
     wz_session_core::face_plane::FacePlane<CoopLocks, <Abi as EngineCallbacks>::FaceListeners>;
 
-/// What an operation on a query's answer reads, under the session's lock, of the place it writes
-/// to (`Session::write_at_query_place`).
 #[cfg(feature = "queryable")]
-type QueryPlace<'p, L, C, Abi> = dyn FnMut(&EngineState<L, C, Abi>) -> Option<usize> + 'p;
+wz_session_core::thin_fn_mut! {
+    /// What an operation on a query's answer reads, under the session's lock, of the place it
+    /// writes to (`Session::write_at_query_place`).
+    struct QueryPlace<L, C, Abi>: FnMut(core: &EngineState<L, C, Abi>) -> Option<usize>
+    where [
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    ];
+}
 
 /// The declarations of a liveliness subscriber's key no peer is told until it asks, in the order
 /// they are then told: a step's (`own_key::Made::told`), held back while its history is handed.
@@ -9850,11 +9857,22 @@ impl<'c, Abi: EngineCallbacks> RowGoing<'_, 'c, Abi> {
     }
 }
 
-/// How an operation that declares takes back what a link refused, handed what it decided: called under
-/// the hold the refusal is read in, before it is let go of, so nothing else writes the faces what the
-/// operation answers it did not declare.
-type TakeBack<'b, U, L, C, Abi> =
-    &'b mut dyn FnMut(&U, &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>);
+// Address and function (`thin_call`), as are the other borrowed closures of the engine: a
+// `dyn FnMut` links one method table for each closure made one.
+wz_session_core::thin_fn_mut! {
+    /// How an operation that declares takes back what a link refused, handed what it decided:
+    /// called under the hold the refusal is read in, before it is let go of, so nothing else writes
+    /// the faces what the operation answers it did not declare.
+    struct TakeBack<U, L, C, Abi>: FnMut(
+        decided: &U,
+        core: &mut EngineState<L, C, Abi>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) where [
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    ];
+}
 
 /// The [`TakeBack`] of an operation that has one: `None` for one that takes nothing back.
 type TakesBack<'b, U, L, C, Abi> = Option<TakeBack<'b, U, L, C, Abi>>;
@@ -10258,11 +10276,19 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     send: core::mem::ManuallyDrop<Option<SendHeld<'a>>>,
 }
 
-/// Who a record goes on to once its key is said whole (`Session::hand_under_key`), with the hold it
-/// was read under.
 #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
-type KeyedHand<'a, 'h, 'f, L, C, Abi> =
-    dyn FnMut(LiveCore<'h, L, C, Abi>, &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>) + 'a;
+wz_session_core::thin_fn_mut! {
+    /// Who a record goes on to once its key is said whole (`Session::hand_under_key`), with the
+    /// hold it was read under.
+    struct KeyedHand<'h, 'r, L, C, Abi>: FnMut(
+        held: LiveCore<'h, L, C, Abi>,
+        named: &wz_session_core::driver_loop::InPlaceRecord<'_, 'r>,
+    ) where [
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    ];
+}
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LiveCore<'a, L, C, Abi>
@@ -24487,10 +24513,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             true
         };
-        let _ = self.write_at_query_place(row.generation, &OwnMsg::Through(&turn), &mut |_| {
-            self.plane
-                .with_holds(|holds| holds.place_of(row.generation, row.rid))
-        });
+        let _ = self.write_at_query_place(
+            row.generation,
+            &OwnMsg::Through(&turn),
+            QueryPlace::new(&mut |_| {
+                self.plane
+                    .with_holds(|holds| holds.place_of(row.generation, row.rid))
+            }),
+        );
         raised.get()
     }
 
@@ -25052,10 +25082,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_told_at_once))]
             let refused = self.tell_faces_owed(core, &mut legs);
             #[cfg(not(wz_told_at_once))]
-            if let Some(take_back) = takes_back.filter(|_| refused) {
+            if let Some(mut take_back) = takes_back.filter(|_| refused) {
                 cold_path();
                 legs.takes_back();
-                take_back(&decided, core, &mut legs);
+                take_back.call(&decided, core, &mut legs);
                 let _ = self.tell_faces_owed(core, &mut legs);
             }
             #[cfg(all(feature = "group", not(wz_told_at_once)))]
@@ -25235,9 +25265,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_back_untold(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        take_back: TakeBack<'_, (), L, C, Abi>,
+        mut take_back: TakeBack<'_, (), L, C, Abi>,
     ) {
-        take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
+        take_back.call(&(), core, &mut Legs::untold(self.unheld_tx()));
     }
 
     /// [`Self::planned_with`] of an operation on `key` whose declaration fails whole where a link
@@ -27723,26 +27753,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Taken back as an undeclaration takes it, whose retraction each destination the
                 // decision told it is told, a group among them: its key's declaration, which went
                 // first, goes with the row that holds it where no other does.
-                Some(&mut |declared: &Result<
-                    (DeclaredEntity, bool, EntityRow),
-                    DeclareRefusal,
-                >,
-                           core,
-                           legs| {
-                    if let Ok((entity, _, _)) = declared {
-                        let going = &mut refused.borrow_mut();
-                        let _ = self.take_row(
-                            core,
-                            legs,
-                            entity.row,
-                            None,
-                            self.joins(),
-                            going,
-                            #[cfg(all(feature = "router", feature = "open-plan"))]
-                            &mut retired.borrow_mut(),
-                        );
-                    }
-                }),
+                Some(TakeBack::new(
+                    &mut |declared: &Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal>,
+                          core,
+                          legs| {
+                        if let Ok((entity, _, _)) = declared {
+                            let going = &mut refused.borrow_mut();
+                            let _ = self.take_row(
+                                core,
+                                legs,
+                                entity.row,
+                                None,
+                                self.joins(),
+                                going,
+                                #[cfg(all(feature = "router", feature = "open-plan"))]
+                                &mut retired.borrow_mut(),
+                            );
+                        }
+                    },
+                )),
             )
         };
         // The row it was made in and its id, and the word the port names it by.
@@ -30347,10 +30376,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut place);
+        let stale = self.write_at_query_place(
+            generation,
+            &OwnMsg::Reply(&reply),
+            QueryPlace::new(&mut place),
+        );
         #[cfg(wz_owes_answers)]
         let stale = if reply.reads && stale == Some(false) && reply.lacked() {
-            self.reply_lacks_room(&reply, &mut place)
+            self.reply_lacks_room(&reply, QueryPlace::new(&mut place))
         } else {
             stale
         };
@@ -30623,10 +30656,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         generation: u64,
         own: &OwnMsg<'_, L, C, Abi>,
-        place: &mut QueryPlace<'_, L, C, Abi>,
+        mut place: QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
         let mut core = self.live_to_send()?;
-        let Some(at) = place(&core.0) else {
+        let Some(at) = place.call(&core.0) else {
             return Some(false);
         };
         #[cfg(feature = "group")]
@@ -30672,10 +30705,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         generation: u64,
         own: &OwnMsg<'_, L, C, Abi>,
-        place: &mut QueryPlace<'_, L, C, Abi>,
+        mut place: QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
         let held = self.live()?;
-        let Some(at) = place(&held.0) else {
+        let Some(at) = place.call(&held.0) else {
             return Some(false);
         };
         #[cfg(feature = "group")]
@@ -30714,7 +30747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         generation: u64,
         own: &OwnMsg<'_, L, C, Abi>,
-        place: &mut QueryPlace<'_, L, C, Abi>,
+        mut place: QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         {
@@ -30728,7 +30761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let written = self.live_on_link(|core, tx| {
-            let Some(at) = place(core) else {
+            let Some(at) = place.call(core) else {
                 return Ok(false);
             };
             #[cfg(feature = "group")]
@@ -31253,13 +31286,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             released: core::cell::Cell::new(false),
             took: core::cell::Cell::new(false),
         };
-        let answered = self.write_at_query_place(generation, &OwnMsg::End(&end), &mut |_| {
-            let ended = due(true);
-            // A query with no row was answered already: its turn holds no reply of the link.
-            let at = ended.at?;
-            end.owed_at.set(ended.due.map(|_| at));
-            Some(at)
-        });
+        let answered = self.write_at_query_place(
+            generation,
+            &OwnMsg::End(&end),
+            QueryPlace::new(&mut |_| {
+                let ended = due(true);
+                // A query with no row was answered already: its turn holds no reply of the link.
+                let at = ended.at?;
+                end.owed_at.set(ended.due.map(|_| at));
+                Some(at)
+            }),
+        );
         // A Final still in its row, as its link had no room for it or no leg was written for it,
         // marks its face as owed it, for the walk of what the links are owed.
         if let Some(at) = end.owed_at.get().filter(|_| !end.took.get()) {
@@ -31307,17 +31344,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_holds_in_call)]
             held: core::cell::Cell::new(false),
         };
-        let answered = self.write_at_query_place(generation, &OwnMsg::End(&end), &mut |_| {
-            #[cfg(wz_holds_in_call)]
-            end.held.set(
-                self.plane
-                    .with_holds(|holds| holds.has_held(generation, rid)),
-            );
-            let ended = due.call();
-            end.owes.set(ended.due);
-            end.short.set(ended.short);
-            ended.at
-        });
+        let answered = self.write_at_query_place(
+            generation,
+            &OwnMsg::End(&end),
+            QueryPlace::new(&mut |_| {
+                #[cfg(wz_holds_in_call)]
+                end.held.set(
+                    self.plane
+                        .with_holds(|holds| holds.has_held(generation, rid)),
+                );
+                let ended = due.call();
+                end.owes.set(ended.due);
+                end.short.set(ended.short);
+                ended.at
+            }),
+        );
         match answered {
             // The session a step ended has no link to send on: its hold is let go of alone.
             None => {
@@ -32754,7 +32795,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 failed
             },
-            Some(&mut |_, core, legs| take_back(core, legs)),
+            Some(TakeBack::new(&mut |_, core, legs| take_back(core, legs))),
         );
         match asked {
             Some((false, AtWrite::Told)) => Ok(()),
@@ -34881,7 +34922,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
             }
         };
-        let Some((held, at_write)) = self.planned_back(keyexpr, decide, Some(&mut take_back))
+        let Some((held, at_write)) =
+            self.planned_back(keyexpr, decide, Some(TakeBack::new(&mut take_back)))
         else {
             return Err(Declined::Closed);
         };
@@ -37585,7 +37627,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'h, L, C, Abi>,
         key: wz_session_core::key_arena::LongKey,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-        hand: &mut KeyedHand<'_, 'h, 'f, L, C, Abi>,
+        mut hand: KeyedHand<'_, 'h, 'f, L, C, Abi>,
     ) -> Option<LiveCore<'h, L, C, Abi>> {
         // SAFETY: the text is written by nothing and stands until `key` is given back below, which is
         // after the hand returned; what a hand is lent it keeps no longer than its call, as the frame's
@@ -37594,7 +37636,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = Some(held);
         record.under_key(text, &mut |named| {
             if let Some(held) = held.take() {
-                hand(held, named);
+                hand.call(held, named);
             }
         });
         match &held {

@@ -1,9 +1,11 @@
 title = "the waits for room: one wait over one list of rooms"
 design = "docs/size/steps/release-growth.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["room-wait-row"]
 families = ["transport","publish-tx"]
 cases = ["*"]
 owner = "size-030"
 # Part R2 of the note. No estimate: the net growth against the bodies of 0.2.0 is small (2,269 B).
 deletes = ["Session::pump_wait","Session::passes_until_room","Session::sleep_on_what_is_named","Session::legs_until_room","LinkRooms::room_within"]
+# Folded into room-wait-row (R3 of size-030-structural.md).
