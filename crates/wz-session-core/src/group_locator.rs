@@ -45,6 +45,8 @@ use crate::locator_grammar::{
     endpoint_config, read_link_config, span_in, span_text, split_byte, LinkKey, LinkKeys,
     LinkWords, StreamBuffers, VALUE_SEPARATOR,
 };
+#[cfg(not(feature = "multicast-locator-keys"))]
+use crate::locator_grammar::{split_once_byte, KEY_SEPARATOR};
 #[cfg(feature = "stream-socket-buffers")]
 use crate::locator_grammar::{SO_RCVBUF, SO_SNDBUF};
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the interface a `udp/` endpoint's link is
@@ -279,10 +281,7 @@ impl UdpGroup {
             }
         }
         #[cfg(not(feature = "multicast-locator-keys"))]
-        if let Some(key) = [LinkKey::Ttl, LinkKey::Bind, LinkKey::Dscp]
-            .into_iter()
-            .find(|key| words.get(*key).is_some())
-        {
+        if let Some(key) = SEND_KEYS.into_iter().find(|key| words.get(*key).is_some()) {
             return Err(GroupLocatorError::KeyNotCarried(key.name()));
         }
         #[cfg(feature = "multicast-locator-keys")]
@@ -405,6 +404,10 @@ impl<'a> UdpEndpoint<'a> {
     }
 }
 
+/// The keys of the sending socket, which a build reads with `multicast-locator-keys` alone.
+#[cfg(not(feature = "multicast-locator-keys"))]
+const SEND_KEYS: [LinkKey; 3] = [LinkKey::Ttl, LinkKey::Bind, LinkKey::Dscp];
+
 /// The keys of a `udp/` endpoint's config read under `rule`: zenoh-pico's link's (`iface`,
 /// `tout`, `join`; `vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @
 /// `#define UDP_CONFIG_JOIN_KEY 0x03`), and the three of `multicast-locator-keys` where the
@@ -485,8 +488,8 @@ fn read_udp<'a>(
 
 /// Name in the log each key of `endpoint`, a group's to join or, with `scouts`, a scout's to ask, that
 /// is read for neither: those of its metadata, of which a group's link reads none
-/// ([`EndpointView::tell_unread_metadata`]), and of its config ([`EndpointView::admits_keys`]).
-/// Once, where it is opened.
+/// ([`EndpointView::tell_unread_metadata`]), and of its config ([`EndpointView::admits_keys`]), one of
+/// the sending socket with what the build would read it with. Once, where it is opened.
 pub fn tell_unread_keys(endpoint: &str, scouts: bool) {
     let parts = read_endpoint(endpoint);
     parts.tell_unread_metadata();
@@ -504,7 +507,31 @@ pub fn tell_unread_keys(endpoint: &str, scouts: bool) {
     } else {
         group_keys(PairRule::OF_THE_BUILD)
     };
-    parts.admits_keys(keys, &|pair| keys.reads(pair));
+    parts.admits_keys(keys, &|pair| {
+        keys.reads(pair) || tells_send_key(&parts, pair)
+    });
+}
+
+/// Whether `pair`, which the build does not read, is of a key of the sending socket, named in the log
+/// here with the capability that reads it: a member that sends from a port its endpoint states, or so it
+/// reads, sends from one of the host's.
+#[cfg(not(feature = "multicast-locator-keys"))]
+fn tells_send_key(parts: &EndpointView<'_>, pair: &str) -> bool {
+    let key = split_once_byte(pair, KEY_SEPARATOR).map_or(pair, |(key, _)| key);
+    let told = SEND_KEYS.into_iter().any(|send| send.name() == key);
+    if told {
+        let locator = parts.locator;
+        crate::diag_warn!(
+            "the endpoint {locator}: the key `{key}` is passed over, unread: a build with \
+             multicast-locator-keys reads it"
+        );
+    }
+    told
+}
+
+#[cfg(feature = "multicast-locator-keys")]
+fn tells_send_key(_: &EndpointView<'_>, _: &str) -> bool {
+    false
 }
 
 /// Read `endpoint` as a `udp/` endpoint by `rule`, the preset's: the one reading of a group's

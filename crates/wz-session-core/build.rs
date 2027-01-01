@@ -444,7 +444,7 @@ fn main() {
     }
 
     // Whether a message to a group may leave in one datagram with the JOIN ahead of it
-    // (`SessionLinkActions::lay_join_of_list`): a build whose sessions name a group's keys by a list,
+    // (`SessionLinkActions::lay_join_saying`): a build whose sessions name a group's keys by a list,
     // the members of which have a node beside them open its transport anew.
     println!("cargo:rustc-check-cfg=cfg(wz_lays_ahead)");
     if data_send

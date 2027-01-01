@@ -281,8 +281,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         {
             let sender = wz_session_core::wire_id::entity_sender(said.token_id);
-            let node =
-                super::group_at(&held.0.faces, face.at()).and_then(|group| group.node_tag(sender));
+            let node = super::group_at(&held.0.faces, face.at())
+                .and_then(|group| group.node_tagged(sender));
             let said = |node| tables(&held.0.app).said_already(get, face.at(), node);
             if node.is_some_and(said) {
                 return;
