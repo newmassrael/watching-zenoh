@@ -4642,6 +4642,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         let keyexpr = record.keyexpr;
+        // Its options are read below where the build has one that asks more of a leg.
+        let _ = put;
         let FacesToSend {
             named: _,
             reached,
