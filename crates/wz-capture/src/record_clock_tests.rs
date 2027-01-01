@@ -1305,12 +1305,17 @@ fn other_traffic(wire: &mut Wire) {
     wire.packets.push(packet);
 }
 
-/// A low-to-high segment of `wire`'s connection with the flags `flags`.
-fn flagged(wire: &mut Wire, seq: u32, flags: u8, payload: &[u8]) {
+/// A segment of `wire`'s connection with the flags `flags`, low to high, or
+/// back when `reverse` is set.
+fn flagged(wire: &mut Wire, seq: u32, flags: u8, payload: &[u8], reverse: bool) {
     let index = wire.instants.len();
     let ns = at(index);
     wire.instants.push(Some(ns));
-    let mut packet = tcp_packet(seq, payload);
+    let mut packet = if reverse {
+        tcp_packet_reverse(seq, payload)
+    } else {
+        tcp_packet(seq, payload)
+    };
     // The flags byte of the TCP header, past the Ethernet and IPv4 headers.
     packet[14 + 20 + 13] = flags;
     wire.d
@@ -1339,13 +1344,13 @@ fn a_flow_never_read_as_zenoh_does_not_hold_the_settled_instant() {
 /// after all is stamped no earlier than an instant already answered.
 #[test]
 fn a_unit_the_settled_instant_passed_is_stamped_no_earlier_than_it() {
-    let unit = framed_keepalive();
+    let unit = framed_frame(0);
     let mut wire = Wire::new();
-    wire.send(&unit[..2]); // packet 0: the first unit of the flow begins
+    wire.send(&unit[..3]); // packet 0: the first unit's message begins
     other_traffic(&mut wire); // packet 1
     let answered = wire.d.settled_ns().expect("two packets with instants");
     assert_eq!(answered, at(1));
-    wire.send(&unit[2..]); // packet 2: it completes
+    wire.send(&unit[3..]); // packet 2: it completes
     let stamps: Vec<Option<u64>> = wire.d.flows()[0]
         .frames()
         .iter()
@@ -1382,7 +1387,7 @@ fn an_ended_direction_does_not_hold_the_settled_instant() {
         let seq = wire.seq();
         wire.send(&unit[..2]); // packet 1: a unit begins
         assert_eq!(wire.d.settled_ns(), Some(at(1)));
-        flagged(&mut wire, seq + 2, flags, &[]); // packet 2
+        flagged(&mut wire, seq + 2, flags, &[], false); // packet 2
         other_traffic(&mut wire); // packet 3
         assert_eq!(wire.d.settled_ns(), Some(at(3)), "flags {flags:#x}");
     }
@@ -1397,8 +1402,24 @@ fn a_fin_ahead_of_a_hole_leaves_the_settled_instant_held() {
     wire.send(&unit); // packet 0
     let hole = wire.seq();
     wire.put(hole + unit.len() as u32, &unit, false, true); // packet 1: held
-    flagged(&mut wire, hole + 2 * unit.len() as u32, 0x11, &[]); // packet 2
+    flagged(&mut wire, hole + 2 * unit.len() as u32, 0x11, &[], false); // packet 2
     assert_eq!(wire.d.settled_ns(), Some(at(1)));
+    flagged(&mut wire, 5000, 0x11, &[], true); // packet 3: the other side too
+    assert_eq!(wire.d.settled_ns(), Some(at(3)), "the connection is closed");
+}
+
+/// A WebSocket direction looking for its framing holds nothing.
+#[test]
+fn a_websocket_direction_that_lost_its_framing_does_not_hold_the_settled_instant() {
+    let client_open = b"GET / HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\n\r\n";
+    let server_open = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+    let mut wire = Wire::new();
+    wire.send(client_open); // packet 0
+    wire.reply(server_open); // packet 1
+    wire.reply(&[0x83, 0x00]); // packet 2: a reserved opcode
+    other_traffic(&mut wire); // packet 3
+    assert!(wire.d.flows()[0].ws_accounting().desyncs > 0);
+    assert_eq!(wire.d.settled_ns(), Some(at(3)));
 }
 
 /// A capture that has ended reads nothing more.
@@ -1444,6 +1465,23 @@ fn a_serial_message_is_stamped_by_the_packet_its_frame_began_in() {
     let mut d = serial_reads(&[&frame[..2], &frame[2..], &frame]);
     d.finish();
     assert_eq!(serial_stamps(&d), [Some(at(0)), Some(at(2))]);
+}
+
+/// A first frame spread over several reads, with other traffic between them,
+/// keeps the packet it began in.
+#[test]
+fn a_first_serial_frame_keeps_the_instant_of_its_first_read() {
+    let frame = serial_keepalive();
+    let (head, rest) = frame.split_at(2);
+    let (middle, tail) = rest.split_at(1);
+    let mut d = serial_reads(&[head]);
+    let other = udp_packet([10, 0, 0, 3], 4000, [10, 0, 0, 4], 4001, b"elsewhere");
+    d.push_packet_at_nanos(LINKTYPE_ETHERNET, 1, Some(at(1)), &other);
+    d.push_packet_at_nanos(SERIAL_LINKTYPE, 2, Some(at(2)), middle);
+    d.push_packet_at_nanos(SERIAL_LINKTYPE, 3, Some(at(3)), tail);
+    assert_eq!(d.settled_ns(), Some(at(0)));
+    d.finish();
+    assert_eq!(serial_stamps(&d), [Some(at(0))]);
 }
 
 /// A serial line holds the settled instant only for a frame it has not yet
@@ -1526,10 +1564,10 @@ fn a_segment_held_ahead_of_a_hole_holds_the_settled_instant_at_its_own_packet() 
     assert_eq!(unit_two, Some(at(1)));
 }
 
-/// Bytes a flow holds while it cannot yet tell what it is are still to be read,
-/// so they hold the settled instant at the packet of the first of them.
+/// Bytes a flow holds while it cannot yet tell what it is were read as no zenoh
+/// yet, so they hold the settled instant back no longer.
 #[test]
-fn bytes_held_while_the_flow_is_undecided_hold_the_settled_instant() {
+fn bytes_held_while_the_flow_is_undecided_do_not_hold_the_settled_instant() {
     let mut wire = Wire::new();
     wire.send(b"GE"); // packet 0: the start of an HTTP upgrade
     wire.send(b"T"); // packet 1: still one
@@ -1537,7 +1575,7 @@ fn bytes_held_while_the_flow_is_undecided_hold_the_settled_instant() {
         wire.d.flows()[0].framing(),
         crate::Framing::Undecided
     ));
-    assert_eq!(wire.d.settled_ns(), Some(at(0)));
+    assert_eq!(wire.d.settled_ns(), Some(at(1)));
 }
 
 /// A WebSocket message whose frame is still arriving holds the settled instant
