@@ -6,6 +6,8 @@
 //! to send.
 
 use super::*;
+#[cfg(all(feature = "replay-cache", wz_owes_answers))]
+use crate::engine::answered::chain_of;
 #[cfg(feature = "replay-cache")]
 use crate::engine::answered::PutBegins;
 #[cfg(all(
@@ -15,6 +17,8 @@ use crate::engine::answered::PutBegins;
     feature = "multicast-beside-unicast"
 ))]
 use crate::engine::direct::GroupsBehind;
+#[cfg(all(feature = "replay-cache", wz_owes_answers))]
+use wz_session_core::after_answer::LinkRun;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
@@ -2051,9 +2055,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &|| self.a_link_up(),
         ) {
             PutBegins::Ordinary => {}
-            PutBegins::OfRun => return self.put_to_come_again(make),
-            #[cfg(wz_owes_answers)]
-            PutBegins::ToLink => return self.put_to_link(make),
+            PutBegins::OfRun => return self.put_of_a_run(make),
             #[cfg(wz_owes_answers)]
             PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::ComesBack)),
         }
@@ -2083,81 +2085,92 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The put `make` makes, one of a run that puts what its program held back for an answer
-    /// (`answered::Answered::run`).
+    /// (`answered::Answered::run`), sent where the run stands for the link its query came by to that
+    /// link alone (`answered::Answered::narrow`).
     #[cfg(feature = "replay-cache")]
     #[cold]
     #[inline(never)]
-    fn put_to_come_again(&self, make: impl FnOnce() -> FilteredPut) -> FilteredPut {
-        match make() {
-            FilteredPut::Sent(sent) => {
-                #[cfg(wz_owes_answers)]
-                let sent = if sent == Ok(0) && self.answered.went_nowhere(self.told_link_up()) {
-                    Err(FanoutError::LinkLost)
-                } else {
-                    sent
-                };
-                FilteredPut::Sent(self.answered.end_put(sent))
-            }
-            // Its door makes it again by its options.
-            FilteredPut::NotPlain => {
-                self.answered.leave_put();
-                FilteredPut::NotPlain
-            }
-            FilteredPut::Suppressed => {
-                #[cfg(wz_owes_answers)]
-                {
-                    let lost = self.answered.lost(|faces| self.puts_links_went(faces));
-                    if let Some(faces) = self.answered.drop_put() {
-                        self.leave_puts(&faces, self.answered.sender());
-                    }
-                    if lost {
-                        return FilteredPut::Sent(Err(FanoutError::LinkLost));
-                    }
-                }
-                #[cfg(not(wz_owes_answers))]
-                self.answered.leave_put();
-                FilteredPut::Suppressed
-            }
-        }
-    }
-
-    /// The put `make` makes, one of a run that stands for the link its query came by, sent there alone
-    /// (`answered::Answered::narrow`).
-    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-    #[cold]
-    #[inline(never)]
-    fn put_to_link(&self, make: impl FnOnce() -> FilteredPut) -> FilteredPut {
-        let stands = |place, generation| self.stands_for(place, generation);
-        let put = if self.answered.link_stands(stands) {
+    fn put_of_a_run(&self, make: impl FnOnce() -> FilteredPut) -> FilteredPut {
+        #[cfg(wz_owes_answers)]
+        let link = self.answered.link_here();
+        #[cfg(wz_owes_answers)]
+        let put = if link.is_none_or(|run| self.run_link_stands(run)) {
             make()
         } else {
             FilteredPut::Sent(Err(FanoutError::LinkLost))
         };
-        let (sent, suppressed) = match put {
-            FilteredPut::Sent(sent) => (sent, false),
-            // Its door makes it again by its options.
-            FilteredPut::NotPlain => {
-                self.answered.leave_put();
-                return FilteredPut::NotPlain;
-            }
-            FilteredPut::Suppressed => {
-                self.answered.untaken();
-                (Ok(0), true)
-            }
+        #[cfg(not(wz_owes_answers))]
+        let put = make();
+        self.answered.leave_put();
+        // Its door makes it again by its options.
+        if put == FilteredPut::NotPlain {
+            return put;
+        }
+        #[cfg(wz_owes_answers)]
+        let put = match link {
+            Some(run) => self.end_put_to_link(run, put),
+            None => self.end_put_of_a_run(put),
         };
-        // A link that ended under the put took it into nothing its peer reads, though a session that
-        // passes such a link over says it went.
-        let sent = self.answered.end_put_to_link(sent, |place, generation| {
-            stands(place, generation) && self.link_sends(place)
-        });
+        put
+    }
+
+    /// What the caller of `put`, one of a run that puts to every link, is told once it ended.
+    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    #[inline(always)]
+    fn end_put_of_a_run(&self, put: FilteredPut) -> FilteredPut {
+        if let FilteredPut::Sent(sent) = put {
+            let up = sent != Ok(0) || self.told_link_up();
+            return FilteredPut::Sent(self.answered.end_put(sent, up));
+        }
+        let (lost, faces) = (self.answered).drop_put(|faces| self.puts_links_went(faces));
+        if let Some(faces) = faces {
+            self.leave_puts(&faces, crate::engine::room_wait::COMES_BACK);
+        }
+        if lost {
+            FilteredPut::Sent(Err(FanoutError::LinkLost))
+        } else {
+            put
+        }
+    }
+
+    /// What the caller of `put`, one made for the link `run` stands for alone, is told once it ended.
+    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    #[inline(always)]
+    fn end_put_to_link(&self, run: &LinkRun, put: FilteredPut) -> FilteredPut {
+        let sent = if let FilteredPut::Sent(sent) = put {
+            sent
+        } else {
+            run.misses();
+            Ok(0)
+        };
+        let told = if run.lacked() {
+            Err(FanoutError::ComesBack)
+        } else if !(self.run_link_stands(run) && self.link_sends(run.at().0)) {
+            // A link that ended under the put took it into nothing its peer reads, though a session
+            // that passes such a link over says it went.
+            Err(FanoutError::LinkLost)
+        } else {
+            sent.inspect(|_| run.made())
+        };
         // Not sent now, it goes on with no chain a run before began of it.
-        if let Some((faces, sender)) = self.answered.chain_left() {
+        if run.take_chain() {
+            let (faces, sender) = chain_of(run);
             self.leave_puts(&faces, sender);
         }
-        match sent {
-            Ok(_) if suppressed => FilteredPut::Suppressed,
-            sent => FilteredPut::Sent(sent),
+        match told {
+            Ok(_) => put,
+            lost => FilteredPut::Sent(lost),
         }
+    }
+
+    /// Whether the link `run` stands for stands still.
+    // Out of line: asked before the put is made and after.
+    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    #[cold]
+    #[inline(never)]
+    fn run_link_stands(&self, run: &LinkRun) -> bool {
+        let (place, generation) = run.at();
+        !run.is_last() && self.stands_for(place, generation)
     }
 
     /// Nothing took the put under way, though no link refused it: told to the run whose put it is

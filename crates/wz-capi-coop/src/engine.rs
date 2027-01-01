@@ -18062,7 +18062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         answer.answer_found(found, || {
             crate::scout_answer::identity(
                 whatami,
-                transport.wire_zid.as_slice(),
+                transport.wire_zid.as_slice_apart(),
                 transport.port_locators(),
             )
         });
@@ -24223,6 +24223,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "declare",
                 feature = "interest-answer",
                 feature = "lease-beside-read",
+                feature = "listen",
+                feature = "liveliness",
+                feature = "model",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            ),
+            all(
+                wz_lays_on_groups,
+                not(wz_put_marks),
+                feature = "lease-beside-read",
+                feature = "link-facts",
                 feature = "listen",
                 feature = "liveliness",
                 feature = "model",
@@ -34504,14 +34517,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )]
         let mut heard = None;
         #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
-        if names_node(self.zid.as_slice(), node) {
+        if names_node(self.zid.as_slice_apart(), node) {
             let own = tables_mut(&mut core.app).heard_of_face(owner, registry::LOCAL_PLACE, LINK);
             heard = Some(own);
         }
         #[cfg(feature = "listen")]
         for (at, place) in core.faces.placed() {
             let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
-            if !peer.is_some_and(|peer| names_node(peer.as_slice(), node)) {
+            if !peer.is_some_and(|peer| names_node(peer.as_slice_apart(), node)) {
                 continue;
             }
             // The count wraps, so a node came after another where it is less than half of it on.
@@ -34538,7 +34551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if heard.is_some_and(|heard| heard != FaceHeard::Whole) {
                     break;
                 }
-                if !names_node(member.zid.as_slice(), node) {
+                if !names_node(member.zid.as_slice_apart(), node) {
                     continue;
                 }
                 let every_one_asked =
@@ -34560,7 +34573,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = since;
         if since.is_none() {
             // What this session answers itself crosses no link that loses it.
-            let own = names_node(self.zid.as_slice(), node);
+            let own = names_node(self.zid.as_slice_apart(), node);
             return heard != Some(FaceHeard::InPart) && (own || heard != Some(FaceHeard::Holed));
         }
         if heard == Some(FaceHeard::BehindACall) {
@@ -34640,7 +34653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 && core.faces.placed().any(|(at, face)| {
                     let peer = FaceRec::identity(face);
                     peer.is_some_and(|peer| {
-                        wz_session_core::peer_target::names_node(node, peer.zid.as_slice())
+                        wz_session_core::peer_target::names_node(node, peer.zid.as_slice_apart())
                     }) && registry::face_told_all(
                         &face.row,
                         at,

@@ -4629,12 +4629,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cold]
     #[inline(never)]
     fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        if self.keeps_a_chain() {
-            return self.actions.send_message(message, ask);
-        }
+        let offered = self.keeps_a_chain().then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
-        if ask == RoomAsk::Waits {
+        let offered = offered.or_else(|| {
             use wz_session_core::link::{LinkRoom, RoomWait};
+            if ask != RoomAsk::Waits {
+                return None;
+            }
             let queue = &self.actions.params.tx_queue;
             let droppable = message.outbound.droppable(queue);
             let wait = if droppable {
@@ -4650,12 +4651,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let came = link.is_some_and(|link| {
                 link.wait_for_room(Priority::DEFAULT, wait).room != LinkRoom::Congested
             });
-            if came && self.join_if_awaited() {
-                let ask = if droppable { RoomAsk::Spent } else { ask };
-                return self.actions.send_message(message, ask);
-            }
+            (came && self.join_if_awaited()).then_some(if droppable { RoomAsk::Spent } else { ask })
+        });
+        match offered {
+            Some(ask) => self.actions.send_message(message, ask),
+            None => self.actions.refuse_message(message, ask),
         }
-        self.actions.refuse_message(message, ask)
     }
 
     /// How many frames the group's link took, a count that wraps and is no other while it takes
@@ -7230,7 +7231,7 @@ impl<
             let mut beside = core::iter::successors(next(None), |after| next(Some(*after)));
             let first = beside.clone().all(|other| other > row);
             let mut owes = core::iter::once(row).chain(beside.by_ref()).filter(|at| {
-                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice()))
+                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice_apart()))
             });
             (first && owes.next().is_some()).then_some(())
         };

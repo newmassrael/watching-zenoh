@@ -10010,6 +10010,13 @@ mod mutual_room;
 // One program thread's declaration and put reach the wire in its order beside another thread.
 #[cfg(all(feature = "push", feature = "threads", feature = "model"))]
 mod program_order;
+// What tells a program's transport the thread that drives its session from another.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "push",
+    any(feature = "listen", all(feature = "group", wz_face_places))
+))]
+mod program_thread;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]
 mod routed_ping;

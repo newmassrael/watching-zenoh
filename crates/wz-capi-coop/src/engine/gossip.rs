@@ -72,7 +72,7 @@ impl GossipFace {
     /// The face as the gossip's table reads it, the zid borrowed.
     pub(super) fn seen(&self) -> FaceSeen<'_> {
         FaceSeen {
-            zid: self.zid.as_ref().map(SessionZid::as_slice),
+            zid: self.zid.as_ref().map(SessionZid::as_slice_apart),
             whatami_wire: self.whatami_wire,
             remote_bound: self.remote_bound,
         }
@@ -259,7 +259,7 @@ impl SessionGossip {
         };
         let told = self
             .table
-            .dial_ended(dial.zid.as_slice(), usize::from(dial.left));
+            .dial_ended(dial.zid.as_slice_apart(), usize::from(dial.left));
         dial.stands = if dial.left == 0 {
             DialStands::Ended
         } else if told {
@@ -284,7 +284,7 @@ impl SessionGossip {
         let named = self
             .dialling
             .iter_mut()
-            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice() == zid);
+            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice_apart() == zid);
         named.is_some_and(|dial| {
             dial.stands = DialStands::Ended;
             true
@@ -451,7 +451,7 @@ impl SessionGossip {
         let dial = self
             .dialling
             .iter_mut()
-            .find(|dial| dial.zid.as_slice() == zid);
+            .find(|dial| dial.zid.as_slice_apart() == zid);
         dial.is_none_or(|dial| {
             // The node named anew is dialled at every locator it is named with.
             #[cfg(feature = "router")]
@@ -926,7 +926,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         while let Some((zid, left)) = next() {
             if let Some(router) = self.router() {
-                router.name_rest_to_dial(zid.as_slice(), left);
+                router.name_rest_to_dial(zid.as_slice_apart(), left);
             }
         }
     }

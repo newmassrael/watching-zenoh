@@ -103,6 +103,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
                 kind: mid,
                 bytes: payload.len().saturating_sub(at),
                 broken: true,
+                ends_link: false,
             });
         }
         lent?;
@@ -283,6 +284,7 @@ fn lend_next<'f, E: EachRecord<'f>>(
                 kind: mid,
                 bytes,
                 broken: false,
+                ends_link: false,
             });
             each.take_record(WalkedRecord::Skipped)
         }
