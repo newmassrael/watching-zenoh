@@ -462,14 +462,18 @@ fn close_beside_a_thread_that_stands(
     (ends, lease_ms): (PeerEnds, Option<u64>),
     at: usize,
 ) -> Option<CameTo> {
-    let stood = Stood {
-        congestion,
-        meanwhile,
-        ends,
-        lease_ms,
-        at,
-    };
-    in_one_order(move |sim| on_scene(sim, over, stood))
+    in_one_order(move |sim| {
+        // Written here: the gate that reads test sources takes a type named outside the
+        // checker's closure to run its threads on the host.
+        let stood = Stood {
+            congestion,
+            meanwhile,
+            ends,
+            lease_ms,
+            at,
+        };
+        on_scene(sim, over, stood)
+    })
 }
 
 /// All a close waits for, in microseconds.

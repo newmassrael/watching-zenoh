@@ -336,7 +336,7 @@ pub(super) fn in_one_order_of<T: Send + 'static>(
 
 /// Give the calling thread's run a pool of owners of its own (`owned_in_the_search`).
 #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
-fn search_owners() {
+pub(super) fn search_owners() {
     WORLD.with(|world| {
         let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
         world.searched_pool.set(Some(pool));
