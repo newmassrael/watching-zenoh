@@ -413,6 +413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
+        #[cfg(wz_session_turns)] drops: crate::engine::room_wait::Drops<'_>,
     ) -> Result<usize, FanoutError> {
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
@@ -421,6 +422,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keyexpr,
             payload,
             opts,
+            #[cfg(wz_session_turns)]
+            drops,
             #[cfg(feature = "transport-shm")]
             None,
         )
@@ -442,6 +445,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What a put of `opts` that may be dropped came to at the session's own subscribers, the session
+    /// held for the whole of its one wait: handed to none of them and counted lost once, whether one
+    /// wanted it or not, as which do is read under the session alone. One meant for them alone is told
+    /// as a drop is, and one its links were asked as they answered it.
+    #[cfg(all(feature = "local-subscriber", wz_session_turns))]
+    #[cold]
+    #[inline(never)]
+    fn kept_from_own(&self, opts: &PublishOptions) -> Result<usize, FanoutError> {
+        self.count_kept_out(1);
+        if opts.allowed_destination.allows_remote() || !self.tells_drop() {
+            return Ok(0);
+        }
+        Err(FanoutError::HeldConduit)
+    }
+
     /// [`Self::publish_to_subscribers`] once the session and the put's destination admit them.
     /// `given` is what the subscribers alone hold of the buffer the payload lies in: each that keeps
     /// the sample takes a share of it, as of a peer's descriptor, and nothing here reads the payload
@@ -455,10 +473,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
+        #[cfg(wz_session_turns)] drops: crate::engine::room_wait::Drops<'_>,
         #[cfg(feature = "transport-shm")] given: Option<&wz_session_core::link::RxBytes>,
     ) -> Result<usize, FanoutError> {
+        #[cfg(not(wz_session_turns))]
         let Some(held) = self.live() else {
             return self.taken_by_none(opts);
+        };
+        #[cfg(wz_session_turns)]
+        let held = match self.live_in_turn(drops) {
+            Ok(held) => held,
+            Err(crate::engine::room_wait::NoTake::Closed) => return self.taken_by_none(opts),
+            Err(crate::engine::room_wait::NoTake::Held) => return self.kept_from_own(opts),
         };
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
@@ -488,6 +514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: wz_session_core::extshm::ShmSendHandle,
         opts: &PublishOptions,
+        #[cfg(wz_session_turns)] drops: crate::engine::room_wait::Drops<'_>,
     ) -> Result<usize, FanoutError> {
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
@@ -503,9 +530,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None
         };
         let Some(view) = view else {
-            return self.hand_to_subscribers(keyexpr, payload.bytes(), opts, None);
+            return self.hand_to_subscribers(
+                keyexpr,
+                payload.bytes(),
+                opts,
+                #[cfg(wz_session_turns)]
+                drops,
+                None,
+            );
         };
         drop(payload);
-        self.hand_to_subscribers(keyexpr, &view, opts, Some(&view))
+        self.hand_to_subscribers(
+            keyexpr,
+            &view,
+            opts,
+            #[cfg(wz_session_turns)]
+            drops,
+            Some(&view),
+        )
     }
 }

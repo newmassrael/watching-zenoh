@@ -33,6 +33,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     Fresh<'a, L, C, Abi>
 {
     /// [`Session::live`], for a put decided before anything else reads it.
+    #[cfg(not(wz_session_turns))]
     #[inline(always)]
     pub(in crate::engine) fn live(session: &'a Session<L, C, Abi>) -> Option<Self> {
         session.live().map(Self)

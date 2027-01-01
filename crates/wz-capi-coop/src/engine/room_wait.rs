@@ -360,7 +360,11 @@ pub(super) enum NoTake {
 }
 
 /// The one wait of a leg that may be dropped; `None` for one that may not be.
-#[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
+#[cfg(any(
+    wz_face_writes,
+    wz_session_turns,
+    all(feature = "push", wz_dial_alone, not(wz_one_link))
+))]
 pub(super) type Drops<'w> = Option<&'w DropWait>;
 
 #[cfg(all(
