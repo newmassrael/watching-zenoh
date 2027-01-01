@@ -299,34 +299,9 @@ impl WindowsTcpSocket {
     }
 
     /// [`Self::connect_ended`], waiting up to `wait_us` for the connection to end; `u64::MAX`
-    /// bounds no wait, which a `TIMEVAL` cannot say.
+    /// bounds no wait.
     fn connect_ended_within(&self, wait_us: u64) -> (bool, bool) {
-        let mut made = ws::FD_SET {
-            fd_count: 1,
-            fd_array: [0; 64],
-        };
-        made.fd_array[0] = self.socket;
-        let mut failed = ws::FD_SET {
-            fd_count: 1,
-            fd_array: [0; 64],
-        };
-        failed.fd_array[0] = self.socket;
-        let wait = ws::TIMEVAL {
-            tv_sec: i32::try_from(wait_us / 1_000_000).unwrap_or(i32::MAX),
-            tv_usec: i32::try_from(wait_us % 1_000_000).unwrap_or(0),
-        };
-        let bound: *const ws::TIMEVAL = if wait_us == u64::MAX {
-            core::ptr::null()
-        } else {
-            &wait
-        };
-        // SAFETY: two live sets of one socket each, and a live timeout or none; the first argument
-        // is ignored by Winsock.
-        let ready = unsafe { ws::select(0, core::ptr::null_mut(), &mut made, &mut failed, bound) };
-        if ready <= 0 {
-            return (false, false);
-        }
-        (made.fd_count > 0, failed.fd_count > 0)
+        super::select_to_write(self.socket, wait_us)
     }
 
     /// The error a connection begun without waiting ended with (`SO_ERROR`), 0 when it was made.

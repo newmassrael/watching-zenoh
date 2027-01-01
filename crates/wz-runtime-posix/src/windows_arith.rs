@@ -2,13 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The pure arithmetic of the Windows host: a `FILETIME` as the time since the Unix epoch the
-//! session core's wall clock reads, and what a TCP peer took of the bytes its connection sent.
+//! session core's wall clock reads, what a TCP peer took of the bytes its connection sent, and what
+//! the flags of a poll say of a stream a send waits on.
 //!
 //! Plain integers the Win32 calls return, with no Win32 in sight, so a Linux build compiles and
 //! tests the rules and a Windows build uses them: a rule checked only on a Windows runner would
 //! be checked once, at the end.
 
 use core::sync::atomic::{AtomicU32, Ordering};
+
+use wz_runtime_coop::stream_link::WriteWake;
 
 /// 100 ns `FILETIME` intervals between 1601-01-01 and 1970-01-01.
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
@@ -29,6 +32,23 @@ pub(crate) fn filetime_since_unix_epoch(intervals: u64) -> Option<(u64, u32)> {
 /// A `FILETIME`'s two 32-bit halves as the one count of 100 ns intervals they spell.
 pub(crate) fn filetime_intervals(low: u32, high: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
+}
+
+/// What ended a wait of a send for its stream, whose poll told `told`: `room` are the flags of a
+/// stream that takes bytes or has failed, and `input` those of input. Room comes before either of
+/// the others, and a flag of neither is the peer's end of its half, which Winsock tells (`POLLHUP`)
+/// whatever was asked, where a POSIX host tells it only of a connection both ends ended. So it is no
+/// room: a stream it is told of alone may take nothing for as long as its peer reads nothing.
+pub(crate) fn woke_to_write(told: i16, room: i16, input: i16) -> WriteWake {
+    if told == 0 {
+        WriteWake::Spent
+    } else if told & room != 0 {
+        WriteWake::Room
+    } else if told & input != 0 {
+        WriteWake::Input
+    } else {
+        WriteWake::PeerLeft
+    }
 }
 
 /// The fewest bytes a shut window opens by, of a peer whose receive buffer holds 128 or more: half the
@@ -192,6 +212,26 @@ mod tests {
             filetime_since_unix_epoch(FILETIME_UNIX_EPOCH + 1_000_000_000 * FILETIME_PER_SECOND),
             Some((1_000_000_000, 0))
         );
+    }
+
+    /// A stream whose peer ended its half is told of by that alone while it has no room, and by its
+    /// room once it has some or has failed, whether or not input was asked for. The flags are
+    /// `winsock2.h`'s. Turned red by an end of the peer's half read as room, which a full stream's
+    /// writer would take for leave to write for as long as the peer reads nothing.
+    #[test]
+    fn a_peers_ended_half_is_no_room() {
+        const ERR: i16 = 0x1;
+        const HUP: i16 = 0x2;
+        const WRITE: i16 = 0x10;
+        const READ: i16 = 0x100;
+        let told = |flags| woke_to_write(flags, WRITE | ERR, READ);
+        assert_eq!(told(0), WriteWake::Spent);
+        assert_eq!(told(HUP), WriteWake::PeerLeft);
+        assert_eq!(told(HUP | READ), WriteWake::Input);
+        assert_eq!(told(HUP | WRITE), WriteWake::Room);
+        assert_eq!(told(HUP | ERR), WriteWake::Room, "the write reports it");
+        assert_eq!(told(READ | WRITE), WriteWake::Room);
+        assert_eq!(woke_to_write(HUP, WRITE | ERR, 0), WriteWake::PeerLeft);
     }
 
     #[test]
