@@ -19141,6 +19141,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.start_link_replay(at, now_us / 1000, peer_hat);
         #[cfg(not(wz_initial_final))]
         self.start_replay(at, now_us / 1000);
+        #[cfg(wz_tokens_first)]
+        self.owe_tokens_first(at);
     }
 
     #[cfg(feature = "listen")]

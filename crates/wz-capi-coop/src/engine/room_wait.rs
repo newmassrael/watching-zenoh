@@ -1699,12 +1699,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(found_none) = self.takes.found_no_room.take() {
             found_none();
         }
-        // The faces that hold the send back behind a topology list are written it and asked again,
-        // before a sender that waits for no room is refused: where another thread wrote the list
-        // since the pass found it owed, none is left to write, and the link has the room the send
+        // The faces that hold the send back behind what their peers are told first are written it and
+        // asked again, before a sender that waits for no room is refused: where another thread wrote
+        // it since the pass found it owed, none is left to write, and the link has the room the send
         // was held back from.
-        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-        if self.tell_lists(&no_room) || (self.waits_for_no_room() && self.gossips()) {
+        #[cfg(wz_holds_sends)]
+        if self.tell_first(&no_room) || (self.waits_for_no_room() && self.tells_first()) {
             let again = Again::outside_the_lines(no_room, false);
             no_room = self.pass_over(mark, wait, (false, false), &again, &mut pass);
             if no_room.is_empty() {
@@ -1908,8 +1908,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(again) = again else {
                 return PassesEnded::Done;
             };
-            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
-            self.tell_lists(&no_room);
+            #[cfg(wz_holds_sends)]
+            self.tell_first(&no_room);
             #[cfg(wz_holds_chains)]
             self.tell_untold(&untold);
             let found = self.pass_over(
@@ -2136,6 +2136,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.rooms.sleep_a_look(left_us);
         #[cfg(not(wz_behind_waiters))]
         super::wait_owed(self.rooms.waits(), None, left_us);
+    }
+
+    /// Write each of `faces`, where a send found no room, what its peer is told first
+    /// (`Replays::sends_first_at`), its list behind the older faces' (`Self::tell_older_lists`):
+    /// whether any was owed some. A send held behind that alone finds its room once it is written, so
+    /// it writes it as an operation that stands behind the declarations writes those, and waits for
+    /// no turn of the reader: it may be the reader's own.
+    #[cfg(all(wz_holds_sends, wz_send_waits, not(wz_one_link)))]
+    #[inline(never)]
+    fn tell_first(&self, faces: &DroppedOn) -> bool {
+        let (mut owed, mut from) = (false, 0);
+        while let Some(at) = faces.next_from(from) {
+            from = at.saturating_add(1);
+            if !self.live().is_some_and(|mut live| live.0.ask_first(at)) {
+                continue;
+            }
+            #[cfg(feature = "gossip")]
+            if !owed {
+                self.tell_older_lists(None);
+            }
+            owed = true;
+            // A place the program keeps across its own calls (`transmit-hold`) is tried.
+            #[cfg(all(wz_tokens_first, wz_plans))]
+            {
+                #[cfg(wz_transmit_hold)]
+                let wait = self
+                    .transmit_holder
+                    .load(core::sync::atomic::Ordering::Acquire)
+                    == 0;
+                #[cfg(not(wz_transmit_hold))]
+                let wait = true;
+                let _ = self.write_told_of(at, wait, None);
+            }
+            #[cfg(all(wz_tokens_first, not(wz_plans)))]
+            self.write_told_at(at);
+        }
+        owed
+    }
+
+    /// Whether the session tells a peer anything its sends stand behind
+    /// (`Replays::sends_first_at`): one that gossips, or holds a token.
+    #[cfg(all(wz_holds_sends, wz_send_waits, not(wz_one_link)))]
+    fn tells_first(&self) -> bool {
+        self.live().is_some_and(|live| {
+            #[cfg(feature = "gossip")]
+            if live.0.engine.gossip.is_some() {
+                return true;
+            }
+            !super::tables(&live.0.app).tokens().is_empty()
+        })
     }
 
     /// Whether a link of `untold` (`Self::untold_of`), read before the wait at hand, was told its

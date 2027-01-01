@@ -284,6 +284,23 @@ impl OwedWalk {
         })
     }
 
+    /// The walk of the next token the face is owed past the place `from`, which it moves past that
+    /// token, ahead of whatever else the face is owed ([`Self::ahead`]). `None` where it is owed none.
+    // Out of line, for the stack: what the token tells is read and let go of here, and made again by
+    // the walk.
+    #[inline(never)]
+    pub fn token_ahead<F: RowCallbacks, P: Storage>(
+        tables: &SessionTables<F, P>,
+        at: usize,
+        face: ToldFace,
+        telling: Telling,
+        from: &mut usize,
+    ) -> Option<Self> {
+        let mut said: Option<Told<'_>> = None;
+        let row = tables.next_untold_token(at, face, telling, from, &mut said)?;
+        Self::ahead(tables, at, face, telling, row)
+    }
+
     /// The next change the face is owed, written in `change`, and what it is owed for, with the
     /// key expression's message that goes in its frame. `change` is left `None` for a thing owed that
     /// tells a link nothing. `Err` where the walk ended, which [`Self::ends`] is to tell the tables.

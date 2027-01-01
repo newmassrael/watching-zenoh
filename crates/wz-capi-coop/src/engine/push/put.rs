@@ -5502,9 +5502,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (failed, fate) = self.send_alone(legs.leg, alone, how, legs.sender);
         #[cfg(wz_keeps_puts)]
         let fate = if fate == LegFate::NoRoom
-            && alone.actions.chains_held()
-            && self.keep_put(at, legs.leg, &alone.actions, false, legs.wait)
-        {
+            && self
+                .keeps_behind(legs, &alone.actions, again)
+                .is_some_and(|behind| {
+                    self.keep_put(at, legs.leg, &alone.actions, behind, legs.wait)
+                }) {
             LegFate::Took
         } else {
             fate
@@ -5522,11 +5524,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed
     }
 
+    /// Whether a put the link of `actions` found no room for after the passes `again` names may be laid
+    /// for it (`Self::keep_put`), and as which: one past one frame while its peer was not told the
+    /// end of its declarations, or any that may be dropped while it was not told what it is told first
+    /// (`Replays::sends_first_at`), once the put itself found no room to tell it. `None` where neither
+    /// stands, and no other send asks for more than the first of the two.
+    #[cfg(wz_keeps_puts)]
+    #[cold]
+    #[inline(never)]
+    fn keeps_behind(
+        &self,
+        legs: &UnheldLegs<'_, '_>,
+        actions: &LinkActions<C, SinkOf<L>>,
+        again: Option<&Again>,
+    ) -> Option<bool> {
+        #[cfg(wz_holds_sends)]
+        if legs.droppable && again.is_some() && actions.sends_held() {
+            return Some(true);
+        }
+        let _ = (legs, again);
+        actions.chains_held().then_some(false)
+    }
+
     /// The leg of `legs` on the link of `alone`, the face's at place `at`, for which puts are laid:
     /// `None` where it is sent as any other is, none of its priority left before it, and else what it
     /// came to, told to the put's wait and report. A put stands behind every one laid for the end of the
-    /// link's declarations (`Self::keep_put`), whoever makes it and however short it is, laid as they are
-    /// while that end is owed and the ring has room, so no value overtakes one put before it. Under the
+    /// link's declarations, or for what its peer is told first (`Self::keep_put`), whoever makes it and
+    /// however short it is, laid as they are while that is owed and the ring has room, so no value overtakes one put before it. Under the
     /// face's send place, which the caller holds.
     #[cfg(wz_put_rings)]
     #[cold]
@@ -5540,7 +5564,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(Option<FanoutError>, LegFate)> {
         let actions = &alone.actions;
         #[cfg(wz_keeps_puts)]
-        if actions.chains_held() {
+        let waits = actions.chains_held();
+        #[cfg(all(wz_keeps_puts, wz_holds_sends))]
+        let waits = waits || actions.sends_held();
+        #[cfg(wz_keeps_puts)]
+        if waits {
             let (failed, fate) = if self.keep_put(at, legs.leg, actions, true, legs.wait) {
                 (None, LegFate::Took)
             } else if how != FaceSend::Spent {
