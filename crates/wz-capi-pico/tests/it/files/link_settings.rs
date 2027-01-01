@@ -912,7 +912,7 @@ mod cooperative {
         use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
 
         let _program = crate::programs::admit();
-        let rows = u32::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
+        let rows = u16::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
         let holding = |max_members| zext_link_settings_t {
             max_members,
             ..session_statement()
