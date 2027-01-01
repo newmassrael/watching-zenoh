@@ -353,8 +353,10 @@ fn a_node_that_asks_as_it_joins_is_told_the_verbatim_keys_too() {
                     if let DeclareVariantIn::CodecZenohDeclSubscriber(said) = &declare.body {
                         let (_, text) = id_and_suffix(&said.keyexpr.body);
                         let to = match declare.interest_id.as_option() {
+                            None => &mut unasked,
                             Some(asked) if *asked == u64::from(id) => &mut answered,
-                            _ => &mut unasked,
+                            // The session answers its own asks too.
+                            Some(_) => return,
                         };
                         to.push(text.unwrap_or_default().to_owned());
                     }
