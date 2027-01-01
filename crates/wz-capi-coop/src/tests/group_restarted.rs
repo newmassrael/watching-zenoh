@@ -24,7 +24,7 @@ use super::group_stack::{member_config, Network, Turns, GROUP};
     feature = "push"
 ))]
 use super::group_wire::{beacon, hand_in};
-use super::group_wire::{hand_in_from, params, walk_datagram, Ask};
+use super::group_wire::{hand_in_from, params, vle, walk_datagram, Ask};
 
 mod life;
 
@@ -84,7 +84,7 @@ fn join_of(id: u8, lease_ms: u64, next: u64) -> Vec<u8> {
     };
     let at = join.len() - patch - 2;
     assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
-    join[at..at + 2].fill(u8::try_from(next).expect("a number of one byte"));
+    join.splice(at..at + 2, [vle(next), vle(next)].concat());
     join
 }
 
@@ -2075,7 +2075,7 @@ mod at_addresses {
         let mut wrong = Vec::new();
         for kind in KINDS {
             for answers in [true, false] {
-                for starts in [[7_000_000, 900_000_000], [900_000_000, 7_000_000], [0, 0]] {
+                for starts in [[7_000_000, 90_000_000], [90_000_000, 7_000_000], [0, 0]] {
                     let case = format!("{kind:?}, answers {answers}, from {starts:?}");
                     let mut world = opens(kind);
                     let mut nodes =
