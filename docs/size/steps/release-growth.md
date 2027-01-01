@@ -107,6 +107,39 @@ The only part with an estimate is R3. The rest of the group family's +38,906 is 
 five switches off, 198,144 - 73,216 = 124,928 B remain on Windows; R1 goes with the switches and is not
 counted again.
 
+### 4.1 A later reading: the text as it stands against 0.2.0
+
+A second reading, of the x64 Windows text at 893ee4e977f8 against 92d19565c30, puts the growth at
++129,984 B (1,705,846 to 1,835,830). By family: group +25,132, sending +24,224, the step +23,803,
+queries +14,021, unattributed +8,735, declarations +8,294, receiving +6,667, key ids +6,084; the
+channels fell 8,200. A family here is not one of section 2's.
+
+The same reading names large bodies that duplicate work the library already does elsewhere, whether
+they grew since 0.2.0 or not. Each figure is an upper bound and they overlap. What was checked of
+them here, on the Linux MT symbols of section 1:
+
+| candidate | upper bound | what was checked | order |
+|---|---:|---|---|
+| group step and its dispatcher, over the one the links have | 48k | R4: zenoh-pico read, design written, 55,428 B of old bodies counted, the code on another branch | 1 |
+| five loops of their own (`lead_read`, `owner_turn`, `run_task`, `seat_wait`, `own_pass`) over `row_step` | 47k | by name with `row_step`: 35,137 B against 47,810 at 0.2.0, so no growth to recover; no design | after R4 |
+| replay and "told" walks as one walk of what a link is owed | 72k | not read | unplaced |
+| waits for room made at each call (R2) | 34k | mostly bodies that moved; zenoh-pico not read | 2 |
+| a separate DTLS port | 31k | not separable by symbol name: the session's generic bodies name the port type | unplaced |
+| two readers of locator text | 23k | the bodies whose names say locator are 11,504 B, and one grammar already serves them; the figure was not reproduced | unplaced |
+| the repeated-push cache | 23k | taking it out costs speed, which the target forbids; it did not grow (-746) | not proposed |
+| listen code in programs that never listen | 42k an image | a static link's matter: the shared library exports every call | not for this artifact |
+
+R3 loses the place it had as the one estimate to act on. Its thirteen `ask_*` bodies read 13,937 B
+against 14,624 at 0.2.0, and every get already leaves by one of them (`ask`), as zenoh-pico's by
+`_ze_advanced_subscriber_run_query` (`vendor/zenoh-pico/src/api/advanced_subscriber.c`). The
+17,524 of the table above counts asks beside them that were not read again.
+
+**The first replacement is R4**, the only one with the pico reading, a design, a counted deletion and
+code written. Its target: the 55,428 B of old bodies gone, and no body of the old group beside the
+machine. Its net on the delivered form is not known until the machine is in it: the machine's own
+reading was +38,828 B on the Windows verdict image, and a partial one +16,883, which are not the same
+images or bytes as the 55,428 and are not subtracted from it here.
+
 ## 5. Not a replacement of code, and decided elsewhere
 
 - Linux: the delivered form is built with `capi-nostd.toml` alone. It loads `.eh_frame` and
