@@ -75,7 +75,7 @@ Of one member (`GroupMemberKnowledge`):
 | `LateCancels` | a number that follows the one held takes back the doubt of a late JOIN | a token told gone that stands (`NoneCut`) |
 | `OlderKept` | but not the end of the lines of a life before that one | a line of a dead life held as one of the member that is back (`BackAtOnce`) |
 | `FramesProve` | the life a JOIN begins is proved by a frame of it and by no other JOIN, so the numbers held before it are kept till then | a token told gone that stands, behind two JOINs that came late (`NoneCut`) |
-| `BeginsEnds` | a JOIN a life begins with ends what the life held before said, whatever number it states: a life states none as it begins that was heard of it | a token of the life that is over told for good, where the numbers of the next follow its (`Buried`) |
+| `BeginsEnds` | a JOIN a life begins with ends what the life held before said, whatever number it states: a life states none as it begins that was heard of it | a token of the life that is over held after that JOIN (`BeganAfresh`), and told for good where the numbers of the next follow its (`Buried`) |
 | `EndedAsked` | and the one held is asked if it goes on, the JOIN having come behind a word of its own life | its token told gone and never again (`Returns`) |
 | `BeatEnds` | a member that gives no whole answer is asked no more | asks without end (`Rests`) |
 | `HoleKeepsBeat` | a hole does not set the beat back | more asks than a beat has within its lease (`RestsApart`) |
@@ -190,7 +190,7 @@ Of the store (`GroupRowStore`):
   as well, where the datagram its life begins with is heard (`_began_alike`).
 - **The datagram a life begins with, late.** Of a node that says no number of its life, one that comes
   behind a word of its own life reads as that of the next. Its tokens are told gone, and told again as it
-  is heard next and asked (`EndedAsked`). Behind another JOIN alone it ends nothing.
+  is heard next and asked (`EndedAsked`).
 - **What a node said by another address.** A JOIN that says the first number there is says it of its own
   address. A node heard first by one address, that said a token by another where it was lost, is not
   asked (`_first_elsewhere`).
