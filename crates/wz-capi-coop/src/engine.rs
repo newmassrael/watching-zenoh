@@ -5264,6 +5264,11 @@ pub(crate) struct Takes {
     /// another thread may take that place before the look (`direct`, `Session::look`).
     #[cfg(all(feature = "std", any(wz_face_places, wz_dial_alone)))]
     pub(crate) before_ended_look: AfterBringUp,
+    /// What a test runs once, on the thread a close left its rest to, as that one let go of the session's
+    /// lock and before it goes on with the close: another thread that waits for the lock may take it there
+    /// (`Session::take_up`).
+    #[cfg(all(feature = "std", wz_close_hands_on))]
+    pub(crate) before_close_goes_on: AfterBringUp,
     /// What a test runs once, on the thread whose look took a lost joined link out of its face's
     /// links, the face's send place let go of and the link's parts not paid yet, the session held:
     /// a send on another thread that waited for the place may take it there (`direct`,
@@ -5954,6 +5959,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.ring_keeper();
         }
         if left & left_to_holder::CLOSE != 0 {
+            #[cfg(all(test, feature = "std"))]
+            Takes::run_once(&self.takes.before_close_goes_on);
             self.finish_the_close();
         }
     }

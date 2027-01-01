@@ -93,11 +93,35 @@ pub(super) fn take_of_links() -> Vec<String> {
     feature = "threads"
 ))]
 pub(super) fn never_left(least: usize, ended: bool) -> usize {
+    left(least, ended).0
+}
+
+/// [`never_left`], and the bytes the same warnings say a stream took and its peer's host did not
+/// acknowledge.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "model",
+    feature = "listen",
+    feature = "push",
+    feature = "threads"
+))]
+pub(super) fn left(least: usize, ended: bool) -> (usize, usize) {
     let said = take_of_links();
+    let taken = said
+        .iter()
+        .filter_map(|line| line.split_once(" bytes the stream took were not acknowledged"))
+        .map(|(told, _)| {
+            let bytes = told
+                .rsplit(' ')
+                .next()
+                .and_then(|word| word.parse::<usize>().ok());
+            bytes.unwrap_or_else(|| panic!("how many were not acknowledged: {told}"))
+        });
+    let unacknowledged = taken.sum::<usize>();
     let counts = said
         .iter()
         .filter_map(|line| line.split_once(" never left"));
-    counts
+    let never_left = counts
         .map(|(told, why)| {
             let mut numbers = told
                 .split(' ')
@@ -114,7 +138,8 @@ pub(super) fn never_left(least: usize, ended: bool) -> usize {
             );
             count
         })
-        .sum()
+        .sum();
+    (never_left, unacknowledged)
 }
 
 /// A thread that asked for no warnings is kept none, though another test's thread installed the
