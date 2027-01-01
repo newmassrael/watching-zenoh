@@ -342,7 +342,8 @@ impl World {
 /// A get one of whose peers' links has no room to the end of the request's wait is asked of the
 /// other alone, and told so once behind the other's answer; in a session that tells no cut, by its
 /// end alone. One whose link has room again within the wait is asked of both and told nothing, as
-/// is one asked before the link filled, which are the CONTROLs. Turned red by an issue that takes
+/// is one asked before the link filled, or left in a link that was not yet found full
+/// (`StreamFlow::write_frame`), which are the CONTROLs. Turned red by an issue that takes
 /// the leg back and leaves the get answered (`GetSend::cut_by`).
 #[test]
 fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
@@ -361,14 +362,22 @@ fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
             world.sim.withhold_room(slow);
             #[cfg(not(wz_in_place))]
             world.fill_unwaited(&[0]);
+            // A send that ends in its call leaves a message that may be dropped, as the Interest of a
+            // liveliness get is, in a link it did not find full, for the peer to read.
+            let waits = !cfg!(wz_in_place) || matches!(asks, Asks::Get | Asks::Querier);
             let waited = Rc::new(Cell::new(false));
             let gives = Rc::clone(&waited);
-            world.sim.beside_withheld_room(move || {
-                gives.set(true);
-                room_again(slow);
-            });
+            if waits {
+                world.sim.beside_withheld_room(move || {
+                    gives.set(true);
+                    room_again(slow);
+                });
+            }
             let (issued, told) = asks.ask(&world.engine);
-            assert!(waited.get(), "CONTROL: {case}: it waits for the full link");
+            assert_eq!(waited.get(), waits, "CONTROL: {case}: the full link");
+            if !waits {
+                world.sim.give_room(slow);
+            }
             assert_eq!(issued, Ok(2), "CONTROL: {case}: room within the wait");
             assert_eq!(world.end(&told).1, Vec::<Vec<u8>>::new(), "CONTROL: {case}");
 
