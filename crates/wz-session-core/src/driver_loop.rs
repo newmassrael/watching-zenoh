@@ -3752,6 +3752,45 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
         feature = "storage-profile"
     )
 ))]
+impl<'f, F: EventSink + ?Sized, K> LentRecords<'_, 'f, F, K> {
+    /// Whether the sink takes `one`, a record the walk read to step over, all the same
+    /// ([`takes_late`]); one it does not is passed over ([`pass_over`]). Of no kind: one body for each
+    /// consumer, out of every kind's read.
+    #[cold]
+    #[inline(never)]
+    fn takes_unlent(&mut self, one: crate::network_message::WalkedRecord<'_, 'f>) -> bool {
+        #[cfg(all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "codec-declare"
+        ))]
+        if takes_late(one, self.place, &mut *self.on_event) {
+            return true;
+        }
+        self.may_stop |= pass_over(one, self.place);
+        false
+    }
+}
+
+#[cfg(any(
+    all(
+        feature = "codec-frame",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        any(
+            all(feature = "session-slot", not(feature = "alloc")),
+            feature = "alloc"
+        )
+    ),
+    all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    )
+))]
 impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<'f>
     for LentRecords<'_, 'f, F, K>
 {
@@ -3783,25 +3822,8 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     ) -> Result<(), crate::parse_error::InboundParseError> {
         // A walk that lends nothing has read the record to step over it, but for a key that came late.
         let lends = self.lends;
-        if !lends {
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile",
-                feature = "codec-declare"
-            ))]
-            let taken = takes_late(one, self.place, &mut *self.on_event);
-            #[cfg(not(all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile",
-                feature = "codec-declare"
-            )))]
-            let taken = false;
-            if !taken {
-                self.may_stop |= pass_over(one, self.place);
-                return Ok(());
-            }
+        if !lends && !self.takes_unlent(one) {
+            return Ok(());
         }
         // One place makes the record and hands it on, whichever column it goes on with. A record
         // left is handed once its read has returned (`Self::asked_read`).
