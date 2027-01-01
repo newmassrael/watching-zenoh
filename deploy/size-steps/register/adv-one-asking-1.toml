@@ -1,0 +1,17 @@
+title = "a history's asking noted by one body, and its silence and end by two of Attempt"
+design = "docs/size/steps/size-030-structural.md"
+section = "R4"
+status = "branch"
+branch = "size-030-asking-0101"
+change = "I717206288578e14f88532b83af0fe8e5c20472fb"
+families = ["advanced"]
+cases = ["*"]
+owner = "size-030"
+# Step 1 of adv-one-asking. Judged with the replacement, at adv-one-asking.
+# Read: the two methods of Attempt and the node count (2df592029d over 2204fc0c8f, which differ by no
+# other code): api +48, ship -16, pdef +0, nostd +0 B. A method inlined into both its callers leaves
+# both bodies in the image.
+# Read, confounded (another commit in the same files between the two readings): the fold of
+# note_asking_every into note_asking, on the three bodies it touched, ship -133, api -157 B.
+# Static RAM +0. Stack and instructions not measured; SourceState's size not measured.
+deletes = ["State::note_asking_every"]

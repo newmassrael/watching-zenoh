@@ -219,9 +219,11 @@ touch a line, so a refactor that moved a repair's code takes its share. A subjec
 is counted as a repair; that is a proxy, and the shares of single commits are rough. ST was not
 attributed.
 
-Of the 85,462 B, 67,307 lie in the files below. The other 18,155 were not read: thin_call.rs
-2,174 (3 added lines, so its growth is copies of code written elsewhere), padding 3,976, and the rest
-in files under 2,100 B each.
+The 85,462 B above is net: files grew by 139,179 and others shrank by 53,717. The files below are
+growing ones and hold 67,307 of the 139,179, 48 %. The other 71,872 were not read: thin_call.rs 2,174
+(3 added lines, so its growth is copies of code written elsewhere), padding 3,976, and 65,722 in
+files under 2,100 B each. The shares below are of what was read; against all the growth the `fix`
+commits' 43,143 is 31 %, and neither figure is a share of the net.
 
 | file (MT B) | growth | `fix` commits | other |
 |---|---:|---:|---:|
