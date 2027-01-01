@@ -164,7 +164,7 @@ pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_round_phase_t = 255;
 /// the library filled, so a program built against a later struct reads a field only when it lies
 /// under it.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct zext_replay_sample_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
@@ -175,17 +175,15 @@ pub struct zext_replay_sample_t {
     /// The judge's verdict, valid only for the call and never null; zero but its `struct_size` when
     /// `judged` is false. Pointed at, so a member it grows by moves none of this struct's.
     pub verdict: *const zext_e2e_verdict_t,
-    /// That publisher's zenoh id, zero past `zid_len`.
-    pub zid: [u8; ZID_MAX],
-    /// How many bytes of `zid` name the publisher a reply came from; 0 for a live sample.
-    pub zid_len: u8,
+    /// The node a reply came from, all zero where it is not known, as for a live sample.
+    pub node: z_id_t,
     /// True for a reply of a replay, false for a live sample.
     pub from_replay: bool,
     /// True when the judge judged it; false when the stream the subscriber was made with is not
     /// one the receiver judges in.
     pub judged: bool,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 3],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
@@ -195,11 +193,10 @@ const _: () = {
     assert!(offset_of!(zext_replay_sample_t, frame) == WORD);
     assert!(offset_of!(zext_replay_sample_t, len) == 2 * WORD);
     assert!(offset_of!(zext_replay_sample_t, verdict) == 3 * WORD);
-    assert!(offset_of!(zext_replay_sample_t, zid) == 4 * WORD);
-    assert!(offset_of!(zext_replay_sample_t, zid_len) == 16 + 4 * WORD);
-    assert!(offset_of!(zext_replay_sample_t, from_replay) == 17 + 4 * WORD);
-    assert!(offset_of!(zext_replay_sample_t, judged) == 18 + 4 * WORD);
-    assert!(offset_of!(zext_replay_sample_t, reserved) == 19 + 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, node) == 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, from_replay) == 16 + 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, judged) == 17 + 4 * WORD);
+    assert!(offset_of!(zext_replay_sample_t, reserved) == 18 + 4 * WORD);
     assert!(size_of::<zext_replay_sample_t>() == 16 + 5 * WORD);
 };
 
@@ -640,7 +637,7 @@ impl Outlet {
     // One body for a live sample, a reply and a held sample: each site inlined the verdict and the sample
     // written for the program over again.
     #[inline(never)]
-    fn hand_on(&mut self, frame: &[u8], from: Option<&[u8]>, now: Option<u32>) {
+    fn hand_on(&mut self, frame: &[u8], from: Option<[u8; ZID_MAX]>, now: Option<u32>) {
         let Some(callback) = self.callback.as_ref() else {
             return;
         };
@@ -651,24 +648,18 @@ impl Outlet {
             Ok(verdict) => (to_c(&verdict), true),
             Err(_) => (zext_e2e_verdict_t::default(), false),
         };
-        let mut sample = zext_replay_sample_t {
+        let sample = zext_replay_sample_t {
             struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
             verdict: &verdict,
             from_replay: from.is_some(),
             judged,
-            zid_len: 0,
-            reserved: [0; core::mem::size_of::<usize>() - 3],
-            zid: [0; ZID_MAX],
+            node: z_id_t {
+                id: from.unwrap_or([0; ZID_MAX]),
+            },
+            reserved: [0; core::mem::size_of::<usize>() - 2],
         };
-        if let Some(zid) = from {
-            for (to, byte) in sample.zid.iter_mut().zip(zid) {
-                *to = *byte;
-            }
-            // A row's zenoh id is at most `ZID_MAX` bytes.
-            sample.zid_len = zid.len() as u8;
-        }
         let handing = Handing {
             callback,
             sample: &sample,
@@ -700,9 +691,9 @@ impl State {
         }
     }
 
-    /// The zenoh id of the publisher a row holds, padded as `z_id_t` lays it out, and its length;
-    /// `None` for a free row.
-    fn zid_of(&self, slot: usize) -> Option<([u8; ZID_MAX], usize)> {
+    /// The zenoh id of the publisher a row holds, padded as `z_id_t` lays it out; `None` for a free
+    /// row.
+    fn zid_of(&self, slot: usize) -> Option<[u8; ZID_MAX]> {
         let zid = self.round.as_ref()?.zid(slot);
         if zid.is_empty() {
             return None;
@@ -711,12 +702,12 @@ impl State {
         for (to, from) in padded.iter_mut().zip(zid) {
             *to = *from;
         }
-        Some((padded, zid.len()))
+        Some(padded)
     }
 
     /// The publisher a row holds, as a get addresses it; `None` for a free row.
     fn ask_of(&self, slot: usize) -> Option<Ask> {
-        let (zid, _) = self.zid_of(slot)?;
+        let zid = self.zid_of(slot)?;
         Some(Ask { slot, zid })
     }
 
@@ -794,7 +785,7 @@ impl Shared {
         if round.reply(slot, now) == ReplyFate::Late {
             return;
         }
-        let Some((zid, zid_len)) = state.zid_of(slot) else {
+        let Some(zid) = state.zid_of(slot) else {
             return;
         };
         let Some(joining) = state.join(Some(slot), payload) else {
@@ -811,7 +802,7 @@ impl Shared {
                 state.dropped.duplicates = state.dropped.duplicates.saturating_add(1);
             }
             Admission::Stale => state.dropped.stale = state.dropped.stale.saturating_add(1),
-            Admission::Judge => state.outlet.hand_on(frame, zid.get(..zid_len), now),
+            Admission::Judge => state.outlet.hand_on(frame, Some(zid), now),
         }
     }
 

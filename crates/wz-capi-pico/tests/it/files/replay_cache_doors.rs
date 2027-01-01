@@ -50,6 +50,7 @@ use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK}
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
+use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
     z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t, z_publisher_loan,
     z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
@@ -108,7 +109,7 @@ struct Got {
     judged: bool,
     counter: u64,
     status: u8,
-    zid_len: u8,
+    node: [u8; 16],
 }
 
 type Seen = Arc<Mutex<Vec<Got>>>;
@@ -135,7 +136,7 @@ unsafe extern "C" fn on_sample(sample: *const SampleEvent, context: *mut c_void)
         judged: sample.judged,
         counter: verdict.counter,
         status: verdict.status,
-        zid_len: sample.zid_len,
+        node: sample.node.id,
     });
 }
 
@@ -432,7 +433,9 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
         first.serve();
         let got = listener.wait(&world, "the first ring", |got| replays(got).len() >= 3);
         assert_eq!(replays(&got), vec![1, 2, 3], "oldest first");
-        assert!(got.iter().all(|g| g.judged && g.zid_len > 0));
+        let node = z_info_zid(z_session_loan(&*first.session));
+        assert_ne!(node.id, [0; 16]);
+        assert!(got.iter().all(|g| g.judged && g.node == node.id));
         assert_eq!(got[0].status, ZEXT_E2E_FIRST);
         assert_eq!(got[1].status, ZEXT_E2E_OK);
         assert_eq!(got[2].status, ZEXT_E2E_OK);
@@ -464,7 +467,7 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
                 judged: true,
                 counter: 4,
                 status: ZEXT_E2E_OK,
-                zid_len: 0,
+                node: [0; 16],
             }
         );
 

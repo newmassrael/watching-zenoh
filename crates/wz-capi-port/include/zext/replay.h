@@ -334,13 +334,12 @@ typedef struct zext_replay_sample_t {
   size_t len;
   const zext_e2e_verdict_t *verdict; /* never NULL; zero but its struct_size
                                         when judged is false */
-  uint8_t zid[16];              /* its zenoh id in the layout of z_id_t, zero
-                                   past zid_len */
-  uint8_t zid_len;              /* the replying publisher; 0 when live */
+  z_id_t node;                  /* the node a reply came from, all zero where
+                                   it is not known, as for a live sample */
   bool from_replay;             /* a reply; false for a live sample */
   bool judged;                  /* false when stream is none the receiver
                                    has */
-  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_replay_sample_t;
 
 /* The options of a subscriber, read by zext_replay_subscriber_storage_size and
