@@ -260,7 +260,7 @@ overhead: on the server's two whole cores a team of 2 runs 2 callbacks at once, 
 to 4. With 4.1 to 4.3 alone the 1 us cell is predicted to LOSE (4.5).
 
 **The structural replacement.** With 4.3's ownership the owners are no longer the session's:
-one pool of owners serves every session of the process, as upstream runs every link's receive
+one pool of owners serves the sessions of the process, each owner one session at a time, as upstream runs every link's receive
 task of every session on one runtime of the process (`commons/zenoh-runtime/src/lib.rs` @
 `pub static ref ZRUNTIME_POOL: ZRuntimePool = ZRuntimePool::new();`, the task spawned on its
 receive runtime at `io/zenoh-transport/src/unicast/universal/link.rs` @
@@ -300,20 +300,22 @@ With the pool the threads are at most one a session plus the pool's width, whate
   their seats. A session's read a driver of the library's makes (`arm_driven_team`) gives its
   faces to the pool as the library's read task does; a read a program's own driver makes
   (`arm_driven_reader`) reads its faces alone, its driver's contract.
-- *Made as needed.* No owner is made at a start. The seat gives an established face to the pool;
-  the pool makes an owner where every owner made holds a face and the width allows one more, and
-  gives the face to the owner holding fewest otherwise. An owner that has held no face for one
-  linger ends and gives its thread back, so a process with no face established holds no owner, and
-  a session's close gives back what its start took.
-- *One set an owner, many sessions in it.* An owner's readiness set (4.3) holds faces of any
-  session, each under a key naming the session's place in the pool's register and the face's row.
+- *Made at the open.* The first open of a session that gives its faces makes the owners the width
+  names; they stand until the last such session closes, and none is made after an open, whatever a
+  callback does. The seat gives an established face to the pool, which chooses its owner.
+- *One session an owner at a time.* An owner serves one session, and holds in its readiness set
+  (4.3) faces of that session alone, so no value of a session stands behind a callback of another.
+  A face goes to the owner of its session that holds fewest, one that serves none among them. A
+  session no owner serves takes one that another session has beside a second of its own, in no turn;
+  that owner gives the faces it held back to their seat before it turns a face again. Where every
+  session served has one owner, the next session's faces stay with its seat, which reads them on
+  the session's own thread, as zenoh-pico's read task reads its session
+  (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_zp_unicast_read_task_fn(void *ztu_arg`).
   A turn of a face takes that face's session lock alone, in the form 4.1 leaves it; the pool's own
-  lock is taken to give, take back or move a face, never per message. The lock order is the
+  lock is taken to begin a turn, give or take back a face, never per message. The lock order is the
   session's, then its reader's, then the pool's. An owner's wait is bounded by the earliest due of
-  the faces it holds, of whichever session. The per-face state an owner kept to itself (the face's
-  wait entry, whether it is fresh) moves into the session's row, so a face can change owners. A
-  session's registration holds the session's engine only while one of its faces is owned, so the
-  pool never keeps a closed session standing.
+  the faces it holds. A session's registration holds the session's engine only while one of its
+  faces is owned, so the pool never keeps a closed session standing.
 - *Of one kind.* The pool's sets are of the kind the first set made is: the kernel's on a Unix
   host, the sockets' events on Windows. A set refuses to hold a handle of another stack's (its
   hold answers `false`), and a face it refuses stays with its seat; a session whose stack makes no
@@ -350,22 +352,21 @@ With the pool the threads are at most one a session plus the pool's width, whate
    callback in flight on another owner waits for it, as zenoh-pico's close waits for the callbacks
    in flight; one whose callback waits in turn for the stopping thread deadlocks as a join of
    today's team would.
-2. *A callback that blocks stops one owner, not the sessions behind it.* An owner marks when its
+2. *A callback that blocks stops the link it was called for.* An owner marks when its
    turn began and clears it when the turn ends, and turns each face it holds under a claim of its
    own, so the read slots of its other faces are free while one face's callback runs. While any
    owner is in a turn, the owners that hold no face bound their waits by the stall bound (an owner
    holding faces waits for them alone, so a stuck turn costs its waits nothing); one that finds an
-   owner in the same turn at two looks takes the stuck owner's faces whose read slots are free:
-   each out of the stuck set and into its own, its mark moved, under the pool's lock, the face's
-   read slot held over the move. At a turn's begin, where every other owner running is in a turn,
-   the width allows one more, and another owner runs or the turning one holds two faces or more,
-   the pool makes a spare owner, which holds nothing and watches. The stuck owner, when its callback returns, reads its faces again from
-   the marks and finds the moved ones gone. So a session whose callback blocks holds the face it is
-   on and nothing else: every other session's faces go on while fewer owners than the width are
-   stuck. With as many stuck as the width (one, on a host of one CPU or a width named 1), every
-   face waits, as every receive task waits on upstream's runtime when all its workers are in a
-   callback. Making an owner past the width for a stuck one (as tokio's `block_in_place` does)
-   is not part of this.
+   owner in the same turn at two looks gives the stuck owner's faces whose read slots are free back
+   to the seat of their session (`OwnerPool::shed`): each out of the stuck set and its mark released,
+   under the pool's lock, the face's read slot held over it. The seat gives them to another owner of
+   the session, or reads them itself where it has none. The stuck owner is given no face until its
+   next turn, at which it reads its faces again from the marks and finds those gone. So a session
+   whose callbacks block holds the links they were called for and nothing else, of whatever count,
+   and no other session waits for any of them. A callback that blocks on a session's seat, where the
+   session has no owner or had them all in callbacks, holds the faces the seat keeps, as one of
+   zenoh-pico's holds its session's; no owner is made for either, past the width or within it (as
+   tokio's `block_in_place` does).
 3. *A thread the host does not give refuses nothing.* The read task's start makes the seat only,
    so its one refusal stays the seat's (`NoThread`), as today. Where the pool asks the host for
    an owner and gets none, the face goes to the owner holding fewest; where the pool has no owner
@@ -397,18 +398,25 @@ one whose program opens fewer sessions at once: with the pool its threads are on
 the pool's width, so 64 holds 48 sessions with their read tasks.
 
 *A stuck turn.* An owner's turn is stuck once another owner has seen it at one count of turns for
-two of the watchers' waits (`STALL_MS`), on the host's monotonic clock (`Seen::look`). Counted in
-looks instead, an owner holding faces, which looks at every wake of its own, judged a turn stuck
-whose two looks came within a short turn, and took its faces: the two faces of a round trip then
+two of the watchers' waits (`STALL_MS`), on the clock of the session the turn is in (`Seen::look`).
+Counted in looks instead, an owner holding faces, which looks at every wake of its own, judged a turn
+stuck whose two looks came within a short turn, and took its faces: the two faces of a round trip then
 lay on one owner, each side's waits counted twice. The owners are built only for a host's target
 (POSIX or Windows), whose stacks are the ones that make readiness sets.
 
 *A marked wait.* A callback that knows it is about to wait for what another face brings marks its
-owner blocked (`wz_capi_coop::mark_wait_in_callback`, a guard held for the wait): the owner's other
-faces are taken at once, with no time for the clock to judge, and the blocked owner is not counted
-in the width, so a pool one owner wide still makes the owner the wait needs. Upstream's callback
+owner (`wz_capi_coop::mark_wait_in_callback`, a guard held for the wait): the owner's other faces go
+back to the seat at once, with no time for the clock to judge. A pool one owner wide needs no second
+owner for the wait, since the seat reads what the owner gave back. Upstream's callback
 calls `tokio::task::block_in_place` for the same wait, which hands the worker's other tasks to a
 thread of their own.
+
+*Counted against the alternatives.* An owner that keeps faces of many sessions has each of them wait
+for the callbacks of all: the head-of-line blocking of one queue served in order (Karol, Hluchyj and
+Morgan, "Input Versus Output Queueing on a Space-Division Packet Switch", IEEE Trans. Commun. 35(12),
+1987), which a quantum or a fair order of turns bounds only where a callback can be cut short, and none
+here can. A queue of its own for each session is what takes it away, and each session has one already:
+its seat.
 
 **Expected.** For one session nothing of 4.5 changes: the pool's width is the team's. As many
 callbacks at once as the tokio arm where the faces are as many as the CPUs, with less overhead

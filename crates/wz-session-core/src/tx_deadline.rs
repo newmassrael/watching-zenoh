@@ -542,8 +542,8 @@ impl PushDeadline {
     /// This deadline with its whole wait no longer than `bound_us`, what the fragments of a droppable
     /// message add to it with it: a message waits no longer than what the lease of its link leaves
     /// the link's KeepAlive (`SessionLinkActions::lease_left_us`), whether it may be dropped or not.
-    /// What they add is bounded only where `fragments_add` anything: a send that ends in its call
-    /// has its whole wait at each write. The bound is read only where the deadline has a wait left
+    /// What they add is bounded only where `fragments_add` anything: those of a send that ends in its
+    /// call add nothing. The bound is read only where the deadline has a wait left
     /// to bound: a probe's or a spent send's waits for nothing, and its sender reads no lease.
     #[must_use]
     pub fn within(mut self, fragments_add: bool, bound_us: impl FnOnce() -> u64) -> Self {

@@ -377,7 +377,11 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                session that only joins a group takes writes from the step
  *                that sent the group its first JOIN.
  *   closed       every put, delete, get and batch call answers
- *                ZEXT_ERR_SESSION_CLOSED. zenoh-pico's z_close leaves its
+ *                ZEXT_ERR_SESSION_CLOSED, and so does a put or a delete made
+ *                as another thread closes the session, where the close came
+ *                before it took its place on a link; one answered 0 is
+ *                written before the Close (WHAT A CLOSE SENDS FIRST, at
+ *                zext_close). zenoh-pico's z_close leaves its
  *                transport standing, so upstream still sends a put or a
  *                delete made after it and answers Z_OK; this library's
  *                z_close ends the session's links, so it cannot send one
@@ -857,7 +861,12 @@ zext_session_start(const z_loaned_session_t *session);
  * must not be ended from outside (pthread_cancel, TerminateThread): a session
  * may then neither close nor be dropped.
  * WHAT A CLOSE SENDS FIRST. All that was answered 0 (a put, a reply, a
- * declaration) is written before the Close. The whole close waits for that
+ * declaration) is written before the Close. A put or a delete another thread
+ * makes as the close runs is answered 0 where it came first, and is then one of
+ * these; where the close came first it is sent to nobody and answers
+ * ZEXT_ERR_SESSION_CLOSED, or, where another link had taken it already,
+ * ZEXT_ERR_TRANSPORT_TX_FAILED with the outcome ZEXT_SEND_PARTIAL
+ * (zext/publication.h). The whole close waits for that
  * room for the limit LINK_CLOSE_LINGER_US at most (10 seconds by default),
  * over what the session holds and what its links were handed alike, and less
  * where the peer says nothing for its lease or the link ends. That wait is not

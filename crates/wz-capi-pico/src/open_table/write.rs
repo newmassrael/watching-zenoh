@@ -116,7 +116,8 @@ pub(super) fn secret_of(key: Option<u8>, text: &str) -> Secret {
 }
 
 /// `text`, the value of `key` or a locator of no key, once none of it is a secret.
-fn no_secret(key: Option<u8>, text: &str) -> Result<(), ZResult> {
+#[inline(never)]
+pub(super) fn no_secret(key: Option<u8>, text: &str) -> Result<(), ZResult> {
     match (secret_of(key, text), key) {
         (Secret::None, _) => Ok(()),
         (Secret::Whole, Some(key)) => Err(secret(format_args!("the value of the key {key:#04x}"))),
@@ -207,123 +208,98 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         out.ask(ASKS_TRANSPORT);
     }
 
-    out.part(Part::Profile, &|out| {
-        if let Some(profile) = stated.profile {
-            out.row(&[Put::Text(profile)]);
-        }
-    });
-    out.part(Part::Policies, &|out| {
-        policies.each_policy(&mut |id, value| out.row(&[Put::Text(id), Put::Text(value)]));
-    });
-    out.part(Part::Limits, &|out| {
-        for (id, value) in stated.limits.statements() {
-            let (unbounded, number) = match value {
-                LimitValue::Integer(number) => (0, number as u64),
-                LimitValue::Unbounded => (1, 0),
-            };
-            out.row(&[Put::Text(id), Put::Word(unbounded), Put::Long(number)]);
-        }
-    });
+    out.part(Part::Profile);
+    if let Some(profile) = stated.profile {
+        out.row(&[Put::Text(profile)]);
+    }
+    out.part(Part::Policies);
+    policies.each_policy(&mut |id, value| out.row(&[Put::Text(id), Put::Text(value)]));
+    out.part(Part::Limits);
+    for (id, value) in stated.limits.statements() {
+        let (unbounded, number) = match value {
+            LimitValue::Integer(number) => (0, number as u64),
+            LimitValue::Unbounded => (1, 0),
+        };
+        out.row(&[Put::Text(id), Put::Word(unbounded), Put::Long(number)]);
+    }
+    out.part(Part::Keys);
     for key in 0..=u8::MAX {
         for value in state.values(key).iter() {
-            no_secret(Some(key), value)?;
+            out.row(&[Put::Word(key.into()), Put::Filled(value)]);
         }
     }
-    out.part(Part::Keys, &|out| {
-        for key in 0..=u8::MAX {
-            for value in state.values(key).iter() {
-                out.row(&[Put::Word(key.into()), Put::Filled(value)]);
-            }
+    out.part(Part::Transport);
+    if let Some(transport) = stated.transport {
+        out.row(&[Put::Text(transport.id())]);
+    }
+    out.part(Part::OwnedAddress);
+    if let Some(address) = &stated.owned_address {
+        out.row(&[Put::Raw(address)]);
+    }
+    out.part(Part::Waits);
+    let crate::session::StatedWaits {
+        before_drop_us,
+        drop_fragments_us,
+        before_close_us,
+    } = stated.waits;
+    for (wait, us) in [
+        (1, before_drop_us),
+        (2, drop_fragments_us),
+        (3, before_close_us),
+    ] {
+        if let Some(us) = us {
+            out.row(&[Put::Word(wait), Put::Long(us)]);
         }
-    });
-    out.part(Part::Transport, &|out| {
-        if let Some(transport) = stated.transport {
-            out.row(&[Put::Text(transport.id())]);
-        }
-    });
-    out.part(Part::OwnedAddress, &|out| {
-        if let Some(address) = &stated.owned_address {
-            out.row(&[Put::Raw(address)]);
-        }
-    });
-    out.part(Part::Waits, &|out| {
-        let crate::session::StatedWaits {
-            before_drop_us,
-            drop_fragments_us,
-            before_close_us,
-        } = stated.waits;
-        for (wait, us) in [
-            (1, before_drop_us),
-            (2, drop_fragments_us),
-            (3, before_close_us),
-        ] {
-            if let Some(us) = us {
-                out.row(&[Put::Word(wait), Put::Long(us)]);
-            }
-        }
-    });
+    }
     #[cfg(feature = "gossip")]
-    out.part(Part::Gossip, &|out| {
+    {
+        out.part(Part::Gossip);
         stated
             .gossip
             .each_row(&mut |row| out.row(&row.map(Put::Word)));
-    });
-    out.part(Part::Protections, &|out| {
-        stated.protections.each_row(&mut |what, within, name| {
-            out.row(&[Put::Word(what), Put::Joined(within, name)]);
-        });
+    }
+    out.part(Part::Protections);
+    stated.protections.each_row(&mut |what, within, name| {
+        out.row(&[Put::Word(what), Put::Joined(within, name)]);
     });
     #[cfg(feature = "key-wire-forms")]
     {
         #[cfg(feature = "shared-key-ids")]
-        out.part(Part::KeyIds, &|out| {
+        {
+            out.part(Part::KeyIds);
             for (id, key) in key_ids.ids.iter().flat_map(|ids| ids.iter()) {
                 out.row(&[Put::Word(id.into()), Put::Text(key)]);
             }
-        });
+        }
         #[cfg(feature = "group-key-form")]
-        out.part(Part::KeyHolders, &|out| {
+        {
+            out.part(Part::KeyHolders);
             for zid in key_ids.holders.zids() {
                 out.row(&[Put::Raw(&zid.to_le_bytes())]);
             }
-        });
-        for (locator, _) in &key_ids.links {
-            no_secret(None, locator)?;
         }
-        out.part(Part::KeyForms, &|out| {
-            for (locator, form) in &key_ids.links {
-                out.row(&[Put::Filled(locator), Put::Text(form.id())]);
-            }
-        });
+        out.part(Part::KeyForms);
+        for (locator, form) in &key_ids.links {
+            out.row(&[Put::Filled(locator), Put::Text(form.id())]);
+        }
     }
     #[cfg(feature = "link-settings")]
     {
-        for (locator, _) in link_settings.links() {
-            no_secret(None, locator)?;
+        out.part(Part::Links);
+        for (locator, settings) in link_settings.links() {
+            out.row(&[
+                Put::Filled(locator),
+                Put::Rows(&|out| members(out, settings)),
+            ]);
         }
+        out.part(Part::Nodes);
+        for (zid, settings) in link_settings.nodes() {
+            out.row(&[Put::Raw(zid), Put::Rows(&|out| members(out, settings))]);
+        }
+        out.part(Part::Paths);
         for path in link_settings.paths() {
-            path.members()
-                .iter()
-                .try_for_each(|link| no_secret(None, link))?;
+            write_path(out, path);
         }
-        out.part(Part::Links, &|out| {
-            for (locator, settings) in link_settings.links() {
-                out.row(&[
-                    Put::Filled(locator),
-                    Put::Rows(&|out| members(out, settings)),
-                ]);
-            }
-        });
-        out.part(Part::Nodes, &|out| {
-            for (zid, settings) in link_settings.nodes() {
-                out.row(&[Put::Raw(zid), Put::Rows(&|out| members(out, settings))]);
-            }
-        });
-        out.part(Part::Paths, &|out| {
-            for path in link_settings.paths() {
-                write_path(out, path);
-            }
-        });
     }
     #[cfg(feature = "session-groups")]
     {
@@ -333,46 +309,44 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             (group_from::DOCUMENT, stated.groups),
             (group_from::LISTENED, listed_groups.rows()),
         ];
-        for group in rows.iter().flat_map(|(_, rows)| *rows) {
-            no_secret(None, &group.endpoint)?;
-        }
-        out.part(Part::Groups, &|out| {
-            for (from, rows) in rows {
-                for crate::session_groups::GroupRow {
-                    id,
-                    endpoint,
-                    options,
-                } in rows
-                {
-                    let crate::session_groups::GroupOptions {
-                        loopback,
-                        members,
-                        batch_bytes,
-                    } = *options;
-                    let loopback = crate::session_groups::loopback_code(loopback);
-                    out.row(&[
-                        Put::Word(from),
-                        Put::Text(id.as_ref().map_or("", |id| id.as_str())),
-                        Put::Filled(endpoint),
-                        Put::Word(loopback.into()),
-                        // Neither is ever 0 as stated.
-                        Put::Word(members.unwrap_or(0).into()),
-                        Put::Word(batch_bytes.unwrap_or(0).into()),
-                    ]);
-                }
+        out.part(Part::Groups);
+        for (from, rows) in rows {
+            for crate::session_groups::GroupRow {
+                id,
+                endpoint,
+                options,
+            } in rows
+            {
+                let crate::session_groups::GroupOptions {
+                    loopback,
+                    members,
+                    batch_bytes,
+                } = *options;
+                let loopback = crate::session_groups::loopback_code(loopback);
+                out.row(&[
+                    Put::Word(from),
+                    Put::Text(id.as_ref().map_or("", |id| id.as_str())),
+                    Put::Filled(endpoint),
+                    Put::Word(loopback.into()),
+                    // Neither is ever 0 as stated.
+                    Put::Word(members.unwrap_or(0).into()),
+                    Put::Word(batch_bytes.unwrap_or(0).into()),
+                ]);
             }
-        });
+        }
     }
     #[cfg(feature = "entity-link-table")]
-    out.part(Part::LinkSets, &|out| {
+    {
+        out.part(Part::LinkSets);
         // The sets the program lent replace the document's.
-        if !link_sets.is_empty() {
-            for set in link_sets.rows() {
-                out.row(&[Put::Long(set.slots), Put::Rows(&|_| ())]);
-            }
-            return;
+        for set in link_sets.rows() {
+            out.row(&[Put::Long(set.slots), Put::Rows(&|_| ())]);
         }
-        for set in stated.link_sets {
+        let of_document = match link_sets.is_empty() {
+            true => stated.link_sets,
+            false => &[],
+        };
+        for set in of_document {
             #[cfg(feature = "named-link-sets")]
             let groups = &set.groups;
             let named = |out: &mut Out| {
@@ -385,54 +359,61 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             };
             out.row(&[Put::Long(set.slots), Put::Rows(&named)]);
         }
-    });
+    }
     #[cfg(feature = "key-set-closed")]
     if let Some(set) = key_set {
         if cfg!(target_endian = "big") {
-            return Err(super::frame::absent_part(Part::KeySet));
+            return Err(super::frame::absent(format_args!(
+                "{}",
+                Part::KeySet.says()
+            )));
         }
-        out.part(Part::KeySet, &|out| {
-            let (text, ends, offsets, members, entities) = set.arrays();
-            // SAFETY (each): a `u32`, a `u32` by another name, and a row of two bytes, a `u16` at 2
-            // and a `u32` at 4, none with a byte of no member's.
-            let [ends, offsets] = [ends, offsets].map(|row| unsafe { bytes_of(row) });
-            let members = unsafe { bytes_of(members) };
-            let entities = unsafe { bytes_of(entities) };
-            out.row(&[
-                Put::Raw(text.as_bytes()),
-                Put::Raw(ends),
-                Put::Raw(offsets),
-                Put::Raw(members),
-                Put::Raw(entities),
-            ]);
-        });
+        out.part(Part::KeySet);
+        let (text, ends, offsets, members, entities) = set.arrays();
+        // SAFETY (each): a `u32`, a `u32` by another name, and a row of two bytes, a `u16` at 2 and
+        // a `u32` at 4, none with a byte of no member's.
+        let [ends, offsets] = [ends, offsets].map(|row| unsafe { bytes_of(row) });
+        let members = unsafe { bytes_of(members) };
+        let entities = unsafe { bytes_of(entities) };
+        out.row(&[
+            Put::Raw(text.as_bytes()),
+            Put::Raw(ends),
+            Put::Raw(offsets),
+            Put::Raw(members),
+            Put::Raw(entities),
+        ]);
     }
     #[cfg(feature = "peer-slots")]
-    out.part(Part::PeerSlots, &|out| {
+    {
+        out.part(Part::PeerSlots);
         if !peer_slots.is_empty() {
             // SAFETY: a row is bytes alone.
             out.row(&[Put::Raw(unsafe { bytes_of(peer_slots) })]);
         }
-    });
+    }
     #[cfg(feature = "config-e2e")]
-    out.part(Part::E2e, &|out| {
+    {
+        out.part(Part::E2e);
         if let Some(e2e) = stated.e2e {
             let (node, catalog) = e2e.stated();
             out.row(&[Put::Text(node), Put::Text(catalog)]);
         }
-    });
+    }
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    out.part(Part::Drive, &|out| {
+    {
+        out.part(Part::Drive);
         if *drive == crate::drive_mode::Drive::Application {
             out.row(&[Put::Word(crate::drive_mode::ZEXT_DRIVE_APPLICATION.into())]);
         }
-    });
+    }
     #[cfg(feature = "listen-set")]
-    out.part(Part::ListenShares, &|out| {
-        if !listen_shares.states_any() {
-            return;
-        }
-        for at in 0..state.values(Z_CONFIG_LISTEN_KEY).count() {
+    {
+        out.part(Part::ListenShares);
+        let listened = match listen_shares.states_any() {
+            true => state.values(Z_CONFIG_LISTEN_KEY).count(),
+            false => 0,
+        };
+        for at in 0..listened {
             let share = listen_shares.share(at);
             // A row of no budget is of an entry of its own, which is how its reading takes it.
             let entry = match share.accept_pending {
@@ -441,13 +422,12 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             };
             out.row(&[Put::Word(entry), Put::Word(share.accept_pending.into())]);
         }
-    });
-    out.part(Part::MadeOfNull, &|out| {
-        if *made_of_null {
-            out.row(&[Put::Word(1)]);
-        }
-    });
-    Ok(())
+    }
+    out.part(Part::MadeOfNull);
+    if *made_of_null {
+        out.row(&[Put::Word(1)]);
+    }
+    out.no_secret()
 }
 
 /// `path` as its row.

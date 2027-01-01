@@ -226,7 +226,7 @@ impl Json5Value {
         match (self, to) {
             (Json5Value::Array(items), Json5Value::Array(copy)) => {
                 for item in items {
-                    push_heap_row(copy, Json5Value::Null).map_err(|_| CapacityFull(()))?;
+                    push_heap_row(copy, Json5Value::Null)?;
                     if let Some(place) = copy.last_mut() {
                         item.copy_to(place)?;
                     }
@@ -235,7 +235,7 @@ impl Json5Value {
             (Json5Value::Object(entries), Json5Value::Object(copy)) => {
                 for (key, value) in entries {
                     let member = (text(key)?, Json5Value::Null);
-                    push_heap_row(copy, member).map_err(|_| CapacityFull(()))?;
+                    push_heap_row(copy, member)?;
                     if let Some((_, place)) = copy.last_mut() {
                         value.copy_to(place)?;
                     }

@@ -1224,20 +1224,19 @@ POSIX host:
 What a blocking receive inside a callback answers (`wait_for`, `wz_capi_coop::mark_wait_in_callback`):
 
 - What has arrived is given at once, wherever the call is made.
-- With nothing arrived, a callback on an owner of the pool marks that owner and waits. The other
-  owners take its other faces, and the worker of the receive runtime it runs on is replaced
+- With nothing arrived, a callback on an owner of the pool marks that owner and waits. Its other
+  faces go back to the session's seat, which gives them to another owner or reads them, and the worker of the receive runtime it runs on is replaced
   (`tokio::task::block_in_place`), so more callbacks may wait at once than upstream's two workers.
 - A get whose replies only the callback's own link brings ends at its timeout with the timeout reply.
   Upstream's does the same, because its timeout runs on another runtime than its receive
   (`zenoh/src/api/session.rs` @
   `tracing::debug!("Timeout on query {}! Send error and close.", qid);`). It does not hang.
-- A wait that would block the last owner is refused by name with how many may wait. So a pool of
-  one owner refuses every one.
+- Every owner may wait at once, a pool's only one among them: the session's seat reads on.
 - A wait that would hold the last receive buffer the session's links share is refused the same way.
   The number is the build's limit, one less than its buffers. Upstream's callbacks past its two
   workers would all wait for their timeouts.
 - A callback in a turn no owner makes (a driver of the program's, the keep-alives', the seat's of a
-  link whose reading stopped for room) is refused by name.
+  session no owner serves or of a link whose reading stopped for room) is refused by name.
 
 A get goes to the peers that may answer it (`get-asks-answerers`), as upstream's route does
 (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`). Asked of every face, it

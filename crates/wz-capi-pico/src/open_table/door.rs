@@ -17,7 +17,7 @@ use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::open_declared::{forgo_open, zext_open, zext_open_options_t};
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
 use crate::session::{z_open_options_t, z_owned_session_t};
 use crate::zid::z_id_t;
@@ -155,18 +155,14 @@ pub(super) unsafe fn table_at(
 
 /// The text `Z_CONFIG_SESSION_ZID_KEY` names `zid` by, its bytes in the order written.
 fn zid_text(zid: &z_id_t) -> [u8; 36] {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    // The zeros before the digits of the number are the buffer's own.
+    let mut digits = [b'0'; 32];
+    wz_session_core::text_out::hexadecimal(u128::from_be_bytes(zid.id), &mut digits);
+    let mut digits = digits.into_iter();
     let mut text = [b'-'; 36];
-    let mut places = text
-        .iter_mut()
-        .enumerate()
-        .filter(|(at, _)| !matches!(at, 8 | 13 | 18 | 23))
-        .map(|(_, place)| place);
-    for byte in zid.id {
-        for digit in [byte >> 4, byte & 0xf] {
-            if let (Some(place), Some(digit)) = (places.next(), DIGITS.get(usize::from(digit))) {
-                *place = *digit;
-            }
+    for (at, place) in text.iter_mut().enumerate() {
+        if !matches!(at, 8 | 13 | 18 | 23) {
+            *place = digits.next().unwrap_or(b'0');
         }
     }
     text
@@ -182,42 +178,55 @@ unsafe fn state_device(
     config: *mut z_loaned_config_t,
     device: &zext_open_device_t,
 ) -> Result<(), ZResult> {
-    if !device.transport.is_null() {
+    let brought = [
+        (device.transport, cfg!(feature = "app-transport")),
+        (device.time_base, cfg!(feature = "time-base")),
+        (device.entropy, cfg!(feature = "entropy-source")),
+        (
+            device.region.cast_const(),
+            cfg!(feature = "object-pool-region"),
+        ),
+    ];
+    if brought.iter().any(|(at, taken)| !at.is_null() && !taken) {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    // One step of the open's, whichever door refuses.
+    taken(crate::ffi::step(|| {
+        let code = Z_OK;
         #[cfg(feature = "app-transport")]
-        taken(crate::ffi::step(|| {
-            crate::app_transport::zext_config_set_transport(config, device.transport.cast())
-        }))?;
-        #[cfg(not(feature = "app-transport"))]
-        return Err(ZEXT_ERR_UNSUPPORTED);
-    }
-    if !device.time_base.is_null() {
+        let code = match code {
+            Z_OK if !device.transport.is_null() => {
+                crate::app_transport::zext_config_set_transport(config, device.transport.cast())
+            }
+            code => code,
+        };
         #[cfg(feature = "time-base")]
-        taken(crate::ffi::step(|| {
-            crate::time_base::zext_config_set_time_base(config, device.time_base.cast())
-        }))?;
-        #[cfg(not(feature = "time-base"))]
-        return Err(ZEXT_ERR_UNSUPPORTED);
-    }
-    if !device.entropy.is_null() {
+        let code = match code {
+            Z_OK if !device.time_base.is_null() => {
+                crate::time_base::zext_config_set_time_base(config, device.time_base.cast())
+            }
+            code => code,
+        };
         #[cfg(feature = "entropy-source")]
-        taken(crate::ffi::step(|| {
-            crate::entropy::zext_config_set_entropy(config, device.entropy.cast())
-        }))?;
-        #[cfg(not(feature = "entropy-source"))]
-        return Err(ZEXT_ERR_UNSUPPORTED);
-    }
-    if !device.region.is_null() {
+        let code = match code {
+            Z_OK if !device.entropy.is_null() => {
+                crate::entropy::zext_config_set_entropy(config, device.entropy.cast())
+            }
+            code => code,
+        };
         #[cfg(feature = "object-pool-region")]
-        taken(crate::ffi::step(|| {
-            crate::session_region::zext_config_set_session_region(
-                config,
-                device.region,
-                device.region_len,
-            )
-        }))?;
-        #[cfg(not(feature = "object-pool-region"))]
-        return Err(ZEXT_ERR_UNSUPPORTED);
-    }
+        let code = match code {
+            Z_OK if !device.region.is_null() => {
+                crate::session_region::zext_config_set_session_region(
+                    config,
+                    device.region,
+                    device.region_len,
+                )
+            }
+            code => code,
+        };
+        code
+    }))?;
     // SAFETY: the caller's: a live config nothing else reads.
     let state = unsafe { &mut *((*config).handle as *mut ConfigState) };
     if let Some(zid) = device.zid.as_ref() {
@@ -410,7 +419,6 @@ mod tests {
     use crate::open_table::tests::{
         bringing, bytes_of, stated, table, table_as, value, words, FLAGS, LAYOUT, LEN,
     };
-    use crate::result::Z_OK;
 
     /// The other words of a head.
     const SIZE: usize = 0;

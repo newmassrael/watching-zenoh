@@ -39,7 +39,9 @@ use crate::result::{
 };
 use wz_open_plan::configured_zid::ConfiguredZid;
 use wz_open_plan::secret_text::{SecretText, WipedDocument};
-use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
+use wz_session_core::bounded::{
+    heap_text_copy, insert_heap_row, push_heap_row, push_heap_row_or_back, CapacityFull,
+};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
 use wz_session_core::text_out::{HeapText, TextOut};
@@ -169,7 +171,7 @@ fn try_clone_all(values: &[Json5Value]) -> Result<Vec<Json5Value>, CapacityFull<
     copy.try_reserve_exact(values.len())
         .map_err(|_| CapacityFull(()))?;
     for value in values {
-        push_heap_row(&mut copy, value.try_clone()?).map_err(|_| CapacityFull(()))?;
+        push_heap_row(&mut copy, value.try_clone()?)?;
     }
     Ok(copy)
 }
@@ -282,12 +284,12 @@ impl ConfigState {
         if matches!(&value, Json5Value::Object(entries) if !entries.is_empty()) {
             value.try_for_each_leaf::<CapacityFull<()>>(key, |path, leaf| {
                 let path = heap_text_copy(path).ok_or(CapacityFull(()))?;
-                push_heap_row(&mut leaves, (path, leaf.try_clone()?)).map_err(|_| CapacityFull(()))
+                push_heap_row(&mut leaves, (path, leaf.try_clone()?))
             })?;
             value.wipe();
         } else {
             let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
-            push_heap_row(&mut leaves, (key, value)).map_err(|_| CapacityFull(()))?;
+            push_heap_row(&mut leaves, (key, value))?;
         }
         self.entries
             .try_reserve(leaves.len())
@@ -594,7 +596,7 @@ impl ConfigState {
             .map_err(|_| CapacityFull(()))?;
         for (key, value) in &self.entries {
             let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
-            push_heap_row(&mut entries, (key, value.try_clone()?)).map_err(|_| CapacityFull(()))?;
+            push_heap_row(&mut entries, (key, value.try_clone()?))?;
         }
         Ok(Self {
             entries,
@@ -1359,7 +1361,7 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
             continue;
         }
         let (_, value) = members.remove(at);
-        if let Err(CapacityFull(mut value)) = push_heap_row(&mut state.ext, value) {
+        if let Err(CapacityFull(mut value)) = push_heap_row_or_back(&mut state.ext, value) {
             value.wipe();
             return Z_EINVAL;
         }

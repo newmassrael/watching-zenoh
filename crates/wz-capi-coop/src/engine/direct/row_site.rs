@@ -303,6 +303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     wz_keeps_between,
     wz_peer_progress,
     wz_owes_answers,
+    not(wz_runtime_link_owes),
     feature = "app-transport"
 ))]
 #[inline(always)]

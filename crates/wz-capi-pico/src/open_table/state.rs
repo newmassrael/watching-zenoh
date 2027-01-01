@@ -8,14 +8,12 @@
 
 use alloc::vec::Vec;
 
-#[cfg(any(feature = "config-drive", feature = "key-set-closed"))]
-use super::frame::absent_part;
-use super::frame::{absent, Part, Row, Rows, Stated, Table, NO_TABLE};
+use super::frame::{absent, absent_row, Part, Row, Rows, Stated, Table, ABSENT, NO_TABLE};
 use super::taken;
 use super::values::Values;
 use crate::config::{ConfigState, KeyedValues, ValueText};
 use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_session_core::bounded::push_heap_row;
 
 /// One value of a key, the device's values in their places.
@@ -27,12 +25,8 @@ struct Filled<'f, 'v> {
 impl ValueText for Filled<'_, '_> {
     fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         // Why a text is refused was answered before any was written ([`key_row`]).
-        let mut write = |piece: &str| {
-            out.write_str(piece)
-                .map_err(|core::fmt::Error| Z_ERR_CONFIG_INVALID_VALUE)
-        };
         self.values
-            .fill(self.text, &mut write)
+            .fill(self.text, out)
             .map_err(|_| core::fmt::Error)
     }
 }
@@ -67,9 +61,9 @@ impl KeyedValues for Keys<'_, '_> {
 fn key_row(row: &Row<'_>, values: &Values<'_>) -> Result<u8, ZResult> {
     let key = u8::try_from(row.word(0)).map_err(|_| NO_TABLE)?;
     if key == ZEXT_CONFIG_LIMITS_KEY {
-        Values::none().fill(row.text(1), &mut |_| Ok(()))?;
+        Values::none().judge(row.text(1))?;
     } else {
-        values.fill(row.text(1), &mut |_| Ok(()))?;
+        values.judge(row.text(1))?;
     }
     Ok(key)
 }
@@ -95,7 +89,13 @@ pub(crate) fn state_config(
         match part? {
             Stated::Rows(part, rows) => {
                 for row in rows {
-                    state_row(state, part, &row?, values, &mut gathered)?;
+                    let row = row?;
+                    state_row(state, part, &row, values, &mut gathered).map_err(
+                        |code| match code {
+                            ABSENT => absent_row(part, &row),
+                            code => code,
+                        },
+                    )?;
                 }
             }
             Stated::Unknown {
@@ -144,7 +144,7 @@ fn zid_of(row: &Row<'_>) -> Result<[u8; 16], ZResult> {
     row.raw(0).try_into().map_err(|_| NO_TABLE)
 }
 
-/// `row` of `part` stated of `state`.
+/// `row` of `part` stated of `state`, [`ABSENT`] for one that says what this library does not have.
 // Out of line, as the two rows with the most in them are: what one row takes of the stack is given back
 // before the next is read, and lies beside no other's.
 #[inline(never)]
@@ -169,27 +169,9 @@ fn state_row(
             hold(&mut gathered.holders, u128::from_le_bytes(zid_of(row)?))?;
         }
         #[cfg(feature = "link-settings")]
-        Part::Links => {
-            let locator = values.filled(row.text(0))?;
-            let settings = settings_of(row, 1)?;
-            state
-                .beside_mut()
-                .link_settings
-                .state(&locator, settings)
-                .map_err(crate::link_settings::refusal_code)?;
+        Part::Links | Part::Nodes | Part::Paths => {
+            state_link(&mut state.beside_mut().link_settings, part, row, values)?;
         }
-        #[cfg(feature = "link-settings")]
-        Part::Nodes => {
-            let zid = zid_of(row)?;
-            let settings = settings_of(row, 1)?;
-            state
-                .beside_mut()
-                .link_settings
-                .state_node(&zid, settings)
-                .map_err(crate::link_settings::refusal_code)?;
-        }
-        #[cfg(feature = "link-settings")]
-        Part::Paths => state_path(state, row, values)?,
         #[cfg(feature = "session-groups")]
         Part::Groups => state_group(state, row, values)?,
         #[cfg(feature = "key-set-closed")]
@@ -199,9 +181,7 @@ fn state_row(
         #[cfg(feature = "config-drive")]
         Part::Drive => {
             let drive = u8::try_from(row.word(0)).ok();
-            state.drive = drive
-                .and_then(crate::drive_mode::Drive::of)
-                .ok_or_else(|| absent_part(part))?;
+            state.drive = drive.and_then(crate::drive_mode::Drive::of).ok_or(ABSENT)?;
         }
         #[cfg(feature = "listen-set")]
         Part::ListenShares => {
@@ -223,8 +203,29 @@ fn state_row(
     Ok(())
 }
 
+/// What `row` of `part` states of a link's own, a node's or a path's.
+#[cfg(feature = "link-settings")]
+#[inline(never)]
+fn state_link(
+    stated: &mut wz_session_core::link_settings::LinkStatements,
+    part: Part,
+    row: &Row<'_>,
+    values: &Values<'_>,
+) -> Result<(), ZResult> {
+    match part {
+        Part::Paths => return state_path(stated, row, values),
+        Part::Nodes => stated.state_node(&zid_of(row)?, settings_of(row, 1)?),
+        _ => {
+            let locator = values.filled(row.text(0))?;
+            stated.state(&locator, settings_of(row, 1)?)
+        }
+    }
+    .map_err(crate::link_settings::refusal_code)
+}
+
 /// The members the field at `at` of `row` states of a link.
 #[cfg(feature = "link-settings")]
+#[inline(never)]
 fn settings_of(
     row: &Row<'_>,
     at: usize,
@@ -237,9 +238,7 @@ fn settings_of(
         let stated =
             u8::try_from(number).is_ok_and(|number| settings.state_numbered(number, value));
         if !stated {
-            return Err(absent(format_args!(
-                "a link's setting numbered {number} as {value}"
-            )));
+            return Err(ABSENT);
         }
     }
     Ok(settings)
@@ -248,7 +247,11 @@ fn settings_of(
 /// The path `row` states.
 #[cfg(feature = "link-settings")]
 #[inline(never)]
-fn state_path(state: &mut ConfigState, row: &Row<'_>, values: &Values<'_>) -> Result<(), ZResult> {
+fn state_path(
+    stated: &mut wz_session_core::link_settings::LinkStatements,
+    row: &Row<'_>,
+    values: &Values<'_>,
+) -> Result<(), ZResult> {
     use path_task::{LEASE_APART, RECEIVE};
     use wz_session_core::link_settings::PathTasks;
     use wz_session_core::policy::SubscriberOverload;
@@ -263,19 +266,19 @@ fn state_path(state: &mut ConfigState, row: &Row<'_>, values: &Values<'_>) -> Re
     }
     let asked = row.word(3);
     if asked & !(RECEIVE | LEASE_APART) != 0 {
-        return Err(absent(format_args!("a task of a path's")));
+        return Err(ABSENT);
     }
     let bound = |at: usize| {
         usize::try_from(row.long(at))
             .map(core::num::NonZeroUsize::new)
-            .map_err(|_| absent(format_args!("a path's bound of {}", row.long(at))))
+            .map_err(|_| ABSENT)
     };
     let overload = row.text(7);
     let overload = SubscriberOverload::ALL
         .iter()
         .copied()
         .find(|value| value.id() == overload)
-        .ok_or_else(|| absent(format_args!("a path's dispatch_overload {overload}")))?;
+        .ok_or(ABSENT)?;
     let tasks = crate::link_settings::tasks_run_here(PathTasks {
         receive: asked & RECEIVE != 0,
         lease_apart: asked & LEASE_APART != 0,
@@ -285,9 +288,7 @@ fn state_path(state: &mut ConfigState, row: &Row<'_>, values: &Values<'_>) -> Re
         dispatch_overload: overload,
     })?;
     let settings = settings_of(row, 2)?;
-    state
-        .beside_mut()
-        .link_settings
+    stated
         .state_path(row.text(0), &members, settings, tasks)
         .map_err(crate::link_settings::path_refusal_code)
 }
@@ -326,20 +327,18 @@ fn state_group(state: &mut ConfigState, row: &Row<'_>, values: &Values<'_>) -> R
     };
     let loopback = u8::try_from(row.word(3)).map_err(|_| NO_TABLE)?;
     let options = GroupOptions {
-        loopback: loopback_of(loopback)
-            .map_err(|_| absent(format_args!("the loopback numbered {loopback}")))?,
+        loopback: loopback_of(loopback).map_err(|_| ABSENT)?,
         members: number(4)?,
         batch_bytes: number(5)?,
     };
     let group = GroupRow::judged(id, &locator, options)?;
-    match row.word(0) {
-        group_from::PROGRAM => state.beside_mut().groups.state(group),
-        group_from::DOCUMENT => state.policies.state_group(group),
-        group_from::LISTENED => state.beside_mut().listed_groups.state(group),
-        from => Err(absent(format_args!(
-            "a group from the place numbered {from}"
-        ))),
-    }
+    let groups = match row.word(0) {
+        group_from::PROGRAM => &mut state.beside_mut().groups,
+        group_from::DOCUMENT => state.policies.groups_mut(),
+        group_from::LISTENED => &mut state.beside_mut().listed_groups,
+        _ => return Err(ABSENT),
+    };
+    groups.state(group)
 }
 
 /// The key set `row` states, whose arrays it borrows of the table: they lie there as
@@ -351,7 +350,7 @@ fn key_set_of(
 ) -> Result<wz_session_core::key_catalogue::KeyCatalogue<'static>, ZResult> {
     use crate::key_set::{zext_key_set_entity_t, zext_key_set_t};
     if cfg!(target_endian = "big") {
-        return Err(absent_part(Part::KeySet));
+        return Err(ABSENT);
     }
     /// The elements `raw` holds, `NO_TABLE` for bytes that are no whole number of them.
     fn count<T>(raw: &[u8]) -> Result<usize, ZResult> {

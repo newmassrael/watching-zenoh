@@ -1322,7 +1322,8 @@ mod searches {
     /// Sends that wait on one face, one for each of `named` and in the stack's waits, its link's
     /// room among what they name, where that says so, look at `moved` and sleep again until it is
     /// so, beside `moves`, which is handed what stands ahead of them in the line. The model's clock
-    /// says how long they slept past it.
+    /// says how long they slept past it, and each counts the sleeps it made: [`MOST_SLEEPS`] where
+    /// every one of them ended for a cause.
     fn sleep_beside(
         named: &'static [bool],
         moves: fn(&LinkRooms<Belled>, &AtomicBool, WaitingOnSet<'_, Belled>),
@@ -1344,7 +1345,10 @@ mod searches {
                     let mut waiting = waiting_on(rooms, &only(0));
                     threads.spawn(move || {
                         assert!(waiting.begins(), "it passes once standing in the line");
+                        let mut sleeps = 0;
                         while !moved.load(Ordering::Acquire) {
+                            sleeps += 1;
+                            assert!(sleeps <= MOST_SLEEPS, "a send that waits does not sleep");
                             let mut on = NamedWaits::new_static();
                             if named {
                                 let room = LinkWait::room(WaitOn::Socket(10));
@@ -1361,6 +1365,10 @@ mod searches {
             assert_eq!(now_ns() - began, 0, "asleep past what held it back");
         });
     }
+
+    /// The most sleeps a send makes in a scene here: two that the scene's rings end, two at most, and
+    /// between them one for as long as the first ring is still to wake the send beside it.
+    const MOST_SLEEPS: usize = 3;
 
     /// Each way a send sleeps.
     const EITHER: [&[bool]; 2] = [&[false], &[true]];
@@ -1423,6 +1431,20 @@ mod searches {
                 core::mem::forget(ahead);
             });
         }
+    }
+
+    /// A ring that brings no send what it waits for leaves each asleep again, whichever wakes first
+    /// and however late the other runs: the second ring ends their waits. Turned red by a send that
+    /// takes the bell again of one the ring is still to wake, which rings it again for that one and
+    /// does not sleep until it ran.
+    #[test]
+    fn a_send_woken_first_leaves_the_bell_to_the_rest() {
+        sleep_beside(&[true, true], |rooms, moved, ahead| {
+            rooms.ring();
+            moved.store(true, Ordering::Release);
+            rooms.ring();
+            core::mem::forget(ahead);
+        });
     }
 
     /// The face goes, the send ahead still in the line. Turned red by a face that goes and rings no

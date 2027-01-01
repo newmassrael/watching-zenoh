@@ -53,15 +53,16 @@ use crate::transport_refusal::EndpointAt;
 
 /// The stack a link rides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum LinkCarrier {
     /// The configuration's: the program's transport when the session is handed one, the system's
     /// sockets otherwise.
     #[default]
-    Config,
+    Config = 0,
     /// The system's sockets, whether or not the session is handed a transport of the program's.
-    System,
+    System = 1,
     /// The transport the program supplies.
-    Program,
+    Program = 2,
 }
 
 impl LinkCarrier {
@@ -712,25 +713,7 @@ impl LinkSettings {
     /// transport, a crossing 1 for `tie-by-zid` and 2 for `keep-each`, a write filter 1 for on and 2
     /// for off, and every other member its own number.
     pub fn numbered(&self) -> impl Iterator<Item = (u8, u64)> + '_ {
-        LinkMember::of_bits(self.stated).map(|member| {
-            let value = match member {
-                LinkMember::Carrier => match self.carrier() {
-                    LinkCarrier::Program => 2,
-                    LinkCarrier::System | LinkCarrier::Config => 1,
-                },
-                LinkMember::Crossing => match self.crossing() {
-                    Some(CrossingLinks::KeepEach) => 2,
-                    Some(CrossingLinks::TieByZid) | None => 1,
-                },
-                #[cfg(feature = "link-write-filter")]
-                LinkMember::WriteFilter => match self.write_filter() {
-                    Some(LinkWriteFilter::Off) => 2,
-                    Some(LinkWriteFilter::On) | None => 1,
-                },
-                _ => self.value(member),
-            };
-            (member.number(), value)
-        })
+        LinkMember::of_bits(self.stated).map(|member| (member.number(), self.value(member)))
     }
 
     /// The member numbered `number` stated as `value` names it ([`Self::numbered`]): `false`, and
@@ -753,28 +736,7 @@ impl LinkSettings {
         if self.get(member).is_some() || value > member.most() || (names && value == 0) {
             return false;
         }
-        match member {
-            LinkMember::Carrier => {
-                *self = self.with_carrier(match value {
-                    2 => LinkCarrier::Program,
-                    _ => LinkCarrier::System,
-                });
-            }
-            LinkMember::Crossing => {
-                *self = self.with_crossing(Some(match value {
-                    2 => CrossingLinks::KeepEach,
-                    _ => CrossingLinks::TieByZid,
-                }));
-            }
-            #[cfg(feature = "link-write-filter")]
-            LinkMember::WriteFilter => {
-                *self = self.with_write_filter(Some(match value {
-                    2 => LinkWriteFilter::Off,
-                    _ => LinkWriteFilter::On,
-                }));
-            }
-            _ => self.put(member, Some(value)),
-        }
+        self.put(member, Some(value));
         true
     }
 
@@ -813,18 +775,20 @@ impl LinkSettings {
     /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
     /// link's alone.
     pub fn crossing(&self) -> Option<CrossingLinks> {
-        self.get(LinkMember::Crossing).map(|code| {
-            if code == CrossingLinks::TieByZid as u64 {
-                CrossingLinks::TieByZid
-            } else {
-                CrossingLinks::KeepEach
-            }
+        self.get(LinkMember::Crossing).map(|number| match number {
+            1 => CrossingLinks::TieByZid,
+            _ => CrossingLinks::KeepEach,
         })
     }
 
     /// This statement with [`Self::crossing`] as `stated`.
     pub fn with_crossing(mut self, stated: Option<CrossingLinks>) -> Self {
-        self.put(LinkMember::Crossing, stated.map(|rule| rule as u64));
+        // The number [`Self::numbered`] hands out is the one held.
+        let number = stated.map(|rule| match rule {
+            CrossingLinks::TieByZid => 1,
+            CrossingLinks::KeepEach => 2,
+        });
+        self.put(LinkMember::Crossing, number);
         self
     }
 

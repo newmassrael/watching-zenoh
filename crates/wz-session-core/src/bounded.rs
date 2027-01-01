@@ -1780,7 +1780,7 @@ impl<T> SeqGrow<T> for Vec<T> {
         self.try_reserve(1).is_ok()
     }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        push_heap_row(self, value)
+        push_heap_row_or_back(self, value)
     }
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
         if self.try_reserve(1).is_err() {
@@ -1814,7 +1814,7 @@ impl<T> SeqGrow<T> for Vec<T> {
         self.try_reserve(len.saturating_sub(self.len()))
             .map_err(|_| CapacityFull(()))?;
         while self.len() < len {
-            push_heap_row(self, fill.clone()).map_err(|_| CapacityFull(()))?;
+            push_heap_row(self, fill.clone())?;
         }
         Ok(())
     }
@@ -2062,23 +2062,46 @@ pub fn wipe_text(text: &mut String) {
     zeroize::Zeroize::zeroize(text);
 }
 
-/// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
-/// row. The room is asked with `try_reserve` and the row written into it, so the append has no
-/// path that ends the program, where `Vec::push` growing would; every heap sequence of the crate
-/// that a door grows by a row grows through this.
+/// Append `value` to `rows` on the heap, or drop it when the heap has no room for one more row.
+/// The room is asked with `try_reserve` and the row written into it, so the append has no path that
+/// ends the program, where `Vec::push` growing would; every heap sequence of the crate that a door
+/// grows by a row grows through this, or through [`push_heap_row_or_back`].
+// A refused row is dropped here, where it stands: handed back, each type's body kept a second way
+// out for the whole row, and each caller a place for it and a drop of it.
 #[cfg(feature = "alloc")]
-pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<T>> {
+pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<()>> {
+    rows.try_reserve(1).map_err(|_| CapacityFull(()))?;
+    // SAFETY: room for one more row was reserved above.
+    unsafe { write_next_row(rows, value) };
+    Ok(())
+}
+
+/// [`push_heap_row`] for a caller that has an act to make on a row the heap has no room for, such
+/// as the wipe of a secret: the row is handed back.
+#[cfg(feature = "alloc")]
+pub fn push_heap_row_or_back<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<T>> {
     if rows.try_reserve(1).is_err() {
         return Err(CapacityFull(value));
     }
-    let len = rows.len();
-    let Some(cell) = rows.spare_capacity_mut().first_mut() else {
-        return Err(CapacityFull(value));
-    };
-    cell.write(value);
-    // SAFETY: the first cell past the length holds the row written just above.
-    unsafe { rows.set_len(len.saturating_add(1)) };
+    // SAFETY: room for one more row was reserved above.
+    unsafe { write_next_row(rows, value) };
     Ok(())
+}
+
+/// Write `value` past the last of `rows`, in the room reserved for it.
+///
+/// # Safety
+/// `rows` has room for one more row than it holds.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn write_next_row<T>(rows: &mut Vec<T>, value: T) {
+    let len = rows.len();
+    // SAFETY: the caller's contract: the cell at the length is within the allocation and holds no
+    // row, and the length covers it once it is written.
+    unsafe {
+        rows.as_mut_ptr().add(len).write(value);
+        rows.set_len(len.saturating_add(1));
+    }
 }
 
 /// `text` as a C string on the heap, its NUL laid in the one block it takes: `None` where the heap
@@ -2117,9 +2140,26 @@ pub fn insert_heap_row<T>(rows: &mut Vec<T>, at: usize, value: T) -> Result<(), 
 /// `Vec::with_capacity` with no path that ends the program.
 #[cfg(feature = "alloc")]
 pub fn heap_rows<T>(rows: usize) -> Result<Vec<T>, CapacityFull<()>> {
-    let mut made = Vec::new();
-    made.try_reserve_exact(rows).map_err(|_| CapacityFull(()))?;
-    Ok(made)
+    let block = rows_block(core::alloc::Layout::new::<T>(), rows).ok_or(CapacityFull(()))?;
+    // SAFETY: the block is the global heap's, of `rows` rows of `T`'s own layout, or an aligned
+    // address of none where those rows are of no bytes; none of them is written, as the length says.
+    Ok(unsafe { Vec::from_raw_parts(block.cast::<T>().as_ptr(), 0, rows) })
+}
+
+/// A block of the heap for `rows` rows, each laid out as `row`, the layout of a type: `None` where
+/// the heap refuses it or the rows are more than an address space holds, and an address that is
+/// aligned and of no block where they are of no bytes.
+// The layout is a value and this stands out of line, so every type's rows are asked for by one body.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn rows_block(row: core::alloc::Layout, rows: usize) -> Option<NonNull<u8>> {
+    // A type's size is a multiple of its alignment, so its rows lie side by side with no gap.
+    let bytes = row.size().checked_mul(rows)?;
+    let layout = core::alloc::Layout::from_size_align(bytes, row.align()).ok()?;
+    if bytes == 0 {
+        return Some(row.dangling_ptr());
+    }
+    wz_heap::take_block(layout, false)
 }
 
 /// What `make` answers in a box of its own: `Box::new` with no path that ends the program. The
@@ -6215,6 +6255,13 @@ mod tests {
         rows.extend([1, 2, 3]);
         assert_eq!((rows.as_slice(), rows.capacity()), (&[1, 2, 3][..], taken));
         assert!(heap_rows::<u16>(usize::MAX).is_err());
+        assert!(heap_rows::<u16>(usize::MAX / 2).is_err());
+        #[repr(align(64))]
+        struct Wide([u8; 64]);
+        let mut wide = heap_rows::<Wide>(2).expect("room for two");
+        assert_eq!((wide.as_ptr().align_offset(64), wide.capacity()), (0, 2));
+        wide.push(Wide([9; 64]));
+        assert!(wide.iter().all(|row| row.0 == [9; 64]));
     }
 
     /// A box made in its place holds what was made, drops it once, and one of no bytes takes no
