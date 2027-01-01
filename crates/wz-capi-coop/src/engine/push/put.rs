@@ -4951,11 +4951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Option<FanoutError> {
         #[cfg(all(test, feature = "std", wz_beats_wait))]
-        if wait.restates() {
-            if let Some(run) = self.takes.beat_given.take() {
-                run();
-            }
-        }
+        self.beat_is_given(wait.restates());
         #[cfg(feature = "gossip")]
         if let Some(passed) = self.passed_by(reached) {
             return self.legs_handing_over(leg, (reached, passed), wait);

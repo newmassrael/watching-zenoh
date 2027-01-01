@@ -70,6 +70,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left_out
     }
 
+    /// What a test set to run once the links a put that `restates` goes to are given to it, and before its
+    /// first leg (`Takes::beat_given`).
+    #[cfg(all(test, feature = "std", wz_face_places))]
+    pub(in crate::engine) fn beat_is_given(&self, restates: bool) {
+        if let Some(run) = restates.then(|| self.takes.beat_given.take()).flatten() {
+            run();
+        }
+    }
+
     /// The links of `short` did not take the put this thread makes for the job it runs: between the look
     /// that gave them to it and its send, another thread's send took their room or their place. The job
     /// owes each its word, so what it is told is what the links took. With nothing of the session held.

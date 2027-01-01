@@ -117,6 +117,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let comes_back = self.comes_back();
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         let apart = apart || comes_back;
+        // One that restates is owed each link that does not take it.
+        #[cfg(wz_beats_wait)]
+        let apart = apart || put.restates();
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         let stood_on = comes_back.then(|| self.answered.stood_on()).flatten();
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
@@ -151,6 +154,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session's.
         #[cfg(wz_beats_wait)]
         let beat = self.beat_faces(put);
+        #[cfg(all(test, feature = "std", wz_beats_wait, wz_face_places))]
+        self.beat_is_given(put.restates());
         // Asked as the router picks each face.
         #[cfg(any(feature = "link-history-gate", wz_put_narrows))]
         let goes = |to: OwnPutTo| {

@@ -4732,7 +4732,7 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "std", wz_send_waits, not(wz_one_link)))]
     pub(crate) found_no_room: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what a put that restates runs once between the look that gave its links to it and
-    /// its first leg (`Session::legs_unheld`), with nothing held, as another thread's send may take a
+    /// its first leg (`Session::beat_is_given`), with nothing held, as another thread's send may take a
     /// link's room or its place then.
     #[cfg(all(feature = "std", wz_face_places, wz_beats_wait))]
     pub(crate) beat_given: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
