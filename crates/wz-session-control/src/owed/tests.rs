@@ -533,7 +533,7 @@ fn the_tokens_a_face_is_owed_are_given_ahead_one_after_another() {
     }
     let mut link = Link::with_room(1);
     let mut from = 0;
-    let mut next = |tables: &mut Tables, from: &mut usize, link: &mut Link| {
+    let next = |tables: &mut Tables, from: &mut usize, link: &mut Link| {
         OwedWalk::token_ahead(tables, 0, FACE, Telling::Again, from)
             .map(|walk| written(walk, tables, link))
     };
