@@ -541,7 +541,7 @@ impl PushDeadline {
     /// sent: not a sender that comes back, and one that waits with nothing held only once that wait is
     /// spent. A message that may be dropped waits no longer than that, so it gives up none that holds one
     /// that may not (`blocks`): it goes itself, and the batch at a send of its own class or at a flush.
-    #[cfg(feature = "transport-batching")]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     pub(crate) fn gives_up_batch(&self, waits: bool, blocks: bool) -> bool {
         #[cfg(feature = "alloc")]
         let (spent, back) = (self.marked(SPENT), self.marked(COMES_BACK));

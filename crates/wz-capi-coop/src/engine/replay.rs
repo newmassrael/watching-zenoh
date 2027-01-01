@@ -3566,6 +3566,7 @@ fn goes_beside<C: ClockSource + 'static, D: ?Sized + DynSink>(
         Delta::Filter {
             links: Some(links), ..
         } => rest(links.suffix),
+        #[cfg(feature = "declare")]
         Delta::EntityGone { kind, names, .. } => actions.retraction_text(*kind, *names),
         Delta::InterestEnds { .. } => 0,
         _ => return false,
@@ -5768,7 +5769,7 @@ pub(super) type Made =
 
 /// The send of what a link's other sends are held behind ([`Reach::send_ahead`]): whether the
 /// session took it.
-#[cfg(feature = "gossip")]
+#[cfg(all(feature = "gossip", not(wz_told_at_once)))]
 type SayAhead<'s, C, L> = dyn Fn(&LinkActions<C, SinkOf<L>>) -> bool + 's;
 
 /// One message told to a face ([`Offer::change`]), and whether an Interest of its peer asks for it or

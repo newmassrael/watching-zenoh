@@ -2700,7 +2700,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let len = crate::transport_tx::size_hint(|| {
                         crate::lent_control::response_final_len(9, blocking)
                     });
-                    let dispatched = actions.dispatch_network_message_at(
+                    let dispatched = actions.dispatch_network_message_of(
                         super::DispatchStage::FRESH,
                         crate::transport_tx::OutboundMessage::response_final(
                             blocking,
@@ -19399,7 +19399,7 @@ mod room_ask {
     #[cfg(wz_send_hold)]
     #[test]
     fn a_hold_of_the_sends_and_a_close_ordered_keep_apart() {
-        let actions = session_expiring(&RoomLink::new(true), true);
+        let actions = session(&RoomLink::new(true));
         let says = || {
             let (held, closed) = (actions.sends_held(), actions.congestion_close_ordered());
             assert_eq!(

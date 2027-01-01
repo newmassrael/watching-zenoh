@@ -780,7 +780,7 @@ pub struct LinkTx<R: SessionRuntime> {
     /// or the reconnect supervisor tears the transport down for re-dial
     /// (`SessionLinkActions::reset_for_reopen`), `true` again when Established
     /// (re-)enters (`SessionLinkActions::enter_established`). The
-    /// `SessionLinkActions::dispatch_network_message_at` chokepoint gates on it
+    /// `SessionLinkActions::dispatch_network_message_of` chokepoint gates on it
     /// so a data send inside the RECONNECTING window rejects typed
     /// ([`crate::send_wire_error::SendWireError::TransportUnavailable`]) instead of silently
     /// vanishing into a dead writer channel — zenoh-pico's tx path fails
@@ -5262,7 +5262,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     ///
     /// Without `transport-qos` there is one conduit and every priority indexes
     /// it. The same holds inside a `transport-qos` build on a session that did
-    /// NOT negotiate QoS, because `SessionLinkActions::dispatch_network_message_at`
+    /// NOT negotiate QoS, because `SessionLinkActions::dispatch_network_message_of`
     /// forces `Priority::DEFAULT` there before reaching this seam.
     ///
     /// Read by every build: a group's JOIN reads each conduit under its lock

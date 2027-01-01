@@ -284,6 +284,5 @@
 "gap tx-fragment-credit one-thread" = ""
 "gap tx-fragment-credit send-lock" = ""
 "gap tx-lend-only send-lock" = ""
-"gap udp-listen send-lock" = ""
 "gap unixpipe-host send-lock" = ""
 "never group-tx-coalesce one-thread" = "it keeps a frame open for the next step of a read on a thread of its own (wz_tx_coalesce)"

@@ -161,9 +161,8 @@ fn a_zenoh_pico_subscriber_hears_a_held_listener() {
     );
     // The listener publishes every 50 ms, so a subscription that is declared and not yet
     // installed on the listener's face costs a sample and not the test.
-    // The key is the one the listener fixture of this test publishes (`hold_a_listener`, an
-    // example and so not a producer the gate reads), and the test names it to z_sub as well.
-    // barrier-origin: test-payload "demo/from-listener"
+    // The key is the one the listener fixture of this test publishes (`hold_a_listener`), and the
+    // test names it to z_sub as well.
     wait_for_substring(&mut output, "demo/from-listener", EXCHANGE).unwrap_or_else(|captured| {
         panic!("z_sub never heard the listener; it printed:\n{captured}")
     });

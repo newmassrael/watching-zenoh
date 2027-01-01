@@ -188,6 +188,12 @@ use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
+#[cfg(any(
+    wz_fans_out,
+    all(wz_send_waits, not(wz_one_link)),
+    feature = "group",
+    feature = "push"
+))]
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
@@ -286,7 +292,7 @@ use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlo
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 #[cfg(feature = "call-cause")]
 use wz_session_core::link_restriction::{LinkSlot, SlotKind};
-#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
+#[cfg(any(feature = "push", feature = "declare"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -553,7 +559,7 @@ pub(crate) use registry::NODES_READ;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use registry::TOKEN_ROWS_READ;
+pub(crate) use registry::{KEYS_SOUGHT, TOKEN_ROWS_READ};
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -11498,13 +11504,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
     }
 
     #[cfg(feature = "query")]
-    fn tag_beside(
-        faces: &FaceTable<Self>,
-        at: usize,
-        sender: u64,
-        after: Option<u64>,
-    ) -> Option<u64> {
-        group_at(faces, at)?.tag_beside(sender, after)
+    fn node_tag(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<u64> {
+        group_at(faces, at)?.node_tag(sender)
     }
 }
 
@@ -12482,7 +12483,7 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
 
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
 /// form keeps `key` as the session names it (`key-wire-forms`).
-#[cfg(feature = "key-wire-forms")]
+#[cfg(all(feature = "key-wire-forms", any(feature = "push", feature = "declare")))]
 #[inline(never)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -22700,8 +22701,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link was closed by nobody, and a call in it is one its link lost.
     #[cfg(any(
         wz_puts_let_go,
-        all(wz_dial_alone, not(wz_one_link)),
-        all(feature = "push", feature = "group", any(wz_face_places, wz_send_lock))
+        all(
+            feature = "push",
+            any(
+                all(wz_dial_alone, not(wz_one_link)),
+                all(feature = "group", any(wz_face_places, wz_send_lock))
+            )
+        )
     ))]
     pub(crate) fn closed_meanwhile(&self) -> bool {
         self.is_closing() && self.shut() == Some(Shut::Closed)
@@ -28906,13 +28912,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let rows = tables_mut(&mut core.app);
                             // Refused of a get cancelled, or past its deadline, since its first hold, which
                             // the settle below tells.
-                            let members = group.iter().flat_map(|group| group.members());
-                            let owed = rows.owe_members(
-                                get,
-                                at,
-                                finals,
-                                members.filter_map(|(row, _)| group::member_tag(row)),
-                            );
+                            let nodes = group.iter().flat_map(|group| group.nodes());
+                            let owed = rows.owe_members(get, at, finals, nodes);
                             if !owed {
                                 // A group the get's row has no count for: asked nothing, told why when no
                                 // other leg goes out.
@@ -31894,18 +31895,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         let stated = KeyStated::on_callers(wire.declared(), retraction.is_some());
-        let kind = order.kind();
+        // The policy rules how an entity is named to the peers: one told to none declares them no key.
+        let ruled = (order.origin().allows_remote()).then(|| order.kind());
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
-        self.declare_row_ruled(
-            keyexpr,
-            stated,
-            Some(kind),
-            links,
-            RowAsk::Listener(&mut place),
-        )
-        .map(|(id, _)| Declared { id })
-        .map_err(declined)
+        self.declare_row_ruled(keyexpr, stated, ruled, links, RowAsk::Listener(&mut place))
+            .map(|(id, _)| Declared { id })
+            .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].
@@ -35088,6 +35084,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let every_one_asked =
                     since.is_none_or(|since| core.engine.get_room.nodes_came() == since);
                 let tag = group::member_tag(row).filter(|_| every_one_asked);
+                let tag = tag.and_then(|tag| group.node_tag(tag));
                 heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
                     tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
                 }));

@@ -388,7 +388,7 @@ def check_findings(msvc: str) -> list[str]:
 
 
 def script_features(build_script: str) -> list[str]:
-    """Each feature the build script reads (`CARGO_FEATURE_NAME`): with all of them on it compiles all the C it can."""
+    """Each feature the build script reads (the variable cargo sets for it): with all of them on it compiles all the C it can."""
     return sorted({name.lower().replace("_", "-") for name in re.findall(r"\bCARGO_FEATURE_([A-Z0-9_]+)", build_script)})
 
 

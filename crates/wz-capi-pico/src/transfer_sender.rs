@@ -20,7 +20,7 @@ use core::ffi::{c_char, c_void};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split};
 use wz_app_frame::transfer_sender::{Handout, TransferError, TransferSender};
-use wz_session_core::byte_cells::zeroed_bytes;
+use wz_heap::zeroed_bytes;
 
 use crate::abi::{z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};

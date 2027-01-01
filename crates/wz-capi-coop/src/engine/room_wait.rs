@@ -1138,6 +1138,13 @@ impl SendWait {
         self.lost.get().is_some() && !self.took.get()
     }
 
+    /// Whether such a link is gone ([`Self::gone`]) and no other took the message, which then went to
+    /// nobody.
+    #[cfg(all(feature = "publish-targets", wz_promises))]
+    pub(super) fn gone_untaken(&self) -> bool {
+        self.gone() && !self.took.get()
+    }
+
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
     /// its leg, by its link taking it (`Self::answered`) or refusing it (`Self::failed_on`), or by
     /// being found with no room again. One that says none of it is gone (`Self::left_by`).
