@@ -2758,9 +2758,9 @@ mod stream_state {
         /// which it is.
         const NO_WAIT: u64 = Self::WAITS_NO_MORE - Self::TOLD_BESIDE as u64;
 
-        /// The high half of [`Self::quiet`] that stands for no listening at all, apart from the longest
-        /// one kept.
-        const LISTENS_NO_MORE: u64 = u32::MAX as u64;
+        /// The bit of [`Self::quiet`]'s high half that stands beside the lease for a close that listens
+        /// for nothing once its peer's stack has every byte ([`Self::listen_no_more`]).
+        const LISTENS_NO_MORE: u64 = 1 << 31;
 
         /// The longest wait a link that writes a frame whole in its send keeps, in microseconds: its
         /// two waits lie in one word, its close's in the high half and a write's in the low, and
@@ -2820,13 +2820,23 @@ mod stream_state {
             );
         }
 
-        /// The link's close listens for nothing of its peer ([`Self::keep_quiet`]).
+        /// The link's close, under `_tx`, listens for nothing of its peer once that peer's stack has
+        /// every byte. The lease stays told ([`Self::keep_quiet`]): until then the peer is waited for
+        /// as any other.
         #[cfg(feature = "alloc")]
-        pub(in crate::stream_link) fn listen_no_more(&self) {
+        pub(in crate::stream_link) fn listen_no_more(&self, _tx: &TxHold<'_, C>) {
+            let quiet = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
             self.quiet.store(
-                Self::LISTENS_NO_MORE << 32,
+                quiet | Self::LISTENS_NO_MORE << 32,
                 core::sync::atomic::Ordering::Relaxed,
             );
+        }
+
+        /// Whether the link was told so ([`Self::listen_no_more`]).
+        #[cfg(feature = "alloc")]
+        pub(in crate::stream_link) fn listens_no_more(&self) -> bool {
+            let quiet = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
+            (quiet >> 32) & Self::LISTENS_NO_MORE != 0
         }
 
         /// When a peer that says nothing from `now_us` on, the clock of its reader, was quiet for
@@ -2839,11 +2849,8 @@ mod stream_state {
             spoke: bool,
         ) -> u64 {
             let word = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
-            let (quiet_us, heard) = (word >> 32, word & u64::from(u32::MAX));
-            #[cfg(feature = "alloc")]
-            if quiet_us == Self::LISTENS_NO_MORE {
-                return 0;
-            }
+            let quiet_us = (word >> 32) & !Self::LISTENS_NO_MORE;
+            let heard = word & u64::from(u32::MAX);
             let now = now_us.saturating_add(CLOSE_BEGINS_AT);
             let heard = if spoke || heard == 0 || heard > now {
                 self.keep_heard(now)
@@ -6800,7 +6807,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::peer_counts`), and by what it takes, of the link or of what the link's stack
     // holds for it. Never, as far as this turn tells, where something is held for the peer and
     // nothing tells whether it takes it, nor for a turn that reads nothing once all is written,
-    // whose peer is the reader's. A peer that says nothing more is no peer whose send a reset answers.
+    // whose peer is the reader's. At once where nothing is held and the close was told to listen no
+    // more (`StreamState::listen_no_more`). A peer that says nothing more is no peer whose send a reset answers.
     #[inline(always)]
     fn done_by_us(
         &self,
@@ -6820,7 +6828,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             return u64::MAX;
         }
-        let held = !wrote.done || read == Some(PeerRead::More) || self.stream_socket().holds_sent();
+        let owes = !wrote.done || self.stream_socket().holds_sent();
+        #[cfg(feature = "alloc")]
+        if !owes && state.listens_no_more() {
+            return 0;
+        }
+        let held = owes || read == Some(PeerRead::More);
         #[cfg(feature = "unixsock-stream")]
         if !held && self.stream_socket().end_spares_unread() {
             return 0;
@@ -7119,12 +7132,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The close listens for nothing of its peer: its session has nothing the peer is to read
-    // (`StreamState::listen_no_more`).
+    // The close listens for nothing of its peer once that peer's stack has every byte: its session has
+    // nothing the peer is to read (`StreamState::listen_no_more`).
     #[cfg(feature = "alloc")]
     pub(crate) fn listen_no_more(&self) {
         if let Some(state) = self.stream() {
-            state.listen_no_more();
+            state.listen_no_more(&self.tx.hold());
         }
     }
 
@@ -17072,6 +17085,70 @@ mod tests {
                     CloseTurn::Ended
                 };
                 assert_eq!(link.read_out_turn(5), turn, "listens: {listens}");
+            }
+        }
+
+        /// A link told that its close listens for nothing of its peer waits for that peer as any other while
+        /// it owes it something: a Close the stream had no room for is written once it has some, and
+        /// while the peer's stack has yet to take it the link stands, each within the lease the peer said.
+        /// The CONTROLs are the same close of a link told nothing, and the end once every byte is taken.
+        /// Turned red by a link that is through with its peer before the peer's stack has every byte
+        /// (`StreamFlow::done_by_us`), or by one that forgets the lease as it is told
+        /// (`StreamState::listen_no_more`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_told_to_listen_no_more_gives_its_peer_what_it_owes_first() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            use wz_session_core::link::LostCause;
+            for (listens, room_comes) in
+                [(true, true), (false, true), (true, false), (false, false)]
+            {
+                let case = std::format!("listens: {listens}, room comes: {room_comes}");
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = carried(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                let due_us = 5 + leased_us(&link, &actions);
+                if !listens {
+                    wz_session_core::link::BoxedLinkDriver::listen_no_more(&*link);
+                }
+                pipe(&link).counts.set(Some(PeerCounts {
+                    acked: 1,
+                    came: 1,
+                    held: 0,
+                }));
+                pipe(&link).takes.set(Some(0));
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us }, "{case}");
+                if !room_comes {
+                    assert_eq!(
+                        link.close_turn(due_us - 1),
+                        CloseTurn::Owes { due_us },
+                        "{case}"
+                    );
+                    assert_eq!(link.close_turn(due_us), CloseTurn::Ended, "{case}");
+                    assert_eq!(link.lost(), Some(LostCause::CloseExpired), "{case}");
+                    continue;
+                }
+                pipe(&link).takes.set(None);
+                let _ = link.close_turn(5);
+                let wire = pipe(&link).writes.borrow().concat();
+                assert_eq!(
+                    frames_of(&wire)
+                        .last()
+                        .and_then(|frame| frame.first())
+                        .map(|head| head & 0x1f),
+                    Some(wz_session_core::wire_const::T_MID_CLOSE),
+                    "{case}: {wire:?}"
+                );
+                assert_eq!(link.read_out_turn(5), CloseTurn::Reads { due_us }, "{case}");
+                assert_eq!(link.lost(), None, "{case}");
+                pipe(&link).acknowledged.set(true);
+                let through = match listens {
+                    true => CloseTurn::Reads { due_us },
+                    false => CloseTurn::Ended,
+                };
+                assert_eq!(link.read_out_turn(5), through, "{case}");
             }
         }
 
