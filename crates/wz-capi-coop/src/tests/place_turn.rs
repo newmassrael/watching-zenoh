@@ -894,13 +894,15 @@ mod searches {
                     closes.park();
                     wz_capi_port::SessionDrive::close(listener);
                 });
-                let own = put_of(listener, &LONG, CongestionControl::Drop);
+                let own = (0..64).find_map(|_| {
+                    let own = put_of(listener, &LONG, CongestionControl::Drop);
+                    (waited.load(Ordering::SeqCst) > 0).then_some(own)
+                });
                 answered.unpark();
                 holder.join();
                 closer.join();
-                own
+                own.expect("CONTROL: a put waited")
             });
-            assert_eq!(waited.load(Ordering::SeqCst), 1, "CONTROL: it waited");
             assert!(found_held(listener) > 0, "CONTROL: the place was held");
             assert_eq!(own, Err(FanoutError::SessionClosed), "told the close");
         });

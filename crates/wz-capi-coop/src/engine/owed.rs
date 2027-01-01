@@ -1866,6 +1866,40 @@ impl OwedAnswers {
     }
 }
 
+/// The mark of a frame's rest, in every build whose links' writes each end in their call: most of those
+/// owe no answer, and have none of `tests`.
+#[cfg(all(test, feature = "std", not(wz_runtime_link_owes)))]
+mod rest_mark {
+    use super::*;
+
+    /// The rest of a frame is a debt of the link alone: its bit stands alone, has the row served, and
+    /// goes with the link. The CONTROL is a new mark. Turned red by `REST` laid over another bit, or left
+    /// out of `SERVED` or `LINKS_OWN`.
+    #[test]
+    fn the_rest_of_a_frame_is_a_bit_of_its_own_and_its_links() {
+        let mark = OwesMark::new();
+        assert!(
+            !mark.word().leaves_rest() && !mark.word().serves(),
+            "CONTROL"
+        );
+        mark.tell_rest(true);
+        assert_eq!(mark.word.load(Ordering::Relaxed), REST, "no other bit");
+        let word = mark.word();
+        assert!(word.leaves_rest() && word.serves() && !word.link_over());
+        #[cfg(wz_owes_answers)]
+        assert!(!word.owes() && !word.looked_for() && !word.leaves_one());
+        #[cfg(feature = "listen")]
+        assert!(!word.ahead() && !word.behind_older());
+        mark.tell_rest(false);
+        assert!(!mark.word().leaves_rest(), "written on");
+        mark.ask_end();
+        mark.tell_rest(true);
+        assert_ne!(mark.word.load(Ordering::Relaxed), REST, "CONTROL");
+        mark.ready_link();
+        assert_eq!(mark.word.load(Ordering::Relaxed), 0, "gone with its link");
+    }
+}
+
 #[cfg(all(test, feature = "std", wz_owes_answers))]
 mod tests {
     use super::*;
@@ -2703,35 +2737,6 @@ mod tests {
         mark.keep_input();
         mark.ready_link();
         assert!(!mark.word().keeps_input(), "gone with its link");
-    }
-
-    /// The rest of a frame is no answer owed: its bit stands alone, has the row served, moves none of the
-    /// Finals kept beside it, and goes with the link. The CONTROL is a new mark. Turned red by `REST` laid
-    /// over another bit, or left out of `SERVED` or `LINKS_OWN`.
-    #[cfg(not(wz_runtime_link_owes))]
-    #[test]
-    fn the_rest_of_a_frame_is_a_bit_of_its_own_and_its_links() {
-        let owed = store();
-        let mark = OwesMark::new();
-        assert!(!mark.word().leaves_rest(), "CONTROL");
-        mark.tell_rest(true);
-        assert_eq!(mark.word.load(Ordering::Relaxed), REST, "no other bit");
-        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, to);
-        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
-        owed.pop_refused(&mark);
-        let word = mark.word();
-        assert!(word.leaves_rest() && word.serves());
-        assert!(!word.owes() && !word.looked_for() && !word.leaves_one() && !word.link_over());
-        #[cfg(wz_put_rings)]
-        assert!(!mark.holds_laid());
-        #[cfg(feature = "listen")]
-        assert!(!word.ahead() && !word.behind_older());
-        mark.tell_rest(false);
-        assert!(!mark.word().leaves_rest(), "written on");
-        mark.tell_rest(true);
-        mark.ready_link();
-        assert!(!mark.word().leaves_rest(), "gone with its link");
     }
 
     /// An answer left behind a get's call is no answer owed and no Request left, moves none of the Finals
