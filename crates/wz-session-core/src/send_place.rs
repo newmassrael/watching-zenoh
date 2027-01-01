@@ -456,12 +456,12 @@ pub trait PlaceWire {
         let _ = bytes;
     }
 
-    /// The batch the place offers next carries `messages`: what losing it loses, for a holder whose
+    /// The batch the place offers next carries `carried`: what losing it loses, for a holder whose
     /// link answers a batch sent before its wire took it, and may drop it unwritten. The default is
     /// a link that is told of none.
     #[cfg(feature = "link-loss-count")]
-    fn carries(&self, messages: LostMessages) {
-        let _ = messages;
+    fn carries(&self, carried: crate::link::Carried) {
+        let _ = carried;
     }
 
     /// The `messages` of `reliable`'s channel on `priority`'s conduit that the place was handed
@@ -550,7 +550,7 @@ pub struct LostMessages {
     pub all: u32,
     /// Of those, the ones the send that lost them answers for: the rest was answered as sent.
     pub own: u32,
-    /// The bytes of the frame they were given up with; none where they are told as carried.
+    /// The bytes of the frame they were given up with.
     pub bytes: usize,
     /// The data messages the place had taken into a frame: of a batch given up, each message that
     /// is no control message (a declaration, an interest), and a message sent in fragments once,
@@ -1240,16 +1240,26 @@ impl ChainLoss {
     const MORE: u8 = 1 << 1;
     /// A fragment of the chain being sent was lost, which loses its message.
     const LOST: u8 = 1 << 2;
+    /// The fragment the batch is begins its chain.
+    #[cfg(feature = "link-loss-count")]
+    const FIRST: u8 = 1 << 3;
 
-    /// The batch is a fragment, followed by more where `more` says so.
+    /// The batch is a fragment, its chain's first where `first` says so, followed by more where
+    /// `more` does.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc"),
         wz_data_send
     ))]
-    fn is_fragment(&mut self, more: bool) {
+    fn is_fragment(&mut self, first: bool, more: bool) {
         let more = if more { Self::MORE } else { 0 };
         self.0 = self.0 & Self::LOST | Self::FRAGMENT | more;
+        #[cfg(feature = "link-loss-count")]
+        if first {
+            self.0 |= Self::FIRST;
+        }
+        #[cfg(not(feature = "link-loss-count"))]
+        let _ = first;
     }
 
     /// The batch is no fragment from here on: `Some(more)` where it was one, and whether
@@ -1322,7 +1332,7 @@ impl BatchLoss {
                 self.data = u32::from(self.writes_data);
             }
         }
-        self.chain.is_fragment(more);
+        self.chain.is_fragment(first, more);
     }
 
     /// The batch, its frame holding `messages`, was given up for want of room, and the push that
@@ -1342,23 +1352,35 @@ impl BatchLoss {
         messages.saturating_sub(own)
     }
 
-    /// The messages a link loses that answers the batch sent, its frame holding `messages`, and
-    /// drops it unwritten: none with a fragment more follow, whose loss is met by those behind it,
-    /// and none with the last of a chain that lost one before, which is counted as it leaves.
+    /// What a link loses that answers the batch sent, a frame holding `messages` or a fragment of a
+    /// chain at `priority`, and drops it unwritten: the message of a chain with its last fragment,
+    /// unless it lost one before, which is counted as that one leaves.
     #[cfg(feature = "link-loss-count")]
-    fn carries(self, messages: u32) -> LostMessages {
-        let all = if self.chain.0 & ChainLoss::FRAGMENT == 0 {
-            messages
+    fn carries(self, messages: u32, priority: Priority) -> crate::link::Carried {
+        use crate::link::{Carried, ChainPlace};
+        let chain = self.chain.0;
+        let first = chain & ChainLoss::FIRST != 0;
+        let ends = chain & (ChainLoss::MORE | ChainLoss::LOST) == 0;
+        let (carried, loses) = if chain & ChainLoss::FRAGMENT == 0 {
+            (Carried::messages(messages), messages != 0)
+        } else if first && ends {
+            // A chain of one fragment is a message whole, with none before it to end.
+            (Carried::messages(1), true)
         } else {
-            u32::from(self.chain.0 & (ChainLoss::MORE | ChainLoss::LOST) == 0)
+            let place = match (first, ends) {
+                (_, true) => ChainPlace::Last,
+                (true, false) => ChainPlace::First,
+                (false, false) => ChainPlace::Later,
+            };
+            (Carried::fragment(place, priority), ends)
         };
-        LostMessages {
-            all,
-            own: 0,
-            bytes: 0,
-            #[cfg(feature = "link-loss-detail")]
-            framed_data: if all == 0 { 0 } else { self.data },
+        #[cfg(feature = "link-loss-detail")]
+        if loses {
+            return carried.of_data(self.data);
         }
+        #[cfg(not(feature = "link-loss-detail"))]
+        let _ = loses;
+        carried
     }
 
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
@@ -2154,7 +2176,7 @@ impl PlaceState {
     #[cfg(feature = "link-loss-count")]
     #[inline(never)]
     fn tell_carried<W: PlaceWire + ?Sized>(&self, wire: &W) {
-        wire.carries(self.loss.carries(self.messages));
+        wire.carries(self.loss.carries(self.messages, self.lane.priority));
     }
 
     /// Offer the batch to the socket as it is written, or as the group's compression wraps it:
@@ -3171,13 +3193,12 @@ impl PlaceState {
         };
         let want = self.batch(io);
         #[cfg(feature = "link-loss-count")]
-        io.wire.carries(LostMessages {
-            all: rides.messages(),
-            own: 0,
-            bytes: 0,
+        {
+            let carried = crate::link::Carried::messages(rides.messages());
             #[cfg(feature = "link-loss-detail")]
-            framed_data: u32::from(self.loss.writes_data),
-        });
+            let carried = carried.of_data(u32::from(self.loss.writes_data));
+            io.wire.carries(carried);
+        }
         let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
             crate::tx_buf::over_slice(room, |out| {
                 head.open(out);
@@ -9262,17 +9283,58 @@ mod tests {
             chain.set_lost(lost);
             assert_eq!(chain.take_fragment(), None);
             for more in [true, false] {
-                chain.is_fragment(!more);
-                chain.is_fragment(more);
+                chain.is_fragment(!more, !more);
+                chain.is_fragment(more, more);
                 assert_eq!(chain.lost(), lost);
                 assert_eq!(chain.take_fragment(), Some(more));
                 assert_eq!(chain.take_fragment(), None);
                 assert_eq!(chain.lost(), lost);
             }
-            chain.is_fragment(true);
+            chain.is_fragment(true, true);
             chain.set_lost(!lost);
             assert_eq!((chain.take_fragment(), chain.lost()), (Some(true), !lost));
         }
+    }
+
+    /// A link is told of each fragment where it stands in its chain: the last is its message's, unless
+    /// the chain lost one before it, and a frame that holds no message, a chain's stop, is none. Turned
+    /// red by a first fragment told as one behind another, which the end of a cut chain is known by, or
+    /// by a last one told as its message where the place counts that lost.
+    #[cfg(all(feature = "link-loss-count", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_link_is_told_where_each_fragment_stands_in_its_chain() {
+        use crate::link::{Carried, ChainPlace};
+
+        let of = |place| Carried::fragment(place, Priority::DEFAULT);
+        #[cfg(feature = "link-loss-detail")]
+        let data = |carried: Carried| carried.of_data(1);
+        #[cfg(not(feature = "link-loss-detail"))]
+        let data = |carried: Carried| carried;
+        let mut loss = super::BatchLoss::default();
+        #[cfg(feature = "link-loss-detail")]
+        {
+            loss.writes_data = true;
+        }
+        let mut told = |first, more, lost| {
+            loss.fragment(first, more);
+            loss.chain.set_lost(lost);
+            loss.carries(0, Priority::DEFAULT)
+        };
+        assert_eq!(told(true, true, false), of(ChainPlace::First));
+        assert_eq!(told(false, true, false), of(ChainPlace::Later));
+        assert_eq!(told(false, false, false), data(of(ChainPlace::Last)));
+        assert_eq!(told(false, false, true), of(ChainPlace::Later));
+        assert_eq!(told(true, false, false), data(Carried::messages(1)));
+        loss.opened();
+        assert_eq!(
+            loss.carries(0, Priority::DEFAULT),
+            Carried::messages(0),
+            "a stop"
+        );
+        assert_eq!(
+            loss.carries(2, Priority::DEFAULT),
+            data(Carried::messages(2))
+        );
     }
 
     /// A message sent as a chain of fragments is lost once a fragment of it is, and counted once

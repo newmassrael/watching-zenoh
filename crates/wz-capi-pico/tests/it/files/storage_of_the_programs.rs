@@ -721,9 +721,10 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
     #[repr(C)]
     struct Binding {
         struct_size: usize,
-        #[cfg(target_pointer_width = "32")]
-        reserved_size: u32,
         time_base: *const zext_loaned_time_base_t,
+        wake: *const c_void,
+        wake_drop: *const c_void,
+        wake_context: *mut c_void,
     }
     let _program = crate::programs::admit();
     // The session's own objects, which outlive it.
@@ -763,9 +764,10 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
             );
             let binding = Binding {
                 struct_size: size_of::<Binding>(),
-                #[cfg(target_pointer_width = "32")]
-                reserved_size: 0,
                 time_base: supplied.time(),
+                wake: core::ptr::null(),
+                wake_drop: core::ptr::null(),
+                wake_context: core::ptr::null_mut(),
             };
             let keys = [c"demo/storage/stream".as_ptr()];
             assert_eq!(

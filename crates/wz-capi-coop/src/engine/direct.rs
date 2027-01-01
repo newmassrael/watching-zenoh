@@ -3309,6 +3309,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if group.notes.end_ask() {
             return;
         }
+        group.notes.join_for_unmet();
         // Until the JOIN it is owed leaves, the member may take nothing of this session.
         if group.notes.awaits_join() {
             group.notes.await_join(super::group::AWAITS_OWN_ASK);
@@ -21887,8 +21888,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `send` on the send part of each group the session joined, through the group's row's send
     /// place, the one reach of the group's transmit state, waited for with the session's lock not
     /// taken, for a group whose link is open (its first JOIN left, its session not ended): a step of
-    /// the batch window (`Self::batch_all`) and a JOIN sent now (`Self::send_join_on_groups`), handed
-    /// the row's place. A row `passes` names is left as it is. How many groups it reached.
+    /// the batch window (`Self::batch_all`), a JOIN sent now (`Self::send_join_on_groups`) and a
+    /// KeepAlive (`Self::send_keep_alive`), handed the row's place. A row `passes` names is left as it is. How many groups it reached.
     #[cfg(feature = "group")]
     pub(super) fn on_group_rows(
         &self,

@@ -2738,6 +2738,18 @@
 "wz-capi-coop:tests::close_rest:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::close_rest:::d6b26028 std" = ""
 
+# What a close says of a put cut for room, whose frames a build that counts a session's tells.
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8" = "wz-capi-coop|hook|tests::close_rest::a_close_says_nothing_|"
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 -default" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 connectivity" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 listen" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 push" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 query" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 queryable" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 reader-never-waits" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 session-counts" = ""
+"wz-capi-coop:tests::close_rest::a_close_says_nothing_:d8077bd8 std" = ""
+
 # The Close of a session closed beside another call of it, under every schedule of the two
 # (`model`), on a session whose sends take their face's place alone (`listen` beside the default
 # `threads` and `face-send-places`).
@@ -7961,6 +7973,8 @@
 "wz-capi-pico:--test=session_region_door:f1340a37" = "wz-capi-pico|hook|--test=session_region_door|"
 "wz-capi-pico:--test=session_region_door:f1340a37 app-transport" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 config-drive" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 config-plan" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 log-sink" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 object-pool-region" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 session-step" = ""
 "wz-capi-pico:--test=session_region_door:f1340a37 time-base" = ""
@@ -13596,8 +13610,10 @@
 "wz-session-core:limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent:b18f383b limits-lent-at-open" = ""
 
 # A link's outbound records in lanes of blocks, the form of a link whose buffers are its
-# pipeline's (`link-pipeline`): the module path covers its tests (`link::lanes::`).
+# pipeline's (`link-pipeline`), and what they count of what they drop (`link-loss-count`): the
+# module path covers its tests (`link::lanes::`).
 "wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
+"wz-session-core:link::lanes:::ea847d1b link-loss-count" = ""
 "wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
 
 # Why a link was lost where its end is told by the kinds that fit it (`call-cause`): an end inside

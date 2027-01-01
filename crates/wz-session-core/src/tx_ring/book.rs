@@ -107,6 +107,14 @@ impl<const R: usize> Book<R> {
             .reduce(|new, next| if new.before(next) { next } else { new })
     }
 
+    /// The record held next behind `record`.
+    fn behind(&self, record: &Record) -> Option<&Record> {
+        self.held()
+            .map(|(_, behind)| behind)
+            .filter(|behind| record.before(behind))
+            .reduce(|old, next| if next.before(old) { next } else { old })
+    }
+
     /// Where a record of `need` bytes starts in a ring of `len` bytes: behind the newest record
     /// where the bytes there hold it, at the front where they do not and the front holds it before
     /// the oldest record; at the front of an empty ring; `None` otherwise, and where every place
@@ -229,7 +237,14 @@ impl<const R: usize> Book<R> {
         #[cfg(feature = "link-loss-count")]
         if let Some(record) = self.records.get(index) {
             let left = record.end.saturating_sub(record.at);
-            self.unwritten.add(record.carried, left as usize);
+            let behind = core::iter::successors(self.behind(record), |record| self.behind(record));
+            let mut unwritten = self.unwritten;
+            unwritten.add(
+                record.carried,
+                left as usize,
+                behind.map(|held| held.carried),
+            );
+            self.unwritten = unwritten;
         }
         self.leave(index, 0, 0);
     }
@@ -307,11 +322,7 @@ impl<const R: usize> Book<R> {
             };
             *span = record.span();
             spans = spans.saturating_add(1);
-            next = self
-                .held()
-                .map(|(_, behind)| behind)
-                .filter(|behind| record.before(behind))
-                .reduce(|old, next| if next.before(old) { next } else { old });
+            next = self.behind(record);
         }
         spans
     }
@@ -505,10 +516,14 @@ mod tests {
             assert_eq!(book.reserve(16, 4), Some((0, 0)));
             book.hand_back(0, 0, 4, Marked::of(0, carried));
             book.drop_unwritten(0);
+            let of = LostFrames {
+                bytes: 0,
+                ..lost(frames, 0)
+            };
             assert_eq!(
                 book.take_unwritten(),
-                lost(frames, 0),
-                "a part of a message is lost in its frame, and a KeepAlive is no loss"
+                of,
+                "a chain's stop is a frame lost and no message, and a KeepAlive is no loss"
             );
         }
         assert_eq!(book.reserve(16, 16), Some((0, 0)), "every place is free");
@@ -518,6 +533,58 @@ mod tests {
             LostFrames::NONE,
             "its writer let it go"
         );
+    }
+
+    /// What is left of a message's fragments is counted with the message, by the last of them, and not at
+    /// all where that is not held: the message is its sender's to count then, and no message behind it
+    /// takes the bytes for its own, a frame's, another chain's or a chain's that another priority's
+    /// fragments lie between. Turned red by a fragment whose bytes are counted whatever becomes of its
+    /// message, by one whose bytes never are, and by a chain told from another by neither its first
+    /// fragment nor its priority (`Carried::is_counted`).
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn what_is_left_of_a_fragment_is_counted_with_its_message() {
+        use super::super::Marked;
+        use crate::link::{Carried, ChainPlace::*};
+        use crate::qos::Priority;
+
+        let of = |place| Carried::fragment(place, Priority::Data);
+        let other = |place| Carried::fragment(place, Priority::RealTime);
+        let small = Carried::messages(1);
+        let cases: [(&str, &[Carried], (u32, u64)); 8] = [
+            ("whole", &[of(First), of(Later), of(Last)], (1, 12)),
+            ("begun before", &[of(Later), of(Last)], (1, 8)),
+            ("cut", &[of(First), of(Later)], (0, 0)),
+            ("cut behind another", &[small, of(First)], (1, 4)),
+            ("cut ahead of a frame", &[of(First), small], (1, 4)),
+            (
+                "cut ahead of a chain",
+                &[of(Later), of(First), of(Later), of(Last)],
+                (1, 12),
+            ),
+            (
+                "whole between another's",
+                &[of(First), other(First), of(Last), other(Last)],
+                (2, 16),
+            ),
+            (
+                "cut between another's",
+                &[of(First), other(First), other(Last), of(First)],
+                (1, 8),
+            ),
+        ];
+        for (case, carried, lost) in cases {
+            let mut book = Book::<4>::EMPTY;
+            for (index, &carried) in carried.iter().enumerate() {
+                let at = index * 4;
+                assert_eq!(book.reserve(16, 4), Some((index, at)));
+                book.hand_back(index, at, at + 4, Marked::of(0, carried));
+            }
+            while book.drop_first().is_some() {}
+            let counted = book.take_unwritten();
+            assert_eq!((counted.messages, counted.bytes), lost, "{case}");
+            assert_eq!(counted.frames as usize, carried.len(), "{case}");
+        }
     }
 
     /// Turns are compared as they wrap: the record reserved after the last turn is the newest.

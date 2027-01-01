@@ -19,9 +19,10 @@ one rule; every program that packages a header or makes a text of one reads it t
   capi_manual.py                     numbered_text and arm_text: the headers the reference facts are
                                      read from, of no one package
 
-The revisions are the checkout's (abi_register.record_numbers): its registers, and its pending
-records numbered as a landing on it would number them, so a tree before its landing writes the
-numbers it will land with. A token that names no record is refused, so no package copy holds one.
+The revisions are the checkout's (abi_register.record_numbers), as its generated files state them: a
+copy states no revision past the one its own zext/revision.h and the library built of the tree do.
+In a tree before its landing a pending record is numbered as the next revision once
+`abi_register.py generate` has numbered it, and has the last one filed until then. A token that names no record is refused, so no package copy holds one.
 A text with no token is its bytes as they are, line ends kept, and reads no register.
 
 A package holds the library of one threading arm of zenoh-pico (Z_FEATURE_MULTI_THREAD 1 or 0), and
@@ -393,12 +394,31 @@ def selftest() -> int:
         plain = put(PICO_INCLUDE / "zext.h", "/* No note. */\n")
         put(PICO_INCLUDE / "notes.txt", "kept as it is " + abi_register.TOKEN + "\n")
         numbers = Numbers(root, pico)
-        # Red if a filed record's revision or a pending record's next one is not written, or the
-        # line ends of the checkout are changed.
+        # Red if a filed record's revision is not written, or the line ends of the checkout are changed.
         shipped = shipped_text(note, BOTH, root, numbers)
-        expect("a note's token is the revision of the record it names, a pending one as its landing "
-               "would number it, line ends kept",
-               shipped == "/* Since revision 3. */\r\n/* Since revision 4. */\r\n", shipped)
+        expect("a note's token is the revision of the record it names, line ends kept",
+               shipped.startswith("/* Since revision 3. */\r\n"), shipped)
+
+        # One copy states one revision. Red where a note is numbered past the revision the copy's own
+        # zext/revision.h and the library of the same tree state.
+        def stated_by_a_copy(where: str) -> tuple[set[str], str]:
+            copied = Path(tmp) / where
+            stage(copied, BOTH, root, numbers=Numbers(root, pico))
+            rust = (root / abi_register.REVISION_RS).read_text(encoding="utf-8")
+            return ({re.search(r"revision ([0-9]+)\. \*/\r\n$", (copied / "zext" / "a.h").read_bytes().decode())[1],
+                     re.search(r"ZEXT_ABI_REVISION ([0-9]+)\n", (copied / "zext" / "revision.h").read_text())[1]},
+                    re.search(r"ABI_REVISION: u32 = ([0-9]+);", rust)[1])
+
+        files = {path: (root / path).read_bytes() for path in abi_register.generated(filed)}
+        said = stated_by_a_copy("committed")
+        expect("a copy of a tree whose pending records are not numbered states its library's revision alone",
+               said == ({"3"}, "3"), said)
+        abi_register.generate(root, pico)
+        said = stated_by_a_copy("generated")
+        expect("a copy of a tree whose pending records are numbered states the next one alone",
+               said == ({"4"}, "4"), said)
+        for path, held in files.items():
+            put(path, held)
         expect("a text with no token and no mark is its bytes, whichever arm it is shipped for",
                all(shipped_text(plain, arm, root, numbers) == "/* No note. */\n" for arm in (*ARMS, BOTH)))
         outside = Path(tmp) / "outside.h"
@@ -418,7 +438,7 @@ def selftest() -> int:
         expect("stage writes every file of the tree, the headers as packaged and the rest unchanged",
                sorted(p.as_posix() for p in written) == ["notes.txt", "zext.h", "zext/a.h", "zext/revision.h"]
                and (out / "zext" / "a.h").read_bytes()
-               == b"/* Since revision 3. */\r\n/* Since revision 4. */\r\n"
+               == b"/* Since revision 3. */\r\n/* Since revision 3. */\r\n"
                and (out / "notes.txt").read_text(encoding="utf-8").endswith(abi_register.TOKEN + "\n"),
                written)
         expect("a header outside every family's token directories is refused",

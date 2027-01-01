@@ -741,6 +741,52 @@ fn a_member_whose_puts_the_host_refuses_keeps_its_place_in_the_group() {
     });
 }
 
+/// A member whose program steps its session no more and sends its KeepAlives itself stays in its group for
+/// as long, as its members hear them. The CONTROL is the same member sending none, which the other lets go
+/// of at its lease. Turned red by a program's KeepAlive that reaches the session's links alone
+/// (`Session::send_keep_alive`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_member_its_program_alone_keeps_alive_stays_in_its_group() {
+    use wz_capi_port::PeerLists;
+
+    const LEASE_MS: u64 = 1_000;
+    each_seed(|seed| {
+        for keeps in [true, false] {
+            let sim = Sim::new(seed);
+            let lease = |config: &mut crate::tests::Stated| {
+                config.groups[0].profile.lease_ms = LEASE_MS;
+            };
+            let member = filling_member_of(&sim, lease, |_| {});
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let other = open_member_under(&sim, at, 0xb2, |_| {}, |_| {});
+            let turned = sim.beside(&other);
+            let stepped = sim.beside(&member);
+            let knows = |member: &MemberEngine| member.group_member_zids().len() == 1;
+            sim.turns_with_time(10, "the members to list each other", || {
+                knows(&other) && knows(&member)
+            });
+            drop(stepped);
+            for _ in 0..3 * LEASE_MS / 100 {
+                if keeps {
+                    assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+                }
+                sim.advance_ms(100);
+                sim.turns_to_rest();
+            }
+            assert_eq!(knows(&other), keeps, "it sends its own: {keeps}");
+            drop(turned);
+            SessionDrive::close(&*other);
+            SessionDrive::close(&*member);
+        }
+    });
+}
+
 /// The end of a group's window speaks for every put the window took: where the socket has room again
 /// within a blocking put's wait they leave in one datagram and the end is written, and where it has none
 /// the end is not written once that wait is over, each of them counted lost once. The CONTROLs are that
