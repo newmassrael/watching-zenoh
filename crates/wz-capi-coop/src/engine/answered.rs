@@ -645,12 +645,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             && u32::try_from(at).is_ok_and(|at| self.nodes.lock().stands_for(at, generation))
     }
 
-    /// Whether no run that puts is under way, on any thread, a callback made in one of its puts among it.
+    /// Whether no run is under way that a look at the links brings, one that puts or one that goes on with
+    /// an answer, on any thread, a callback made in one of their sends among it.
     #[cfg(wz_owes_answers)]
     pub(super) fn is_idle(&self) -> bool {
         self.run_on.load(Ordering::Relaxed) == 0
             && !self.in_put.load(Ordering::Relaxed)
             && self.link.load(Ordering::Relaxed).is_null()
+            && !self.nodes.lock().is_going_on()
     }
 
     /// Whether the calling thread is in a run that puts.
