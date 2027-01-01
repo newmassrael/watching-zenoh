@@ -2416,6 +2416,8 @@ pub trait EventSink {
     /// [`crate::network_message::declares`]). Asked where [`Self::leaves_request`] is, of each
     /// Response and each Declare, before it is read, counted or admitted, and of
     /// one in fragments before its last; and a host that leaves one says so of [`Self::reads_on`].
+    /// Asked too of the end of a request's replies that begins a frame, in a build whose close may ask
+    /// its peer ([`crate::network_message::may_end_a_close`]): a session closed leaves it to the close.
     /// Defaults to `false`.
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
         let _ = (head, wire);
