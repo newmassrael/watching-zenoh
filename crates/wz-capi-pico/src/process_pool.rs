@@ -2475,6 +2475,9 @@ pub(crate) fn attach_log() -> bool {
 /// least as many of each held value ([`Pools::admit`]). Nothing is reserved for the open, so an
 /// open makes no allocation for the pools but the region's own when it reserves the first.
 pub(crate) fn admit_open(held: &Held) -> Result<(), OpenRefusal> {
+    // Read as data: a value of none would be judged by no compare, so a build's least values would
+    // make the body.
+    let held = core::hint::black_box(held);
     RESERVED.with(|reserved| reserved.admit_open(held))
 }
 
