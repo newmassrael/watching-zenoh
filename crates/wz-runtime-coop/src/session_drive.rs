@@ -1368,6 +1368,12 @@ const fn face_tag(row: usize) -> u16 {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub const LOOK_US: u64 = 1_000;
 
+/// Whether a link of this build may be left owing its stack the rest of what it was handed, so that a
+/// wait of the session's may ask for its room ([`LinkWait::room`]): a stack that keeps something of its own
+/// to tell of room keeps it only where this says so.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LINKS_OWE: bool = cfg!(wz_link_owes);
+
 /// A wait's bound in microseconds ([`LinkWaits::wait`]) as the whole milliseconds a platform's
 /// wait takes: rounded up, so the wait never ends short of the due it was read off and a bound
 /// under a millisecond is no look of no time; past what a `u32` holds, its most.

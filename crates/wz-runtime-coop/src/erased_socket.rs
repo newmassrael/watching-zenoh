@@ -476,11 +476,6 @@ impl SocketFault {
     }
 }
 
-/// A stream's write left standing on the stack from the link's ring: the bytes taken, none while
-/// it stands (`StreamSocket::write_posted`).
-#[cfg(feature = "posted-writes")]
-type PostedWrite = unsafe fn(&SocketPlace, &[u8]) -> Result<Option<usize>, SocketFault>;
-
 /// The calls of one socket type ([`Self::datagram`], [`Self::stream`], and a serial line's
 /// `line`): each a forward to the socket's trait over the place its [`ErasedSocket`] holds it
 /// in. A call of another flow's is a shared body that answers it refused. Read only as a constant,
@@ -516,14 +511,6 @@ pub struct SocketOps {
     // A stream's write of several buffers in one call, where a link's ring leaves batches for later.
     #[cfg(any(test, wz_link_parks))]
     write_gather: unsafe fn(&SocketPlace, &[&[u8]]) -> Result<usize, SocketFault>,
-    // A write left standing on the stack from the link's ring, which it takes from there later, and
-    // its end: a stream's whose writes may stand (`StreamSocket::COMPLETES_FROM_BUFFER`), none
-    // for one that writes in the call, whose posted write is its write; a build whose streams all
-    // write in the call carries none of it (`posted-writes`).
-    #[cfg(feature = "posted-writes")]
-    write_posted: Option<PostedWrite>,
-    #[cfg(feature = "posted-writes")]
-    end_posted_write: Option<unsafe fn(&SocketPlace) -> bool>,
     // A frame written where its priority goes, for a stream that carries each apart; a build with
     // no such stream carries none of it (`quic`).
     #[cfg(feature = "quic")]
@@ -698,12 +685,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             !S::COMPLETES_INTO_BUFFER,
             "a stream whose reads complete into the buffer needs the `posted-reads` feature"
         );
-        // As a posted read's, for a write left standing (`posted-writes`).
-        #[cfg(not(feature = "posted-writes"))]
-        assert!(
-            !S::COMPLETES_FROM_BUFFER,
-            "a stream whose writes complete from the buffer needs the `posted-writes` feature"
-        );
         SocketOps {
             flow: Flow::Stream,
             #[cfg(test)]
@@ -727,18 +708,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             write: stream_write::<S>,
             #[cfg(any(test, wz_link_parks))]
             write_gather: stream_write_gather::<S>,
-            #[cfg(feature = "posted-writes")]
-            write_posted: if S::COMPLETES_FROM_BUFFER {
-                Some(stream_write_posted::<S>)
-            } else {
-                None
-            },
-            #[cfg(feature = "posted-writes")]
-            end_posted_write: if S::COMPLETES_FROM_BUFFER {
-                Some(stream_end_posted_write::<S>)
-            } else {
-                None
-            },
             #[cfg(feature = "quic")]
             write_lane: stream_write_lane::<S>,
             #[cfg(feature = "quic")]
@@ -871,10 +840,6 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             write: no_write,
             #[cfg(any(test, wz_link_parks))]
             write_gather: no_write_gather,
-            #[cfg(feature = "posted-writes")]
-            write_posted: None,
-            #[cfg(feature = "posted-writes")]
-            end_posted_write: None,
             #[cfg(feature = "quic")]
             write_lane: no_write_lane,
             #[cfg(feature = "quic")]
@@ -1041,11 +1006,6 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         write: line_write::<S>,
         #[cfg(any(test, wz_link_parks))]
         write_gather: line_write_gather::<S>,
-        // A line takes what it has room for in the call (`SerialDevice::write`).
-        #[cfg(feature = "posted-writes")]
-        write_posted: None,
-        #[cfg(feature = "posted-writes")]
-        end_posted_write: None,
         #[cfg(feature = "quic")]
         write_lane: line_write_lane::<S>,
         // A line carries every frame on its one stream of bytes.
@@ -1430,62 +1390,6 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.write_gather)(self.place(), parts) })
-    }
-
-    /// Whether a write of the stream may leave its rest standing on the stack, taken from the
-    /// bytes it was handed later (`StreamSocket::COMPLETES_FROM_BUFFER`): never in a build without
-    /// `posted-writes`, a constant there, so a link's posted-write paths fold away.
-    pub fn completes_from_buffer(&self) -> bool {
-        #[cfg(feature = "posted-writes")]
-        {
-            self.with_table(|table| table.write_posted.is_some())
-        }
-        #[cfg(not(feature = "posted-writes"))]
-        {
-            false
-        }
-    }
-
-    /// Write `bytes` as far as the stack takes them and leave the rest standing, or take what the
-    /// write standing completed with (`StreamSocket::write_posted`).
-    ///
-    /// # Safety
-    ///
-    /// The contract of `StreamSocket::write_posted` for `bytes`.
-    pub unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, SocketFault> {
-        #[cfg(feature = "posted-writes")]
-        {
-            let posted = self.with_table(|table| {
-                // SAFETY: as in `Self::wait_readable`; the caller keeps the posted write's
-                // contract.
-                table
-                    .write_posted
-                    .map(|write_posted| unsafe { write_posted(self.place(), bytes) })
-            });
-            if let Some(posted) = posted {
-                return posted;
-            }
-        }
-        // The provided form of `StreamSocket::write_posted`: a stream that writes in the call.
-        self.write(bytes).map(Some)
-    }
-
-    /// End a write still standing (`StreamSocket::end_posted_write`): whether none stands now.
-    pub fn end_posted_write(&self) -> bool {
-        #[cfg(feature = "posted-writes")]
-        {
-            // SAFETY: as in `Self::wait_readable`.
-            let ended = self.with_table(|table| {
-                table
-                    .end_posted_write
-                    .map(|end_posted_write| unsafe { end_posted_write(self.place()) })
-            });
-            if let Some(ended) = ended {
-                return ended;
-            }
-        }
-        // A stream that writes in the call leaves none standing.
-        true
     }
 
     /// Write `bytes`, a frame sent at the priority `lane`, as far as the stream takes them
@@ -2121,22 +2025,6 @@ unsafe fn stream_write_gather<S: StreamSocket>(
     unsafe { socket::<S>(place) }
         .write_gather(parts)
         .map_err(stream_fault::<S>)
-}
-
-#[cfg(feature = "posted-writes")]
-unsafe fn stream_write_posted<S: StreamSocket>(
-    place: &SocketPlace,
-    bytes: &[u8],
-) -> Result<Option<usize>, SocketFault> {
-    // SAFETY: the caller's contract, and the caller of `ErasedSocket::write_posted` keeps the
-    // posted write's.
-    unsafe { socket::<S>(place).write_posted(bytes) }.map_err(stream_fault::<S>)
-}
-
-#[cfg(feature = "posted-writes")]
-unsafe fn stream_end_posted_write<S: StreamSocket>(place: &SocketPlace) -> bool {
-    // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.end_posted_write()
 }
 
 #[cfg(feature = "quic")]

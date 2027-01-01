@@ -402,10 +402,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Write the ring's first published record, marked `mark`, as `waits` says.
-    #[cfg(not(all(
-        any(test, wz_link_parks),
-        not(any(feature = "quic", feature = "posted-writes"))
-    )))]
+    #[cfg(not(all(any(test, wz_link_parks), not(feature = "quic"))))]
     fn write_records(
         &self,
         region: &TxRegion<C>,
@@ -426,10 +423,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Write every record published one after another from the ring's first, marked `mark`, in one
     /// write of the stream, and what it did not take of them a record at a time, as `waits` says.
-    #[cfg(all(
-        any(test, wz_link_parks),
-        not(any(feature = "quic", feature = "posted-writes"))
-    ))]
+    #[cfg(all(any(test, wz_link_parks), not(feature = "quic")))]
     fn write_records(
         &self,
         region: &TxRegion<C>,
@@ -479,14 +473,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// No frame is held back from the stream: no framing of this build writes units of its own.
-    #[cfg(any(
-        wz_link_parks,
-        all(
-            test,
-            wz_many_records,
-            not(any(feature = "quic", feature = "posted-writes"))
-        )
-    ))]
+    #[cfg(any(wz_link_parks, all(test, wz_many_records, not(feature = "quic"))))]
     pub(super) fn holds_frames_back(&self) -> bool {
         false
     }

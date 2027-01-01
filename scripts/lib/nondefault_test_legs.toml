@@ -11411,10 +11411,6 @@
 # link, is compiled only with it, and so is the test stream that holds some
 # (`stream_link::tests`). NOT YET MEASURED.
 #
-# `posted-writes` joins: a write a stream leaves standing on its stack from the record of its
-# link's ring, taken from there once it completes, is compiled only with it, and so is the test
-# stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
-#
 # `sends-wait` joins: a host's links wait for room without it (the cfg `wz_sends_wait`), so here it
 # adds no code; the wait's tests (`udp_link::tests`) run with it named, as a stack names it.
 # NOT YET MEASURED.
@@ -11454,7 +11450,6 @@
 "wz-runtime-coop:*:d530eef8 peer-cert-names" = ""
 "wz-runtime-coop:*:d530eef8 placed-reads" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
-"wz-runtime-coop:*:d530eef8 posted-writes" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""
 "wz-runtime-coop:*:d530eef8 reassembly-slots" = ""
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
