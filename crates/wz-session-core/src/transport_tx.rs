@@ -2895,7 +2895,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             left &= sent != PushOutcome::Congested;
         }
         conduits.set_window(TOLD_REFUSED, false);
-        conduits.set_window(WINDOW_TOLD, false);
+        conduits.set_window(WINDOW_TOLD | TOLD_TURN, false);
         (lost, left)
     }
 
@@ -3370,7 +3370,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let in_window = window_joins(windows, rides);
             #[cfg(wz_told_window)]
             if windows & WINDOW_TOLD != 0 {
-                deadline.made().rides_told();
+                deadline.made().rides_told(windows & TOLD_TURN != 0);
             }
             // A build without batching opens no window and holds no reply.
             #[cfg(not(feature = "transport-batching"))]
@@ -4817,6 +4817,10 @@ pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 const WINDOW_TOLD: u64 = 1 << 4;
 #[cfg(wz_told_window)]
 const TOLD_REFUSED: u64 = 1 << 5;
+/// That window is a turn of one frame (`SessionLinkActions::begin_told_turn`): the message that fills it is
+/// refused as one that finds no room is.
+#[cfg(wz_told_window)]
+const TOLD_TURN: u64 = 1 << 8;
 /// A burst stands whose every frame left as it was sent (`ResponseSink::begin_burst`): no window, a
 /// mark beside its owner's, lowered by a send that let go of a frame of it and read as it ends.
 #[cfg(all(feature = "transport-batching", wz_data_send))]
@@ -4837,7 +4841,7 @@ const LEFT_OPEN: u64 = 1 << 7;
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.
 #[cfg(feature = "transport-batching")]
-const WINDOW_DRAINING: u64 = 1 << 8;
+const WINDOW_DRAINING: u64 = 1 << 9;
 
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
 /// inside a window every message joins, or, for a reply, as `rides` says, inside the hold of
@@ -5534,11 +5538,16 @@ impl<R: SessionRuntime> TxConduits<R> {
         crate::runtime_cell::FlagCell::load(&self.unbatched, core::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Open the window answered as one ([`WINDOW_TOLD`]) where the link has `room`, and refuse its
-    /// messages from the first where it has none.
+    /// Open the window answered as one ([`WINDOW_TOLD`]), a `turn` of one frame or as long as its
+    /// messages are, where the link has `room`, and refuse its messages from the first where it has none.
     #[cfg(wz_told_window)]
-    pub(crate) fn begin_told(&self, room: bool) {
-        self.set_window(if room { WINDOW_TOLD } else { TOLD_REFUSED }, true);
+    pub(crate) fn begin_told(&self, room: bool, turn: bool) {
+        let window = match (room, turn) {
+            (false, _) => TOLD_REFUSED,
+            (true, false) => WINDOW_TOLD,
+            (true, true) => WINDOW_TOLD | TOLD_TURN,
+        };
+        self.set_window(window, true);
     }
 
     /// Whether that window is open.

@@ -12960,6 +12960,154 @@ fn an_interest_whose_key_finds_no_room_is_still_owed_its_end() {
     );
 }
 
+/// What two members of a group asked is answered in a round, in the order they asked, from where it
+/// stopped: one whose kinds another tells has its end alone, and one asked while the round goes on, as
+/// its member may have lost what that told, is of the next, from its first row. Turned red by a round that
+/// takes one asked since, by one that begins an answer again or loses its place, and by kinds told twice.
+#[cfg(wz_owes_interest)]
+#[test]
+fn a_round_answers_what_the_members_asked_before_it() {
+    use crate::pubsub::{MembersTold, OwedAsk, OwedBeside, SubscriberPeer};
+    let keys = crate::bounded::InlineKeys;
+    let tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
+    let (near, far) = (7, 8);
+    for (id, key, sender) in [(1, None, near), (2, None, far), (3, Some("a/b"), far)] {
+        let owed = owes_member(&mut peer, &tables, (id, key), sender, OwedBeside::Others);
+        assert_eq!(owed, OwedAsk::Kept);
+    }
+    assert!(!peer.members_told(MembersTold::default()), "none is begun");
+
+    peer.begin_members_round(Some(5));
+    let (handed, told) = answered(&mut peer, Some((1, 4)));
+    assert_eq!(handed, [(1, true, Some(5), 0)]);
+    assert!(peer.members_told(told), "the first is not answered whole");
+    assert_eq!(
+        owes_member(&mut peer, &tables, (1, None), near, OwedBeside::Others),
+        OwedAsk::Kept,
+        "what the round told of it by now may be lost"
+    );
+    let (handed, told) = answered(&mut peer, Some((3, 9)));
+    assert_eq!(
+        handed,
+        [
+            (1, true, Some(5), 4),
+            (2, false, Some(5), 0),
+            (3, true, Some(5), 0),
+        ]
+    );
+    // None of it left: what was handed is handed again.
+    assert_eq!(answered(&mut peer, Some((3, 9))), (handed, told));
+    assert!(peer.members_told(told));
+    let (handed, told) = answered(&mut peer, None);
+    assert_eq!(handed, [(3, true, Some(5), 9)]);
+    assert!(!peer.members_told(told), "the round is over");
+
+    peer.begin_members_round(None);
+    let (handed, told) = answered(&mut peer, None);
+    assert_eq!(handed, [(1, true, None, 0)]);
+    assert!(!peer.members_told(told));
+    assert_eq!(answered(&mut peer, None).0, []);
+}
+
+/// What one member's Interest of an id is kept beside: one that asks the same stands for it, whoever
+/// asked it, but where each is to be answered, which each then is whole; one of its own that asks otherwise
+/// gives way to it where its member is answered once, and another member's does not. One let go of is not
+/// answered. Turned red by a row kept or let go of otherwise (`InterestSide::owe_member`).
+#[cfg(wz_owes_interest)]
+#[test]
+fn a_members_interest_is_kept_beside_those_of_its_id_as_its_session_says() {
+    use crate::pubsub::{OwedAsk, OwedBeside, SubscriberPeer};
+    let keys = crate::bounded::InlineKeys;
+    let tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let mut peer = crate::table_view::TableViewMut::new(&mut peer, &keys);
+    let (near, far) = (7, 8);
+    let mut round = |owes: &[(Option<&str>, u64, OwedBeside, OwedAsk)], let_go: Option<u64>| {
+        for (key, sender, beside, owed) in owes {
+            let kept = owes_member(&mut peer, &tables, (1, *key), *sender, *beside);
+            assert_eq!(kept, *owed, "{key:?} of {sender}");
+        }
+        if let Some(sender) = let_go {
+            peer.let_go_owed_member(sender, 1);
+        }
+        peer.begin_members_round(None);
+        let (handed, told) = answered(&mut peer, None);
+        assert!(!peer.members_told(told));
+        let asks: Vec<bool> = handed.into_iter().map(|(_, asks, ..)| asks).collect();
+        asks
+    };
+    use OwedAsk::{Kept, Stood};
+    use OwedBeside::{Each, OfOthers, Others};
+    let same = [(None, near, Others, Kept), (None, far, Others, Stood)];
+    assert_eq!(round(&same, None), [true]);
+    let both = [(None, near, Others, Kept), (None, near, Each, Kept)];
+    assert_eq!(round(&both, None), [true, true]);
+    let once = [
+        (Some("a"), near, OfOthers, Kept),
+        (Some("b"), far, OfOthers, Kept),
+        (Some("c"), near, OfOthers, Kept),
+        (Some("c"), near, OfOthers, Stood),
+    ];
+    assert_eq!(round(&once, None), [true, true], "the second and the third");
+    assert_eq!(round(&once, Some(near)), [true], "the second");
+}
+
+/// Keep the Interest of `asks`' id for the subscribers on its key, which the member `sender` asked, owed
+/// `beside` the others.
+#[cfg(wz_owes_interest)]
+fn owes_member(
+    peer: &mut crate::table_view::TableViewMut<'_, crate::pubsub::SubscriberPeer>,
+    tables: &SessionTables<Sinks>,
+    (id, key): (u64, Option<&str>),
+    sender: u64,
+    beside: crate::pubsub::OwedBeside,
+) -> crate::pubsub::OwedAsk {
+    use sce_forge_runtime::codec::SceCursor;
+    let wire = crate::interest_build::build_interest_exact(
+        id,
+        crate::interest_build::InterestKinds::SUBSCRIBERS,
+        true,
+        false,
+        key.map(|key| (0, Some(key))),
+    )
+    .expect("a literal key builds")
+    .try_as_borrowed()
+    .expect("a borrowed view")
+    .encode_to_vec();
+    let view =
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    peer.owe_member_interest(
+        tables,
+        &view,
+        sender,
+        beside,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+    )
+}
+
+/// The Interests a round hands on, each answered whole but the one `stops` names, which stops at the place
+/// beside it: the id of each, whether it asks for the subscribers, where a later declaration begins
+/// and the place it goes on from.
+#[cfg(wz_owes_interest)]
+#[allow(clippy::type_complexity)]
+fn answered(
+    peer: &mut crate::table_view::TableViewMut<'_, crate::pubsub::SubscriberPeer>,
+    stops: Option<(u64, usize)>,
+) -> (
+    Vec<(u64, bool, Option<crate::wire_id::EntityId>, u32)>,
+    crate::pubsub::MembersTold,
+) {
+    let mut handed = Vec::new();
+    let told = peer.answer_members(&mut |owed| {
+        let asked = owed.asked;
+        handed.push((asked.id, asked.subscribers, owed.made_from, owed.place));
+        stops.and_then(|(id, place)| (id == asked.id).then_some(place))
+    });
+    (handed, told)
+}
+
 /// An Interest whose answer stopped where who goes on with it has no place for its key has a row keep
 /// it until that answer ends, whether it was answered as it was read or was owed first: it is owed no
 /// more, one of its id read again that asks the same leaves its answer going on, and one that asks

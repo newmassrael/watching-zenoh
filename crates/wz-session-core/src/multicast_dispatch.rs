@@ -1302,6 +1302,17 @@ pub fn untaken_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
     group_ask_id(own, nth) & !GROUP_ASK | GROUP_ASK_UNTAKEN
 }
 
+/// Which of `slots` turns the session `own` says the next part of an answer in, the last having left as
+/// its clock read `since`: the members one ask is answered by begin at once and hear nothing of each
+/// other's answers, so each draws its turns apart, and others the next time, as the receivers of a loss
+/// draw the time of what they say of it (Floyd, Jacobson, Liu, McCanne and Zhang, "A Reliable Multicast
+/// Framework for Light-weight Sessions and Application Level Framing", IEEE/ACM ToN 5(6), 1997). Two
+/// that kept one step would fill the same place of a receiver's queue each time.
+pub fn answer_slot(own: &SessionZid, since: u16, slots: u16) -> u16 {
+    let drawn = crate::text_hash::hash_apart(since.into(), own.as_slice()) as u16;
+    drawn.checked_rem(slots).unwrap_or(0)
+}
+
 /// Whether `id` is of an ask a session made its group, by either of the two names.
 pub const fn is_group_ask(id: u64) -> bool {
     id >> GROUP_ASK_UNTAKEN.trailing_zeros() != 0 && id >> InterestId::BITS == 0

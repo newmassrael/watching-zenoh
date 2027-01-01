@@ -723,7 +723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut held) = self.lock_by(by) else {
                 return false;
             };
-            self.pay_group(&mut held.0, &pump.notes(), tx, true);
+            self.pay_group(&mut held.0, &pump.notes(), tx);
         }
         pump.waits_for_room_of(tx)
     }

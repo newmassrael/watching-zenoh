@@ -551,6 +551,8 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 turn_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
                 answers_ms: Cell::new(0),
+                #[cfg(feature = "interest-answer")]
+                answers_long: Cell::new(false),
                 // No count is zero then before it wrapped, which `stood` reads as no put that waits.
                 #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
                 aside: Cell::new(u32::MAX),
@@ -1198,9 +1200,17 @@ const ANSWERS_APART_MS: u8 = 50;
 /// How many members are answered one by one, as they ask.
 #[cfg(feature = "interest-answer")]
 const FEW_MEMBERS: u8 = 3;
-/// How often a step looks whether it is time.
+/// How often a step looks whether it is time, and how far two datagrams of one round lie apart.
 #[cfg(feature = "interest-answer")]
-const ANSWERS_TICK_US: u64 = 5_000;
+const ANSWERS_TICK_MS: u8 = 5;
+/// Among how many such steps a datagram of a round draws its own, at most
+/// ([`GroupNotes::answers_apart_ms`]).
+#[cfg(feature = "interest-answer")]
+const PART_SLOTS: u8 = ANSWERS_APART_MS / ANSWERS_TICK_MS;
+/// A round of answers to the members goes on ([`GroupNotes::answers_begin`]): what is left of it waits
+/// for no JOIN, each of its askers having heard one.
+#[cfg(feature = "interest-answer")]
+const ANSWERS_ON: u8 = 64;
 /// All that waits behind a JOIN.
 const BEHIND_JOIN: u8 = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
 /// The JOIN left, and what waited behind it is to go.
@@ -1242,6 +1252,8 @@ const _: () = {
         JOIN_AWAITED,
         JOIN_GOES_ALONG,
         JOIN_ASKED,
+        #[cfg(feature = "interest-answer")]
+        ANSWERS_ON,
     ]));
     assert!(are_apart(&[
         NO_ROOM,
@@ -1691,7 +1703,10 @@ pub(super) struct RowCells {
     egress: core::cell::OnceCell<InterceptorChain>,
     /// The rest of the answer to a member's Interest the group had no room for, gone on with by
     /// the row's walk (`GroupNotes::answer_owed`): one at most, kept and gone on with where it
-    /// lies. Reached by one body of the group's notes at a time (`GroupNotes::owed`).
+    /// lies. Reached by one body of the group's notes at a time (`GroupNotes::owed`). A build that answers
+    /// a link's Interests keeps every member's in the rows of the group's side
+    /// (`TableViewMut::owe_member_interest`).
+    #[cfg(not(feature = "interest-answer"))]
     owed: InReadSlot<core::cell::UnsafeCell<Option<OwedAnswer>>>,
     /// Where the walk that tells the group again what stands goes on from, past one, once a
     /// declaration or an ask found no room within its wait (`GroupTx::owe_telling`), or a member's
@@ -1714,6 +1729,7 @@ pub(super) struct RowCells {
     asked_apart: UnderLock<Cell<AskedApart>>,
     /// Whether the frame the group's read reads put off an answer its end writes
     /// (`GroupNotes::put_off_member`).
+    #[cfg(not(feature = "interest-answer"))]
     put_off: InReadSlot<Cell<super::replay::PutOff>>,
     /// How many times an operation's send reached the group's send part through its row's send
     /// place (`GroupTx::count_told`), which the tests count across the row's joins.
@@ -1754,12 +1770,14 @@ impl RowCells {
             rate: core::cell::OnceCell::new(),
             #[cfg(feature = "access-acl-multicast")]
             egress: core::cell::OnceCell::new(),
+            #[cfg(not(feature = "interest-answer"))]
             owed: InReadSlot::new(core::cell::UnsafeCell::new(None)),
             untold: crate::atomic::AtomicU32::new(0),
             #[cfg(wz_read_leaves)]
             left: crate::atomic::AtomicBool::new(false),
             asked_returned: UnderLock::new(Cell::new(0)),
             asked_apart: UnderLock::new(Cell::new(AskedApart::NONE)),
+            #[cfg(not(feature = "interest-answer"))]
             put_off: InReadSlot::new(Cell::new(super::replay::PutOff::default())),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             told: core::sync::atomic::AtomicUsize::new(0),
@@ -1989,6 +2007,13 @@ impl RowCells {
     #[cfg(feature = "interest-answer")]
     fn keeps_asks(&self) -> bool {
         self.awaits(AWAITS_ASKS) && !self.awaits(JOIN_AWAITED)
+    }
+
+    /// Whether the members are owed an answer that waits for its time alone: the rest of the round under
+    /// way, or the next ([`Self::keeps_asks`]).
+    #[cfg(feature = "interest-answer")]
+    fn owes_answers(&self) -> bool {
+        self.awaits(ANSWERS_ON) || self.keeps_asks()
     }
 
     /// Owe the group the tokens the session holds behind each of its next `joins` JOINs
@@ -4395,6 +4420,10 @@ struct RowSteps {
     /// this word: under the row's send place.
     #[cfg(feature = "interest-answer")]
     answers_ms: Cell<u16>,
+    /// Whether what was answered then was a part of a round longer than one datagram, which the next waits
+    /// behind ([`GroupNotes::answers_apart_ms`]).
+    #[cfg(feature = "interest-answer")]
+    answers_long: Cell<bool>,
     /// How many of the frames the group's link took are not told a send that waits for the group's
     /// room as the link's going on ([`GroupTx::taken`]), a count that wraps: what the session said to
     /// the group while a put waited that found no room ([`GroupTx::put_waits`]).
@@ -4411,10 +4440,12 @@ struct RowSteps {
     dues: Cell<KeptDues>,
 }
 
-// The mark of a first JOIN and the answers' word lie in one word, beside the three of a word each.
+// The mark of a first JOIN and the answers' two lie in one word, beside the three of a word each.
 #[cfg(feature = "interest-answer")]
-const _: () =
-    assert!(core::mem::size_of::<(Cell<bool>, Cell<u32>, Cell<u32>, Cell<u32>, Cell<u16>)>() == 16);
+const _: () = {
+    type Marks = (Cell<bool>, Cell<u16>, Cell<bool>);
+    assert!(core::mem::size_of::<(Marks, Cell<u32>, Cell<u32>, Cell<u32>)>() == 16);
+};
 
 /// When a group's members may let go of this node (`OwnDues::let_go_ms`), in a word: in turns of
 /// [`Self::GRAIN_MS`] of the session's clock, which no session outlives the word of.
@@ -4708,6 +4739,26 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// answered as sent among it, is its caller's to say again and counted nowhere. Under the row's send
     /// place.
     pub(super) fn together<U>(&self, say: impl FnOnce() -> U) -> (U, Left) {
+        self.said_as_one(false, |_| say())
+    }
+
+    /// [`Self::together`] of one datagram: the message that fills it, and each after it, finds no room,
+    /// and is its sender's to say in its next turn. `say` is handed the count that says whether a datagram
+    /// left ([`Self::turn_is_over`]).
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn in_turn<U>(&self, say: impl FnOnce(u32) -> U) -> (U, Left) {
+        self.said_as_one(true, say)
+    }
+
+    /// Whether a datagram left since the turn that `begun` counts from began. One too long for a datagram
+    /// leaves as it is said, and a window the program keeps open has what it holds leave as it fills:
+    /// neither refuses what comes behind it.
+    #[cfg(feature = "interest-answer")]
+    fn turn_is_over(&self, begun: u32) -> bool {
+        self.actions.frames_numbered() != begun
+    }
+
+    fn said_as_one<U>(&self, turn: bool, say: impl FnOnce(u32) -> U) -> (U, Left) {
         // Sent among them, these would be told as gone with a datagram that was refused.
         let room = self.join_if_awaited();
         #[cfg(wz_owes_answers)]
@@ -4717,11 +4768,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let _ = self.send_laid(RoomAsk::Tries);
         }
         let numbered = self.actions.frames_numbered();
-        self.actions.begin_told_window(room);
+        if turn {
+            self.actions.begin_told_turn(room);
+        } else {
+            self.actions.begin_told_window(room);
+        }
         #[cfg(wz_lays_on_groups)]
-        let said = self.steps.wake.laid.with_none_among(say);
+        let said = self.steps.wake.laid.with_none_among(|| say(numbered));
         #[cfg(not(wz_lays_on_groups))]
-        let said = say();
+        let said = say(numbered);
         let all = self.actions.end_told_window();
         self.arm_if_lost();
         let left = if all {
@@ -4734,11 +4789,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         (said, left)
     }
 
-    /// The members were answered `since_ms` ago.
+    /// The members were answered `since_ms` ago, by a part of a round longer than one datagram where
+    /// `long`.
     #[cfg(feature = "interest-answer")]
-    fn answered(&self, since_ms: u16) {
+    fn answered(&self, since_ms: u16, long: bool) {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u16;
         self.steps.answers_ms.set(now_ms.wrapping_sub(since_ms));
+        self.steps.answers_long.set(long);
+    }
+
+    /// When the last datagram of a round of more than one left, which the next of it or the next round waits
+    /// behind: `None` where the last round was one datagram.
+    #[cfg(feature = "interest-answer")]
+    fn last_part(&self) -> Option<u16> {
+        (self.steps.answers_long.get()).then(|| self.steps.answers_ms.get())
     }
 
     /// Whether that is `apart_ms` ago ([`Self::answered`]).
@@ -7912,14 +7976,14 @@ impl<
     }
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
-    /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
+    /// ([`Self::keep_asked`]) or for the end of the round under way: 0 where none left. Under the row's send place.
     #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
         }
         #[cfg(feature = "interest-answer")]
-        let waits = !tx.answers_due(self.answers_apart_ms());
+        let waits = self.cells().awaits(ANSWERS_ON) || !tx.answers_due(self.answers_apart_ms(tx));
         // A build that answers no Interest keeps none for others to join.
         #[cfg(not(feature = "interest-answer"))]
         let waits = {
@@ -7927,12 +7991,7 @@ impl<
             false
         };
         let kept = if waits { AWAITS_ASKS } else { 0 };
-        let taken = self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN & !kept);
-        #[cfg(feature = "interest-answer")]
-        if taken & AWAITS_ASKS != 0 {
-            tx.answered(0);
-        }
-        taken
+        self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN & !kept)
     }
 
     /// The member met, or in a life of its own again, tagged `sender`, hears this session from the JOIN it is owed on, and so none of what
@@ -8343,6 +8402,7 @@ impl<
     /// ([`KEEPS_ANSWERS`]) writes it here and nowhere else, up to the reply the socket refused.
     /// What an answer that is not gone on with leaves out is declared to the group again
     /// (`GroupTx::owe_declarations`).
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn answer_member(
         &self,
         tx: &GroupTx<K, C>,
@@ -8365,6 +8425,7 @@ impl<
     /// place is counted as a dropped reply, and one whose key is longer than the cells keep is
     /// answered here (`Self::answer_unkept`). The one body of [`Self::answer_member`] and
     /// [`Self::put_off_member`], inline in each.
+    #[cfg(not(feature = "interest-answer"))]
     #[inline(always)]
     fn keep_member_ask(
         &self,
@@ -8392,6 +8453,7 @@ impl<
     /// Answer `ask` from its first row as it is read, nothing of it kept: up to the reply the socket
     /// refused, with no Final sent then and the rest owed as declarations
     /// (`GroupTx::owe_declarations`).
+    #[cfg(not(feature = "interest-answer"))]
     fn answer_unkept(
         &self,
         tx: &GroupTx<K, C>,
@@ -8405,6 +8467,7 @@ impl<
 
     /// Answer `ask` among what is said together (`GroupTx::together`), nothing owed of what is left
     /// out: the place it stopped at, `None` where it was written whole.
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn answer_part(
         &self,
         tx: &GroupTx<K, C>,
@@ -8430,10 +8493,10 @@ impl<
         self.cells().mark_waits_for_room(true);
     }
 
-    /// Whether Interests of members wait for their answer, and for no JOIN ([`Self::keep_asked`]).
+    /// Whether the members are owed an answer that waits for no JOIN (`RowCells::owes_answers`).
     #[cfg(feature = "interest-answer")]
-    pub(super) fn keeps_asks(&self) -> bool {
-        self.cells().keeps_asks()
+    pub(super) fn owes_answers(&self) -> bool {
+        self.cells().owes_answers()
     }
 
     /// Keep the Interest of a member just owed (`Dispatch::owe_member_ask`) for the answer to all
@@ -8445,28 +8508,91 @@ impl<
         self.await_join(AWAITS_ASKS);
     }
 
-    /// How far two answers lie apart: the further the more members there are to ask, and not at all
-    /// where they are few ([`FEW_MEMBERS`]).
+    /// How far from the last answer the next lies: the further the more members there are to ask, and not
+    /// at all where they are few ([`FEW_MEMBERS`]). One longer than a datagram goes a datagram at a time,
+    /// so a member reads each before the next comes: a step apart, and one of several steps apart where
+    /// others may answer what it does (`multicast_dispatch::answer_slot`).
     #[cfg(feature = "interest-answer")]
-    fn answers_apart_ms(&self) -> u16 {
+    fn answers_apart_ms(&self, tx: &GroupTx<K, C>) -> u16 {
         let members = self.member_table().map_or(0, MemberTable::members_met);
+        if let Some(since) = tx.last_part() {
+            let slots = members.clamp(1, usize::from(PART_SLOTS)) as u16;
+            let own = &self.slot.row().params().zid;
+            let slot = wz_session_core::multicast_dispatch::answer_slot(own, since, slots);
+            return slot
+                .saturating_add(1)
+                .saturating_mul(ANSWERS_TICK_MS.into());
+        }
         members
             .saturating_sub(FEW_MEMBERS.into())
             .min(ANSWERS_APART_MS.into()) as u16
     }
 
-    /// Answer all that wait from here on, where their time came or `now`.
+    /// Answer all that wait from here on, where their time came or `now`, unless a round of answers goes
+    /// on, which the next waits for.
     #[cfg(feature = "interest-answer")]
     pub(super) fn answers_kept(&self, tx: &GroupTx<K, C>, now: bool) {
-        if !self.keeps_asks() {
+        if self.cells().awaits(ANSWERS_ON) || !self.cells().keeps_asks() {
             return;
         }
         if now {
-            tx.answered(ANSWERS_APART_MS.into());
+            tx.answered(ANSWERS_APART_MS.into(), false);
         }
-        if tx.answers_due(self.answers_apart_ms()) {
+        if tx.answers_due(self.answers_apart_ms(tx)) {
             self.await_join(JOIN_LEFT);
         }
+    }
+
+    /// A round of answers to all the members asked by now begins (`Dispatch::begin_members_round`).
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answers_begin(&self, tx: &GroupTx<K, C>) {
+        tx.steps.answers_long.set(false);
+        self.await_join(ANSWERS_ON);
+    }
+
+    /// Whether the next datagram of the round under way goes now.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answers_go_on(&self, tx: &GroupTx<K, C>) -> bool {
+        self.cells().awaits(ANSWERS_ON) && tx.answers_due(self.answers_apart_ms(tx))
+    }
+
+    /// A datagram of the round left, with `more` of it to go or its end: whether the round is longer than
+    /// one.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answers_told(&self, tx: &GroupTx<K, C>, more: bool) -> bool {
+        let long = more || tx.steps.answers_long.get();
+        tx.answered(0, long);
+        if !more {
+            self.cells().take_awaits(ANSWERS_ON);
+        }
+        long
+    }
+
+    /// Go on from `progress` with the answer to `ask`, a member's Interest, from `tables`, until the turn
+    /// `begun` counts from is over (`GroupTx::in_turn`): whether it is whole, its `DeclareFinal` last.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answer_on(
+        &self,
+        tx: &GroupTx<K, C>,
+        tables: &super::CoopTables<Abi>,
+        ask: &MemberAsk<'_>,
+        progress: &mut AnswerProgress,
+        begun: u32,
+    ) -> bool {
+        #[cfg(not(wz_told_at_once))]
+        tx.answers_untold();
+        super::replay::answer_member(
+            tables,
+            ask,
+            progress,
+            self.slot.row().facts().answering,
+            MemberReplies::new(&|reply| {
+                if tx.turn_is_over(begun) {
+                    return ReplyOffer::Refused;
+                }
+                StageReplies::of(tx).offer(reply)
+            }),
+        )
     }
 
     /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end
@@ -8477,6 +8603,7 @@ impl<
     /// asks otherwise takes its place. An answer owed to another Interest is gone on with first,
     /// as [`Self::answer_member`] goes on with it, and one it leaves owed has this one answered
     /// with nothing and counted as a dropped reply.
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn put_off_member(
         &self,
         tx: &GroupTx<K, C>,
@@ -8505,6 +8632,7 @@ impl<
     /// Let go of the answer owed to the Interest `id` of `member`, whose place an Interest of that
     /// member's id that asks no CURRENT half takes where the session answers an id once while its
     /// answer is owed.
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn let_go_member_ask(&self, member: u64, id: u64) {
         // SAFETY: as `Self::owed`'s.
         let owed = unsafe { self.owed() };
@@ -8518,6 +8646,7 @@ impl<
 
     /// Whether the frame the group's read read put off an answer (`Self::put_off_member`), the
     /// note let go of.
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn take_put_off(&self) -> bool {
         self.cells()
             .put_off
@@ -8530,8 +8659,11 @@ impl<
     /// what it had no room for (`RowCells::untold`), either of which makes the group's row due on its
     /// tick (`GroupPump::due_us`).
     pub(super) fn owes_members(&self) -> bool {
+        #[cfg(not(feature = "interest-answer"))]
         // SAFETY: as `Self::owed`'s: no body of the notes that reaches it runs meanwhile.
         let owes_answer = KEEPS_ANSWERS && unsafe { &*self.owed_place() }.is_some();
+        #[cfg(feature = "interest-answer")]
+        let owes_answer = false;
         owes_answer || self.cells().untold.load(Ordering::Acquire) & !TOKENS_BEHIND != 0
     }
 
@@ -8546,7 +8678,8 @@ impl<
     /// (`GroupTx::owe_declarations`), from where the walk before it stopped: at the first the group
     /// has no room for, which the row's next walk goes on from. A member told one twice holds it once.
     /// Where nothing says what a group was told (`wz_told_at_once`), so is what found no room
-    /// (`GroupTx::owe_telling`), with all that stands.
+    /// (`GroupTx::owe_telling`), with all that stands. Nothing is told again in a step that `yields` to a
+    /// datagram of an answer longer than one: the two together would be the burst that answer is not.
     ///
     /// The walk the members met since are owed (`GroupNotes::owe_newcomers`) begins as the one under way
     /// ends, of the kinds some of them did not ask for. A session that tells its declarations in turns
@@ -8556,6 +8689,7 @@ impl<
         tx: &GroupTx<K, C>,
         tables: &mut super::CoopTables<Abi>,
         leaves: bool,
+        yields: bool,
     ) {
         let untold = &self.cells().untold;
         let owed = untold.load(Ordering::Relaxed);
@@ -8580,6 +8714,9 @@ impl<
         };
         #[cfg(wz_told_at_once)]
         let _ = leaves;
+        if yields {
+            return;
+        }
         #[cfg(feature = "interest-answer")]
         let owed = if owed & WALK_PLACE == 0 {
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&tx.actions.clock);
@@ -8640,6 +8777,7 @@ impl<
     }
 
     /// Where the row's cells keep the rest of the answer the group owes a member.
+    #[cfg(not(feature = "interest-answer"))]
     fn owed_place(&self) -> *mut Option<OwedAnswer> {
         self.cells().owed.at(self.read_slot()).get()
     }
@@ -8651,6 +8789,7 @@ impl<
     /// No other reference to it is live: the row's read slot, held while the notes are, keeps every
     /// other thread from it, and one body of the notes reaches it at a time, none of which reaches it
     /// again while it holds it.
+    #[cfg(not(feature = "interest-answer"))]
     #[allow(clippy::mut_from_ref)]
     unsafe fn owed(&self) -> &mut Option<OwedAnswer> {
         // SAFETY: by the caller.
@@ -8660,6 +8799,7 @@ impl<
     /// Go on with the rest of the answer owed, if one is owed, from `tables` through `tx`, held
     /// as [`Self::answer_member`] holds them, from where it stopped: whether none is owed after
     /// it. Out of line: the walk of the row and each new ask go on with it by this one body.
+    #[cfg(not(feature = "interest-answer"))]
     #[inline(never)]
     pub(super) fn answer_owed(&self, tx: &GroupTx<K, C>, tables: &super::CoopTables<Abi>) -> bool {
         // SAFETY: as `Self::owed`'s; the answer's writer reaches nothing of the notes.
@@ -9347,7 +9487,7 @@ impl<
         let cells = row.cells();
         let owed = || {
             #[cfg(feature = "interest-answer")]
-            let keeps_asks = cells.keeps_asks();
+            let keeps_asks = cells.owes_answers();
             #[cfg(not(feature = "interest-answer"))]
             let keeps_asks = false;
             let owes = self.owes_members() || cells.awaits(JOIN_ASKED);
@@ -9379,7 +9519,7 @@ impl<
         let drive_owed = false;
         #[cfg(feature = "interest-answer")]
         let due_us = if keeps_asks && !for_room {
-            due_us.min(self.clock().now_us().saturating_add(ANSWERS_TICK_US))
+            due_us.min((self.clock().now_us()).saturating_add(u64::from(ANSWERS_TICK_MS) * 1000))
         } else {
             due_us
         };
@@ -9698,11 +9838,13 @@ impl<
 /// send waits for it (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
 /// `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`) and
 /// holds the read it is sent from with it, for good on an interface that takes nothing.
+#[cfg(not(feature = "interest-answer"))]
 const RESUMES_ANSWERS: bool = cfg!(feature = "group-answer-resume");
 
 /// Whether a group's row keeps a member's answer past the call that began it: to go on with it
 /// ([`RESUMES_ANSWERS`]), or to write it at the end of its frame where the build's domain of
 /// `repeated-current-interest` holds `answer-once` (`GroupNotes::put_off_member`).
+#[cfg(not(feature = "interest-answer"))]
 const KEEPS_ANSWERS: bool = RESUMES_ANSWERS || super::replay::ANSWER_ONCE_ALLOWED;
 
 wz_session_core::thin_fn_mut! {

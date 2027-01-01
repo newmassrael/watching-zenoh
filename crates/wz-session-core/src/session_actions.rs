@@ -15194,9 +15194,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// messages itself.
     #[cfg(wz_told_window)]
     pub fn begin_told_window(&self, room: bool) {
+        self.begin_told(room, false);
+    }
+
+    /// [`Self::begin_told_window`] of a window that is a turn of one frame: the message that fills the
+    /// frame is refused, and each after it, as where the link had no room for a second. A message too long
+    /// for one frame leaves whole as the first of its turn.
+    #[cfg(wz_told_window)]
+    pub fn begin_told_turn(&self, room: bool) {
+        self.begin_told(room, true);
+    }
+
+    #[cfg(wz_told_window)]
+    fn begin_told(&self, room: bool, turn: bool) {
         if !self.tx.conduits.caller_window_open() {
             let before = self.flush_open(true, &mut BatchWait::keep());
-            self.tx.conduits.begin_told(room && !before.sent.keeps());
+            self.tx
+                .conduits
+                .begin_told(room && !before.sent.keeps(), turn);
         }
     }
 
