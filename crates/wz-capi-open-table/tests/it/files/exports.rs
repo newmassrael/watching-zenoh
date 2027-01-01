@@ -11,7 +11,7 @@ use std::process::Command;
 
 /// The shared library this test was built beside.
 fn library() -> PathBuf {
-    const NAME: &str = "libwz_open_table.so";
+    const NAME: &str = "libzext_tablegen.so";
     let test = std::env::current_exe().expect("the test's own path");
     // Where cargo puts it: beside the test in the profile's directory or its `deps`, above the test
     // where it is uplifted, or in the directory of the library's own unit beside the test's.
@@ -57,16 +57,16 @@ fn the_library_exports_its_own_names_alone() {
     names.sort_unstable();
     let foreign: Vec<&&str> = names
         .iter()
-        .filter(|name| !name.starts_with("wz_open_table_"))
+        .filter(|name| !name.starts_with("zext_tablegen_"))
         .take(20)
         .collect();
     assert!(foreign.is_empty(), "{foreign:?} of {}", names.len());
     assert_eq!(
         names,
         [
-            "wz_open_table_abi_version",
-            "wz_open_table_from_document",
-            "wz_open_table_to_text",
+            "zext_tablegen_abi_version",
+            "zext_tablegen_from_document",
+            "zext_tablegen_to_text",
         ]
     );
 }

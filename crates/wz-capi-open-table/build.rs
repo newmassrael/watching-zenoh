@@ -6,7 +6,7 @@
 //! exports: what it exports is what this crate defines.
 
 fn main() {
-    wz_cdylib_build::emit_c_library("wz_open_table");
+    wz_cdylib_build::emit_c_library("zext_tablegen");
     let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
     let vendor = std::env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
     if family.split(',').any(|name| name == "unix") && vendor != "apple" {

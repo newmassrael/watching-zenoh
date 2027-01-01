@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # wz-capi-open-table -- the host's library that makes an open table of a config document and tells
-# one as text (`include/wz_open_table.h`). It is a library of its own and not a function of the
+# one as text (`include/zext_tablegen.h`). It is a library of its own and not a function of the
 # device's (`wz-capi-pico`, which reads tables and makes none): it shares no type and no result
 # code with it, and it exports its own names alone, so a program may link both.
 #
@@ -23,7 +23,9 @@ publish = false
 workspace = true
 
 [lib]
-name = "wz_open_table"
+# The library's file name, and the prefix of every name it exports: a neutral word in the
+# extension's namespace, since a package carries the library and its names as they are here.
+name = "zext_tablegen"
 path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 

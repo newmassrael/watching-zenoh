@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The host's library of open tables (`include/wz_open_table.h`): a config document made the bytes
+//! The host's library of open tables (`include/zext_tablegen.h`): a config document made the bytes
 //! `zext_open_from` opens a session from, and those bytes told as text. The table itself is the
 //! device library's (`abi::open_table::tool`); here are its own names, result codes and the one
 //! rule of lengths its two outputs keep.
@@ -21,22 +21,22 @@ use abi::open_table::tool;
 use abi::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_session_core::diag::{self, Level, Logger, Sink};
 
-/// `WZ_OPEN_TABLE_*`, what every call answers.
+/// `ZEXT_TABLEGEN_*`, what every call answers.
 #[allow(non_camel_case_types)]
-pub type wz_open_table_result_t = i32;
+pub type zext_tablegen_result_t = i32;
 
-pub const WZ_OPEN_TABLE_OK: wz_open_table_result_t = 0;
-pub const WZ_OPEN_TABLE_E_NULL: wz_open_table_result_t = -1;
-pub const WZ_OPEN_TABLE_E_INVALID: wz_open_table_result_t = -2;
-pub const WZ_OPEN_TABLE_E_UNSUPPORTED: wz_open_table_result_t = -3;
-pub const WZ_OPEN_TABLE_E_CONFIG: wz_open_table_result_t = -4;
-pub const WZ_OPEN_TABLE_E_MEMORY: wz_open_table_result_t = -5;
-pub const WZ_OPEN_TABLE_E_SHORT: wz_open_table_result_t = -6;
+pub const ZEXT_TABLEGEN_OK: zext_tablegen_result_t = 0;
+pub const ZEXT_TABLEGEN_E_NULL: zext_tablegen_result_t = -1;
+pub const ZEXT_TABLEGEN_E_INVALID: zext_tablegen_result_t = -2;
+pub const ZEXT_TABLEGEN_E_UNSUPPORTED: zext_tablegen_result_t = -3;
+pub const ZEXT_TABLEGEN_E_CONFIG: zext_tablegen_result_t = -4;
+pub const ZEXT_TABLEGEN_E_MEMORY: zext_tablegen_result_t = -5;
+pub const ZEXT_TABLEGEN_E_SHORT: zext_tablegen_result_t = -6;
 
-/// `WZ_OPEN_TABLE_BOUND`.
-pub const WZ_OPEN_TABLE_BOUND: u32 = tool::BOUND;
-/// `WZ_OPEN_TABLE_ABI_VERSION`.
-pub const WZ_OPEN_TABLE_ABI_VERSION: u32 = 1;
+/// `ZEXT_TABLEGEN_BOUND`.
+pub const ZEXT_TABLEGEN_BOUND: u32 = tool::BOUND;
+/// `ZEXT_TABLEGEN_ABI_VERSION`.
+pub const ZEXT_TABLEGEN_ABI_VERSION: u32 = 1;
 
 thread_local! {
     /// What the code built in said of the refusal under way on this thread.
@@ -115,34 +115,34 @@ unsafe fn hand_out(
     out: *mut u8,
     capacity: usize,
     len: *mut usize,
-) -> wz_open_table_result_t {
+) -> zext_tablegen_result_t {
     // SAFETY: the caller's.
     unsafe { len.write(bytes.len()) };
     if out.is_null() {
-        return WZ_OPEN_TABLE_OK;
+        return ZEXT_TABLEGEN_OK;
     }
     if capacity < bytes.len() {
-        return WZ_OPEN_TABLE_E_SHORT;
+        return ZEXT_TABLEGEN_E_SHORT;
     }
     // SAFETY: the caller's: `capacity` bytes, which hold all of `bytes`.
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
-    WZ_OPEN_TABLE_OK
+    ZEXT_TABLEGEN_OK
 }
 
-/// `WZ_OPEN_TABLE_ABI_VERSION` of the library.
+/// `ZEXT_TABLEGEN_ABI_VERSION` of the library.
 #[no_mangle]
-pub extern "C" fn wz_open_table_abi_version() -> u32 {
-    WZ_OPEN_TABLE_ABI_VERSION
+pub extern "C" fn zext_tablegen_abi_version() -> u32 {
+    ZEXT_TABLEGEN_ABI_VERSION
 }
 
-/// `wz_open_table.h`: the table of what the config document states.
+/// `zext_tablegen.h`: the table of what the config document states.
 ///
 /// # Safety
 /// `document` is null or `document_len` readable bytes; `table` is null or writable for `capacity`
 /// bytes; `len` is null or writable; `why` is null or writable for `why_capacity` bytes.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn wz_open_table_from_document(
+pub unsafe extern "C" fn zext_tablegen_from_document(
     document: *const c_char,
     document_len: usize,
     flags: u32,
@@ -151,36 +151,36 @@ pub unsafe extern "C" fn wz_open_table_from_document(
     len: *mut usize,
     why: *mut c_char,
     why_capacity: usize,
-) -> wz_open_table_result_t {
+) -> zext_tablegen_result_t {
     if why.is_null() && why_capacity != 0 {
-        return WZ_OPEN_TABLE_E_NULL;
+        return ZEXT_TABLEGEN_E_NULL;
     }
     // SAFETY: the caller's: `why_capacity` writable bytes.
     unsafe { tell_why(why, why_capacity, "") };
     if len.is_null() {
-        return WZ_OPEN_TABLE_E_NULL;
+        return ZEXT_TABLEGEN_E_NULL;
     }
     // SAFETY: the caller's: a writable length.
     unsafe { len.write(0) };
     if document.is_null() || (table.is_null() && capacity != 0) {
-        return WZ_OPEN_TABLE_E_NULL;
+        return ZEXT_TABLEGEN_E_NULL;
     }
-    if flags & !(WZ_OPEN_TABLE_BOUND | ASKS_TRANSPORT | ASKS_VALUES) != 0 {
-        return WZ_OPEN_TABLE_E_UNSUPPORTED;
+    if flags & !(ZEXT_TABLEGEN_BOUND | ASKS_TRANSPORT | ASKS_VALUES) != 0 {
+        return ZEXT_TABLEGEN_E_UNSUPPORTED;
     }
-    if flags & !WZ_OPEN_TABLE_BOUND != 0 {
-        return WZ_OPEN_TABLE_E_INVALID;
+    if flags & !ZEXT_TABLEGEN_BOUND != 0 {
+        return ZEXT_TABLEGEN_E_INVALID;
     }
     // No object is longer than `isize::MAX` bytes.
     if isize::try_from(document_len).is_err() {
-        return WZ_OPEN_TABLE_E_INVALID;
+        return ZEXT_TABLEGEN_E_INVALID;
     }
     // SAFETY: the caller's: as many readable bytes.
     let text = unsafe { core::slice::from_raw_parts(document.cast::<u8>(), document_len) };
     let Ok(text) = CString::new(text) else {
         // SAFETY: as above.
         unsafe { tell_why(why, why_capacity, "the document holds a NUL byte") };
-        return WZ_OPEN_TABLE_E_CONFIG;
+        return ZEXT_TABLEGEN_E_CONFIG;
     };
     let (made, said) = hear(|| tool::table_of_document(&text, flags));
     match made {
@@ -190,37 +190,37 @@ pub unsafe extern "C" fn wz_open_table_from_document(
             // SAFETY: as above.
             unsafe { tell_why(why, why_capacity, &said) };
             if code == Z_ERR_SYSTEM_OUT_OF_MEMORY {
-                WZ_OPEN_TABLE_E_MEMORY
+                ZEXT_TABLEGEN_E_MEMORY
             } else {
-                WZ_OPEN_TABLE_E_CONFIG
+                ZEXT_TABLEGEN_E_CONFIG
             }
         }
     }
 }
 
-/// `wz_open_table.h`: what a table states, as text for a person.
+/// `zext_tablegen.h`: what a table states, as text for a person.
 ///
 /// # Safety
 /// `table` is null or `table_len` readable bytes; `text` is null or writable for `capacity` bytes;
 /// `len` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_open_table_to_text(
+pub unsafe extern "C" fn zext_tablegen_to_text(
     table: *const c_void,
     table_len: usize,
     text: *mut c_char,
     capacity: usize,
     len: *mut usize,
-) -> wz_open_table_result_t {
+) -> zext_tablegen_result_t {
     if len.is_null() {
-        return WZ_OPEN_TABLE_E_NULL;
+        return ZEXT_TABLEGEN_E_NULL;
     }
     // SAFETY: the caller's: a writable length.
     unsafe { len.write(0) };
     if table.is_null() || (text.is_null() && capacity != 0) {
-        return WZ_OPEN_TABLE_E_NULL;
+        return ZEXT_TABLEGEN_E_NULL;
     }
     if isize::try_from(table_len).is_err() {
-        return WZ_OPEN_TABLE_E_INVALID;
+        return ZEXT_TABLEGEN_E_INVALID;
     }
     // SAFETY: the caller's: as many readable bytes.
     let bytes = unsafe { core::slice::from_raw_parts(table.cast::<u8>(), table_len) };
@@ -231,8 +231,8 @@ pub unsafe extern "C" fn wz_open_table_to_text(
             // SAFETY: the caller's: `capacity` bytes at a `text` that is not NULL, and a length.
             unsafe { hand_out(&told, text.cast(), capacity, len) }
         }
-        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY) => WZ_OPEN_TABLE_E_MEMORY,
-        Err(ZEXT_ERR_UNSUPPORTED) => WZ_OPEN_TABLE_E_UNSUPPORTED,
-        Err(_) => WZ_OPEN_TABLE_E_INVALID,
+        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY) => ZEXT_TABLEGEN_E_MEMORY,
+        Err(ZEXT_ERR_UNSUPPORTED) => ZEXT_TABLEGEN_E_UNSUPPORTED,
+        Err(_) => ZEXT_TABLEGEN_E_INVALID,
     }
 }

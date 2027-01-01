@@ -11190,7 +11190,7 @@ def selftest() -> int:
            "leaves out the examples of them, each with the capabilities it lacks, and carries the rest",
            trimmed_left == {"e2e.c": ["e2e-receiver", "e2e-sender"],
                             "history.c": ["e2e-receiver", "e2e-sender", "replay-cache"],
-                            "keyed.c": ["instance-key"], "open_table.c": ["open-table", "open-table-tool"],
+                            "keyed.c": ["instance-key"], "open_table.c": ["open-table"],
                             "supervision.c": ["e2e-supervision"]}
            and sorted(path.name for path in trimmed_shipped)
            == sorted(path.name for path in shipped_multi
@@ -11199,7 +11199,7 @@ def selftest() -> int:
            build_examples(True, built_statement(
                [THREAD_SWITCH, "time-base", "session-step", "app-transport", "config-document", "config-policy",
                 "query", "queryable", "e2e-sender", "e2e-receiver", "e2e-supervision", "instance-key",
-                "replay-cache", "open-table", "open-table-tool"]))[1] == {})
+                "replay-cache", "open-table"]))[1] == {})
     expect("one example of the single-threaded arm needs nothing a build of that arm may lack, and a build with "
            "the step carries the group's beside it, with the headers it includes",
            build_examples(False, built_statement([]))

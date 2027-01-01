@@ -5,11 +5,11 @@
 
 use std::ffi::{c_char, CStr};
 
-use wz_open_table::*;
+use zext_tablegen::*;
 
 const DOCUMENT: &str = r#"{ mode: "client", connect: { endpoints: ["tcp/192.0.2.1:7447"] } }"#;
 
-/// `wz_open_table_from_document` of `document` into `table`, with room for `why`.
+/// `zext_tablegen_from_document` of `document` into `table`, with room for `why`.
 fn made(document: &str, flags: u32, table: Option<&mut [u8]>) -> (i32, usize, String) {
     let (at, capacity) = match table {
         Some(table) => (table.as_mut_ptr(), table.len()),
@@ -19,7 +19,7 @@ fn made(document: &str, flags: u32, table: Option<&mut [u8]>) -> (i32, usize, St
     let mut why = [1 as c_char; 512];
     // SAFETY: each buffer with its own length.
     let code = unsafe {
-        wz_open_table_from_document(
+        zext_tablegen_from_document(
             document.as_ptr().cast(),
             document.len(),
             flags,
@@ -37,9 +37,9 @@ fn made(document: &str, flags: u32, table: Option<&mut [u8]>) -> (i32, usize, St
 
 fn table() -> Vec<u8> {
     let (code, len, _) = made(DOCUMENT, 0, None);
-    assert_eq!(code, WZ_OPEN_TABLE_OK);
+    assert_eq!(code, ZEXT_TABLEGEN_OK);
     let mut table = vec![0; len];
-    assert_eq!(made(DOCUMENT, 0, Some(&mut table)).0, WZ_OPEN_TABLE_OK);
+    assert_eq!(made(DOCUMENT, 0, Some(&mut table)).0, ZEXT_TABLEGEN_OK);
     table
 }
 
@@ -50,13 +50,13 @@ fn a_table_is_asked_for_by_its_length_and_written_whole_or_not_at_all() {
     assert!(!table.is_empty() && table.len().is_multiple_of(4));
     let mut short = vec![0xA5; table.len() - 1];
     let (code, len, why) = made(DOCUMENT, 0, Some(&mut short));
-    assert_eq!((code, len), (WZ_OPEN_TABLE_E_SHORT, table.len()));
+    assert_eq!((code, len), (ZEXT_TABLEGEN_E_SHORT, table.len()));
     assert!(short.iter().all(|byte| *byte == 0xA5) && why.is_empty());
     // The flag is the head's, so the bytes differ in it alone.
     let mut bound = vec![0; table.len()];
     assert_eq!(
-        made(DOCUMENT, WZ_OPEN_TABLE_BOUND, Some(&mut bound)).0,
-        WZ_OPEN_TABLE_OK
+        made(DOCUMENT, ZEXT_TABLEGEN_BOUND, Some(&mut bound)).0,
+        ZEXT_TABLEGEN_OK
     );
     assert_ne!(bound, table);
 }
@@ -67,20 +67,20 @@ fn a_refused_document_says_why_and_takes_no_length() {
     let secret =
         r#"{ connect: { endpoints: ["tcp/192.0.2.1:7447#connect_private_key_base64=QUJD"] } }"#;
     let (code, len, why) = made(secret, 0, None);
-    assert_eq!((code, len), (WZ_OPEN_TABLE_E_CONFIG, 0));
+    assert_eq!((code, len), (ZEXT_TABLEGEN_E_CONFIG, 0));
     assert!(why.contains("secret") && !why.contains("QUJD"), "{why}");
     for refused in ["{ mode:", "[1]", "{ mode: \"client\" }\0"] {
         let (code, len, _) = made(refused, 0, None);
-        assert_eq!((code, len), (WZ_OPEN_TABLE_E_CONFIG, 0), "{refused:?}");
+        assert_eq!((code, len), (ZEXT_TABLEGEN_E_CONFIG, 0), "{refused:?}");
     }
-    assert_eq!(made(DOCUMENT, 2, None).0, WZ_OPEN_TABLE_E_INVALID);
-    assert_eq!(made(DOCUMENT, 1 << 31, None).0, WZ_OPEN_TABLE_E_UNSUPPORTED);
+    assert_eq!(made(DOCUMENT, 2, None).0, ZEXT_TABLEGEN_E_INVALID);
+    assert_eq!(made(DOCUMENT, 1 << 31, None).0, ZEXT_TABLEGEN_E_UNSUPPORTED);
     // A `why` of one byte holds the NUL alone.
     let mut why = [1 as c_char; 2];
     let mut len = 0;
     // SAFETY: each buffer with its own length.
     let code = unsafe {
-        wz_open_table_from_document(
+        zext_tablegen_from_document(
             secret.as_ptr().cast(),
             secret.len(),
             0,
@@ -91,7 +91,7 @@ fn a_refused_document_says_why_and_takes_no_length() {
             1,
         )
     };
-    assert_eq!((code, why), (WZ_OPEN_TABLE_E_CONFIG, [0, 1]));
+    assert_eq!((code, why), (ZEXT_TABLEGEN_E_CONFIG, [0, 1]));
 }
 
 /// Turned red by a text whose length leaves its NUL out, or by bytes read at a multiple of 4 alone.
@@ -108,30 +108,30 @@ fn the_text_of_a_table_counts_its_nul_and_reads_any_address() {
         };
         // SAFETY: each buffer with its own length.
         let code =
-            unsafe { wz_open_table_to_text(at.cast(), len, out.cast(), text.len(), &mut need) };
+            unsafe { zext_tablegen_to_text(at.cast(), len, out.cast(), text.len(), &mut need) };
         (code, need)
     };
     let (code, need) = told(shifted[1..].as_ptr(), table.len(), &mut []);
-    assert_eq!(code, WZ_OPEN_TABLE_OK);
+    assert_eq!(code, ZEXT_TABLEGEN_OK);
     let mut text = vec![0xA5; need];
     assert_eq!(
         told(table.as_ptr(), table.len(), &mut text),
-        (WZ_OPEN_TABLE_OK, need)
+        (ZEXT_TABLEGEN_OK, need)
     );
     let read = CStr::from_bytes_with_nul(&text).expect("one NUL, the last byte");
     assert!(read.to_string_lossy().contains("192.0.2.1"));
     let mut short = vec![0xA5; need - 1];
     assert_eq!(
         told(table.as_ptr(), table.len(), &mut short),
-        (WZ_OPEN_TABLE_E_SHORT, need)
+        (ZEXT_TABLEGEN_E_SHORT, need)
     );
     assert!(short.iter().all(|byte| *byte == 0xA5));
     assert_eq!(
         told(table.as_ptr(), table.len() - 4, &mut []),
-        (WZ_OPEN_TABLE_E_INVALID, 0)
+        (ZEXT_TABLEGEN_E_INVALID, 0)
     );
     assert_eq!(
         told(std::ptr::null(), 0, &mut []),
-        (WZ_OPEN_TABLE_E_NULL, 0)
+        (ZEXT_TABLEGEN_E_NULL, 0)
     );
 }
