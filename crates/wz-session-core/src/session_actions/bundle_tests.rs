@@ -19399,7 +19399,7 @@ mod room_ask {
     #[cfg(wz_send_hold)]
     #[test]
     fn a_hold_of_the_sends_and_a_close_ordered_keep_apart() {
-        let actions = session_expiring(&RoomLink::new(true), true);
+        let actions = session(&RoomLink::new(true));
         let says = || {
             let (held, closed) = (actions.sends_held(), actions.congestion_close_ordered());
             assert_eq!(
