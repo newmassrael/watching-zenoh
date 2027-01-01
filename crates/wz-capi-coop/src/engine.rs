@@ -7471,10 +7471,7 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// Sleep a look at most, or until rung: a send's wait for a slot or a buffer nothing names a
     /// wait for, which another send that waits may hold until it leaves the lines.
-    #[cfg(all(
-        wz_behind_waiters,
-        any(wz_put_rings, all(feature = "group", feature = "query"))
-    ))]
+    #[cfg(all(wz_behind_waiters, wz_put_rings))]
     pub(crate) fn sleep_a_look(&self, left_us: u64) {
         let _ = self.sleep(
             None,
@@ -11726,6 +11723,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     #[cfg(wz_place_waits)]
     fn keeps_waiting_chain(&self) -> bool {
         self.actions.keeps_chain_of(&room_wait::waits_itself)
+    }
+
+    #[cfg(not(wz_runtime_link_owes))]
+    fn leaves_rest(&self) -> bool {
+        self.actions.leaves_rest()
     }
 
     // Read off the due by a step's door alone, which only the program's transport has.
@@ -23686,6 +23688,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(
             feature = "push",
             not(wz_in_place),
+            not(wz_runtime_link_owes),
             wz_runtime_link_steps,
             feature = "app-transport",
             all(
