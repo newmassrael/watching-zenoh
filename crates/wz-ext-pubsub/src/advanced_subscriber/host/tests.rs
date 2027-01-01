@@ -11881,6 +11881,47 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
     }
 }
 
+/// A hole behind a publisher's first samples, whose own history never ended, is asked for again where the
+/// answer lost some of it, at once and for what it still lacks, and so is one that opens while it is
+/// waited for: nothing is told missed that a cache holds. The CONTROL is what goes on as the history falls
+/// silent, all before the hole. Turned red by an answer with a hole left as it is once a get of the
+/// source's history was out (`State::takes_end`, `State::asks_holed`).
+#[test]
+fn a_hole_behind_a_history_that_never_ended_is_asked_for_again() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.callback(0)(&sample(0, 0).record());
+    assert_eq!(script.get_count(), 2, "CONTROL: the source's own get");
+    script.answer_leg(0, 0);
+    for sn in [1u8, 3] {
+        script.callback(0)(&sample(sn.into(), sn).record());
+    }
+    assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+    silence_comes(&script, SILENCE);
+    assert_eq!(*delivered.lock().unwrap(), [0, 1], "CONTROL: what is whole");
+    let asked = asked_past(&script, 2);
+    assert!(
+        asked.len() == 1 && asked[0].contains("_sn=2.."),
+        "{asked:?}"
+    );
+    script.reply(2, 0, &reply(3, 3));
+    for sn in [4u8, 6] {
+        script.callback(0)(&sample(sn.into(), sn).record());
+    }
+    script.hole_leg(2, 0);
+    let asked = asked_past(&script, 3);
+    assert!(
+        asked.len() == 1 && asked[0].contains("_sn=2.."),
+        "{asked:?}"
+    );
+    for sn in 2..=6u8 {
+        script.reply(3, 0, &reply(sn.into(), sn));
+    }
+    script.answer_leg(3, 0);
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 6]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
 /// The history of publishers that number nothing whose answer may have a hole is asked for again for as
 /// long as each answer brings a new sample, what is live held meanwhile and nothing handed on twice: a
 /// whole one ends it with nothing lost, and the last in turn that brings nothing new gives it up, counted once as a
