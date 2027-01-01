@@ -891,17 +891,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where there is anything to say. The same at each call once it is over.
     #[cfg(feature = "link-facts")]
     pub fn close_report(&self) -> CloseReport {
-        // The thread a close was left to may hold the session for as long as it is stopped: what it
-        // has not finished is not over, and nothing waits for it.
         #[cfg(wz_close_hands_on)]
-        if self.is_closing()
-            && (!self.standing.ended() || self.seat.is_left(crate::engine::seat::LEFT_ROWS))
         {
-            return match self.try_lock() {
-                Some(mut held) => Self::report_of(&mut held.0),
-                None => CloseReport::Pending,
+            // No close came to release it, whoever holds it.
+            if !self.standing.begun() {
+                return CloseReport::Stands;
+            }
+            // The thread a close was left to may hold the session for as long as it is stopped: what it
+            // has not finished is not over, and nothing waits for it. One that holds the session of a
+            // close that ended does nothing of it, and is waited for no longer than one that runs takes.
+            let over = self.standing.ended() && !self.seat.is_left(crate::engine::seat::LEFT_ROWS);
+            let held = if over {
+                self.lock_within(READER_LOOK_US * 1_000)
+            } else {
+                self.try_lock()
             };
+            held.map_or(CloseReport::Pending, |mut held| {
+                Self::report_of(&mut held.0)
+            })
         }
+        #[cfg(not(wz_close_hands_on))]
         Self::report_of(&mut self.lock_called().0)
     }
 
