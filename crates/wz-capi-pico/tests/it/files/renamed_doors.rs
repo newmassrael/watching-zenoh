@@ -30,6 +30,7 @@ fn pico_headers(include: &Path) {
     let config: String = template
         .lines()
         .filter(|line| !line.starts_with("#cmakedefine"))
+        .filter(|line| !line.starts_with("//"))
         .map(|line| {
             let mut out = String::new();
             let mut rest = line;
