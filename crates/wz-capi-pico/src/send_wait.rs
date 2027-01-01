@@ -193,18 +193,14 @@ fn written(handle: &PicoSessionHandle, timeout_ms: u32) -> Result<usize, ZResult
                 Some(_) => 0,
                 None => timeout_ms,
             };
-            engine.send_wait(timeout_ms, &|| {
-                let _ = drive_thread.step(|| handle.drive.step_once(0));
+            engine.send_wait(timeout_ms, &|step| {
+                drive_thread.step(|| engine.step_to_send(step))
             })
         }
-        None => engine.send_wait(timeout_ms, &|| {
-            let _ = handle.drive.step_once(0);
-        }),
+        None => engine.send_wait(timeout_ms, &|step| engine.step_to_send(step)),
     };
     #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
-    let waited = engine.send_wait(timeout_ms, &|| {
-        let _ = handle.drive.step_once(0);
-    });
+    let waited = engine.send_wait(timeout_ms, &|step| engine.step_to_send(step));
     waited.ok_or_else(|| handle.closed_code(Z_ERR_SESSION_CLOSED))
 }
 
