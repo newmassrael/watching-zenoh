@@ -1568,10 +1568,13 @@ fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
 /// plain one is refused again and lost alone. Inside sends that go nowhere the rest of them still do.
 /// Turned red by a told send that counts a standing link's (`LinkTx::sends_told`), or that puts back
 /// another word than the one it found there.
-#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[cfg(all(feature = "link-loss-count", feature = "codec-push"))]
 #[test]
 fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     let (actions, link) = bundle();
+    // A build that sends by its link's ring alone is refused by a link that lends none.
+    #[cfg(wz_ring_place)]
+    link.lends.store(true, Ordering::SeqCst);
     actions.enter_established();
     let tx = &actions.link.tx;
     let put = || actions.send_push_literal("a/b", b"x", true).is_ok();
@@ -1584,7 +1587,7 @@ fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     assert_eq!(link.written.load(Ordering::SeqCst), 1);
     assert_eq!(counted(), (0, 0, 0));
 
-    tx.sends_nowhere(|| assert!(put(), "CONTROL: nowhere"));
+    tx.sends_nowhere(false, || assert!(put(), "CONTROL: nowhere"));
     let (messages, bytes, lost) = counted();
     assert_eq!((messages, lost), (1, 1), "CONTROL: nowhere");
     assert_ne!(bytes, 0, "CONTROL: nowhere");
@@ -1594,7 +1597,7 @@ fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     assert!(!put(), "refused its sender");
     assert_eq!(counted(), (0, 0, 3));
 
-    tx.sends_nowhere(|| {
+    tx.sends_nowhere(false, || {
         assert!(tx.sends_told(put), "told inside");
         assert!(put(), "after the told one");
     });
