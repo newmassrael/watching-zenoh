@@ -5292,10 +5292,9 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 1, "let go of by the close");
             let handle = session_handle(loaned).expect("closed, and not dropped");
             // A take of a lock this thread has fails a debug build where another thread's would wait.
-            let code =
-                engine_ref(handle).with_places(loaned, |_, loaned: *mut z_loaned_session_t| {
-                    // SAFETY: as above.
-                    unsafe { z_close(loaned, core::ptr::null()) }
+            let code = engine_ref(handle)
+                .with_places(loaned, |_, loaned: *mut z_loaned_session_t| {
+                    z_close(loaned, core::ptr::null())
                 });
             assert_eq!(code, Some(Z_OK));
             z_session_drop(z_session_move(&mut session));
