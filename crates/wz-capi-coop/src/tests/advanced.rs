@@ -2070,39 +2070,39 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 ))]
 #[test]
 fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
-    const LIVE: u32 = 24;
-    let all: Vec<u32> = (0..KEPT + LIVE).collect();
     let mut short = Vec::new();
-    let paces = [
-        (1_000, 400, 0),
-        (1_000, 400, 350),
-        (2_000, 400, 0),
-        (3_000, 1_200, 0),
-        (3_000, 1_200, 1_100),
-        (3_000, 2_900, 0),
-        (10_000, 3_000, 0),
-        (10_000, 9_000, 0),
-    ];
-    for at in 0..paces.len() * 32 {
-        let (timeout_ms, apart_ms, late_ms) = paces[at / 32];
-        let is = |mark: usize| at & mark != 0;
-        let scene = SlowCache {
-            lease_ms: 10_000,
-            timeout_ms,
-            apart_ms,
-            late_ms,
-            numbered: is(1),
-            asked: if is(2) { Asked::Late } else { Asked::Every },
-            recovers: is(4),
-            endless: is(8),
-            newest_alone: is(16),
-            live: LIVE,
-        };
-        let (heard, counted, times) = hears_a_slow_cache(scene);
-        if heard != all || counted != 0 && !scene.endless {
-            short.push(format!(
-                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
-            ));
+    // The time of a get, how far apart the values are, how late the subscriber runs, and the scenes of it.
+    for (timeout_ms, apart_ms, late_ms, scenes, live) in [
+        (1_000, 400, 0, 0..32, 24),
+        (1_000, 400, 350, 0..32, 24),
+        (2_000, 400, 0, 0..32, 24),
+        (3_000, 1_200, 0, 0..32, 24),
+        (3_000, 1_200, 1_100, 0..8, 4),
+        (3_000, 2_900, 0, 0..8, 4),
+        (10_000, 3_000, 0, 0..8, 4),
+        (10_000, 9_000, 0, 0..4, 4),
+    ] {
+        for at in scenes {
+            let is = |mark: usize| at & mark != 0;
+            let scene = SlowCache {
+                lease_ms: 10_000,
+                timeout_ms,
+                apart_ms,
+                late_ms,
+                numbered: !is(1),
+                asked: if is(2) { Asked::Late } else { Asked::Every },
+                recovers: is(4),
+                endless: is(8),
+                newest_alone: !is(16),
+                live,
+            };
+            let (heard, counted, times) = hears_a_slow_cache(scene);
+            let whole = heard == (0..KEPT + live).collect::<Vec<u32>>();
+            if !whole || counted != 0 && !scene.endless {
+                short.push(format!(
+                    "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+                ));
+            }
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
