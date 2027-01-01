@@ -25269,11 +25269,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             all(
                 debug_assertions,
                 wz_lays_puts,
-                wz_face_places,
-                wz_place_turns,
                 wz_drops_whole,
                 wz_behind_waiters,
-                not(wz_put_marks),
                 feature = "link-facts",
                 feature = "listen",
                 feature = "local-queryable",
