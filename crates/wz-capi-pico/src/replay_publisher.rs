@@ -123,7 +123,7 @@ use crate::query::{
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
-    ZResult, ZEXT_ERR_BUSY, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_BUSY, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
