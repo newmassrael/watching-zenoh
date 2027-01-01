@@ -32,6 +32,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use crate::atomic::{AtomicU32, Ordering};
 
 use crate::bounded::{room, rows_of, KeyBacking, ZeroEmpty};
+use crate::caps;
 use crate::locality::Locality;
 use crate::placed::PlacedRef;
 use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
@@ -120,8 +121,14 @@ const NEAR_ROWS: usize = if HAS_FAR { 64 } else { FILTER_ROWS };
 const FAR_ROWS: usize = FILTER_ROWS - NEAR_ROWS;
 /// The most filters a build of few has.
 const FEW_ROWS: usize = 256;
-/// Whether the build has any filter whose words lie apart: one of more filters than a few.
-const HAS_FAR: bool = FILTER_ROWS > FEW_ROWS;
+/// Whether the build has any filter whose words lie apart: one of more filters than a few, each
+/// limit that gives a filter its row counted.
+const HAS_FAR: bool =
+    caps::MAX_PUBLISHERS + caps::MAX_QUERIERS + caps::MAX_MATCHING_LISTENERS > FEW_ROWS;
+const _: () = assert!(
+    HAS_FAR == (FILTER_ROWS > FEW_ROWS),
+    "the limits counted are not the ones the filters' rows are of"
+);
 
 /// The words of a set of the filters' places, a bit a place: of the near ones, and of the far.
 const NEAR_SET: usize = NEAR_ROWS.div_ceil(32);
