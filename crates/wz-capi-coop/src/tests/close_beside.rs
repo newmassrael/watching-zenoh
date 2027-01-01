@@ -196,6 +196,38 @@ fn the_first_to_close_waits_for_no_peer_and_the_others_steps_read_it_out() {
     });
 }
 
+/// A close made while another session is open tells what it left once that session's steps read its
+/// peer out, and before that only that a link of it is still to be let go of. CONTROL: the stream stands
+/// as the close returns. Turned red by a report that takes the standing link for gone
+/// (`Session::close_report`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn a_close_beside_an_open_session_reports_once_that_one_read_its_peer_out() {
+    use crate::CloseReport;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.close_as_tcp();
+        let listener = listener(&sim);
+        let dialler = dialled(&sim, &listener, AnyMemory::of(&AllocatorMemory));
+        put(&dialler);
+        put(&listener);
+        assert_eq!(dialler.close_report(), CloseReport::Stands, "{seed:#x}");
+        SessionDrive::close(&*dialler);
+        assert_eq!(sim.stream_ends(), 2, "CONTROL seed {seed:#x}");
+        assert_eq!(dialler.close_report(), CloseReport::Pending, "{seed:#x}");
+        assert!(
+            stepped_until(&listener, || sim.stream_ends() == 0),
+            "seed {seed:#x}: the other session's steps let the closed one's stream go"
+        );
+        assert_eq!(
+            dialler.close_report(),
+            CloseReport::Over(Default::default()),
+            "seed {seed:#x}: the peer read all of it"
+        );
+        SessionDrive::close(&*listener);
+    });
+}
+
 /// A session of the thread that is the peer of the one that closes, and read nothing for a while,
 /// hears every put its full link took, in order, once the program steps it again, and the Close
 /// behind them; the close waits for no room only the program's steps of the peer can make. So where

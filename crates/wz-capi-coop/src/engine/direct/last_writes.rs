@@ -665,14 +665,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Say what the close left, once the last row of the released session let go of its link
-    /// (`EngineState::say_never_left`).
+    /// (`EngineState::left_by_the_close`).
     #[cfg(feature = "link-facts")]
     pub(in crate::engine) fn say_what_the_close_left(&self) {
+        let _ = self.close_report();
+    }
+
+    /// What the session's close left: the numbers of its one line in the log, which is said by now
+    /// where there is anything to say. The same at each call once it is over.
+    #[cfg(feature = "link-facts")]
+    #[cold]
+    #[inline(never)]
+    pub fn close_report(&self) -> CloseReport {
         let mut held = self.lock_called();
         let core = &mut held.0;
-        if core.engine.released && !core.holds_a_link() {
-            core.say_never_left();
+        if !core.engine.released {
+            return CloseReport::Stands;
         }
+        if core.holds_a_link() {
+            return CloseReport::Pending;
+        }
+        CloseReport::Over(core.left_by_the_close())
     }
 }
 

@@ -32,6 +32,8 @@ use super::sim::{
 #[cfg(feature = "link-facts")]
 use super::sim::{leave_stream_beside, Leaves};
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
+#[cfg(feature = "link-facts")]
+use crate::CloseReport;
 use crate::{CoopConfig, EngineHold};
 
 const KEY: &str = "demo/close/rest";
@@ -717,12 +719,35 @@ fn a_close_that_gives_up_says_a_put_kept_for_the_links_place_with_the_rest() {
 fn closed_and_told(sim: &Sim, engine: &IpEngine) -> (Vec<String>, u64) {
     let _ = warnings::take_of_links();
     let before = engine.messages_lost_on_the_books();
+    assert_eq!(engine.close_report(), CloseReport::Stands, "CONTROL: open");
     SessionDrive::close(engine);
     sim.turns_to_rest();
-    (
-        warnings::take_of_links(),
-        engine.messages_lost_on_the_books() - before,
-    )
+    let told = warnings::take_of_links();
+    reports_as_told(engine, &told);
+    (told, engine.messages_lost_on_the_books() - before)
+}
+
+/// The report of the close of `engine` holds the numbers of the line `told` of it, and none where no line
+/// was said; a second close tells them again, and says no second line.
+/// Turned red by a record the log's line takes with it (`EngineState::left_by_the_close`).
+#[cfg(feature = "link-facts")]
+fn reports_as_told(engine: &IpEngine, told: &[String]) {
+    let report = engine.close_report();
+    let CloseReport::Over(left) = report else {
+        panic!("{report:?} once the close is over: {told:?}");
+    };
+    let line = wz_session_core::link::CloseLeft {
+        never_left: left.messages,
+        of: "messages",
+        bytes: left.bytes,
+        unacknowledged: left.unacknowledged,
+        limit_us: LINGER_MS * 1_000,
+    };
+    let lines = Vec::from_iter((!line.is_none()).then(|| line.to_string()));
+    assert_eq!(told, lines, "{left:?}");
+    SessionDrive::close(engine);
+    assert_eq!(engine.close_report(), report, "told again");
+    assert_eq!(warnings::take_of_links(), Vec::<String>::new());
 }
 
 /// How a close's wait for a peer that reads nothing comes to an end.

@@ -156,9 +156,10 @@ fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
 
 /// A session closed from inside a callback of its read leaves its peers to that read, which reads
 /// one that speaks without pause for the whole linger of the session's clock too. The CONTROL is the
-/// call that closed it. Turned red by a read that lets a closed link go with its peer unread, whose
+/// call that closed it. What the close left is not known in that call, and is once the read returned.
+/// Turned red by a read that lets a closed link go with its peer unread, whose
 /// drop counts each wait as what it asked for (`Session::read_ends`): it lets go in a tenth of the
-/// linger.
+/// linger; and by a report that takes a link not let go of for none (`Session::close_report`).
 #[test]
 fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
     use std::sync::{Arc, Mutex};
@@ -184,6 +185,8 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
                     at.lock().unwrap().push(now.now_us());
                     let engine = session.upgrade().expect("the session calling back");
                     SessionDrive::close(&*engine);
+                    #[cfg(feature = "link-facts")]
+                    assert_eq!(engine.close_report(), crate::CloseReport::Pending);
                 }),
             ),
         )
@@ -205,6 +208,11 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
     let closed_at = closed_at.lock().unwrap().clone();
     assert_eq!(closed_at.len(), 1, "CONTROL: closed there");
     assert_eq!(clock.now_us() - closed_at[0], LINGER_US);
+    #[cfg(feature = "link-facts")]
+    assert_eq!(
+        engine.close_report(),
+        crate::CloseReport::Over(Default::default())
+    );
 }
 
 /// A close whose stream never has room again ends within the link's linger, told or not: the close waits for a slow peer and not for one that
