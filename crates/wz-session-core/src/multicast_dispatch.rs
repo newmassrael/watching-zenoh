@@ -1946,6 +1946,47 @@ const _: () = {
     assert!(NextAsk::PAUSES * NextAsk::MADE <= NextAsk::MADES);
 };
 
+/// The first get asked of the group that a member may have left with no word, and how many JOINs went
+/// ahead of others since ([`MulticastDispatcher::asks_members`]): in the milliseconds of the session's
+/// clock cut to the word, the count in the low bits of it, so the get is read as asked up to 7 ms earlier.
+struct Unanswered(AtomicU32);
+
+impl Unanswered {
+    const JOINS: u32 = 0b111;
+    /// How long a member has to answer the first.
+    const ANSWERS_MS: u32 = 2 * JOIN_APART_MS as u32;
+
+    const fn none() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    /// When that get was asked, where the next is late enough behind it at `now_ms` to go behind a JOIN:
+    /// twice as late after each.
+    #[inline]
+    fn is_late(&self, now_ms: u64) -> Option<u32> {
+        let held = self.0.load(Ordering::Relaxed);
+        let (asked_ms, joins) = (held & !Self::JOINS, held & Self::JOINS);
+        let waited_ms = (now_ms as u32).wrapping_sub(asked_ms);
+        (waited_ms >= Self::ANSWERS_MS << joins).then_some(asked_ms)
+    }
+
+    /// Count a JOIN ahead of the next get: `false` once the word counts no more, and none goes.
+    fn joins(&self) -> bool {
+        let held = self.0.load(Ordering::Relaxed);
+        let counted = held & Self::JOINS != Self::JOINS;
+        if counted {
+            self.0.store(held.wrapping_add(1), Ordering::Relaxed);
+        }
+        counted
+    }
+
+    /// Every member answered those before the one asked at `now_ms`.
+    fn asked(&self, now_ms: u64) {
+        self.0
+            .store(now_ms as u32 & !Self::JOINS, Ordering::Relaxed);
+    }
+}
+
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
 /// One met at an address no member stood at is answered at once, whatever its id, whenever the last
 /// answer left: it heard none of them, and its first ask ends with no answer where the members it
@@ -2810,6 +2851,8 @@ pub struct MulticastDispatcher<
     // In the 16 bits that name a row, beside the two counts of rows above: a count of 32 took the
     // table a word further.
     seated: u16,
+    /// The gets the members may have left with no word.
+    unanswered: Unanswered,
     /// §5.21 routing-namespace — the per-session EGRESS prefix (the master
     /// namespace value). `None` until [`Self::set_namespace`] installs it at
     /// bring-up (mirrors the unicast `SessionLinkActions::set_namespace`
@@ -3472,6 +3515,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 join_refusals: _,
                 incompatible_joins: _,
                 seated: _,
+                unanswered: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
@@ -3520,6 +3564,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             addr_of_mut!((*at).seated).write(0);
+            addr_of_mut!((*at).unanswered).write(Unanswered::none());
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
@@ -4954,6 +4999,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             join_refusals,
             incompatible_joins,
             seated: _,
+            unanswered,
             #[cfg(feature = "routing-namespace")]
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
@@ -4987,6 +5033,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *running = false;
         *owed_release = false;
         *owes_join = JoinDebt::none();
+        *unanswered = Unanswered::none();
         *stood_until_ms = 0;
         *asks_from_ms = 0;
         *join_refusals = 0;
@@ -5563,6 +5610,47 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.asks_from_ms = self.asks_from_ms.max(now_ms);
         }
         soon || self.owes_join.next.is(NextAsk::SET)
+    }
+
+    /// A get is asked of the group at `now_ms`, which each node that stands answers, if by its end alone:
+    /// whether a JOIN of this session's goes ahead of it, as a node said nothing at any of its addresses
+    /// since one was asked. Such a node may have opened again at an address no member is at, with its own
+    /// JOIN lost. It reads nothing of a session it heard no JOIN of
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `_Z_INFO("Dropping _Z_FRAME from unknown peer");`), and until its next says nothing that would have
+    /// it asked who it is ([`Self::note_unmet`]): an interval of this session's is how long each get
+    /// would go unheard. What it answers is how a neighbour is known to be reached (RFC 4861, 7.3), and the
+    /// lease alone tells one that is gone from it, so the JOINs of one silence go twice as far apart each
+    /// time.
+    #[inline]
+    pub fn asks_members(&self, now_ms: u64) -> bool {
+        self.unanswered
+            .is_late(now_ms)
+            .is_some_and(|asked_ms| self.asks_past(asked_ms, now_ms))
+    }
+
+    /// [`Self::asks_members`] of a get late enough behind the one asked at `asked_ms`.
+    #[cold]
+    #[inline(never)]
+    fn asks_past(&self, asked_ms: u32, now_ms: u64) -> bool {
+        let heard = |peer: &PeerSlot<W>| {
+            let since_ms = peer.rx.heard_at().wrapping_sub(asked_ms);
+            since_ms <= u32::MAX >> 1
+        };
+        // By the node: the address one left stands for its lease.
+        let node_heard = |peer: &PeerSlot<W>| {
+            let zid = peer.rx.zid();
+            zid.is_some_and(|zid| {
+                let mut rows = self.addresses_of(zid);
+                rows.any(|at| self.peers.get(at).is_some_and(heard))
+            })
+        };
+        let silent = |peer: &PeerSlot<W>| peer.stands() && !heard(peer) && !node_heard(peer);
+        if self.peers.iter().any(silent) {
+            return self.unanswered.joins();
+        }
+        self.unanswered.asked(now_ms);
+        false
     }
 
     /// How many nodes stand beside this session, each one at however many addresses: a node says one end
@@ -10026,6 +10114,59 @@ mod tests {
         let entity = crate::wire_id::RequestNames::entities_from(ZID_A.as_slice(), 0);
         assert_eq!(group_asker(entity.into()), None, "an entity's");
         assert_eq!(group_asker(u64::MAX), None, "of no width an ask has");
+    }
+
+    /// A get goes behind a JOIN of the session's where a node that stands said nothing since one was asked
+    /// 200 ms before or more, and the next only where twice as long went by, up to seven of them: however
+    /// often it asks. A node heard since at any address it stands at is waited for no more, and one that
+    /// ended never is. The CONTROL is that a get alone, and gets each answered, go behind none. Turned red
+    /// by a silence read of each address (`MulticastDispatcher::asks_past`), or by a get that moves the
+    /// time of the one unanswered on (`Unanswered::asked`).
+    #[test]
+    fn a_get_goes_behind_a_join_where_a_node_left_one_unanswered() {
+        const LEASE_MS: u64 = 100_000;
+        let mut d = running_dispatcher::<3>(LEASE_MS);
+        for (zid, src) in [(ZID_A, SRC_A), (ZID_B, SRC_B)] {
+            assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
+        }
+        let heard = |d: &MulticastDispatcher<3>, src, now_ms| {
+            let _ = d.admit_member_head(src, frame_head(true, 0), now_ms);
+        };
+        // Each answered by both.
+        for now_ms in (1_000..5_000).step_by(50) {
+            assert!(!d.asks_members(now_ms), "CONTROL: {now_ms}");
+            heard(&d, SRC_A, now_ms + 1);
+            heard(&d, SRC_B, now_ms + 1);
+        }
+        // From here on the second answers none.
+        let mut behind = alloc::vec::Vec::new();
+        for now_ms in (10_000..50_000).step_by(50) {
+            if d.asks_members(now_ms) {
+                behind.push(now_ms - 10_000);
+            }
+            heard(&d, SRC_A, now_ms + 1);
+        }
+        assert_eq!(behind, [200, 400, 800, 1_600, 3_200, 6_400, 12_800]);
+        // It answers again, and then at another address alone.
+        heard(&d, SRC_B, 50_000);
+        assert!(!d.asks_members(50_000));
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_C, sn0(), 50_001),
+            JoinOutcome::Admitted
+        );
+        for now_ms in (50_000..52_000).step_by(50) {
+            assert!(!d.asks_members(now_ms), "at its other address: {now_ms}");
+            heard(&d, SRC_A, now_ms + 1);
+            heard(&d, SRC_C, now_ms + 1);
+        }
+        // Both are silent, and then both are over.
+        assert!(!d.asks_members(53_000), "both answered those before");
+        assert!(d.asks_members(53_200), "CONTROL: neither answers");
+        d.sweep(2 * LEASE_MS);
+        assert_eq!(d.active_peers(), 0, "CONTROL");
+        for now_ms in [200_000, 201_000, 202_000] {
+            assert!(!d.asks_members(now_ms), "no node stands");
+        }
     }
 
     /// What a member that returned declared is asked for by the group's lease, and then
