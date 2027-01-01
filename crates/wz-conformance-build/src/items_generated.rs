@@ -86,6 +86,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("open-table", &["core", "pico"]),
+    ("open-named", &["core", "pico"]),
     ("close-keep-closing", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
     ("query-request-id", &["core", "pico"]),

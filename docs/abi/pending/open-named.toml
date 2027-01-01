@@ -1,0 +1,8 @@
+summary = '''
+`zext_open_named` and `zext_open_from_named` open a session whose config may ask only for the
+behaviours the program names, each answered by a function of its own (`zext_behaviour_*`); a config
+that asks for another is refused with `ZEXT_ERR_BEHAVIOUR_UNNAMED`, and `zext_open_refused_t` says
+which behaviour and what asked. `z_open`, `zext_open` and `zext_open_from` are as they were.
+'''
+change = "addition"
+adds = ["open-named"]

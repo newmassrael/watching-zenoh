@@ -8190,6 +8190,20 @@
 "wz-capi-pico:app_transport::tests:::50997a15" = "wz-capi-pico|hook|app_transport::tests::|"
 "wz-capi-pico:app_transport::tests:::50997a15 app-transport" = ""
 
+# A session opened with the behaviours it names (`open-named`): every part a config may ask for
+# that this build can judge, and a table made of a config (`open-table-tool`).
+"wz-capi-pico:behaviours:::d257fc2d" = "wz-capi-pico|hook|behaviours::|"
+"wz-capi-pico:behaviours:::d257fc2d app-transport" = ""
+"wz-capi-pico:behaviours:::d257fc2d config-document" = ""
+"wz-capi-pico:behaviours:::d257fc2d link-dtls" = ""
+"wz-capi-pico:behaviours:::d257fc2d link-tls" = ""
+"wz-capi-pico:behaviours:::d257fc2d open-named" = ""
+"wz-capi-pico:behaviours:::d257fc2d open-table-tool" = ""
+"wz-capi-pico:behaviours:::d257fc2d session-groups" = ""
+"wz-capi-pico:behaviours:::d257fc2d transport-link-serial" = ""
+"wz-capi-pico:behaviours:::d257fc2d transport-link-ws" = ""
+"wz-capi-pico:behaviours:::d257fc2d udp-listen" = ""
+
 # A payload of parts holds a copy of each (`segment-sender`).
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30 segment-sender" = ""
