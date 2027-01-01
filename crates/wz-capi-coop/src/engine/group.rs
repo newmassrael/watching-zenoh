@@ -2409,6 +2409,7 @@ impl GroupRow {
     /// (`GroupFace::ask_every_token`): the one before it, and always one that says
     /// whose it is, by which a member
     /// knows the ask from what a program asks (`wz_session_core::interest_build::TOKENS_AGAIN`).
+    #[cfg(any(feature = "liveliness", test))]
     fn tokens_ask(
         &self,
         id: wz_session_core::wire_id::InterestId,
@@ -7873,7 +7874,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -7912,14 +7913,22 @@ impl<
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
     /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
         }
+        #[cfg(feature = "interest-answer")]
         let waits = !tx.answers_due(self.answers_apart_ms());
+        // A build that answers no Interest keeps none for others to join.
+        #[cfg(not(feature = "interest-answer"))]
+        let waits = {
+            let _ = tx;
+            false
+        };
         let kept = if waits { AWAITS_ASKS } else { 0 };
         let taken = self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN & !kept);
+        #[cfg(feature = "interest-answer")]
         if taken & AWAITS_ASKS != 0 {
             tx.answered(0);
         }

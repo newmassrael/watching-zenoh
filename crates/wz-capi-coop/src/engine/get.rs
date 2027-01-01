@@ -275,15 +275,20 @@ const fn filter_row_form() -> u16 {
 }
 
 /// Whether a write filter's row takes no more bytes than `before` read of it in this build's
-/// form, so a querier's facts folded into the row grow no RAM. A form `before` holds no reading
-/// of is not judged.
+/// form, so a querier's facts folded into the row grow no RAM. A reading is of a build whose sets
+/// of faces take one word each, and a wider build is allowed what its sets take past that
+/// (`WRITE_FILTER_ROW_FACE_BYTES`). A form `before` holds no reading of is not judged.
 pub const fn filter_row_fits(before: &[FilterRowReading]) -> bool {
     let bytes = size_of::<
         wz_session_core::session_tables::WriteFilterRow<<crate::RowPolicy as Storage>::Key>,
     >();
     let mut rest = before;
     while let [(bits, form, was), after @ ..] = rest {
-        if *bits == usize::BITS && *form == filter_row_form() && bytes > *was {
+        if *bits == usize::BITS
+            && *form == filter_row_form()
+            && bytes
+                > was.saturating_add(wz_session_core::session_tables::WRITE_FILTER_ROW_FACE_BYTES)
+        {
             return false;
         }
         rest = after;

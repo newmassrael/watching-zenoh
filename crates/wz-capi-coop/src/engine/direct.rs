@@ -1561,9 +1561,13 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 /// since (`group::GroupNotes::take_awaited`): this session's ask of a member met again, and the
 /// answer to each Interest kept for it. Under the group's row's send place and then the session's
 /// lock, as a member's Interest is answered (`DirectSink::answer_member`). `reads`: with the row's
-/// read slot held, which keeps the rest of an answer.
+/// read slot held, which keeps the rest of an answer. The gets of tokens asked of a member that came
+/// anew go behind that JOIN too, in a build that answers no Interest as well (`liveliness-get`).
 // Out of line: a member met is never a record's path.
-#[cfg(all(feature = "group", feature = "interest-answer"))]
+#[cfg(all(
+    feature = "group",
+    any(feature = "interest-answer", feature = "liveliness-get")
+))]
 #[inline(never)]
 fn answer_awaited<
     L: CoopLinks + 'static,
@@ -1584,46 +1588,52 @@ fn answer_awaited<
     if notes.takes_gets_due() {
         ask_tokens_again(session, notes, tx);
     }
-    if awaited & super::group::AWAITS_ASKS != 0 {
-        type Say<'s, Abi> = &'s dyn Fn(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>);
-        let mut answer = |say: Say<'_, Abi>| {
-            // What stands is told once, whichever of them it answers: a member hears an answer to
-            // another's as one to its own, and each ends by its own id.
-            let mut told = 0;
-            session
-                .hand()
-                .answer_owed_members(notes.face(), &mut |tables, ask| {
-                    let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
-                    if kinds != 0 && kinds & !told == 0 {
-                        say(tables, &ask.reaching_nothing());
-                    } else {
-                        told |= kinds;
-                        say(tables, ask);
-                    }
+    #[cfg(feature = "interest-answer")]
+    {
+        if awaited & super::group::AWAITS_ASKS != 0 {
+            type Say<'s, Abi> = &'s dyn Fn(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>);
+            let mut answer = |say: Say<'_, Abi>| {
+                // What stands is told once, whichever of them it answers: a member hears an answer to
+                // another's as one to its own, and each ends by its own id.
+                let mut told = 0;
+                session
+                    .hand()
+                    .answer_owed_members(notes.face(), &mut |tables, ask| {
+                        let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
+                        if kinds != 0 && kinds & !told == 0 {
+                            say(tables, &ask.reaching_nothing());
+                        } else {
+                            told |= kinds;
+                            say(tables, ask);
+                        }
+                    });
+            };
+            let ((), left) = tx.together(|| {
+                answer(&|tables, ask| {
+                    let _ = notes.answer_part(tx, tables, ask);
                 });
-        };
-        let ((), left) = tx.together(|| {
-            answer(&|tables, ask| {
-                let _ = notes.answer_part(tx, tables, ask);
             });
-        });
-        // One the socket takes a part of at a time would be begun again without end, so each is
-        // then answered apart, as far as there is room.
-        let part = left == super::group::Left::Part;
-        if part && reads {
-            answer(&|tables, ask| notes.answer_member(tx, tables, ask));
+            // One the socket takes a part of at a time would be begun again without end, so each is
+            // then answered apart, as far as there is room.
+            let part = left == super::group::Left::Part;
+            if part && reads {
+                answer(&|tables, ask| notes.answer_member(tx, tables, ask));
+            }
+            if left == super::group::Left::None || part && !reads {
+                notes.keep_asked();
+            } else {
+                session.hand().let_go_owed_members(notes.face());
+            }
         }
-        if left == super::group::Left::None || part && !reads {
-            notes.keep_asked();
-        } else {
-            session.hand().let_go_owed_members(notes.face());
+        if awaited & super::group::AWAITS_TELLING != 0 {
+            notes.owe_newcomers();
+            #[cfg(feature = "liveliness")]
+            notes.say_tokens_owed(tx);
         }
     }
-    if awaited & super::group::AWAITS_TELLING != 0 {
-        notes.owe_newcomers();
-        #[cfg(feature = "liveliness")]
-        notes.say_tokens_owed(tx);
-    }
+    // Such a build keeps no rest of an answer.
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = (awaited, reads);
 }
 
 /// Ask the group `notes` note once more, through `tx`, for the tokens of each liveliness get that a member
@@ -21747,10 +21757,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tx.join_if_awaited();
         }
         #[cfg(feature = "interest-answer")]
-        {
-            notes.answers_kept(tx, false);
-            answer_awaited(session, notes, tx, reads);
-        }
+        notes.answers_kept(tx, false);
+        #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+        answer_awaited(session, notes, tx, reads);
         if reads {
             let _ = notes.answer_owed(tx, super::tables(&session.app));
         }
