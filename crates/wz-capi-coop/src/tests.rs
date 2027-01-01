@@ -9235,6 +9235,8 @@ mod group_congested;
 /// value's: one ahead of an ask for what stands is counted as the ask, which takes one along each time
 /// (`GroupTx::behind_a_join`).
 #[cfg(feature = "group")]
+// Its readers are modules of their own feature sets, none of which a build of groups alone holds.
+#[cfg_attr(not(feature = "app-transport"), allow(dead_code))]
 fn is_beacon(datagram: &[u8]) -> bool {
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
