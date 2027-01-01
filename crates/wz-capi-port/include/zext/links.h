@@ -870,6 +870,21 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * named a token in an answer, as one made to a fixed list of ids may not, is not
  * known to leave one out: such a token of it is told gone with the node alone.
  *
+ * A session keeps the tokens the members of its group declare. A member whose
+ * first JOIN heard says that it sent nothing yet is read as one that has said
+ * nothing and holds no token: the session makes no ask of its own for those that
+ * stand there, and hears each as the member declares it. A node that begins again
+ * is such a member.
+ *
+ * What a member may have said unheard the session asks the group for, each session
+ * for itself: the end of an answer to another's ask ends nothing of what this one
+ * waits for.
+ *
+ * An ask for the tokens that stand declares its key under a number of the
+ * session's that no list of keys holds, 65535 where that is free, names it by
+ * that number and takes the number back, in one frame. So a member may see a key
+ * declared and taken back that no program of the session declared.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
@@ -1098,7 +1113,15 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * (zext_link_settings_t) is counted as it is refused. Two replies of a query
  * that state the same, byte for byte, are one here: where one was refused and
  * the other went, none is counted, and the answer is told whole, as it holds
- * all that was said. A link that comes back is a new link and starts at 0, and
+ * all that was said. A datagram the host has no room to take now (ENOBUFS, or a
+ * full send buffer) is not lost for that on a host, on Zephyr or in a library
+ * with groups: the call that sends it offers it again, for as long as its
+ * message may wait for room, and what it carries is sent and counted nowhere, or
+ * given up when that wait ends and counted once, as above. A group's link under
+ * the policy multicast-send-hold, and a datagram link over the program's
+ * transport (zext/transport.h), keep it past the call and offer it before what
+ * is sent after it. Without any of these it is counted as it is refused. A link
+ * that comes back is a new link and starts at 0, and
  * messages_lost_every_life goes on across the links one dial brought up; a
  * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
@@ -1289,14 +1312,18 @@ typedef struct zext_session_counts_t {
                                 - a reply on a key its get does not ask for, or
                                   on a text that is no key expression, to a get
                                   that takes the replies on its own key alone;
-                                - a kind the library does not read, with what
+                                - a kind the protocol assigns and the library
+                                  does not read, with what
                                   followed it in its frame, one for all of it;
                                 - a put or a delete on a text that is no key
                                   expression, as "a//b": no subscriber meets it;
-                                - one that does not decode, of a group's member
+                                - one that does not decode, or whose id the
+                                  protocol assigns to no message (0x08 to 0x18),
+                                  of a group's member
                                   or sent in fragments, with what followed it,
-                                  one for all of it (in a link's frame it ends
-                                  the link, and is not counted).
+                                  one for all of it (in a link's frame what came
+                                  before it is handed on, and it ends
+                                  the link and is not counted).
                                 NOT counted: what the program's own settings
                                 leave out (a reply a get's consolidation leaves
                                 out, what an access rule or a filter refuses); a

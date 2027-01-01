@@ -2543,11 +2543,39 @@ def socket_memory() -> dict[str, int | None]:
     return out
 
 
+class Clock:
+    """The time a play and a run go by: the machine's. Whatever waits, or says that a wait is over, asks the one
+    its play was handed (`Watch.clock`, `Runner.clock`), so the selftest's own (`Standing`) decides which of
+    its bounds pass, and how fast the machine ran decides none."""
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    def wall(self) -> float:
+        """Seconds since the epoch, as a caller states its deadline."""
+        return time.time()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def ended(self, popen: subprocess.Popen, seconds: float) -> bool:
+        """Whether the process ends by itself within `seconds`."""
+        try:
+            popen.wait(timeout=max(0.0, seconds))
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
+
+CLOCK = Clock()
+
+
 class Watched:
     """One process of a play as the kernel and the clock show it while it runs (`Watch`)."""
 
-    def __init__(self, popen: subprocess.Popen):
+    def __init__(self, popen: subprocess.Popen, clock: Clock = CLOCK):
         self.popen = popen
+        self.clock = clock
         # The last count of each UDP socket it held, kept once the socket closes; None until a table was read.
         self.dropped: dict[int, int] | None = None
         # When a read last found more dropped than the one before it, and when one first found it ended.
@@ -2560,7 +2588,7 @@ class Watched:
         if self.ended_at is not None:
             return
         if self.popen.poll() is not None:
-            self.ended_at = time.monotonic()
+            self.ended_at = self.clock.monotonic()
             return
         if table is None:
             return
@@ -2570,7 +2598,7 @@ class Watched:
             if inode in table:
                 held[inode] = table[inode]
         if sum(held.values()) > before:
-            self.dropped_at = time.monotonic()
+            self.dropped_at = self.clock.monotonic()
         self.dropped = held
 
 
@@ -2578,10 +2606,12 @@ class Watch:
     """The processes of one play, its programs and its routers (`follow`), each read every `POLL_S` while it
     runs, on a thread of its own, so a play that waits for one process still reads the others. A process
     takes its sockets' counts with it, so whoever stops one reads first (`read`). Times are told from `begun`:
-    when the play started, or when its programs could, where a router had to come up before them (`begin`)."""
+    when the play started, or when its programs could, where a router had to come up before them (`begin`), on
+    the `clock` the whole play goes by."""
 
-    def __init__(self) -> None:
-        self.begun = time.monotonic()
+    def __init__(self, clock: Clock = CLOCK) -> None:
+        self.clock = clock
+        self.begun = clock.monotonic()
         self.routers: list[Router] = []
         self.watched: list[Watched] = []
         self.lock = threading.Lock()
@@ -2597,10 +2627,10 @@ class Watch:
         self.thread.join()
 
     def begin(self) -> None:
-        self.begun = time.monotonic()
+        self.begun = self.clock.monotonic()
 
     def follow(self, popen: subprocess.Popen) -> Watched:
-        one = Watched(popen)
+        one = Watched(popen, self.clock)
         with self.lock:
             self.watched.append(one)
         return one
@@ -4739,9 +4769,10 @@ class Router:
         def up() -> bool:
             return len(ROUTER_LISTENING.findall(self.text())) >= len(asked)
 
-        deadline = time.monotonic() + ROUTER_READY_S
-        while time.monotonic() < deadline and self.proc.poll() is None and not up():
-            time.sleep(POLL_S)
+        clock = watch.clock
+        deadline = clock.monotonic() + ROUTER_READY_S
+        while clock.monotonic() < deadline and self.proc.poll() is None and not up():
+            clock.sleep(POLL_S)
         if self.proc.poll() is not None or not up():
             self.stop()
             raise RouterDown(f"zenohd did not listen on {', '.join(asked)} within {ROUTER_READY_S:.0f} s", self.text())
@@ -4755,9 +4786,9 @@ class Router:
             addresses.router_listens(locator, bound)
         # The scout listener is logged once the group socket is bound and joined; only a scenario
         # that scouts waits for it.
-        while (scouts and time.monotonic() < deadline and self.proc.poll() is None
+        while (scouts and clock.monotonic() < deadline and self.proc.poll() is None
                and self.scout_line not in self.text()):
-            time.sleep(POLL_S)
+            clock.sleep(POLL_S)
         self.scouting = self.scout_line in self.text()
 
     def text(self) -> str:
@@ -4787,9 +4818,7 @@ class Router:
         if self.proc.poll() is None:
             self.stopped = True
             self.proc.terminate()
-            try:
-                self.proc.wait(timeout=ROUTER_END_S)
-            except subprocess.TimeoutExpired:
+            if not self.watch.clock.ended(self.proc, ROUTER_END_S):
                 self.proc.kill()
                 self.proc.wait()
         self.out.close()
@@ -4817,7 +4846,7 @@ class Running:
                                       stderr=subprocess.STDOUT, env=env)
         self.watch = watch
         self.seen = watch.follow(self.popen)
-        self.started = time.monotonic()
+        self.started = watch.clock.monotonic()
         self.stopped = False
 
     def text(self) -> str:
@@ -4844,15 +4873,16 @@ class Running:
 def wait_ready(run: Running, ready: str | None, deadline: float, listen_port: int | None = None) -> None:
     """Until the process says it is up, accepts on the listener it was given, or (a quiet one with
     no listener) has had its time; or it ends, or the deadline."""
+    clock = run.watch.clock
     if listen_port is not None:
-        while time.monotonic() < deadline and run.poll() is None and not accepts(listen_port):
-            time.sleep(POLL_S)
+        while clock.monotonic() < deadline and run.poll() is None and not accepts(listen_port):
+            clock.sleep(POLL_S)
         return
     if ready is None:
-        time.sleep(min(QUIET_START_S, max(0.0, deadline - time.monotonic())))
+        clock.sleep(min(QUIET_START_S, max(0.0, deadline - clock.monotonic())))
         return
-    while time.monotonic() < deadline and run.poll() is None and ready not in run.text():
-        time.sleep(POLL_S)
+    while clock.monotonic() < deadline and run.poll() is None and ready not in run.text():
+        clock.sleep(POLL_S)
 
 
 def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, work: pathlib.Path,
@@ -4862,6 +4892,7 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
     missing, when it ended cleanly or outlived `attempt_s`, up to the
     scenario's attempts. A scenario one of whose processes ends on the other's messages alone is over
     `fed_grace_s` after that other ended (`Scenario.fed_by`)."""
+    clock = watch.clock
     watch.begin()
     deadline = watch.begun + sc.bound_s
     locator = router.locator if router is not None else ""
@@ -4877,14 +4908,14 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
         running[first_role] = Running(first_role, first, exes[first_role], locator, listen, work, 1, env, watch,
                                       tls)
         if len(order) == 2:
-            wait_ready(running[first_role], first.ready, min(deadline, time.monotonic() + READY_S),
+            wait_ready(running[first_role], first.ready, min(deadline, clock.monotonic() + READY_S),
                        addresses.listen if LISTEN in first.args else None)
-            time.sleep(SETTLE_S)
+            clock.sleep(SETTLE_S)
             second_role, second = order[1]
             if running[first_role].poll() is None or first.ends:
                 running[second_role] = Running(second_role, second, exes[second_role], locator, listen, work, 1,
                                                env, watch, tls)
-        while time.monotonic() < deadline:
+        while clock.monotonic() < deadline:
             texts = {role: run.text() for role, run in running.items()}
             witnessed = not missing_witnesses(sc, texts, port)
             if witnessed and all(run.poll() is not None for run in running.values() if run.proc.ends):
@@ -4895,22 +4926,22 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
                 break
             fed = running.get(sc.fed_by) if sc.fed_by is not None else None
             if (fed is not None and fed.seen.ended_at is not None
-                    and time.monotonic() - fed.seen.ended_at >= fed_grace_s):
+                    and clock.monotonic() - fed.seen.ended_at >= fed_grace_s):
                 break
             if len(order) == 2 and order[1][0] in running:
                 role, again = order[1]
                 run = running[role]
                 status = run.poll()
                 ended_clean = (status == 0 and run.seen.ended_at is not None
-                               and time.monotonic() - run.seen.ended_at >= GRACE_S)
+                               and clock.monotonic() - run.seen.ended_at >= GRACE_S)
                 overdue = (sc.attempt_s is not None and status is None
-                           and time.monotonic() - run.started >= sc.attempt_s)
+                           and clock.monotonic() - run.started >= sc.attempt_s)
                 if not witnessed and (ended_clean or overdue) and starts[role] < sc.attempts:
                     run.stop()
                     starts[role] += 1
                     running[role] = Running(role, again, exes[role], locator, listen, work, starts[role], env, watch,
                                             tls)
-            time.sleep(POLL_S)
+            clock.sleep(POLL_S)
     finally:
         for run in running.values():
             run.stop()
@@ -5099,13 +5130,12 @@ class ScriptRun:
 
     def end(self, deadline: float) -> bool:
         """Waited for to end by itself until the deadline, then killed; whether it ended by itself."""
-        try:
-            self.popen.wait(timeout=max(0.0, deadline - time.monotonic()))
+        clock = self.watch.clock
+        if clock.ended(self.popen, deadline - clock.monotonic()):
             self.watch.read()
             return True
-        except subprocess.TimeoutExpired:
-            self.kill()
-            return False
+        self.kill()
+        return False
 
     def stop(self, how: str) -> None:
         """Stopped as the script stops it: `q` written to its standard input, or SIGINT (a Windows
@@ -5124,9 +5154,7 @@ class ScriptRun:
             return
         else:
             self.popen.send_signal(signal.SIGINT)
-        try:
-            self.popen.wait(timeout=SCRIPT_STOP_S)
-        except subprocess.TimeoutExpired:
+        if not self.watch.clock.ended(self.popen, SCRIPT_STOP_S):
             self.kill()
 
     def close(self) -> None:
@@ -5282,10 +5310,10 @@ class RestorePlay:
         self.routers.append(Router(self.zenohd, self.work, False, self.addresses, self.watch, listen=plan.listen,
                                    scouting=plan.scouting, log_name=f"zenohd-{len(self.routers) + 1}.log"))
         self.proxy.upstream = self.routers[-1].port
-        time.sleep(self.init_s)
+        self.pause(self.init_s)
 
     def pause(self, seconds: float) -> None:
-        time.sleep(seconds)
+        self.watch.clock.sleep(seconds)
 
     def router_down(self) -> None:
         self.proxy.upstream = None
@@ -5306,11 +5334,11 @@ class RestorePlay:
 
     def wait(self, held, why: str) -> None:
         """As the script's `wait_messages`: true within its wait, polled each second, or the test fails."""
-        start = time.monotonic()
-        while time.monotonic() - start < self.wait_s:
+        start = self.watch.clock.monotonic()
+        while self.watch.clock.monotonic() - start < self.wait_s:
             if held():
                 return
-            time.sleep(1.0)
+            self.pause(1.0)
         if not held():
             raise ScriptFailed(why)
 
@@ -5448,16 +5476,18 @@ def batch_unplayable(case: ScriptCase, group_batch: int | None) -> str | None:
 
 def play_at(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path, work: pathlib.Path,
             mapped: bool, adapter: str | None, group_batch: int | None = None,
-            given: AddressRange = ANY_ADDRESSES, told: dict[str, str] | None = None) -> PlayResult:
+            given: AddressRange = ANY_ADDRESSES, told: dict[str, str] | None = None,
+            watch: Watch | None = None) -> PlayResult:
     """The scenario or script case played once on the network this process stands on, with the addresses
     of that play, of the range `given`, held around it (`PlayAddresses`), each of its programs told
     `told` in its environment. What the network counted is read around it: the play's alone in a sandbox, and
-    else every program's of this host (`own`)."""
+    else every program's of this host (`own`). `watch` is who follows its processes, and the clock it goes by:
+    one of the machine's where none is given."""
     try:
         addresses = PlayAddresses(mapped, sc.listens if isinstance(sc, Scenario) else (), adapter, given, told)
     except NoAddresses as err:
         return PlayResult(str(err), [], None, None)
-    with addresses, Watch() as watch:
+    with addresses, watch or Watch() as watch:
         started = udp_counters()
         played = (play_script(sc, exes, zenohd, work, addresses, watch, group_batch) if isinstance(sc, ScriptCase)
                   else play_scenario(sc, exes, zenohd, work, addresses, watch))
@@ -5527,12 +5557,12 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
         else:
             first, second = case.procs
             start(first)
-            time.sleep(case.delay_s)
+            watch.clock.sleep(case.delay_s)
             start(second)
             other = first if second.role == case.waits_for else second
             if not runs[case.waits_for].end(deadline):
                 late.append(case.waits_for)
-            time.sleep(case.after_s)
+            watch.clock.sleep(case.after_s)
             if case.stopped_as == "none":
                 if not runs[other.role].end(deadline):
                     late.append(other.role)
@@ -5895,7 +5925,7 @@ class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None,
                  until: float | None = None, prebuilt: Prebuilt | None = None, keep: pathlib.Path | None = None,
-                 profiles: pathlib.Path | None = None):
+                 profiles: pathlib.Path | None = None, clock: Clock = CLOCK):
         self.host = host
         # Where the plays of a library under coverage write their profiles, each scenario's in a directory of
         # its id (None under no coverage), and those each scenario's plays had left when last read.
@@ -5903,10 +5933,11 @@ class Runner:
         self.profiled: dict[str, set[str]] = {}
         # Where every output of a play that is not a pass is kept whole (None: nowhere).
         self.keep = keep
-        # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
+        # The seconds since the epoch, on `clock`, past which no play may run: a scenario whose plays
         # could outlast it is not started, so a caller's own time limit never cuts a play and every
         # scenario still gets its line.
         self.until = until
+        self.clock = clock
         # The batch the library's group states (`library_group_batch`), which the control is built
         # at too; a script case's router whose group takes it is started at it.
         self.group_batch = group_batch
@@ -6483,7 +6514,7 @@ class Runner:
 
     def left_s(self) -> float | None:
         """The seconds the run's deadline leaves (None: the run has none)."""
-        return None if self.until is None else self.until - time.time()
+        return None if self.until is None else self.until - self.clock.wall()
 
     def uncontrolled(self, sc: Scenario | ScriptCase) -> str:
         """Why the control does not play a scenario that needs the tls/ link (empty when it does): zenoh-pico
@@ -7759,10 +7790,75 @@ def cmd_list(args: argparse.Namespace | None = None,
 # ---------------------------------------------------------------------------
 
 
+# Seconds only a defect lets pass: what the selftest waits for comes of itself, however slow the machine, and a
+# wait that outlasts this is said to hang.
+HANGS = 300.0
+# What a clock of the selftest's says at first. Any instant would do: no bound is read against the machine's.
+STOOD_AT = 1_000_000.0
+
+
+class Standing(Clock):
+    """A clock that stands where a test leaves it: a play that waits on it gives its processes the machine, and no
+    bound of the play passes meanwhile but by what the test moves (`passes`)."""
+
+    def __init__(self) -> None:
+        self.now = STOOD_AT
+        self.hangs_at = time.monotonic() + HANGS
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def wall(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        if time.monotonic() > self.hangs_at:
+            raise TimeoutError(f"what the selftest waits for did not come within {HANGS:.0f} s")
+        time.sleep(0.01)
+        self.passes(seconds)
+
+    def passes(self, _seconds: float) -> None:
+        """What a wait of so many seconds moves the clock by: nothing."""
+
+    def ended(self, popen: subprocess.Popen, seconds: float) -> bool:
+        return super().ended(popen, HANGS)
+
+
+class Feeding(Standing):
+    """A clock that goes on, by what is waited, only once `watch` saw a process end."""
+
+    watch: Watch
+
+    def passes(self, seconds: float) -> None:
+        if any(one.ended_at is not None for one in self.watch.watched):
+            self.now += seconds
+
+
+class Telling(Watch):
+    """A watch that writes the file `told`, once, when it has read drops at a socket of both processes of a play, or
+    where the host counts none: a program that waits for it ends read. Its clock goes on `AFTER_S` first."""
+
+    AFTER_S = 7.0
+
+    def __init__(self, told: pathlib.Path) -> None:
+        super().__init__(Standing())
+        self.told = told
+
+    def read(self) -> None:
+        super().read()
+        with self.lock:
+            read = len(self.watched) == 2 and all(sum((one.dropped or {}).values()) for one in self.watched)
+            if not self.told.exists() and (read or udp_drop_table() is None):
+                self.clock.now += self.AFTER_S
+                self.told.write_text("", encoding="utf-8")
+
+
 # A library that keeps a config and nothing else, and a program written as zenoh-pico's are: it names its
 # addresses in its text, reads back what its session would be opened with, and, not asked only to show
 # that, joins its group on lo, sends its own process id there, dials its router, and prints each process
-# it hears and what the router says.
+# it hears and what the router says. Two of them play at once: each is told a directory and which of the two it is,
+# waits there for the other to have joined before it sends, and ends only once both heard what they wait for, so
+# both are there for the whole of what each says, whichever the machine ran first.
 STANDIN_HEADER = """
 #include <stdint.h>
 typedef int8_t z_result_t;
@@ -7807,6 +7903,40 @@ STANDIN_PROGRAM = """
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+/* Say what this play did, with its process id, where the other reads it. */
+static void say(const char *meet, const char *what, int of, int mine) {
+    char path[1024], made[1032];
+    snprintf(path, sizeof(path), "%s/%s-%d", meet, what, of);
+    snprintf(made, sizeof(made), "%s.new", path);
+    FILE *file = fopen(made, "w");
+    if (file == 0) exit(6);
+    fprintf(file, "%d", mine);
+    if (fclose(file) != 0 || rename(made, path) != 0) exit(6);
+}
+/* The process id of play `of`, once it said that it did `what`; the end of this one where it said it cannot. */
+static int told(const char *meet, const char *what, int of) {
+    char path[1024];
+    int other = 0;
+    FILE *file;
+    snprintf(path, sizeof(path), "%s/%s-%d", meet, what, of);
+    while ((file = fopen(path, "r")) == 0) usleep(1000);
+    if (fscanf(file, "%d", &other) != 1) exit(6);
+    fclose(file);
+    if (other == 0) exit(7);
+    return other;
+}
+static int heard[16], n = 0;
+/* Read one process id of the group and print it where it is new. */
+static void hear(int s) {
+    int other;
+    if (recv(s, &other, sizeof(other), 0) != sizeof(other)) return;
+    for (int i = 0; i < n; i++) if (heard[i] == other) return;
+    if (n < 16) { heard[n++] = other; printf("heard %d\\n", other); }
+}
+static int has(int process) {
+    for (int i = 0; i < n; i++) if (heard[i] == process) return 1;
+    return 0;
+}
 static struct sockaddr_in at(const char *locator) {
     struct sockaddr_in out;
     char host[64];
@@ -7823,34 +7953,40 @@ int main(int argc, char **argv) {
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
-    zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, argc > 2 ? argv[2] : "tcp/127.0.0.1:7447");
+    zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, argc == 3 ? argv[2] : "tcp/127.0.0.1:7447");
     const char *group = zp_config_get(&config, Z_CONFIG_LISTEN_KEY);
     const char *router = zp_config_get(&config, Z_CONFIG_CONNECT_KEY);
     const char *scout = zp_config_get(&config, Z_CONFIG_MULTICAST_LOCATOR_KEY);
     printf("listen %s\\nconnect %s\\nscout %s\\n", group, router, scout != 0 ? scout : "none");
     if (strcmp(argv[1], "show") == 0) return 0;
-    int s = socket(AF_INET, SOCK_DGRAM, 0), on = 1, heard[16], n = 0, mine = getpid();
+    int s = socket(AF_INET, SOCK_DGRAM, 0), on = 1, mine = getpid(), me = atoi(argv[3]);
     struct sockaddr_in to = at(group);
     struct ip_mreq join;
     join.imr_multiaddr = to.sin_addr;
     join.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-    if (bind(s, (struct sockaddr *)&to, sizeof(to)) != 0) return 3;
-    if (setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) != 0) return 4;
+    int apart = 0;
+    if (bind(s, (struct sockaddr *)&to, sizeof(to)) != 0) apart = 3;
+    else if (setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) != 0) apart = 4;
+    if (apart != 0) {
+        say(argv[2], "joined", me, 0);
+        return apart;
+    }
     setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &join.imr_interface, sizeof(join.imr_interface));
     printf("I am %d\\n", mine);
-    for (int turn = 0; turn < 40; turn++) {
-        int other, known = 0;
-        struct pollfd wait = {s, POLLIN, 0};
+    say(argv[2], "joined", me, mine);
+    int other = told(argv[2], "joined", !me), routed = strcmp(argv[1], "routed") == 0;
+    struct pollfd wait = {s, POLLIN, 0};
+    /* Said again while nothing comes, as a group loses what its host has no room for. */
+    while (!has(mine) || (!routed && !has(other))) {
         sendto(s, &mine, sizeof(mine), 0, (struct sockaddr *)&to, sizeof(to));
-        usleep(50000);
-        while (poll(&wait, 1, 0) > 0 && recv(s, &other, sizeof(other), 0) == sizeof(other)) {
-            for (int i = 0; i < n; i++) known |= heard[i] == other;
-            if (!known && n < 16) { heard[n++] = other; printf("heard %d\\n", other); }
-            known = 0;
-        }
+        if (poll(&wait, 1, 50) > 0) hear(s);
     }
-    if (strcmp(argv[1], "routed") == 0) {
+    /* One who heard itself has what it said handed to every socket of its group. */
+    say(argv[2], "heard", me, mine);
+    told(argv[2], "heard", !me);
+    while (poll(&wait, 1, 0) > 0) hear(s);
+    if (routed) {
         char said[32] = {0};
         struct sockaddr_in r = at(router);
         int c = socket(AF_INET, SOCK_STREAM, 0);
@@ -8110,13 +8246,21 @@ def addresses_selftest(expect, refused) -> None:
 
         def at_once(sc: Scenario, mapped: bool, names: tuple[str, str],
                     of: AddressRange = ANY_ADDRESSES) -> list[PlayResult]:
-            """Two plays of the probe at the same time, as two runs on one host make them."""
+            """Two plays of the probe at the same time, as two runs on one host make them, each told where they
+            meet and which of the two it is."""
             out: list[PlayResult | None] = [None, None]
+            meet = top / f"meet-{names[0]}"
+            meet.mkdir()
 
             def one_play(i: int) -> None:
                 work = top / names[i]
                 work.mkdir()
-                out[i] = play_at(sc, {"subject": exe}, zenohd, work, mapped, None, None, of)
+                told_to = replace(sc.subject, args=(*sc.subject.args, str(meet), str(i)))
+                try:
+                    out[i] = play_at(replace(sc, subject=told_to), {"subject": exe}, zenohd, work, mapped, None, None,
+                                     of, watch=Watch(Standing()))
+                except TimeoutError as err:
+                    out[i] = PlayResult(str(err), [], None, None)
 
             threads = [threading.Thread(target=one_play, args=(i,)) for i in (0, 1)]
             for thread in threads:
@@ -8149,10 +8293,11 @@ def addresses_selftest(expect, refused) -> None:
                        and (net["udp_at_start"]["Udp"] is None or net["udp_at_start"]["Udp"]["InDatagrams"]
                             <= net["udp_at_end"]["Udp"]["InDatagrams"]) for net in networks), (routers, networks))
         # A socket of its own that holds less than it is sent, for a program and for its router.
-        drops = ("import socket, time\nfull = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        drops = ("import pathlib, socket, time\nfull = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
                  "full.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)\nfull.bind(('127.0.0.1', 0))\n"
                  "for _ in range(64):\n    full.sendto(b'x' * 512, full.getsockname())\n")
-        for name, text in (("dropper", f"#!{sys.executable}\n{drops}time.sleep(1.0)\n"),
+        for name, text in (("dropper", f"#!{sys.executable}\n{drops}while not pathlib.Path('told').exists():\n"
+                                       "    time.sleep(0.01)\n"),
                            ("zenohd-drops", zenohd.read_text(encoding="utf-8").replace("while True:",
                                                                                        f"{drops}while True:", 1)),
                            ("zenohd-ends", "#!/bin/sh\nexit 3\n")):
@@ -8160,16 +8305,18 @@ def addresses_selftest(expect, refused) -> None:
             (top / name).chmod(0o755)
         case = replace(SCRIPT_BY_ID["scripts/routed/tcp4"], bound_s=30.0)
         (top / "case").mkdir()
-        played = play_at(case, {"client": top / "dropper"}, top / "zenohd-drops", top / "case", True, None)
+        played = play_at(case, {"client": top / "dropper"}, top / "zenohd-drops", top / "case", True, None,
+                         watch=Telling(top / "case" / "told"))
         counted = udp_drop_table() is not None
-        # Red where only a scenario's processes are read, or a script's router is not.
+        # Red where only a scenario's processes are read, or a script's router is not: the program ends once both were.
         expect("a script case's program and its router each say what the kernel dropped at their sockets and when, "
                "and the program when it ended",
                not played.unmeasured and not played.findings and len(played.records) == len(played.routers) == 1
-               and (played.records[0].ended_s or 0.0) >= 1.0
+               and played.records[0].ended_s == Telling.AFTER_S
                and all(bool(rec.drops) == counted and (rec.dropped_s is not None) == counted
                        for rec in played.records + played.routers), played)
-        down = play_at(case, {"client": top / "dropper"}, top / "zenohd-ends", top / "case", True, None)
+        down = play_at(case, {"client": top / "dropper"}, top / "zenohd-ends", top / "case", True, None,
+                       watch=Watch(Standing()))
         expect("a router that did not come up says the status it ended with beside a play that measured nothing",
                down.unmeasured != "" and [rec.status for rec in down.routers] == [3] and down.network is not None, down)
         if linux_network().sandbox:
@@ -8187,7 +8334,8 @@ def addresses_selftest(expect, refused) -> None:
         met = at_once(Scenario(Proc(program, ("alone",)), router=False, bound_s=30.0), False, ("a", "b"))
         texts = [played.records[0].text for played in met if played.records]
         expect("the same two plays at the addresses of their text hear each other",
-               len(texts) == 2 and any(len(said_by(text, "heard")) > 1 for text in texts), texts)
+               len(texts) == 2 and all(set(said_by(one, "I am")) < set(said_by(other, "heard"))
+                                       for one, other in (texts, texts[::-1])), texts)
         (top / "proxy.c").write_text(
             '#include "utils/tcp_proxy.h"\n#include <stdio.h>\n'
             "int main(void) { return tcp_proxy_create(0, 0, 9000) != 0; }\n", encoding="utf-8")
@@ -8216,18 +8364,18 @@ def addresses_selftest(expect, refused) -> None:
                list(blocked.values()) == [[False, True], [False, False]], blocked)
         # Red when a receiver that can be sent nothing more is waited for to the scenario's bound.
         fed = replace(SCENARIO_BY_ID["tests/z_perf_tx"], witnesses=(), bound_s=40.0)
-        for name, text in (("feeder", "exit 0"), ("waiter", f"echo '{fed.peer.ready}'\nexec sleep 60")):
+        for name, text in (("feeder", "exit 0"), ("waiter", f"echo '{fed.peer.ready}'\nexec sleep 86400")):
             (top / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
             (top / name).chmod(0o755)
         (top / "fed").mkdir()
-        began = time.monotonic()
-        with PlayAddresses(True) as play_of, Watch() as watch:
-            records = play(fed, {"subject": top / "feeder", "peer": top / "waiter"}, None, top / "fed", play_of, watch,
-                           0.5)
-        took = time.monotonic() - began
+        clock = Feeding()
+        with PlayAddresses(True) as play_of, Watch(clock) as clock.watch:
+            records = play(fed, {"subject": top / "feeder", "peer": top / "waiter"}, None, top / "fed", play_of,
+                           clock.watch, 0.5)
+        took = clock.now - STOOD_AT
         why = judge(fed, records, fed.bound_s, None)
         expect("a play whose receiver can be sent nothing more ends soon after its sender, and fails saying so",
-               took < 20.0 and any("did not end within 10 s of the end of the subject" in w for w in why), (took, why))
+               0.5 <= took < 0.5 + 2 * POLL_S and any("did not end within 10 s of the end of the subject" in w for w in why), (took, why))
         expect("the same receiver not said to be fed is held to the bound",
                any("did not end within 40 s" in w for w in judge(replace(fed, fed_by=None), records, 40.0, None)))
 
@@ -9109,7 +9257,7 @@ def selftest() -> int:
                      unmeasured: tuple[str, ...] = ()):
             super().__init__(types.SimpleNamespace(name="windows", width="x64"),
                              Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
-                             pathlib.Path("zenohd"), pathlib.Path("."), control, until=until)
+                             pathlib.Path("zenohd"), pathlib.Path("."), control, until=until, clock=Standing())
             self.results, self.played, self.lines, self.unmeasured = results, [], [], unmeasured
             self.letters: list[dict[str, str]] = []
 
@@ -9198,7 +9346,7 @@ def selftest() -> int:
         expect("a pair cap a scenario is judged on reaches the fewest deciding pairs", SEQUENTIAL_PAIRS >= 3)
         expect("a declared scenario both fail every time stops at the cap and says so",
                "at the cap of 60 pairs" in both.lines[-1], both.lines[-1:])
-        starved = Played(True, {"control": "the peer did not end", "subject": ""}, until=time.time() + 1.5 * pair_s)
+        starved = Played(True, {"control": "the peer did not end", "subject": ""}, until=STOOD_AT + 1.5 * pair_s)
         opened: list[Paired] = []
         expect("a declared scenario whose deciding pairs the deadline cannot hold is not started, and says so, "
                "rather than left undecided after one pair",
@@ -9206,7 +9354,7 @@ def selftest() -> int:
                and "deadline" in starved.lines[-1] and "3 alternate pairs that can decide it" in starved.lines[-1],
                (starved.played, starved.lines))
         undecided = {"control": ["the peer did not end", ""], "subject": ""}
-        shared = Played(True, undecided, until=time.time() + 3.5 * pair_s)
+        shared = Played(True, undecided, until=STOOD_AT + 3.5 * pair_s)
         with contextlib.redirect_stdout(io.StringIO()) as waiting:
             first = shared.scenario(uncarried, opened)
         expect("a scenario left without a verdict in its turn says that further pairs of it play after the others",
@@ -9220,7 +9368,7 @@ def selftest() -> int:
                shared.pairs(opened[0], 4) == "NOT-MEASURED" and shared.played == pairs_of(3)
                and "not decided" in shared.lines[-1] and "in 3 alternate pair(s)" in shared.lines[-1]
                and "the pairs stopped after 3" in shared.lines[-1], (shared.played, shared.lines))
-        ruled_early = Played(True, {"control": "the peer did not end", "subject": ""}, until=time.time() + 3.5 * pair_s)
+        ruled_early = Played(True, {"control": "the peer did not end", "subject": ""}, until=STOOD_AT + 3.5 * pair_s)
         expect("a declared scenario the three pairs decide has its verdict in its turn",
                ruled_early.scenario(uncarried, []) == "NOT-CARRIED" and ruled_early.played == pairs_of(3),
                ruled_early.played)
@@ -9291,7 +9439,7 @@ def selftest() -> int:
             """A runner whose plays each take `play_s` of a deadline `budget_s` away."""
 
             def __init__(self, results, budget_s: float, play_s: float):
-                super().__init__(True, results, until=time.time() + budget_s)
+                super().__init__(True, results, until=STOOD_AT + budget_s)
                 self.spent, self.budget_s, self.play_s = 0.0, budget_s, play_s
 
             def attempt(self, sc, letters, tag):
@@ -9513,11 +9661,11 @@ def selftest() -> int:
         failed = Played(False, {"subject": "it exited 1"})
         expect("without the control, an undeclared scenario the library fails is a FAIL",
                failed.scenario(carried) == "FAIL" and failed.played == ["subject"])
-        late = Played(True, {"control": "", "subject": ""}, until=time.time() + carried.bound_s)
+        late = Played(True, {"control": "", "subject": ""}, until=STOOD_AT + carried.bound_s)
         expect("a scenario whose two plays could outlast the run's deadline is not started, and is not measured",
                late.scenario(carried) == "NOT-MEASURED" and late.played == [] and "deadline" in late.lines[-1],
                late.lines)
-        timely = Played(False, {"subject": ""}, until=time.time() + carried.bound_s + ROUTER_READY_S + 60.0)
+        timely = Played(False, {"subject": ""}, until=STOOD_AT + carried.bound_s + ROUTER_READY_S + 60.0)
         expect("one play that fits the deadline is played",
                timely.scenario(carried) == "PASS" and timely.played == ["subject"], timely.lines)
         client, encoding, sub = by_id["tests/z_client_test"], by_id["tests/z_api_encoding_test"], by_id["c11/z_sub"]
@@ -9739,6 +9887,10 @@ def selftest() -> int:
             for _ in range(64):
                 sender.sendto(b"x" * 512, full.getsockname())
             inode = os.fstat(full.fileno()).st_ino
+            # What a socket is sent is handed to it, or dropped, when the kernel comes to it, which may be later.
+            waits = Standing()
+            while not (udp_drop_table() or {}).get(inode):
+                waits.sleep(POLL_S)
             here = Watched(own_process)
             here.read(udp_drop_table())
             counted = (here.dropped or {}).get(inode, 0)
@@ -9788,7 +9940,7 @@ def selftest() -> int:
                      until: float | None = None):
             super().__init__(types.SimpleNamespace(name="windows", width="x64"),
                              Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
-                             pathlib.Path("zenohd"), pathlib.Path("."), control, until=until)
+                             pathlib.Path("zenohd"), pathlib.Path("."), control, until=until, clock=Standing())
             self.plays, self.tags, self.bounds, self.lines = plays, [], [], []
 
         def play_once(self, sc, letters, tag):
@@ -9826,7 +9978,7 @@ def selftest() -> int:
            "no whole measurement", not whole and alone.tags == ["timed-subject-1", "timed-subject-2"]
            and alone.lines[-1].endswith("2 measured nothing"), (alone.tags, alone.lines))
     with contextlib.redirect_stdout(io.StringIO()):
-        cut = Timed(True, {"control": [stalled], "subject": [stalled]}, until=time.time() + 100.0)
+        cut = Timed(True, {"control": [stalled], "subject": [stalled]}, until=STOOD_AT + 100.0)
         whole = cut.timed(perf, 2, 900.0)
     expect("a timed play the run's deadline leaves no time for is not started, nor any after it",
            not whole and cut.tags == [] and "not started" in cut.lines[0], (cut.tags, cut.lines))
@@ -10883,7 +11035,7 @@ def selftest() -> int:
         so; `broken` raises."""
 
         def __init__(self, broken: str = "") -> None:
-            self.beside = threading.Barrier(2, timeout=10.0)
+            self.beside = threading.Barrier(2, timeout=HANGS)
             self.broken = broken
 
         def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:

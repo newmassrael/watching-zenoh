@@ -4099,8 +4099,9 @@ pub(super) fn tell_group_again<Abi: EngineCallbacks>(
 
 /// Tell the group `group`, its face's place and which of the session's groups it is, through `tell`,
 /// which answers whether it had room for one, each declaration that stands, reaches it and it is not
-/// held as told, in the order a peer is told them: whether none is left. It is held as told each it
-/// took (`SessionTables::settle_owed`), and the first it did not is where the next walk begins.
+/// held as told: whether none is left. What the session offers goes first and its asks last, which a
+/// member answers. It is held as told each it took (`SessionTables::settle_owed`), and the first it did
+/// not is where the next walk begins.
 #[cfg(all(feature = "group", not(wz_told_at_once)))]
 #[inline(never)]
 pub(super) fn tell_group_held<Abi: EngineCallbacks>(
@@ -4108,18 +4109,23 @@ pub(super) fn tell_group_held<Abi: EngineCallbacks>(
     (at, group): (usize, super::group::NthGroup),
     tell: &mut dyn FnMut(&Delta<'_>) -> bool,
 ) -> bool {
-    let mut from = 0;
+    let mut reads = [ToldPasses::TOKEN_ASKS, ToldPasses::FILTER_ASKS].into_iter();
+    let (mut read, mut from) = (ToldPasses::OFFERS, 0);
     loop {
         let mut said: Option<Delta<'_>> = None;
         let Some(row) = tables.next_declared(
             &mut from,
-            ToldPasses::EVERY,
+            read,
             |on| link_sets::reaches_group(on.links(), group),
             Telling::AsMade,
             |table, handle| !tables.holds(table, handle, at),
             &mut said,
         ) else {
-            return true;
+            let Some(next) = reads.next() else {
+                return true;
+            };
+            (read, from) = (next, 0);
+            continue;
         };
         let Some(change) = said.filter(groups_hold) else {
             continue;
@@ -6604,7 +6610,7 @@ mod tests {
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction, Undone};
+        use wz_session_core::session_tables::{Going, KeyForm, KeyGoes, Retraction, RowGone};
 
         with_placed_tables(|tables| {
             let declared = tables
@@ -6633,14 +6639,13 @@ mod tests {
                 None,
                 "the subscriber holds the declaration"
             );
-            let Some(Undone::Gone(undeclared)) = tables.undeclare(
-                DeclaredRow::of(subscriber.handle),
-                None,
-                wz_session_core::session_tables::Going::Told,
-                false,
-            ) else {
-                panic!("the subscriber stood");
-            };
+            let row = DeclaredRow::of(subscriber.handle);
+            let mut undeclared = RowGone::of(row);
+            assert_eq!(
+                tables.undeclare(row, None, Going::Told, false, &mut undeclared),
+                Some(Ok(())),
+                "the subscriber stood"
+            );
             assert_eq!(
                 undeclared.key.map(|gone| gone.id),
                 Some(declared.id),
@@ -7201,22 +7206,13 @@ mod tests {
             );
 
             // A told row and an untold one go, and two rows come into whatever slots are free.
-            assert!(tables
-                .undeclare(
-                    DeclaredRow::of(rows[0].handle),
-                    None,
-                    wz_session_core::session_tables::Going::Told,
-                    false
-                )
-                .is_some());
-            assert!(tables
-                .undeclare(
-                    DeclaredRow::of(rows[3].handle),
-                    None,
-                    wz_session_core::session_tables::Going::Told,
-                    false
-                )
-                .is_some());
+            for row in [rows[0], rows[3]].map(|row| DeclaredRow::of(row.handle)) {
+                let mut gone = wz_session_core::session_tables::RowGone::of(row);
+                let told = wz_session_core::session_tables::Going::Told;
+                assert!(tables
+                    .undeclare(row, None, told, false, &mut gone)
+                    .is_some());
+            }
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
 
             link.room.set(usize::MAX);
@@ -7433,13 +7429,11 @@ mod tests {
             );
             let stopped = stopped.expect("CONTROL: it waits for room ahead of its declaration");
             for row in rows {
+                let row = DeclaredRow::of(row.handle);
+                let mut gone = wz_session_core::session_tables::RowGone::of(row);
+                let told = wz_session_core::session_tables::Going::Told;
                 assert!(tables
-                    .undeclare(
-                        DeclaredRow::of(row.handle),
-                        None,
-                        wz_session_core::session_tables::Going::Told,
-                        false
-                    )
+                    .undeclare(row, None, told, false, &mut gone)
                     .is_some());
             }
             link.room.set(usize::MAX);
@@ -7974,14 +7968,11 @@ mod tests {
                     .is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
-            let undeclared = tables.undeclare(
-                row,
-                None,
-                wz_session_core::session_tables::Going::Told,
-                false,
-            );
+            let mut gone = wz_session_core::session_tables::RowGone::of(row);
+            let told = wz_session_core::session_tables::Going::Told;
+            let undeclared = tables.undeclare(row, None, told, false, &mut gone);
             assert!(undeclared.is_some(), "the subscriber stood");
-            drop(undeclared);
+            drop(gone);
             assert!(
                 tables
                     .declared_as::<Delta<'_>>(row, Telling::AsMade)

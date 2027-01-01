@@ -112,11 +112,12 @@ def _rest(lines: queue.SimpleQueue[bytes]) -> Iterable[bytes]:
 
 def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float,
                   spent: Callable[[float], None] | None = None, *, cwd: Path | None = None, pass_fds: tuple[int, ...] = (),
-                  silent: float | None = None, beside: bool = False) -> int:
+                  silent: float | None = None, beside: bool = False, clock: Callable[[], float] = time.monotonic) -> int:
     """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised; with
     `silent` so is one that prints nothing for that long, whatever it works. With `spent`, which is told the core-seconds of the
     run, it is one of several: what it prints is only given to `feed`. With `beside` the work of whatever else this process
-    started counts as the run's: one that waits for a lock another of them holds hangs only once nothing works."""
+    started counts as the run's: one that waits for a lock another of them holds hangs only once nothing works. The seconds
+    are `clock`'s, asked at each look."""
     sys.stdout.flush()
     child = subprocess.Popen(argv, env=env, cwd=cwd, pass_fds=pass_fds, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert child.stdout is not None
@@ -124,13 +125,13 @@ def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], No
     # What a run leaves behind may hold its stream open, so the reader is not waited for.
     threading.Thread(target=lambda out: [lines.put(line) for line in iter(out.readline, b"")] + [lines.put(b"")],
                      args=(child.stdout,), daemon=True).start()
-    heard = time.monotonic()
+    heard = clock()
     still = Still(heard, idle)
     while True:
         try:
             line = lines.get(timeout=look)
         except queue.Empty:
-            run, now = processes_of(child.pid), time.monotonic()
+            run, now = processes_of(child.pid), clock()
             works = {pid: one for pid, one in processes_of(os.getpid()).items() if pid != os.getpid()} if beside else run
             stands, says_nothing = still.looked(now, sum(one.cpu for one in works.values())), silent is not None and now - heard >= silent
             if not stands and not says_nothing:
@@ -152,6 +153,6 @@ def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], No
         if spent is None:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
-        heard = time.monotonic()
+        heard = clock()
         still.heard(heard)
         feed(line.decode("utf-8", "replace"))

@@ -104,7 +104,9 @@ The placeholder is a citation here, because on a branch it is the true answer.
 On main each one has its row: a placeholder with none is a gate whose landing
 filed no round, and the number nobody wrote cannot be told afterwards. The push
 of the commit for main runs after the filing, and its gate 1d refuses a commit
-that holds one (`--landed <rev>:`, `.githooks/pre-push`). This mode of the
+that holds one (`--landed <rev>:`, `.githooks/pre-push`). An item whose landing
+would file no round for one is refused before it is submitted (`without_round`, asked
+by `land_preflight.py`), and not when its turn has come. This mode of the
 lint cannot tell a branch from main by the tree it reads, so the refusal is made
 there, at the one push that puts a commit on main. A gate's round is
 `cited_round`: the one its header states, or its row's.
@@ -127,6 +129,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory_kinds  # noqa: E402
+from git_tree import clean_env  # noqa: E402
 import row_table  # noqa: E402  the form of the landings table
 
 # `R<round> (<item>)` where <item> is a §-item, a carry N<nn>, CENSUS, or the
@@ -264,15 +267,19 @@ def cited_round(name: str, text: str, rows: dict[str, int]) -> str | None:
     return f"R{rows[name]}" if name in rows else None
 
 
+def without_round(texts: dict[str, str], rows: dict[str, int]) -> list[str]:
+    """The gates (name -> text) whose placeholder has no row in the landings table `rows`, sorted:
+    those the next filing gives its round."""
+    return sorted(name for name, text in texts.items() if pending(text) and name not in rows)
+
+
 def landed_findings(texts: dict[str, str], rows: dict[str, int]) -> list[str]:
-    """What refuses a commit for main: each gate (name -> text) whose placeholder has no row in
-    the landings table `rows`."""
+    """What refuses a commit for main: each gate `without_round`."""
     return [
         f"{name}: its header cites `{LANDING}` and {LANDINGS} holds no row for it, so it reached "
         f"the commit for main with no round filed for it. Land it with a round "
         f"(`scripts/land.sh --commit <sha> -- <append-round arguments>`), whose filing writes its row"
-        for name, text in sorted(texts.items())
-        if pending(text) and name not in rows
+        for name in without_round(texts, rows)
     ]
 
 
@@ -283,19 +290,21 @@ def commit_landings(rev: str) -> dict[str, int]:
     return read_landings(shown)
 
 
-def commit_gates(rev: str) -> dict[str, str]:
-    """The gate scripts of a commit (`rev` ends `:`, as `git show` takes it), by name."""
+def commit_gates(rev: str, root: Path | None = None) -> dict[str, str]:
+    """The gate scripts of a commit (`rev` ends `:`, as `git show` takes it), by name, of the repository
+    at `root` and no other where one is given."""
+    env = None if root is None else clean_env()
     commit = rev[:-1]
     listed = subprocess.run(
         ["git", "ls-tree", "--name-only", f"{commit}:scripts/lib"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, cwd=root, env=env,
     ).stdout.split()
     names = [name for name in listed if is_gate_name(name)]
     # One reader for every blob: a process per gate is a second for a few hundred gates.
     out = subprocess.run(
         ["git", "cat-file", "--batch"],
         input="".join(f"{commit}:scripts/lib/{name}\n" for name in names).encode(),
-        capture_output=True, check=True,
+        capture_output=True, check=True, cwd=root, env=env,
     ).stdout
     return parse_batch(out, names)
 

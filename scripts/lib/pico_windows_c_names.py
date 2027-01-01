@@ -19,12 +19,13 @@ the command that reads it again (`COMMAND`), so the C cannot change and its name
     pico_windows_c_names.py --read OUT    compile the C for each width on this Windows host with every
                                           feature its build script reads, and write the table to OUT
     pico_windows_c_names.py --check       the table is of this tree, and each name it asks is a label of
-                                          crates/wz-msvc-runtime or an import the build script declares
+                                          crates/wz-msvc-runtime, an import the build script or the
+                                          library's Rust declares, or the linker's own
     pico_windows_c_names.py --selftest
 
 A Linux link of the DLL (`pico_windows_package.py --dll-check-release`) has `stand_in` in the place of the
-C: an object with the names the Rust declares and no code, so the linker refuses every other name nothing
-defines. Exit 0, 1 on a finding, 2 on a refusal.
+C: an object that defines the names the Rust declares, asks for the table's and has no code, so the linker
+refuses a name nothing defines, called by the Rust or by the C. Exit 0, 1 on a finding, 2 on a refusal.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -54,6 +55,11 @@ WIDTHS = {
 }
 #: The source of the C runtime the DLL links in Visual Studio's place, each of its names an assembly label there.
 RUNTIME_LABELS = ROOT / "crates" / "wz-msvc-runtime" / "src" / "symbols.rs"
+#: The Rust of every library of a host whose imports of the system the C calls too (`rust_imports`): Winsock's reader of an
+#: address, which Mbed TLS reads a certificate's name by.
+RUST_IMPORTS = ROOT / "crates" / "wz-session-core" / "src" / "address_text.rs"
+#: The names the linker defines by itself: the image's first byte.
+LINKER_NAMES = frozenset({"__ImageBase"})
 #: The trees whose C the crate compiles, and the parts of them no object of the library is made of.
 C_TREES = ("vendor/mbedtls", "vendor/tf-psa-crypto")
 NOT_COMPILED = frozenset({"tests", "programs", "docs", "doxygen", "scripts", "configs", "zephyr", "framework"})
@@ -82,8 +88,8 @@ def words_of(text: str) -> str:
 
 
 def input_files(root: pathlib.Path) -> list[pathlib.Path]:
-    """What the objects of the library are made of in the tree `root`, sorted: the build script, the
-    channel's C and configuration, and the C, the headers and the CMake files of `C_TREES`."""
+    """What the objects of the library are made of in the tree `root`, in the order of `in_one_order`: the build script,
+    the channel's C and configuration, and the C, the headers and the CMake files of `C_TREES`."""
     crate = root / "crates" / CRATE
     found = [crate / "build.rs", *(path for part in ("csrc", "config") for path in (crate / part).rglob("*"))]
     for tree in C_TREES:
@@ -93,7 +99,17 @@ def input_files(root: pathlib.Path) -> list[pathlib.Path]:
         found += [path for part in at.iterdir() if part.is_dir() and part.name not in NOT_COMPILED
                   for path in part.rglob("*") if path.suffix in (".c", ".h") or path.name == "CMakeLists.txt"]
         found.append(at / "CMakeLists.txt")
-    return sorted(path for path in found if path.is_file())
+    return in_one_order((path for path in found if path.is_file()), root)
+
+
+def in_one_order(paths: Iterable[pathlib.PurePath], root: pathlib.PurePath) -> list:
+    """`paths` in one order on every host. A path compares by its letters' case on Linux and without it on Windows,
+    where the table is read, so each is compared here by its place in `root` without case, then with it."""
+    def key(path: pathlib.PurePath) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        parts = path.relative_to(root).parts
+        return tuple(part.lower() for part in parts), parts
+
+    return sorted(paths, key=key)
 
 
 def inputs_digest(root: pathlib.Path = ROOT) -> str:
@@ -226,16 +242,24 @@ def object_of(symbols: list[tuple[str, int, int, int]], machine: int, big: bool 
     return header + records + (4 + len(strings)).to_bytes(4, "little") + strings
 
 
-def stand_in(target: str, defines: set[str]) -> bytes:
+def stand_in(target: str, defines: set[str], table: Mapping, imports: set[str]) -> bytes:
     """The object that stands for the C in a link of the DLL for the Rust target `target`: the C functions `defines`,
-    and no byte of the image. Each is a value of its own: a linker that folds code alike (`/OPT:ICF`) keeps two callers
-    of two of them apart, as it does with the C there."""
+    each symbol `table` has the C ask for but one of `imports`, whose libraries the C's own build script makes, and no
+    byte of the image. Each function is a value of its own: a linker that folds code alike (`/OPT:ICF`) keeps two
+    callers of two of them apart, as it does with the C there."""
     width = next((width for width, (triple, _) in WIDTHS.items() if triple == target), None)
     if width is None:
         raise Refusal(f"{target} is no target of the DLL ({', '.join(triple for triple, _ in WIDTHS.values())})")
     mark = "_" if width == "x86" else ""
-    return object_of([FEATURES, *((mark + name, at, ABSOLUTE, EXTERNAL) for at, name in enumerate(sorted(defines), 1))],
+    return object_of([FEATURES, *((mark + name, at, ABSOLUTE, EXTERNAL) for at, name in enumerate(sorted(defines), 1)),
+                      *((symbol, 0, 0, EXTERNAL) for symbol in table[width]["asks"] if c_name(symbol, width) not in imports)],
                      WIDTHS[width][1])
+
+
+def tree_stand_in(target: str) -> bytes:
+    """`stand_in` of this tree's Rust, table and build script."""
+    return stand_in(target, declared_names(), held_table(),
+                    system_imports((CRATE_DIR / "build.rs").read_text(encoding="utf-8")))
 
 
 def runtime_labels(source: str) -> dict[str, frozenset[str]]:
@@ -282,6 +306,20 @@ def system_imports(build_script: str) -> set[str]:
     return set(re.findall(r'\bImport::(?:c|system)\("(\w+)"', build_script))
 
 
+def rust_imports(source: str) -> set[str]:
+    """The functions the Rust `source` imports from the system's DLLs by name (`raw-dylib`) in the system's calling
+    convention, whose symbol a C caller asks for on either width. One of the C convention is none: on x86 its entry
+    lacks the underscore a C caller gives it."""
+    blocks = re.findall(r'#\[[^\]]*"raw-dylib"[^\]]*\] extern "system" \{([^}]*)\}', words_of(source))
+    return {name for block in blocks for name in re.findall(r"\bfn (\w+) ?\(", block)}
+
+
+def supplied_names() -> set[str]:
+    """What this tree's link of the DLL has for the C beside the runtime's labels."""
+    return (system_imports((CRATE_DIR / "build.rs").read_text(encoding="utf-8"))
+            | rust_imports(RUST_IMPORTS.read_text(encoding="utf-8")) | LINKER_NAMES)
+
+
 # -- the table -----------------------------------------------------------------------------------------------
 
 
@@ -321,26 +359,29 @@ def state_now(msvc: str) -> dict[str, str]:
 
 
 def findings_of(table: dict, state: Mapping[str, str], labels: Mapping[str, frozenset[str]],
-                imports: set[str]) -> list[str]:
-    """What the DLL's link would lack: the table is of another state than `state`, or a name it asks is neither a
-    label of the runtime for that width (`labels`) nor an import of the build script (`imports`)."""
+                supplied: set[str], declared: set[str]) -> list[str]:
+    """What the DLL's link would lack: the table is of another state than `state`, a name it asks is neither a
+    label of the runtime for that width (`labels`) nor one the link has beside it (`supplied`, `supplied_names`), or a
+    function the Rust declares (`declared`) is none the C defines there."""
     found = [f"{TABLE.name} was read of other {what} ({table[key][:12]}, now {state[key][:12]}), so what the DLL's C "
              f"calls is not known: {COMMAND}"
              for key, what in (("inputs", "C sources"), ("msvc", "MSVC")) if table[key] != state[key]]
     for width in WIDTHS:
         for symbol in table[width]["asks"]:
             name = c_name(symbol, width)
-            if name not in labels[width] | imports:
+            if name not in labels[width] | supplied:
                 found.append(f"the {width} DLL's C calls {symbol} and nothing defines it: no label {name} in "
-                             f"{RUNTIME_LABELS.relative_to(ROOT).as_posix()} for that width and no import of the build "
-                             f"script of {CRATE}")
+                             f"{RUNTIME_LABELS.relative_to(ROOT).as_posix()} for that width, and no import of the build "
+                             f"script of {CRATE} or of {RUST_IMPORTS.relative_to(ROOT).as_posix()}")
+        for name in sorted(declared - {c_name(symbol, width) for symbol in table[width]["defines"]}):
+            found.append(f"the Rust of {CRATE} declares {name} and the {width} DLL's C defines none")
     return found
 
 
 def check_findings(msvc: str) -> list[str]:
     """`findings_of` over this tree, whose DLL the toolset `msvc` builds."""
     return findings_of(held_table(), state_now(msvc), runtime_labels(RUNTIME_LABELS.read_text(encoding="utf-8")),
-                       system_imports((CRATE_DIR / "build.rs").read_text(encoding="utf-8")))
+                       supplied_names(), declared_names())
 
 
 # -- the reading, on Windows ---------------------------------------------------------------------------------
@@ -468,6 +509,13 @@ def selftest() -> int:
            words_of('a /* b\n */  = "/* c // */"; // d\n e') == 'a = "/* c // */"; e'
            and words_of("a << 1") != words_of("a << 2"))
 
+    names = ("a/README.c", "a/aes.c", "a/Z/b.c", "a/z.h", "a/B.c", "a/b.c")
+    # Red where a path is compared as its host does: the digest of one C differed on the host that read the table.
+    expect("the files are in one order on every host, letters of either case together",
+           [[path.relative_to(root).as_posix() for path in in_one_order([root / name for name in given], root)]
+            for root in (pathlib.PurePosixPath("/w"), pathlib.PureWindowsPath("C:/w")) for given in (names, names[::-1])]
+           == [["a/aes.c", "a/B.c", "a/b.c", "a/README.c", "a/Z/b.c", "a/z.h"]] * 4)
+
     table = table_of(table_text({"inputs": "i" * 64, "msvc": "14"}, {
         "x64": ({"wz_tls_start", "psa_x"}, {"memcpy", "__chkstk"}),
         "x86": ({"_wz_tls_start", "_psa_x"}, {"_memcpy", "__allshl", "_ProcessPrng@8"})}, {"wz_tls_start"}))
@@ -483,15 +531,25 @@ def selftest() -> int:
     labels = {"x64": frozenset({"memcpy", "__chkstk"}), "x86": frozenset({"memcpy", "_allshl"})}
     imports = system_imports('Import::system("ProcessPrng", 8), Import::c("strcmp"),')
     expect("a table of this state whose every name is a label or an import has no finding",
-           imports == {"ProcessPrng", "strcmp"} and findings_of(table, state, labels, imports) == [])
+           imports == {"ProcessPrng", "strcmp"} and findings_of(table, state, labels, imports, {"wz_tls_start"}) == [])
+    absent = findings_of(table, state, labels, imports, {"wz_tls_start", "wz_tls_gone"})
+    expect("a function the Rust declares and the C of a width does not define is a finding for each width",
+           [word for found in absent for word in found.split() if word in ("x64", "x86")] == ["x64", "x86"]
+           and all("wz_tls_gone" in found for found in absent), absent)
     # The DLL whose runtime had no 64-bit shift: its first link was the package's on Windows.
-    lacking = findings_of(table, state, {**labels, "x86": frozenset({"memcpy"})}, imports)
+    lacking = findings_of(table, state, {**labels, "x86": frozenset({"memcpy"})}, imports, set())
     expect("a name the C calls that the runtime of that width has no label of is a finding, by its symbol",
            len(lacking) == 1 and "x86 DLL's C calls __allshl and nothing defines it: no label _allshl" in lacking[0], lacking)
     expect("C that changed and another toolset are each a finding with the command that reads the names again",
-           [COMMAND in found for found in findings_of(table, {"inputs": "j" * 64, "msvc": "15"}, labels, imports)]
+           [COMMAND in found for found in findings_of(table, {"inputs": "j" * 64, "msvc": "15"}, labels, imports, set())]
            == [True, True])
 
+    raw = '#[cfg_attr(windows, link(name = "a.dll", kind = "raw-dylib"))] // told\n'
+    expect("an import the Rust makes by its DLL's name is one the C has too, but one of the C convention or of no DLL's name",
+           rust_imports(f'extern "C" {{ fn a(); }}\n{raw}extern "system" {{\n fn b(x: u8) -> i32;\n fn c();\n}}\n'
+                        f'{raw}extern "C" {{ fn d(); }}\nextern "system" {{ fn e(); }}\nfn f() {{}}\n') == {"b", "c"})
+    expect("this tree's link has the C an import of the build script's, one of the Rust's and the linker's own name",
+           {"strncpy", "inet_pton", "__ImageBase"} <= supplied_names(), sorted(supplied_names()))
     source = RUNTIME_LABELS.read_text(encoding="utf-8")
     real = runtime_labels(source)
     script = (CRATE_DIR / "build.rs").read_text(encoding="utf-8")
@@ -516,16 +574,20 @@ def selftest() -> int:
     expect("and this tree's is the C side's, each by its prefix", {"wz_tls_start", "wz_tls_random", "mbedtls_base64_decode"} <= ours
            and all(name.startswith(("wz_tls_", "mbedtls_")) for name in ours), sorted(ours))
     for width, (triple, machine) in WIDTHS.items():
-        placed = stand_in(triple, {"wz_tls_start", "f"})
-        expect(f"what stands in for the C defines its functions by their symbols of {width} and asks for nothing",
-               object_symbols(placed, machine) == ({"_wz_tls_start", "_f"} if width == "x86" else {"wz_tls_start", "f"}, set()))
+        placed = stand_in(triple, {"wz_tls_start", "f"}, table, imports)
+        asked = {"x64": ["__chkstk", "memcpy"], "x86": ["__allshl", "_memcpy"]}[width]
+        # Red where a link here does not ask for what the C calls, as the DLL without `_allshl` linked.
+        expect(f"what stands in for the C defines its functions by their symbols of {width} and asks for each it calls "
+               "but an import", object_symbols(placed, machine)
+               == ({"_wz_tls_start", "_f"} if width == "x86" else {"wz_tls_start", "f"}, set(asked)))
         # No section, so no byte of the image; absolute, so a place of its own to the linker.
         expect(f"... in no section, each a value of its own ({width})",
                placed == object_of([("@feat.00", 0x801, -1, 3),
-                                    *((name, at, -1, 2) for at, name in enumerate(sorted(object_symbols(placed, machine)[0]), 1))],
+                                    *((name, at, -1, 2) for at, name in enumerate(sorted(object_symbols(placed, machine)[0]), 1)),
+                                    *((name, 0, 0, 2) for name in asked)],
                                    machine) and placed[2:4] == b"\0\0")
     expect("a target the DLL is not built for has none",
-           "no target of the DLL" in refused(lambda: stand_in("x86_64-unknown-linux-gnu", {"f"})))
+           "no target of the DLL" in refused(lambda: stand_in("x86_64-unknown-linux-gnu", {"f"}, table, imports)))
     message = json.dumps({"reason": "build-script-executed", "package_id": f"path+file:///w/crates/{CRATE}#0.1.0",
                           "linked_libs": ["static=no-such"], "linked_paths": ["native=/no-such"]})
     expect("a library the build script links that is in none of its directories, and a report of no script, are refused",

@@ -2677,8 +2677,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         longest_ms.unwrap_or(session_ms)
     }
 
-    /// Rest a look with nothing held for the room of the group at place `at`, which the leg of a get
-    /// that waits by `wait` found none of: whether the wait is spent. It is spent as a put's on the
+    /// Rest with nothing held until the group at place `at`, which the leg of a get that waits by `wait`
+    /// found no room on, may have some: whether the wait is spent. The get stands in the group's line and
+    /// sleeps as a put that waits for the group does (`Self::sleep_for_room`), and the room it leaves
+    /// untaken is the session's read's again. The wait is spent as a put's on the
     /// group is: a get that may not be dropped waits for as long as the group's link goes on
     /// (`Self::progress_left_us`), and one that may be waits once for a link that takes nothing
     /// (`Self::drop_rest_left_us`). No rest is made past the get's own deadline, which spends no wait.
@@ -2686,19 +2688,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn rest_for_group(&self, at: usize, wait: &AskWait) -> bool {
-        let left_us = self.ask_left_us(at, wait);
+        let mut left_us = self.ask_left_us(at, wait);
         if left_us == 0 {
             return true;
         }
-        let left_us = left_us.min(wait.until_us.saturating_sub(self.due.now_us()));
-        if left_us == 0 {
-            return false;
-        }
+        let mut group = DroppedOn::none(0);
+        group.insert(at);
         #[cfg(wz_behind_waiters)]
-        self.rooms.sleep_a_look(left_us);
-        #[cfg(not(wz_behind_waiters))]
-        super::wait_owed(self.rooms.waits(), None, left_us);
-        let spent = self.ask_left_us(at, wait) == 0;
+        let mut waiting = self.rooms.waiting();
+        #[cfg(wz_behind_waiters)]
+        {
+            waiting.stand(&group);
+            // The round before this rest was the pass that found no room.
+            waiting.begins();
+        }
+        let spent = loop {
+            let rest_us = left_us.min(wait.until_us.saturating_sub(self.due.now_us()));
+            if rest_us == 0 {
+                break false;
+            }
+            #[cfg(wz_keeps_between)]
+            let rest_us = self.keep_in_wait(rest_us);
+            #[cfg(wz_behind_waiters)]
+            let asks = self.sleep_for_room(
+                &mut waiting,
+                &SendWait::of(false),
+                &group,
+                #[cfg(wz_holds_chains)]
+                &DroppedOn::none(0),
+                rest_us,
+            );
+            #[cfg(not(wz_behind_waiters))]
+            let asks = {
+                self.look_for_room(&group, Owing::default(), rest_us);
+                true
+            };
+            left_us = self.ask_left_us(at, wait);
+            if asks || left_us == 0 {
+                break left_us == 0;
+            }
+        };
+        #[cfg(wz_behind_waiters)]
+        {
+            drop(waiting);
+            self.leave_room_to_the_read(&group);
+        }
         #[cfg(wz_drop_marks)]
         if spent && wait.droppable {
             self.falls_behind(at, 0);

@@ -30,7 +30,8 @@ const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9));
 /// The most steps of a session until it read what its peer's close left it.
 const STEPS: usize = 32;
 
-/// A put of one byte to the session's peers.
+/// A put of one byte to the session's peers: what has its close wait for them, as a peer sent nothing of
+/// the program's is not waited for.
 fn put(engine: &IpEngine) {
     let opts = PublishOptions::put().with_locality(Locality::Remote);
     engine
@@ -298,6 +299,7 @@ fn the_last_to_close_lets_go_of_the_sessions_closed_before_it() {
         sim.close_as_tcp();
         let listener = listener(&sim);
         let dialler = dialled(&sim, &listener, AnyMemory::of(memory));
+        put(&dialler);
         SessionDrive::close(&*dialler);
         drop(dialler);
         assert!(
@@ -325,6 +327,7 @@ fn the_only_session_waits_for_its_peer_as_it_closes() {
         let engine = sim.open_ip(client_config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         sim.rest(&engine);
         router.freeze();
+        put(&engine);
         let ends = sim.stream_ends();
         let waited = sim.waits_on_one_stream();
         SessionDrive::close(&*engine);
@@ -358,6 +361,7 @@ fn an_open_waits_for_the_block_of_a_session_whose_peer_is_still_read() {
             open_of(&sim, AnyMemory::of(memory), endpoint).is_err(),
             "CONTROL seed {seed:#x}: the block is an open session's"
         );
+        put(&first);
         SessionDrive::close(&*first);
         drop(first);
         let waited = sim.waits_on_one_stream();
@@ -386,6 +390,7 @@ fn a_session_in_memory_the_program_uses_again_ends_as_it_is_dropped() {
         sim.close_as_tcp();
         let listener = listener(&sim);
         let dialler = dialled(&sim, &listener, AnyMemory::of(memory));
+        put(&dialler);
         let waited = sim.waits_on_one_stream();
         SessionDrive::close(&*dialler);
         assert_eq!(

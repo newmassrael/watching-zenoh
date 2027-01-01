@@ -717,15 +717,35 @@ impl Held {
     }
 
     /// What the answers said of the samples `tree` holds, taken together: that something is missing before
-    /// one of them, or before none, or nothing where they brought none.
+    /// one of them, or before none, or nothing where they brought none. With it the time of the last up to
+    /// which they said of each that nothing is missing before it, `None` where they did not of the first.
+    // Out of line: whoever asks for either has the tree walked by this one body.
     #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
-    pub(crate) fn all_answered(&self, tree: &Tree, order: Order) -> Answered {
-        let mut all = Answered::Not;
-        self.each_held(tree, order, &mut |record| match (all, answered(record)) {
-            (_, Answered::Not) | (Answered::Loose, _) => {}
-            (_, one) => all = one,
+    #[inline(never)]
+    pub(crate) fn all_answered(&self, tree: &Tree, order: Order) -> (Answered, Option<u64>) {
+        let (mut all, mut last, mut joined) = (Answered::Not, None, true);
+        self.each_held(tree, order, &mut |record| {
+            let one = answered(record);
+            joined &= one == Answered::Linked;
+            if joined {
+                // SAFETY: a record of the hold-back's, kept while its tree names it.
+                last = Some(unsafe { Record::keys(record) }.1);
+            }
+            if one != Answered::Not && all != Answered::Loose {
+                all = one;
+            }
         });
-        all
+        (all, last)
+    }
+
+    /// Whether an answer that begins with the sample of the time `time` says nothing of what lay before that:
+    /// some of `tree` an answer brought from the first on is older, and none said yet that nothing is
+    /// missing before this one.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn begins_past(&self, tree: &Tree, time: u64) -> bool {
+        self.first_answered(tree).is_some_and(|first| first < time)
+            && (self.place_of(tree, Order::Time, time))
+                .is_none_or(|(_, id)| answered(at(self.area, id)) != Answered::Linked)
     }
 
     /// The time of the first record of `tree`, where an answer brought it and nothing is missing before it

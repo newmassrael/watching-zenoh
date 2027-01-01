@@ -1372,6 +1372,117 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
     );
 }
 
+/// A cache that holds a sample a history is asked for again from answers that and what it kept after,
+/// whatever else the get bounds, in the order it kept them and not of their times; of more than one that
+/// is named, from the first it holds. One that holds none of those named, as it let go of it or another
+/// id stamped at that time, answers as though none were: never less than it has. Turned red by a place
+/// found by the time alone, or by the bounds applied to what follows it.
+#[test]
+fn a_cache_asked_from_a_sample_it_holds_answers_what_it_kept_from_there() {
+    use wz_session_core::selector_params::from_word;
+    let mut span = Span::of(1024);
+    let rows = declared(&mut span, 4);
+    // The one at 25 was stamped by another session, behind one stamped later.
+    let kept = [
+        (0u32, 10u64, 1u8),
+        (1, 20, 1),
+        (2, 30, 1),
+        (3, 25, 2),
+        (4, 40, 1),
+    ];
+    for (sn, secs, id) in kept {
+        let body = SampleBody {
+            payload: &[sn as u8],
+            encoding: None,
+            attachment: None,
+            ..plain_body(sn)
+        };
+        let room = rows.check_room(span.table(), &body).expect("room");
+        rows.keep(
+            span.table(),
+            room,
+            &body,
+            Some(SourceInfo::new(&[0x07], 9, sn).view()),
+            &TimestampHint::new(secs << 32, &[id]).unwrap(),
+        );
+    }
+    let mut answered = |params: &str| {
+        let params: &'static str = params.to_string().leak();
+        let replies = rows_answered(&rows, &mut span, Some(params.as_bytes()));
+        (replies.keyed.iter())
+            .map(|(_, payload)| payload[0])
+            .collect::<Vec<u8>>()
+    };
+    let name = |secs: u64, id: u8| {
+        let word = from_word(secs << 32, &[id]).expect("an id");
+        format!("_from={word:x}")
+    };
+    let all = [1, 2, 3, 4];
+    assert_eq!(answered(""), all, "CONTROL: the first was let go of");
+    assert_eq!(answered(&name(30, 1)), [2, 3, 4]);
+    assert_eq!(answered(&name(25, 2)), [3, 4], "of the other session's");
+    assert_eq!(answered(&name(40, 1)), [4], "the last alone");
+    let bounded = format!("_max=1;_time=[1970-01-01T00:00:35Z..];{}", name(30, 1));
+    assert_eq!(answered(&bounded), [2, 3, 4], "no bound leaves any out");
+    let two = format!("{};{}", name(40, 1), name(30, 1));
+    assert_eq!(answered(&two), [2, 3, 4], "the first of those it holds");
+    let of_another = format!("{};{}", name(30, 9), name(40, 1));
+    assert_eq!(answered(&of_another), [4], "one named is held");
+    for (none, why) in [
+        (name(10, 1), "let go of"),
+        (name(30, 2), "stamped by another at that time"),
+        ("_from=".into(), "no word"),
+        ("_from=x".into(), "no number"),
+        ("_from=10000000000000000".into(), "past a word"),
+    ] {
+        assert_eq!(answered(&none), all, "{why}");
+        assert_eq!(answered(&format!("_max=1;{none}")), [4], "{why}, bounded");
+    }
+}
+
+/// Two samples of two ids that one word names: an answer begins with the first of them, so never past the
+/// one meant. No two of one id have one word, as the CONTROL finds the one time the other id has it at.
+#[test]
+fn a_word_of_two_samples_begins_an_answer_with_the_first() {
+    use wz_session_core::selector_params::from_word;
+    let meant = 30u64 << 32;
+    let word = from_word(meant, &[1]).expect("an id");
+    let factor = from_word(1, &[1]).expect("an id") ^ 1;
+    // Its inverse by Newton's step, which doubles the bits that are right.
+    let mut inverse = factor;
+    for _ in 0..5 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(factor.wrapping_mul(inverse)));
+    }
+    let twin = (word ^ 2).wrapping_mul(inverse);
+    assert_eq!(from_word(twin, &[2]), Some(word), "CONTROL");
+    assert_ne!(from_word(twin, &[1]), Some(word));
+    for twin_first in [false, true] {
+        let mut span = Span::of(1024);
+        let rows = declared(&mut span, 4);
+        let (one, other) = ((meant, 1u8), (twin, 2));
+        let pair = if twin_first {
+            [other, one]
+        } else {
+            [one, other]
+        };
+        for (sn, (time, id)) in [(1, 1), pair[0], pair[1]].into_iter().enumerate() {
+            let body = SampleBody {
+                payload: &[sn as u8],
+                encoding: None,
+                attachment: None,
+                ..plain_body(sn as u32)
+            };
+            let room = rows.check_room(span.table(), &body).expect("room");
+            let stamp = TimestampHint::new(time, &[id]).unwrap();
+            rows.keep(span.table(), room, &body, None, &stamp);
+        }
+        let params: &'static str = format!("_from={word:x}").leak();
+        let replies = rows_answered(&rows, &mut span, Some(params.as_bytes()));
+        let sent: Vec<u8> = replies.keyed.iter().map(|(_, one)| one[0]).collect();
+        assert_eq!(sent, [1, 2], "the twin first {twin_first}");
+    }
+}
+
 /// `len` bytes laid on a span's alignment, every one set, and the span over them.
 fn lent_words(len: usize) -> (Vec<u64>, core::ptr::NonNull<[u8]>) {
     let mut words = vec![0xA5A5_A5A5_A5A5_A5A5u64; len.div_ceil(8)];

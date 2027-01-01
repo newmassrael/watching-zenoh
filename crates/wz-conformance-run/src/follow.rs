@@ -7,8 +7,10 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sce_rust_runtime::test::{
-    Configuration, Crossing, Instant, RecordSink, Stop, SystemAdapter, TestLogRecord,
+    Clock, Configuration, Crossing, Instant, RecordSink, Stop, SystemAdapter, TestLogRecord,
+    TestSystemFailure,
 };
+use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::tap::Crossings;
 
 use crate::log::{Line, Lines};
@@ -38,6 +40,16 @@ impl Written {
         } else {
             self.hand(record);
         }
+    }
+
+    /// Hand the line that stands before the records of the run, which is no part of what the lines
+    /// may hold.
+    fn begin(&mut self, json: String) {
+        let _ = self.to.send(Line {
+            json,
+            octets: None,
+            unsent: None,
+        });
     }
 
     /// The adapter returned from the send of the message that leaves.
@@ -125,55 +137,84 @@ impl RunLog {
     }
 }
 
-/// A system adapter that hands a run on to another, and stops the run that is to stop, or that
+/// A system adapter that hands a run on to another, and stops the run that is cancelled, or that
 /// wrote more than its log holds.
 pub(crate) struct Followed {
     pub(crate) inner: Box<dyn SystemAdapter>,
+    /// Makes the first line of the log, once the clock of the run has started.
+    pub(crate) begins: Option<Box<dyn FnOnce() -> String + Send>>,
     pub(crate) log: RunLog,
-    /// Whether the run is to stop: it is cancelled, or its test system failed.
-    pub(crate) stops: Box<dyn Fn() -> bool + Send>,
+    pub(crate) cancel: Cancel,
     /// Stops the run.
     pub(crate) stop: Stop,
 }
 
 impl Followed {
-    /// Stop the run if it is to. The run looks for its stop each time its adapter has answered,
-    /// and takes an answer given before the stop at its word. An adapter that is cancelled
-    /// answers that nothing will come, so the stop is raised here, after that answer, and not by
-    /// whoever cancels.
-    fn look(&self) {
-        if (self.stops)() || self.log.is_over() {
+    /// Stop the run if it is to, and whether it is. The run looks for its stop each time its adapter
+    /// has answered, and takes an answer given before the stop at its word. An adapter that is
+    /// cancelled answers that nothing came, so the stop is raised here, after that answer, and not
+    /// by whoever cancels.
+    fn stops(&self) -> bool {
+        let stops = self.cancel.is_cancelled() || self.log.is_over();
+        if stops {
             self.stop.stop();
         }
+        stops
     }
 }
 
 impl SystemAdapter for Followed {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
-        self.inner.send(system_port, crossing, now);
-        self.log.lock().sent();
+    fn start(&mut self) -> Result<Clock, TestSystemFailure> {
+        let started = self.inner.start();
+        if let Some(begins) = self.begins.take() {
+            self.log.lock().begin(begins());
+        }
+        self.stops();
+        started
     }
 
-    fn next_input(&self) -> Option<Instant> {
-        let next = self.inner.next_input();
-        self.look();
+    fn send(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+        now: Instant,
+    ) -> Result<(), TestSystemFailure> {
+        let sent = self.inner.send(system_port, crossing, now);
+        self.log.lock().sent();
+        sent
+    }
+
+    fn next_input(&mut self, until: Option<Instant>) -> Result<Option<Instant>, TestSystemFailure> {
+        // The run may have written past its log since the last answer, and nothing ends the wait of
+        // the other adapter for that.
+        if self.stops() {
+            return Ok(None);
+        }
+        let next = self.inner.next_input(until);
+        self.stops();
         next
     }
 
-    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+    fn take_inputs_due(
+        &mut self,
+        now: Instant,
+    ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
         let due = self.inner.take_inputs_due(now);
-        self.look();
+        self.stops();
         due
+    }
+
+    fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+        self.inner.close()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{channel, Receiver};
 
     use sce_rust_runtime::json::Value;
-    use sce_rust_runtime::test::{Endpoint, TestLogEvent};
+    use sce_rust_runtime::test::{AdapterFailure, Endpoint, TestLogEvent};
     use wz_conformance_lt::tap::{Crossed, Direction, TapSpan};
 
     use super::*;
@@ -185,12 +226,30 @@ mod tests {
         }
     }
 
-    /// An adapter each send of which crosses on the system port `link`.
-    struct Carries(Crossings);
+    /// What an adapter of these tests says it fails with as it closes.
+    fn failed_to_close() -> TestSystemFailure {
+        TestSystemFailure::new(AdapterFailure::RecorderFailed, "full")
+    }
+
+    /// An adapter each send of which crosses on the system port `link`, asked for an input no more
+    /// often than it is let.
+    struct Carries {
+        crossings: Crossings,
+        asked_at_most: usize,
+    }
 
     impl SystemAdapter for Carries {
-        fn send(&mut self, system_port: &str, _crossing: &Crossing, _now: Instant) {
-            let mut crossed = self.0.lock().unwrap();
+        fn start(&mut self) -> Result<Clock, TestSystemFailure> {
+            Ok(Clock::Virtual)
+        }
+
+        fn send(
+            &mut self,
+            system_port: &str,
+            _crossing: &Crossing,
+            _now: Instant,
+        ) -> Result<(), TestSystemFailure> {
+            let mut crossed = self.crossings.lock().unwrap();
             let nth = u64::try_from(crossed.len()).unwrap();
             crossed.push(Crossed {
                 port: system_port.to_string(),
@@ -198,14 +257,28 @@ mod tests {
                 octets: Some(span(nth)),
                 unsent: None,
             });
+            Ok(())
         }
 
-        fn next_input(&self) -> Option<Instant> {
-            Some(8)
+        fn next_input(
+            &mut self,
+            until: Option<Instant>,
+        ) -> Result<Option<Instant>, TestSystemFailure> {
+            assert_eq!(until, Some(9), "what the run waits until");
+            let left = self.asked_at_most.checked_sub(1);
+            self.asked_at_most = left.expect("a run that is to stop waits for no input");
+            Ok(Some(8))
         }
 
-        fn take_inputs_due(&mut self, _now: Instant) -> Vec<(String, Crossing)> {
-            vec![("link".to_string(), octets())]
+        fn take_inputs_due(
+            &mut self,
+            _now: Instant,
+        ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
+            Ok(vec![("link".to_string(), octets())])
+        }
+
+        fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+            Err(failed_to_close())
         }
     }
 
@@ -218,11 +291,11 @@ mod tests {
         }
     }
 
-    fn followed(stops: Arc<AtomicBool>) -> (Followed, Receiver<Line>) {
-        followed_within(stops, usize::MAX)
+    fn followed(cancel: Cancel) -> (Followed, Receiver<Line>) {
+        followed_within(cancel, usize::MAX)
     }
 
-    fn followed_within(stops: Arc<AtomicBool>, most: usize) -> (Followed, Receiver<Line>) {
+    fn followed_within(cancel: Cancel, most: usize) -> (Followed, Receiver<Line>) {
         let map = |port: &str, system: &str| (Endpoint::new("mtc", port), system.to_string());
         let configuration = Configuration {
             mappings: vec![map("wire", "link")],
@@ -231,9 +304,13 @@ mod tests {
         let crossings = Crossings::default();
         let (to, from) = channel();
         let followed = Followed {
-            inner: Box::new(Carries(Arc::clone(&crossings))),
+            inner: Box::new(Carries {
+                crossings: Arc::clone(&crossings),
+                asked_at_most: 1,
+            }),
+            begins: Some(Box::new(|| "the first line".to_string())),
             log: RunLog::new(configuration, crossings, to, most),
-            stops: Box::new(move || stops.load(Ordering::SeqCst)),
+            cancel,
             stop: Stop::new(),
         };
         (followed, from)
@@ -258,19 +335,19 @@ mod tests {
 
     #[test]
     fn the_line_of_a_message_that_leaves_waits_for_the_adapter_and_no_other_line_does() {
-        let (mut followed, from) = followed(Arc::default());
+        let (mut followed, from) = followed(Cancel::default());
         let mut sink = followed.log.sink();
         sink(&sent("between"));
         assert_eq!(came(&from), [None], "no adapter is handed it");
         sink(&sent("wire"));
         assert_eq!(came(&from), [], "the adapter has not returned");
-        followed.send("link", &octets(), 1);
+        assert_eq!(followed.send("link", &octets(), 1), Ok(()));
         assert_eq!(came(&from), [Some(span(0))]);
     }
 
     #[test]
     fn a_message_the_adapter_is_not_handed_has_a_line_and_no_crossing() {
-        let (mut followed, from) = followed(Arc::default());
+        let (mut followed, from) = followed(Cancel::default());
         let mut sink = followed.log.sink();
         sink(&sent("wire"));
         sink(&sent("wire"));
@@ -279,7 +356,7 @@ mod tests {
             [None],
             "the next record says it was not handed"
         );
-        followed.send("link", &octets(), 1);
+        assert_eq!(followed.send("link", &octets(), 1), Ok(()));
         assert_eq!(came(&from), [Some(span(0))], "it is counted as no crossing");
         sink(&sent("wire"));
         assert!(!followed.log.end());
@@ -292,37 +369,52 @@ mod tests {
     #[test]
     fn a_run_that_writes_more_than_its_log_holds_is_stopped_at_the_next_answer() {
         let one = Line::uncrossed(&sent("between")).json.len();
-        let (followed, from) = followed_within(Arc::default(), 2 * one);
+        let (mut followed, from) = followed_within(Cancel::default(), 2 * one);
         let mut sink = followed.log.sink();
         for _ in 0..2 {
             sink(&sent("between"));
             assert_eq!(came(&from), [None]);
         }
-        followed.next_input();
+        assert_eq!(followed.next_input(Some(9)), Ok(Some(8)));
         assert!(!followed.stop.is_stopped(), "the log is full and not over");
         for _ in 0..2 {
             sink(&sent("between"));
             assert_eq!(came(&from), [], "nothing after what the log holds");
         }
         assert!(!followed.stop.is_stopped());
-        followed.next_input();
+        assert_eq!(followed.next_input(Some(9)), Ok(None), "it waits for none");
         assert!(followed.stop.is_stopped());
         assert!(followed.log.end());
     }
 
     #[test]
-    fn a_run_that_is_to_stop_is_stopped_at_the_next_answer() {
+    fn a_run_that_is_cancelled_is_stopped_at_the_next_answer() {
         for asked in [
-            (|followed| assert_eq!(followed.next_input(), Some(8))) as fn(&mut Followed),
-            |followed| assert_eq!(followed.take_inputs_due(8).len(), 1),
+            (|followed| assert!(followed.next_input(Some(9)).is_ok())) as fn(&mut Followed),
+            |followed| assert_eq!(followed.take_inputs_due(8).expect("inputs").len(), 1),
+            |followed| assert_eq!(followed.start(), Ok(Clock::Virtual)),
         ] {
-            let stops = Arc::new(AtomicBool::new(false));
-            let (mut followed, _from) = followed(Arc::clone(&stops));
+            let cancel = Cancel::default();
+            let (mut followed, _from) = followed(cancel.clone());
             asked(&mut followed);
             assert!(!followed.stop.is_stopped());
-            stops.store(true, Ordering::SeqCst);
+            cancel.cancel();
             asked(&mut followed);
             assert!(followed.stop.is_stopped());
         }
+    }
+
+    /// The first line is no part of what the lines hold together, so a log that holds nothing has it.
+    #[test]
+    fn the_start_hands_the_first_line_once_and_the_close_is_the_inner_adapter_s() {
+        let (mut followed, from) = followed_within(Cancel::default(), 0);
+        for lines in [1, 0] {
+            assert_eq!(followed.start(), Ok(Clock::Virtual));
+            let came: Vec<Line> = from.try_iter().collect();
+            assert_eq!(came.len(), lines, "{came:?}");
+            assert!(came.iter().all(|line| line.json == "the first line"));
+        }
+        assert!(!followed.stop.is_stopped());
+        assert_eq!(Box::new(followed).close(), Err(failed_to_close()));
     }
 }

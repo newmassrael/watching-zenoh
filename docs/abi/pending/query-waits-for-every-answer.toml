@@ -1,0 +1,9 @@
+summary = '''
+A query is handed to its queryable only once every answer before it on its link left, however long those
+waited for the link's room. A session kept past an expired wait for room handed the queries behind the
+answer that waited, and `z_query_reply` answered them -100. Two sessions that ask each other more queries
+than they keep, with no room on their link either way, end the link by its lease.
+'''
+change = "meaning"
+reason = '''zext/handles.h says a query is not handed while its link has no room for its answer or its end, and such a query was handed with nowhere to put either: its replies were refused, and its reply left before the end of the query before it. Decided by the owner's delegate and not by the owner.'''
+approved_by = "the owner's delegate, 2027-01-01"

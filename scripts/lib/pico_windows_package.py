@@ -119,10 +119,10 @@ package's headers declare, as the package test does, the headers read by this ho
 (`build_header_doors`), and does the same for each arm of a profile that has one zenoh-pico switch
 at 0 and declares other doors for it (`switch_arm_symbols`), a build no host profile is. The
 native libraries a Linux host cannot compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side)
-are stood in for by an object with the names the Rust calls and no code (`pico_windows_c_names.stand_in`),
-so any other name nothing defines stops the link, and what is read is the DLL less their objects,
-which the Windows package job reads. What the C itself calls is seen where it is compiled, on Windows.
-Layer C1pd runs it. One verdict line each; exit 1 when any failed.
+are stood in for by an object with no code (`pico_windows_c_names.stand_in`) that has the names the Rust
+calls and asks for those the C calls, as a Windows host read them (`deploy/pico_windows_c_names.json`), so
+a name nothing defines stops the link, and what is read is the DLL less their objects, which the Windows
+package job reads. Layer C1pd runs it. One verdict line each; exit 1 when any failed.
 
 `--dll-check-shipped x64|x86` is the same check of the profile that ships alone, for one width, with no
 switch arm: what a landing that can break that link waits for (`land_compiles.py`, `WINDOWS_LINK`).
@@ -613,6 +613,7 @@ ARM_READS = {
         "deploy/message-catalog.schema.json",
         "deploy/no_heap_ratchet.json",
         "deploy/pico_host_ceiling.json",
+        "deploy/pico_windows_c_names.json",
         "deploy/wz-config.schema.json",
         # The registers and the pending records of a lane: `*` over the folders, since a tree that
         # declares no change has no pending folder, and a glob of it alone would name no path.
@@ -6056,10 +6057,10 @@ DLL_CHECK_DIR = "pico-dll-check"
 
 def dll_check_stand_in(target: str, target_root: pathlib.Path) -> tuple[pathlib.Path, bytes]:
     """The object a DLL check hands the linker for the C it does not build (`UNBUILT_LINKS`), and where it stands: it
-    defines what the Rust of the library calls of that C, so the linker refuses every other name nothing defines. It is
-    named by its bytes, since cargo links again for another argument and not for another file."""
+    defines what the Rust of the library calls of that C and asks for what that C calls, so the linker refuses a name
+    nothing defines. It is named by its bytes, since cargo links again for another argument and not for another file."""
     try:
-        data = pico_windows_c_names.stand_in(target, pico_windows_c_names.declared_names())
+        data = pico_windows_c_names.tree_stand_in(target)
     except pico_windows_c_names.Refusal as err:
         raise Refusal(str(err)) from err
     return (target_root / DLL_CHECK_DIR
@@ -12351,9 +12352,10 @@ def selftest() -> int:
                            "link-arg=/demangle:no", "-C", f"link-arg={x64_stand_in}"))
            and not any("FORCE" in word for word in linked_cmd["release"][0]))
     x86_stand_in, _ = dll_check_stand_in("i686-pc-windows-msvc", pathlib.Path("/t"))
-    expect("the object is one for each width, defines the C the Rust calls and asks for nothing",
+    expect("the object is one for each width, defines the C the Rust calls and asks for what that C does",
            x86_stand_in != x64_stand_in and x64_stand_in.parent == pathlib.Path("/t") / DLL_CHECK_DIR
-           and pico_windows_c_names.object_symbols(x64_names, 0x8664) == (pico_windows_c_names.declared_names(), set()))
+           and pico_windows_c_names.object_symbols(x64_names, 0x8664)[0] == pico_windows_c_names.declared_names()
+           and "memcpy" in pico_windows_c_names.object_symbols(x64_names, 0x8664)[1])
     expect("the DLL check's link carries the profile's environment, the package's debug information and the "
            "packaging rule's argument file the linker reads",
            linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", LINK_ROOTS_ENV: "/t/ship.args", **DEBUG_INFO_ENV})

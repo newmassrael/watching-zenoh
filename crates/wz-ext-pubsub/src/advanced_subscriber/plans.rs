@@ -273,6 +273,39 @@ pub struct GetParameters {
     anyke: bool,
 }
 
+/// What a history's get is asked from ([`State::asks_from`](super::state::State::asks_from)).
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[derive(Default)]
+pub(super) struct AsksFrom {
+    /// How many of its names are of sources that lack something, from the first on, and how many of whole
+    /// ones, from the last back.
+    lacking: usize,
+    whole: usize,
+    /// The time of the first sample it is asked for, where that is for the rest of a history.
+    pub(super) since: Option<u64>,
+    /// The samples it names where it is for all of one, by their words
+    /// ([`from_word`](wz_session_core::selector_params::from_word)), zero for none.
+    pub(super) words: [u64; wz_session_core::selector_params::FROM_MOST],
+}
+
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+impl AsksFrom {
+    /// Name the sample `word` of a source, a `whole` one or one that lacks something. Where there is no
+    /// room for both the one that lacks is named, as the other's is for the room its answer takes alone.
+    pub(super) fn name(&mut self, word: u64, whole: bool) {
+        let at = if whole {
+            self.whole += 1;
+            (self.words.len().saturating_sub(self.whole)).max(self.lacking)
+        } else {
+            self.lacking += 1;
+            self.lacking - 1
+        };
+        if let Some(name) = self.words.get_mut(at) {
+            *name = word;
+        }
+    }
+}
+
 #[cfg(feature = "advanced-recovery")]
 impl GetParameters {
     /// The startup or a late publisher's history get: at most `sample_depth` samples of each
@@ -318,6 +351,36 @@ impl GetParameters {
         parameters.push(&["_since=", digits(since).prefix()]);
         parameters.push(&["_time=[", instant_text(since).prefix(), "..]"]);
         parameters
+    }
+
+    /// The get of a history that is asked from what `from` says: of the rest of it, or of all its bounds hold
+    /// past the samples it names.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn history_from(
+        contract: AdvancedContract,
+        (sample_depth, max_age): (Option<usize>, Option<Duration>),
+        from: &AsksFrom,
+    ) -> Self {
+        if let Some(since) = from.since {
+            return Self::rest(contract, sample_depth, since);
+        }
+        let mut parameters = Self::history(contract, sample_depth, max_age);
+        for word in from.words.iter().filter(|word| **word != 0) {
+            parameters.go_on_from(*word);
+        }
+        parameters
+    }
+
+    /// Have the get, one of a history asked for again, ask from the sample `word` names too
+    /// ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)): the bounds stay for a cache that holds
+    /// none of those named. One that does not fit is not named, and its publisher answers with all it has:
+    /// four fit where nothing bounds the history, and none beside a depth and an age of the most digits.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn go_on_from(&mut self, word: u64) {
+        use wz_session_core::text_out::TextOut as _;
+        let mut from = wz_session_core::text_out::FixedText::<16>::new();
+        from.push_hex_u128(u128::from(word));
+        self.push(&["_from=", from.prefix()]);
     }
 
     /// The parameters of a history's get up to its age: at most `sample_depth` samples of each source.
@@ -386,7 +449,8 @@ impl GetParameters {
 
     /// Write one parameter, the text of `pieces` in order, after the separator when one precedes
     /// it. A parameter that does not fit is left out whole, so what is written stays a list of
-    /// whole parameters; the bound above leaves none out.
+    /// whole parameters; the bound above leaves none out but of those
+    /// [`Self::go_on_from`] adds.
     // Out of line: the flag a get opens with and each parameter a walk writes go through this one
     // body.
     #[inline(never)]

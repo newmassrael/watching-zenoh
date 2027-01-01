@@ -41,7 +41,11 @@ before submission: nothing of them has to wait for the integrator.
      the filing deletes them (`round_descriptor.py leave`). A branch submitted again while its item is open carries
      that item's round, which is no refusal (docs/design/land-submit-side.md, 7). A file of inventory
      edits beside them (`inventory_edits.py`) is a lane's own change and no round: it stays, unless
-     main has held its path, so that the filing applied it already;
+     main has held its path, so that the filing applied it already. Without it, whether the landing files a
+     round for each gate of the item whose header waits for one (`rounds_owed`): a descriptor of the item no open
+     item carries, or the one of an open item that has the gate too. The hook's gate 1d asks that of the
+     candidate, after the filing, and an item that carries none was returned by it 27 minutes after it was
+     submitted (2027-01-01). `--tip` says it and refuses nothing, as a round may be written when the tip is landed;
   4. what is the item's own: the paths its merge changes of the tip, round descriptors aside, on
      main and then on the tip of 2. An item that changes nothing main and the items ahead do not
      make already would land a round that tells another item's work (the folder was not on the
@@ -52,7 +56,8 @@ before submission: nothing of them has to wait for the integrator.
      checkout of its own (`candidate`), against main's tip. A candidate's refusal holds every item behind
      it. The gates are read off the hook the merge holds (`hook_gates`): each `# ─── gate` section is
      asked, by its own lines and on the ref line the landing pushes, but one whose `# preflight: no` line
-     says why it cannot be (a compile, or what the landing's filing writes on the candidate); a gate
+     says why it cannot be (a compile, or what the landing's filing writes on the candidate, whose
+     half known before it 3 and gate `abi` ask); a gate
      added to the hook is asked with no word here. And, beside them and no gate of the hook (`TIP_GATES`),
      the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
@@ -586,6 +591,8 @@ class Report:
     sized: list[str] = field(default_factory=list)
     #: whether the queue was not to be read (`--tip`)
     alone: bool = False
+    #: the gates whose header waits for a round the landing would not file (`rounds_owed`)
+    owed: list[str] = field(default_factory=list)
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
@@ -593,12 +600,12 @@ class Report:
 
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
-                    or self.unread or self.sized)
+                    or self.unread or self.sized or self.owed)
 
     def refusers(self) -> list[str]:
         """What keeps the item from being submitted, each by a name of one word: a gate's, or the judgment's own."""
         own = {"main": self.main, "queue": self.queue, "round": self.rounds, "nothing-of-its-own": self.bare(), "ledger-only": self.beside,
-               "declaration": self.unread, "size-register": self.sized, "not-judged": self.unknown}
+               "declaration": self.unread, "size-register": self.sized, "no-round": self.owed, "not-judged": self.unknown}
         return [f"gate:{gate.name}" for gate, _ in self.gates] + [name for name, held in own.items() if held]
 
     def lines(self) -> list[str]:
@@ -641,6 +648,10 @@ class Report:
                        "only what no open item of the queue it read carries: run it again where an item ended "
                        "since; put back the text an open item carries where the branch changed it; or land the "
                        "round itself with `bash scripts/land.sh --commit <its commit>` and no round")
+        if self.owed:
+            out.append(f"  NO ROUND for {', '.join(self.owed)}: the header says the round is its landing's, and this landing files none")
+            out.append("  to land it: with its round, `bash scripts/land.sh --commit <sha> -- <append-round arguments>`, whose "
+                       "filing gives each its row (pre-push gate 1d refuses it without)")
         if self.bare():
             out.append(f"  NOTHING OF ITS OWN: beside round descriptors, {self.head[:12]} changes nothing "
                        f"that {self.name} and the queue's open items do not hold already")
@@ -1197,6 +1208,35 @@ def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | Non
     return out
 
 
+def rounds_owed(root: Path, base: str, head: str, merged: str, queue: list[Queued] | None) -> list[str]:
+    """The gates of `merged`, the merge of `head` onto `base`, whose header waits for the round of its landing
+    (gate_provenance_lint.py) where nothing lands one: `head` carries no round of its own, and no open item of `queue`
+    that carries one has the gate. None where the item moves no gate: what waits then is main's."""
+    import gate_provenance_lint as provenance  # noqa: PLC0415 -- its reader, for an item that changes a gate
+
+    table = provenance.LANDINGS.as_posix()
+    if not _text(root, "diff", "--name-only", base, merged, "--", provenance.LIB.as_posix(), table).strip():
+        return []
+
+    def waiting(rev: str) -> list[str]:
+        rows = _file_at(root, rev, table)
+        try:
+            return provenance.without_round(provenance.commit_gates(f"{rev}:", root),
+                                            {} if rows is None else provenance.read_landings(rows))
+        except (subprocess.CalledProcessError, OSError, ValueError) as err:
+            raise GitError(f"which gates of {rev[:12]} wait for their landing's round cannot be read: {err}") from err
+
+    owed = waiting(merged)
+    if not owed or any(not inventory_edits.is_edits(p) for p in uncarried_rounds(root, base, head, queue)):
+        return []
+    here = _commits_here(root, (item.commit for item in queue or []))
+    for commit in here:
+        if any(not inventory_edits.is_edits(p) and _filed(root, commit, p) for p in added_rounds(root, base, commit)):
+            given = set(waiting(commit))
+            owed = [name for name in owed if name not in given]
+    return owed
+
+
 def rounds_left(root: Path, base: str, head: str, queue: list[Queued]) -> tuple[list[str], str]:
     """The round descriptors `head` adds to `base` whose path no open item of `queue` files, which a
     landing with a round of its own leaves out, and why none is named where that cannot be told. A path
@@ -1747,6 +1787,12 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
             report.alone = alone
             if new_round:
                 report.rounds = [p for p in uncarried_rounds(root, tip, item, queue) if p not in left]
+            elif merged and not ledger_only:
+                report.owed = rounds_owed(at, tip, item, merged, queue)
+                if alone and report.owed:
+                    # A tip names no landing, and the round may be written when it is landed.
+                    notes.append(f"it lands only with a round: {', '.join(report.owed)} waits for its landing's")
+                    report.owed = []
             if report.declares is not None:
                 with stages.of("declaration"):
                     report.unread, unjudged = declaration_refusal(report.declares, reader)
@@ -2360,6 +2406,72 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: an item is not submitted past a queue that was not read", rc == 1 and took == [], (rc, said))
 
 
+def round_owed_arms(expect: Callable[..., None]) -> None:
+    """An item whose gate waits for the round of its landing, judged by `--check` as land.sh asks it."""
+    import gate_provenance_lint as provenance
+
+    def gate(cites: str) -> str:
+        return f'"""{cites} (no register item) -- a gate."""\n'
+
+    def table(rows: dict[str, int]) -> str:
+        return provenance.render_landings(rows)
+
+    with Fixture() as fx:
+        root = fx.root
+        landings = provenance.LANDINGS.as_posix()
+        main = fx.commit({"a.txt": "a\n", "scripts/lib/old.py": gate("R4980"), landings: table({})})
+
+        def on(rev: str, files: dict[str, str | None]) -> str:
+            git(root, "reset", "-q", "--hard", rev)
+            return fx.commit(files)
+
+        def judge(head: str, *ahead: str, base: str = main, new_round: bool = False, alone: bool = False) -> tuple[int, list[str], str]:
+            items = [{"seq": n, "id": f"id{n}", "commit": commit} for n, commit in enumerate(ahead, 1)]
+            ask = root / ".git" / "fx-owed-queue"
+            ask.write_text(f"#!/bin/sh\ncat <<'END'\n{json.dumps({'order': [i['seq'] for i in items], 'items': items})}\nEND\n",
+                           encoding="utf-8")
+            ask.chmod(0o755)
+            names: list[str] = []
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                rc = run_check(root, str(ask), new_round, False, head, base, (), alone=alone, tells=names.extend)
+            return rc, names, out.getvalue()
+
+        made = {"scripts/lib/made.py": gate(provenance.LANDING)}
+        its_round = {f"{ROUNDS_PENDING}its.toml": "its round\n"}
+        bare = on(main, made)
+        got = judge(bare)
+        # Red when a landing that files no round for the item's gate is submitted, to be returned by gate 1d in its turn.
+        expect("an item whose gate waits for a round no part of its landing files is refused, and the gate named",
+               got[0] == EXIT_FAIL and got[1] == ["no-round"] and "  NO ROUND for made.py" in got[2] and "old.py" not in got[2], got)
+        got = judge(on(main, {**made, f"{ROUNDS_PENDING}lane{inventory_edits.SUFFIX}": "a lane's\n"}))
+        # Red when a file of inventory edits, which files no round, is taken for one.
+        expect("inventory edits beside it are no round", got[0] == EXIT_FAIL and got[1] == ["no-round"], got)
+        rounded = on(main, {**made, **its_round})
+        ends = {
+            "that carries its round": judge(rounded),
+            "land.sh writes a round for": judge(bare, new_round=True),
+            "whose gate has its row": judge(on(main, {**made, landings: table({"made.py": 4981})})),
+            "that states its round": judge(on(main, {"scripts/lib/made.py": gate("R4981")})),
+            "that moves no gate": judge(on(main, {"a.txt": "b\n"})),
+        }
+        expect("CONTROL: an item passes " + ", ".join(ends), all(rc == EXIT_OK for rc, _, _ in ends.values()), ends)
+        waits = on(main, made)
+        got = judge(on(waits, {"a.txt": "b\n"}), base=waits)
+        # Red when a gate main itself holds so is refused of an item that does not touch one.
+        expect("a gate that waits on main is no item's", got[0] == EXIT_OK, got)
+        got = judge(on(rounded, {"a.txt": "b\n"}), rounded)
+        # Red when the round an item ahead files for a gate both carry is not counted.
+        expect("a gate an item ahead lands with its round waits for no other", got[0] == EXIT_OK, got)
+        got = judge(on(rounded, {"scripts/lib/more.py": gate(provenance.LANDING)}), rounded)
+        # Red when the descriptor an item ahead files is counted for a gate that item has not.
+        expect("a gate of its own beside the round an item ahead files is refused, and it alone",
+               got[0] == EXIT_FAIL and "  NO ROUND for more.py:" in got[2], got)
+        got = judge(bare, alone=True)
+        # Red when a tip, which names no landing, is refused for the round its landing brings, or is not told of it.
+        expect("a tip is told that it lands with a round, and is not refused",
+               got[0] == EXIT_OK and "it lands only with a round: made.py" in got[2], got)
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -2767,7 +2879,17 @@ def selftest() -> int:
                 expect(f"an item refused {'already' if refused else 'by a gate'} is told what has ended, and what was not waited for",
                        [(g.name, text) for g, text in got] == ([("first", "why")] if "1" in first else [])
                        and said == ["not waited for, as the item is refused: gate waits"] and unknown == [], (got, said, unknown))
-            begun = Gates(tree, start, merged, (gate("unread", "exit 2"), gate("no", "sleep 0.2; exit 1")))
+            go = Path(held, "go")
+            begun = Gates(tree, start, merged, (gate("unread", "exit 2"), gate("no", f"until [ -e {go} ]; do sleep 0.01; done; exit 1")))
+
+            def lets_go() -> None:
+                # What did not judge is taken from the queue before the other ends.
+                begun.running[0].waits.join()
+                while not begun.ending.empty():
+                    time.sleep(0.01)
+                go.touch()
+
+            threading.Thread(target=lets_go, daemon=True).start()
             got, said, unknown = begun.told(Stages(still))
             begun.end()
             expect("a gate that did not judge refuses nothing, and ends no wait",
@@ -3164,11 +3286,13 @@ def selftest() -> int:
             ln.startswith("land preflight: took ") and re.search(r"\bmerge \d+\.0\b.*\bgate 1x \d+\.0", ln)
             for ln in out.getvalue().splitlines()), out.getvalue())
         late = root / ".git" / "fx-late"
-        both = (gate("no", "exit 1"), gate("late", f"sleep 1; : >{late}; exit 1"))
+        answered = root / ".git" / "fx-answered"
+        both = (gate("no", "exit 1"), gate("late", f"until [ -e {answered} ]; do sleep 0.01; done; : >{late}; exit 1"))
         said_of: list[str] = []
         for alone in (False, True):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as told_all:
                 run_check(root, None, False, False, judged, start, both, alone=alone)
+            answered.touch()
             said_of.append(told_all.getvalue())
         # Red when a submission a gate refuses is held until the others end, or a lane is not told all of them at once.
         expect("a submission is answered at its first refusal, and a tip judged alone is told every one",
@@ -3560,6 +3684,7 @@ def selftest() -> int:
                held_round.lines())
 
     land_script_arms(expect)
+    round_owed_arms(expect)
 
     doc = {"order": [4, 2], "items": [
         {"seq": 2, "id": "b", "commit": "c2", "branch": "x", "state": "open"},

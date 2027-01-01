@@ -9,7 +9,7 @@
 //! follows it by the C compiler's own options ([`target_c_path_map_flags`]), and what MSVC's librarian,
 //! which has none, writes is named after it ([`crate::names_by_token`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The remaps (FROM, TO) of the rustc flags `encoded` (cargo's `CARGO_ENCODED_RUSTFLAGS`: the flags
 /// joined by 0x1F), in their order: `--remap-path-prefix=FROM=TO`, the option and its value as two
@@ -54,7 +54,7 @@ pub fn c_path_map_flags(maps: &[(String, String)]) -> Vec<String> {
 fn target_directory_maps() -> Vec<(String, String)> {
     let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     let mut maps = rust_path_remaps(&flags, |file| std::fs::read_to_string(file).ok());
-    maps.retain(|(from, _)| std::path::Path::new(from).is_dir());
+    maps.retain(|(from, _)| Path::new(from).is_dir());
     maps
 }
 
@@ -64,11 +64,13 @@ fn target_is_msvc() -> bool {
 
 /// The flags that map the directories for the C compiler of the target the running build script compiles
 /// for ([`c_path_map_flags`], and [`crate::msvc_path_map_flags`] for an MSVC target), which reruns on
-/// the flags it reads (`CARGO_ENCODED_RUSTFLAGS`).
-pub fn target_c_path_map_flags() -> Vec<String> {
+/// the flags it reads (`CARGO_ENCODED_RUSTFLAGS`). `trees` are the source trees the C is compiled from,
+/// absolute, the directory its compiler runs in among them.
+pub fn target_c_path_map_flags(trees: &[&Path]) -> Vec<String> {
     let maps = target_directory_maps();
     if target_is_msvc() {
-        crate::msvc_path_map_flags(&maps)
+        let trees: Vec<&str> = trees.iter().filter_map(|tree| tree.to_str()).collect();
+        crate::msvc_path_map_flags(&maps, &trees)
     } else {
         c_path_map_flags(&maps)
     }

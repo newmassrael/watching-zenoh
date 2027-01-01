@@ -1155,6 +1155,18 @@ pub mod after_answer;
 ))]
 pub mod unsent_replies;
 
+// The puts written for whoever sends on a place of the faces next, taken in the order they were made with
+// no writer waiting for another. Gated as what their writer says of them is (`session_actions::WrittenPut`)
+// and as the head of a kept message is (`unsent_replies`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-push",
+    feature = "codec-response",
+    feature = "session-unicast",
+    feature = "storage-profile"
+))]
+pub mod laid_puts;
+
 // R3011 (open-debt item 850) — the receive-side storage profile: a decoded
 // message whose byte fields are ranges of the frame it was decoded from, built
 // on SCE's origin seam (`try_into_owned_in_origin`). AP-only for the reason

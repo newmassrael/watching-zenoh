@@ -4506,8 +4506,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_lays_on_groups)]
     #[cold]
     #[inline(never)]
-    pub(super) fn send_laid(&self, ask: RoomAsk) -> super::laid::Priorities {
-        let mut past = super::laid::Priorities::NONE;
+    pub(super) fn send_laid(&self, ask: RoomAsk) -> wz_session_core::laid_puts::Priorities {
+        let mut past = wz_session_core::laid_puts::Priorities::NONE;
         while let Some(mut hand) = self.steps.wake.laid.first(past) {
             let put = hand.put();
             if put.generation != self.facts().generation || !self.is_live() {
@@ -7676,6 +7676,13 @@ impl<
     fn member_met(&self, sender: u64) -> Option<(usize, &MemberTable)> {
         let table = self.member_table()?;
         Some((table.row_tagged(sender)?, table))
+    }
+
+    /// The row of the member whose records are handed under the tag `sender`, with the table it is of.
+    // Out of line: each word about a member reads it by this one lookup.
+    #[inline(never)]
+    fn member_of(&self, sender: u64) -> Option<(usize, &MemberTable)> {
+        member_row(sender).zip(self.member_table())
     }
 
     /// The group's member table, where a join seated one.

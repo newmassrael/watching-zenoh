@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_session_core::bounded::{
-    heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, BoundedVec, CapacityFull, Heap,
-    TextBacking,
+    heap_copy, heap_rows, insert_heap_row, push_heap_bytes, push_heap_row, push_heap_row_or_back,
+    push_heap_text, BoundedVec, CapacityFull, Heap, TextBacking,
 };
 use wz_session_core::json5::{parse, Json5Value};
 use wz_session_core::locality::Locality;
@@ -204,6 +204,39 @@ fn a_row_is_placed_at_its_index_or_handed_back() {
     let mut texts = vec![String::from("b")];
     assert!(insert_heap_row(&mut texts, 0, String::from("a")).is_ok());
     assert_eq!(texts, ["a", "b"]);
+}
+
+/// A row pushed on a full heap is dropped, once, with the rows as they were, and is handed back to a
+/// caller that asks for it; with room it is the last row and is not dropped. Turned red by a
+/// refused row leaked or dropped twice, by `push_heap_row` growing with `Vec::push`, which ends the
+/// process on the refusal, or by a push that answers `Ok` without the row.
+#[test]
+fn a_row_the_heap_has_no_room_for_is_dropped_or_handed_back() {
+    let row = Arc::new(7u32);
+    let mut rows = Vec::new();
+    assert!(refused(|| push_heap_row(&mut rows, row.clone())).is_err());
+    assert_eq!((rows.len(), Arc::strong_count(&row)), (0, 1), "dropped");
+    let back = refused(|| push_heap_row_or_back(&mut rows, row.clone()));
+    assert!(matches!(&back, Err(CapacityFull(back)) if Arc::ptr_eq(back, &row)));
+    assert_eq!((rows.len(), Arc::strong_count(&row)), (0, 2), "handed back");
+    drop(back);
+    assert!(push_heap_row(&mut rows, row.clone()).is_ok());
+    assert!(push_heap_row_or_back(&mut rows, Arc::new(8)).is_ok());
+    assert_eq!(rows.iter().map(|row| **row).collect::<Vec<_>>(), [7, 8]);
+    assert_eq!(Arc::strong_count(&row), 2, "kept in its row");
+}
+
+/// Room for rows is asked of the heap, which refuses it, and none is asked for no rows or for rows
+/// of no bytes. Turned red by the room taken with `Vec::with_capacity`, which ends the process on
+/// the refusal, or by a block asked for of no bytes.
+#[test]
+fn room_for_rows_of_no_bytes_asks_the_heap_for_nothing() {
+    assert!(refused(|| heap_rows::<u64>(2)).is_err());
+    assert!(refused(|| heap_rows::<u64>(0)).is_ok_and(|rows| rows.is_empty()));
+    let mut none = refused(|| heap_rows::<()>(3)).expect("rows of no bytes take no room");
+    assert!(none.is_empty());
+    none.push(());
+    assert_eq!(none.len(), 1);
 }
 
 /// A table's grown rows add no row on a heap with no room for one, and `init` is not called;

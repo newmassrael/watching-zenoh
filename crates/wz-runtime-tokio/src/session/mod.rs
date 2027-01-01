@@ -1424,7 +1424,7 @@ pub(crate) fn query_finals(most: wz_session_core::limit_binding::Quota) -> Arc<Q
     Arc::new(std::sync::Mutex::new(
         wz_session_core::query_plane::FinalHolds::over(
             wz_session_core::bounded::BoundedVec::counted(rows),
-            wz_session_core::bounded::BoundedVec::counted(rows),
+            wz_session_core::session_tables::AbsentTable::new(),
         ),
     ))
 }

@@ -224,7 +224,7 @@ needed_by = ["--layer 0"]
 # integrator's account had no CLI, and its commit of a filed round was refused by pre-commit
 # (2026-11-15, two items returned).
 # THE CARGO-MUTANTS Layer Cmut runs (docs/mutation-testing.md), at the version the mutation table
-# pins. The table holds the pin and not a workflow because its rows count the mutants one version
+# pins. The table holds the pin and not a workflow because its rows name the mutants one version
 # generates: another version mutates the same code differently, so a row is comparable only with a
 # run of its own version, and moving the pin re-measures the rows. A machine whose store lacks it
 # does not receive a unit of the lane (`needed_by` is matched against the unit's argv), and
@@ -2641,7 +2641,7 @@ cache = true
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
-# scope a unit: `Cmut:<scope>`; Layer C1cs, a shard of its cases a unit: `C1cs:shard-<k>-of-<n>`,
+# scope or a shard of its mutants a unit: `Cmut:<part>`; Layer C1cs, a shard of its cases a unit: `C1cs:shard-<k>-of-<n>`,
 # `bx --checks ci -- python3 scripts/lib/runci_plan.py --only C1cs` for that lane alone); the planner reads the
 # lanes from the script's dispatch table and its header says why each field of a unit is what it is
 # (`scripts/lib/runci_plan.py`). This is the first step of judging every commit before it enters

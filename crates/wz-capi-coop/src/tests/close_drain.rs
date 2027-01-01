@@ -141,6 +141,8 @@ fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
     let (router, engine) = opened(&sim, true, WhatAmI::Client);
     sim.reset_takes_unread();
     router.freeze();
+    // A peer sent nothing of the program's is not waited for.
+    assert!(put(&engine, 0).is_ok(), "CONTROL: a put is accepted");
     let clock = sim.clock();
     let from_us = clock.now_us();
     let beside = clock.clone();

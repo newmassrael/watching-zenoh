@@ -4447,8 +4447,8 @@ impl<C> fmt::Debug for Refused<C> {
     }
 }
 
-/// A row of the session's declarations gone ([`SessionTables::undeclare`]), answered by value:
-/// what the caller lets go of after the lock, and what is told of the going to the destinations
+/// A row of the session's declarations gone, written by [`SessionTables::undeclare`] where its
+/// caller holds it: what the caller lets go of after the lock, and what is told of the going to the destinations
 /// whose telling the told sets keep no mark of (the groups, and every face of a build that tells
 /// each change as it is made). The retraction owed to each face the told sets mark is written as
 /// the caller settles it ([`SessionTables::settle`]), after it told the others.
@@ -4483,7 +4483,7 @@ pub struct RowGone<T, K> {
 impl<T, K> RowGone<T, K> {
     /// The going of `row`, which answers nothing yet: each step of
     /// [`SessionTables::undeclare`] writes what it found.
-    fn of(row: DeclaredRow) -> Self {
+    pub fn of(row: DeclaredRow) -> Self {
         Self {
             taken: None,
             row,
@@ -4527,15 +4527,6 @@ pub enum Going<'t> {
     /// matching listener's goes whole, as it has no key.
     #[cfg(feature = "carries-zenoh-session-rules")]
     Closed,
-}
-
-/// What [`SessionTables::undeclare`] made of a row that stood.
-pub enum Undone<T, K> {
-    /// The row went.
-    Gone(RowGone<T, K>),
-    /// The row is a write filter a matching listener is declared on, which goes first, as an
-    /// entity's undeclaration: nothing was undeclared.
-    Watched(MatchingListenerHandle),
 }
 
 /// What the caller drops, where it holds no lock, of a row of any table of entities undeclared
@@ -4974,7 +4965,10 @@ pub enum FaceHeard {
     /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
     /// the face may be in it or behind it.
     BehindACall,
-    /// Not all of it, or nothing tells that it is all.
+    /// The face sent its end, but a reply of some face one of the gets asked was lost or may have been, or
+    /// a face was not asked: nothing says whose that was.
+    Holed,
+    /// Not all of it.
     InPart,
 }
 
@@ -7757,6 +7751,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// generation the row's slot must be at, or the row is none; and with `joins` the latch the
     /// caller waits on where a call of the row runs ([`RowGone::joined`]), joined before the row is
     /// retired, so the call that ends last reads it.
+    ///
+    /// What went is written into `gone`, made of the same row ([`RowGone::of`]), so its caller
+    /// tells it where it lies. A write filter a matching listener is declared on answers that
+    /// listener, which goes first, as an entity's undeclaration: nothing was undeclared.
     // Out of line: the engine's one undeclaration and its take-back of a declaration share it.
     #[inline(never)]
     pub fn undeclare(
@@ -7765,7 +7763,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         word: Option<u64>,
         going: Going<'_>,
         joins: bool,
-    ) -> Option<Undone<TakenRow<F>, P::Key>> {
+        gone: &mut RowGone<TakenRow<F>, P::Key>,
+    ) -> Option<Result<(), MatchingListenerHandle>> {
+        debug_assert_eq!(gone.row, row, "what went is written of the row undeclared");
         // The declarations of keys moved to the wire with a row told to no one are held `Local`
         // again first, so their going, which the row's may be, retracts nothing.
         let tell = match going {
@@ -7782,7 +7782,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(not(feature = "carries-zenoh-session-rules"))]
         let keeps = false;
         let generation = word.map(word_generation);
-        let mut gone = RowGone::of(row);
         match row.table {
             DeclaredTable::Keyexprs => {
                 gone.key =
@@ -7790,13 +7789,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             DeclaredTable::Interests => {
                 let filter = WriteFilterHandle::from_bits(row.row)?;
-                if let Err(listener) = self.end_filter(filter, generation, &mut gone)? {
-                    return Some(Undone::Watched(listener));
-                }
+                return self.end_filter(filter, generation, gone);
             }
-            _ => self.end_entity(row, generation, tell, keeps, joins, &mut gone)?,
+            _ => self.end_entity(row, generation, tell, keeps, joins, gone)?,
         }
-        Some(Undone::Gone(gone))
+        Some(Ok(()))
     }
 
     /// The entity's step of [`Self::undeclare`]: its row, found once, retired and taken out
@@ -7969,8 +7966,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// destinations the told sets keep no mark of: what the caller lets go of after the lock handed
     /// back. The facts hold one of the session's keys, let go of here, under the lock the tables are
     /// held by.
-    pub fn settle(&mut self, gone: RowGone<TakenRow<F>, P::Key>) -> Option<TakenRow<F>> {
-        gone.taken
+    pub fn settle(&mut self, gone: &mut RowGone<TakenRow<F>, P::Key>) -> Option<TakenRow<F>> {
+        gone.facts = None;
+        gone.taken.take()
     }
 
     /// The write filter's step of [`Self::undeclare`]: its row, found once, dropped where it lies,
@@ -8286,7 +8284,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         let attached = self.attach_listener(row, left);
                         if attached.is_err() {
                             let filter = DeclaredRow::of(filter.handle);
-                            let _ = self.undeclare(filter, None, Going::Untold(&[]), false);
+                            let mut gone = RowGone::of(filter);
+                            let _ =
+                                self.undeclare(filter, None, Going::Untold(&[]), false, &mut gone);
                         }
                         return attached.map(|handle| Watching {
                             handle,
@@ -10453,10 +10453,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.owner != Some(owner) || !row.is_query() {
                 continue;
             }
-            if row.fate() != GetFate::Standing || row.owes_from(at, sender) || row.lacks_some() {
+            if row.fate() != GetFate::Standing || row.owes_from(at, sender) {
                 return FaceHeard::InPart;
             }
-            if <F::Latch as RowLatch>::OTHER_THREADS {
+            if row.lacks_some() {
+                heard = FaceHeard::Holed;
+            }
+            if <F::Latch as RowLatch>::OTHER_THREADS && heard != FaceHeard::Holed {
                 let (runs, chain) = (row.callback.leave(), row.held.get());
                 if runs || self.held.lend(lend, &self.keys).waits(&chain) {
                     heard = FaceHeard::BehindACall;

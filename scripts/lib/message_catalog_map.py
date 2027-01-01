@@ -1053,7 +1053,7 @@ def _selftest() -> int:
     expect("a generator that exits 0 and writes nothing is a failure",
            "wrote nothing" in failure([py, "-c", "print('done')", OUT]))
     expect("a generator outliving its timeout is a failure",
-           "did not finish" in failure([py, "-c", "import time; time.sleep(5)", OUT], 0.5))
+           "did not finish" in failure([py, "-c", "import time; time.sleep(300)", OUT], 0.5))
     expect("what a generator wrote that is not JSON is refused",
            has(source_problems(run_generator(
                [py, "-c", "import sys, pathlib; pathlib.Path(sys.argv[1]).write_text('[1,')",

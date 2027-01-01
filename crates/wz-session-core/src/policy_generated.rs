@@ -1451,20 +1451,21 @@ impl Default for HandshakeCookie {
 /// the peer told of the same one, or of none, until it declares another key under an id of
 /// the dictionary. A peer that told of another, or declared so, numbers keys of its own,
 /// and such an id names nothing. Over a link that may lose a message, an id of a peer that
-/// told of none is read from the first declaration that names a key by one; where the link
-/// lost something of it before that, the declaration of the id may be what was lost, and
-/// only `shared`, or a statement that the peer holds the dictionary, has the id read. The
-/// value is the session's, and an endpoint the configuration dials or listens on may be
-/// stated a value of its own (zext/key-ids/links, zext_config_set_key_wire_form), which
-/// every link to or from that endpoint takes. A session opened with `shared`, for itself or
-/// an endpoint, and no dictionary is refused, and so is one whose value is not `declared`
-/// in a build without the key-wire-forms capability, and a router node, whose faces read no
-/// id of a dictionary, with any value but `declared`. Interests and liveliness interests
-/// name their keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability)
-/// declares a key expression of the node to a peer only just before the first message that
-/// names a key by it: a key expression no message names is never sent nor retracted there,
-/// and a token, a get and an Interest name their keys whole. A session opened with `on-use`
-/// in a build without that capability is refused.
+/// told of none is read from the first declaration that names a key by one. Where a number
+/// is missing from those of its reliable messages before that, over either kind of link,
+/// the declaration of the id may be what was lost, and only `shared`, or a statement that
+/// the peer holds the dictionary, has the id read. The value is the session's, and an
+/// endpoint the configuration dials or listens on may be stated a value of its own
+/// (zext/key-ids/links, zext_config_set_key_wire_form), which every link to or from that
+/// endpoint takes. A session opened with `shared`, for itself or an endpoint, and no
+/// dictionary is refused, and so is one whose value is not `declared` in a build without
+/// the key-wire-forms capability, and a router node, whose faces read no id of a
+/// dictionary, with any value but `declared`. Interests and liveliness interests name their
+/// keys as under `declared`. `on-use` (the keyexpr-declare-on-use capability) declares a
+/// key expression of the node to a peer only just before the first message that names a key
+/// by it: a key expression no message names is never sent nor retracted there, and a token,
+/// a get and an Interest name their keys whole. A session opened with `on-use` in a build
+/// without that capability is refused.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.
@@ -2816,8 +2817,10 @@ impl Default for EntityKeyDeclaration {
 /// in the order it reads, says that all before it was read. The close returns with it, or
 /// once the peer ends the stream. Under either value a peer that answers nothing is waited
 /// for as long as it was silent for less than its lease, and no longer than the linger of
-/// the close; and a link this node dialled, a peer that is a router or a client, a datagram
-/// link and a group are closed the same.
+/// the close; a peer whose link carried none of the program's messages (no value,
+/// declaration or answer, and nothing that takes one back) is asked nothing and not waited
+/// for; and a link this node dialled, a peer that is a router or a client, a datagram link
+/// and a group are closed the same.
 /// Upstream: Neither library's close asks its peer anything: zenoh's writes a Close behind
 /// what its pipeline holds and lets the link go
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
