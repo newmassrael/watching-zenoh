@@ -143,7 +143,9 @@ use wz_session_core::session_actions::EgressVerdict;
 use {wz_router_core::interceptor::InterceptorChain, wz_session_core::link::LinkSubject};
 
 use super::registry::{FaceId, HeldFace};
-use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
+#[cfg(not(feature = "interest-answer"))]
+use super::replay::OwedAnswer;
+use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies};
 use super::room_wait::GroupsSent;
 use wz_session_core::session_actions::RoomAsk;
 
@@ -1455,6 +1457,7 @@ mod row_guard {
             &self.0
         }
 
+        #[cfg(not(feature = "interest-answer"))]
         pub(super) fn get_mut(&mut self) -> &mut T {
             &mut self.0
         }
@@ -1828,7 +1831,10 @@ impl RowCells {
         {
             self.rate = core::cell::OnceCell::new();
         }
-        *self.owed.get_mut().get_mut() = None;
+        #[cfg(not(feature = "interest-answer"))]
+        {
+            *self.owed.get_mut().get_mut() = None;
+        }
         *self.untold.get_mut() = 0;
         #[cfg(wz_read_leaves)]
         {
@@ -6570,6 +6576,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// ends at its deadline. What the session asks is not asked again for it: each member would
     /// answer, and two members whose answers are cut would have each other answer without end. Under
     /// the row's send place and the session's lock.
+    #[cfg(not(feature = "interest-answer"))]
     pub(super) fn owe_declarations(&self, from: usize) {
         let untold = &self.cells().untold;
         let owed = untold.load(Ordering::Relaxed);
