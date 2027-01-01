@@ -7992,7 +7992,8 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// What a receive with its fragments in `router` tells of `part`, the front of the unit behind the
-    /// units `before`, in a session that last heard its peer at `heard`.
+    /// units `before`, in a session that last heard its peer at `heard`: nothing, or that a part came,
+    /// and what it answers.
     #[cfg(all(
         feature = "reassembly",
         feature = "codec-declare",
@@ -8005,7 +8006,7 @@ mod chain_cut_without_a_stop_fragment {
         before: &[Vec<u8>],
         part: &[u8],
         heard: Option<u64>,
-    ) -> Option<crate::network_message::Answered> {
+    ) -> Option<Option<crate::network_message::Answered>> {
         use crate::driver_loop::IterationEvent;
         let (peer, mut engine) = open_peer(sender);
         let mut rx = crate::unicast_rx::UnicastRx::new(router);
@@ -8024,18 +8025,21 @@ mod chain_cut_without_a_stop_fragment {
         peer.link.fact_last_inbound_at(|slot| *slot = heard);
         let mut told = None;
         rx.hear_part(part, &*peer, &mut |event: IterationEvent<'_, '_>| {
-            if let IterationEvent::AnswerComes(answered) = event {
-                told = Some(answered);
-            }
+            told = match event {
+                IterationEvent::AnswerComes(answered) => Some(Some(answered)),
+                IterationEvent::PartComes => Some(None),
+                _ => told,
+            };
         });
         told
     }
 
     /// A part of a unit tells the answer it is of, once what it answers came: a record of a `Frame`, the
     /// first of them or one behind a put or in a second `Frame`, and the first fragment or a later one of
-    /// a chain, wherever its fragments rejoin. A put tells none, a fragment of one whose value reads as an
-    /// answer among them, nor a message that carries no data, and a part read in the millisecond its
-    /// peer was heard in is not read. Turned red by a part read for its first record alone, by a
+    /// a chain, wherever its fragments rejoin. A put tells that it comes and answers nothing, a fragment of
+    /// one whose value reads as an answer among them, and so does a length with nothing behind it yet; a
+    /// link's own message tells nothing, and a part that comes in the millisecond its peer was heard in is
+    /// not read. Turned red by a part read for its first record alone, by a
     /// fragment read without what is staged before it, or by one that any bytes come for.
     #[cfg(all(
         feature = "reassembly",
@@ -8109,32 +8113,33 @@ mod chain_cut_without_a_stop_fragment {
             own
         };
         let (the_put, the_reply) = (&sent[0][..], &sent[1][..]);
-        let answers = Some(Answered::Request(9));
+        let answers = Some(Some(Answered::Request(9)));
+        let other = Some(None);
         let cut = the_reply.len() - 1;
         assert_eq!(told(&[], &the_reply[..cut], None), answers, "a reply");
         assert_eq!(told(&[], &the_reply[..HEAD + 2], None), answers, "its id");
-        assert_eq!(told(&[], &the_reply[..HEAD + 1], None), None, "not yet");
+        assert_eq!(told(&[], &the_reply[..HEAD + 1], None), other, "not yet");
         let behind = [the_put, &the_reply[HEAD..cut]].concat();
         assert_eq!(told(&[], &behind, None), answers, "behind a put");
         let apart = [the_put, &the_reply[..cut]].concat();
         assert_eq!(told(&[], &apart, None), answers, "in a second frame");
         let token = [&the_put[..HEAD], &[N_MID_DECLARE | FLAG_N_DECLARE_I, 7]].concat();
-        let tokens = Some(Answered::Interest(7));
+        let tokens = Some(Some(Answered::Interest(7)));
         assert_eq!(told(&[], &token, None), tokens, "a token asked for");
         assert_eq!(told(&sent[..2], half(2), None), answers, "a first fragment");
         assert_eq!(told(&sent[..3], half(3), None), answers, "the next one");
 
-        let none = [
+        let others = [
             (&sent[..0], &the_put[..the_put.len() - 1], "a put"),
             (&sent[..0], the_put, "a put, whole"),
             (&sent[..replied], half(replied), "a put's first fragment"),
             (&sent[..=replied], half(replied + 1), "and the next one"),
-            (&sent[..0], &[T_MID_KEEP_ALIVE][..], "no data"),
-            (&sent[..0], &[][..], "nothing"),
+            (&sent[..0], &[][..], "its length alone"),
         ];
-        for (before, part, of) in none {
-            assert_eq!(told(before, part, None), None, "{of}");
+        for (before, part, of) in others {
+            assert_eq!(told(before, part, None), other, "{of}");
         }
+        assert_eq!(told(&[], &[T_MID_KEEP_ALIVE], None), None, "a keep-alive");
         assert_eq!(
             told(&[], &the_reply[..cut], Some(0)),
             None,

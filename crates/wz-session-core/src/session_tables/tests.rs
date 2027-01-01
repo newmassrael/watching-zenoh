@@ -5283,6 +5283,71 @@ fn a_columns_get_waits_on_the_last_answer_and_a_programs_ends_at_its_deadline() 
     );
 }
 
+/// A get of a column waits once more for each wait in which a part of something else came on a link that
+/// owes it an answer, ten waits in all from its last answer, and an answer gives it as many again. A
+/// program's own get is over at its deadline, and so is a column's that no such part came for, or one on
+/// another link alone. Turned red by a wait given for a part that came in an earlier one, by more than ten
+/// of them, or by an answer that gives none back.
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn parts_are_heard_of_what_an_answer_lies_behind_for_ten_waits_at_most() {
+    use crate::get_legs::LegOwes;
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let place = 7u32;
+    let column = Some(GetsOwner::of_column(&place, 100));
+    let asked = |owner| {
+        let mut tables = keys_open(of_build::<Calls>());
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: 1_000,
+            })
+            .unwrap()
+            .fill(1, false, owner, &[], GetArrival::default())
+            .0
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Final));
+        (tables, get)
+    };
+    // When it is over, where a part came at each of `parts` on the link at a place.
+    let over = |owner, parts: &[(u64, usize)], answer: Option<u64>| {
+        let (mut tables, get) = asked(owner);
+        for now in (0..).step_by(50) {
+            for (_, at) in parts.iter().filter(|(ms, _)| *ms == now) {
+                tables.part_ahead(*at);
+            }
+            tables.time_out_gets(now);
+            if answer == Some(now) {
+                let reply = ReplyRef::new(0, "a", ReplyKind::Put, b"one");
+                let _ = tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply);
+            }
+            let row = tables.kept_pending_get(get).expect("its row stands");
+            if row.fate() != GetFate::Standing {
+                assert_eq!(row.fate(), GetFate::TimedOut);
+                return now;
+            }
+        }
+        unreachable!()
+    };
+    let here = |ms: u64| (ms, ASKED_AT);
+    assert_eq!(over(column, &[], None), 1_000, "CONTROL: nothing came");
+    assert_eq!(over(None, &[here(500)], None), 1_000, "a program's");
+    assert_eq!(
+        over(column, &[(500, ASKED_AT + 1)], None),
+        1_000,
+        "elsewhere"
+    );
+    assert_eq!(over(column, &[here(500)], None), 2_000, "once");
+    assert_eq!(over(column, &[here(500), here(1_500)], None), 3_000);
+    assert_eq!(over(column, &[here(500), here(2_500)], None), 2_000);
+    let all: Vec<_> = (0..40).map(|nth| here(500 + 1_000 * nth)).collect();
+    assert_eq!(over(column, &all, None), 10_000, "ten waits");
+    assert_eq!(over(column, &all, Some(8_000)), 18_000, "from its answer");
+    assert_eq!(over(column, &[here(500)], Some(900)), 1_900, "before it");
+}
+
 /// A part of an answer is heard for a standing get of a column alone: with none asked, with a
 /// program's own, and once the column's is over, no part is read. Turned red by a get of no column
 /// heard for, or one that is over.

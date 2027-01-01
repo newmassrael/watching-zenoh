@@ -9430,7 +9430,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.answered();
         if F::PATIENCE_TICKS != 0 {
-            row.heard = read_ms;
+            row.hear_answer(read_ms);
         }
         let consolidated = crate::reply_hold::consolidate(
             row.mode.mode(),
@@ -9558,7 +9558,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let get = self.get_answered(handle, answers, at, member);
         if let Some(row) = get.and_then(|get| self.kept_pending_get_mut(get)) {
-            row.heard = Self::ms_of(now);
+            row.hear_answer(Self::ms_of(now));
+        }
+    }
+
+    /// A part of a message that answers nothing came from the face at place `at`
+    /// ([`IterationEvent::PartComes`](crate::driver_loop::IterationEvent)): an answer that face owes may
+    /// lie behind it, so each get it owes one waits on, where its owner waits on its last answer
+    /// ([`Self::waits_on`]).
+    #[cfg(feature = "reply-loss-marks")]
+    #[cold]
+    #[inline(never)]
+    pub fn part_ahead(&mut self, at: usize) {
+        use crate::get_legs::LegColumn;
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.fate() == GetFate::Standing && row.owed.owes(at) {
+                let row = self.kept_pending_get_mut(handle);
+                if let Some(behind) = row.and_then(GetRow::behind_mut) {
+                    behind.comes();
+                }
+            }
         }
     }
 
@@ -10405,7 +10425,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The standing get of `row` is due at `now`: the instant it is over at instead, where its owner
     /// waits as long on every answer (`GetsOwner::of_column`) and one came since. An answer for a get
     /// asked before it is one for it too, as a link brings the answers in the order they were asked.
+    /// Where none came, it waits as long once more for one that may lie behind something else
+    /// (`AnswersBehind`).
     pub fn waits_on(&self, row: &PendingGet<F, P>, now: u64) -> Option<u64> {
+        self.waits_again(row, now).map(|(until, _)| until)
+    }
+
+    /// [`Self::waits_on`], and what the row keeps of the waits it was given then.
+    fn waits_again(
+        &self,
+        row: &PendingGet<F, P>,
+        now: u64,
+    ) -> Option<(u64, get_row::AnswersBehind)> {
         if F::PATIENCE_TICKS == 0 {
             return None;
         }
@@ -10420,9 +10451,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 left = left.max(patience.saturating_sub(age.max(0) as u32));
             }
         }
-        (left != 0)
-            .then(|| now.checked_add(u64::from(left).saturating_mul(F::PATIENCE_TICKS)))
-            .flatten()
+        let (left, behind) = match left {
+            0 => (patience, row.owner?.behind()?.waits_on()?),
+            left => (left, row.owner?.behind()?.answered_ahead()),
+        };
+        let until = now.checked_add(u64::from(left).saturating_mul(F::PATIENCE_TICKS))?;
+        Some((until, behind))
     }
 
     /// A get that is over, the `asked`th, had its last answer at `heard`: those asked after it
@@ -10619,9 +10653,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let deadline = row.until;
             if deadline > now {
                 self.lower_get_due(deadline);
-            } else if let Some(until) = self.waits_on(row, now) {
+            } else if let Some((until, behind)) = self.waits_again(row, now) {
                 if let Some(row) = self.kept_pending_get_mut(handle) {
                     row.until = until;
+                    if let Some(kept) = row.behind_mut() {
+                        *kept = behind;
+                    }
                 }
                 self.lower_get_due(until);
             } else {

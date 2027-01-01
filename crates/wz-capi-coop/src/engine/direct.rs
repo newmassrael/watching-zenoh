@@ -1761,6 +1761,7 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::MulticastPeerBeganAnew(_)
             | IterationEvent::AnswerOverlong(_)
             | IterationEvent::AnswerComes(_)
+            | IterationEvent::PartComes
     )
 }
 
@@ -2912,6 +2913,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn answer_comes(&mut self, answered: wz_session_core::network_message::Answered) {
         let at = self.engine.due.now_us();
         self.of_answered(answered, AnswerNews::Part { at });
+    }
+
+    /// A part of something that answers nothing came: a subscriber's own get that this face owes an
+    /// answer waits on for one behind it.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn part_comes(&mut self) {
+        let at = self.records.face.at();
+        self.under_hold(|core| tables_mut(&mut core.app).part_ahead(at));
     }
 
     /// Tell the get `answered` names, if any, `news` of its answer: of this face, or of the member of a
@@ -5398,6 +5409,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "advanced", feature = "query"))]
         if let IterationEvent::AnswerComes(answered) = event {
             self.answer_comes(answered);
+            return;
+        }
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if matches!(event, IterationEvent::PartComes) {
+            self.part_comes();
             return;
         }
         if let IterationEvent::AnswersMissed(sender) = event {
