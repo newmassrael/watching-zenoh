@@ -83,7 +83,12 @@ pub(in crate::engine) enum Waiter {
 
 impl<'h> PlaceKey<'h> {
     /// The key of a take that waits, made by `_who`.
-    #[cfg(any(wz_lends_actions, wz_owes_answers, feature = "group"))]
+    #[cfg(any(
+        wz_lends_actions,
+        wz_owes_answers,
+        feature = "group",
+        all(test, wz_request_waits)
+    ))]
     #[inline(always)]
     pub(in crate::engine) fn waiting(self, _who: Waiter) -> PlaceKey<'h, Waits> {
         PlaceKey(PhantomData)
@@ -231,7 +236,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
-    #[cfg(any(feature = "group", wz_owes_answers))]
+    #[cfg(any(feature = "group", wz_owes_answers, all(test, wz_request_waits)))]
     #[inline(always)]
     pub(super) fn hold_send_under<'h>(
         &'h self,
@@ -421,7 +426,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "group",
         feature = "app-transport",
         wz_owes_answers,
-        all(wz_keeps_between, not(wz_place_waits))
+        all(wz_keeps_between, not(wz_place_waits)),
+        all(test, wz_request_waits)
     ))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
@@ -468,7 +474,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(any(wz_owes_answers, feature = "group"))]
+#[cfg(any(wz_owes_answers, feature = "group", all(test, wz_request_waits)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {
