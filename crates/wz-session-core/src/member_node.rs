@@ -365,6 +365,98 @@ mod tests {
         }
     }
 
+    /// The parts of the lease since `from_ms` at which `node` is asked by `until_ms`, each time of its
+    /// given as it comes and no ask answered.
+    fn asked_at(node: &MemberNode, from_ms: u64, until_ms: u64) -> std::vec::Vec<u64> {
+        let mut at = std::vec::Vec::new();
+        let mut now_ms = from_ms;
+        while let Some(due_ms) = node.due_ms(LEASE_MS, now_ms) {
+            now_ms = now_ms.max(due_ms);
+            if now_ms > until_ms {
+                break;
+            }
+            let event = match node.due().0 {
+                Due::None => break,
+                Due::Ask => GroupMemberEvent::AskDue,
+                Due::Window => GroupMemberEvent::WindowOver,
+                Due::Beat => GroupMemberEvent::BeatOver,
+            };
+            if node.give(now_ms, NodeEvent::Bare(event)).has(Duty::SayAsk) {
+                at.push((now_ms - from_ms) * PARTS / LEASE_MS);
+            }
+        }
+        at
+    }
+
+    const LEASE_MS: u64 = 8_000;
+
+    /// A JOIN by which the node is in `life`, and said something in it that no one heard.
+    fn join_past_a_word(life: MemberLife) -> NodeEvent {
+        NodeEvent::Join(GroupMemberNodeJoinRef {
+            begins: false,
+            life: life.into(),
+            was: MemberLife::Unknown.into(),
+            far: false,
+            first: false,
+            stood: false,
+            awaited: false,
+        })
+    }
+
+    #[test]
+    fn a_node_that_answers_none_of_a_beat_is_asked_twice_as_far_apart_each_time() {
+        const EACH: [u64; 4] = [0, 1, 3, 9];
+        // One, two, four and eight leases behind the last of them, and eight from there on.
+        const PAST: [u64; 6] = [17, 33, 65, 129, 193, 257];
+        let all = [&EACH[..], &PAST[..]].concat();
+        let node = MemberNode::new();
+        let _ = node.give(1_000, join_past_a_word(MemberLife::UnknownNamed));
+        assert_eq!(asked_at(&node, 1_000, 1_000 + 260_000), all, "as it is met");
+
+        // What is learned of it has it asked as often as at first.
+        let hole_ms = 300_000;
+        let _ = node.give(hole_ms, NodeEvent::Bare(GroupMemberEvent::NodeHole));
+        assert_eq!(asked_at(&node, hole_ms, hole_ms + 260_000), all, "a hole");
+        let life_ms = 600_000;
+        let _ = node.give(life_ms, join_past_a_word(MemberLife::Other));
+        let past = asked_at(&node, life_ms, life_ms + 70_000);
+        assert_eq!(past, all[..7], "another life");
+        let whole = NodeEvent::AnswerEnd(GroupMemberAnswerEndRef {
+            ours: true,
+            again: true,
+            rest: false,
+            alone: false,
+            held: false,
+        });
+        assert!(node.give(671_000, whole).has(Duty::SweepAsked));
+        let past = asked_at(&node, 671_000, 1_000_000);
+        assert!(past.is_empty(), "an answer, late: {past:?}");
+
+        let unsure = MemberNode::new();
+        let _ = unsure.give(1_000, join_past_a_word(MemberLife::Unknown));
+        let asked = asked_at(&unsure, 1_000, 300_000);
+        assert_eq!(asked, EACH, "CONTROL: one not known to answer whole");
+    }
+
+    /// The ask a subscriber makes as it begins is the first of a beat of its own, however long the one
+    /// of the session's that comes next is off.
+    #[test]
+    fn a_subscriber_that_begins_waits_for_no_ask_set_apart() {
+        let node = MemberNode::new();
+        let _ = node.give(1_000, join_past_a_word(MemberLife::UnknownNamed));
+        let past = asked_at(&node, 1_000, 1_000 + 70_000);
+        assert_eq!(
+            past.last(),
+            Some(&65),
+            "CONTROL: the next is eight leases off"
+        );
+        let begun_ms = 80_000;
+        let heard = GroupMemberTokensHeardRef { stand: true };
+        let _ = node.give(begun_ms, NodeEvent::TokensHeard(heard));
+        let asked = asked_at(&node, begun_ms, begun_ms + 20_000);
+        assert_eq!(asked, [1, 3, 9, 17], "behind the subscriber's own");
+    }
+
     #[test]
     fn a_node_awaits_nothing_at_no_hour_and_its_first_ask_at_once() {
         let hours = Hours::new();

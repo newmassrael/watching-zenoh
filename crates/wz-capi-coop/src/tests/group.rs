@@ -7988,6 +7988,65 @@ mod alive {
         });
     }
 
+    /// A member whose JOINs say the life it is in answers whole, so it is asked on where a whole beat
+    /// had no answer: twice as far apart each time, from one lease to eight, as a node whose table has no
+    /// row for this one stands and answers nothing for as long as that is so. A hole has it asked as
+    /// often as at first, and its answer ends the asks. The CONTROL is that answer. Turned red by a beat
+    /// begun anew for each that had none (`group_member.scxml`, `NoWay`), and by asks past the beat that
+    /// have no time (`member_node.rs`, `Hours::due_ms`). Run under each seed of `SEEDS`.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn a_member_that_says_its_life_and_answers_nothing_is_asked_further_apart_each_time() {
+        use crate::tests::group_wire::saying_life;
+        const MEMBER: u8 = 9;
+        const LIFE: u32 = 7;
+        const STEP_MS: usize = 50;
+        /// An eighth of the lease of [`member_config`].
+        const EIGHTH_MS: usize = 1_250;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, _heard) = subscribe(&session, "demo/alive/**", false);
+            turns.until("the ask as the session joins", || {
+                asks_of(&network, 1, true).len() == 1
+            });
+            let mut next = 3;
+            for (changes, eighths, asked) in [
+                (1, 132, &[0, 1, 3, 9, 17, 33, 65, 129][..]),
+                (2, 20, &[0, 1, 3, 9, 17][..]),
+            ] {
+                let mut asked_at = Vec::new();
+                for at in (0..eighths * EIGHTH_MS).step_by(STEP_MS) {
+                    if at % (2 * EIGHTH_MS) == 0 {
+                        let join = saying_life(beacon_at(MEMBER, next), LIFE, changes);
+                        hand_in(&network, 1, MEMBER, &join);
+                    }
+                    let before = asks_of(&network, 1, true).len();
+                    turns.for_ms(STEP_MS as u64);
+                    let more = asks_of(&network, 1, true).len() - before;
+                    asked_at.extend((0..more).map(|_| (at + STEP_MS) / EIGHTH_MS));
+                }
+                assert_eq!(asked_at, asked, "{changes} changes, seed {seed:#x}");
+                next += 2;
+            }
+            let all = *all_asked_of(&network, 1).last().expect("the ask");
+            let before = asks_of(&network, 1, true).len();
+            let after = answer_all(&network, MEMBER, all, true, u64::from(next) - 2, &[]);
+            let next = u8::try_from(after).expect("a number of one byte");
+            for _ in 0..40 {
+                let join = saying_life(beacon_at(MEMBER, next), LIFE, 2);
+                hand_in(&network, 1, MEMBER, &join);
+                turns.for_ms(2 * EIGHTH_MS as u64);
+            }
+            let asked = asks_of(&network, 1, true).len() - before;
+            assert_eq!(asked, 0, "CONTROL: it answered, seed {seed:#x}");
+            SessionDrive::close(&*session);
+        });
+    }
+
     /// A token a member says again with each of its JOINs is told once, whether the repeat answers no
     /// Interest, the initial one, this session's ask or its subscriber's, and one another member
     /// says on the same key, under the same id or its own, is told for that member. The same id said
