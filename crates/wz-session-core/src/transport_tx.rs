@@ -4350,7 +4350,7 @@ pub struct BatchTx {
 /// runtime's own lock of a conduit is made over where no session numbers it.
 impl Default for BatchTx {
     fn default() -> Self {
-        Self::numbered_from(0)
+        Self::numbered_from(0, cfg!(wz_link_keeps))
     }
 }
 
@@ -4358,7 +4358,10 @@ impl BatchTx {
     /// A conduit with nothing staged, whose first frame on either channel is numbered
     /// `initial_sn`. Its frames are cut by what each sender states (`SendPlace::frame_by`): the
     /// conduit is the place's own, mapped by the sender, and the link compresses what it is handed.
-    fn numbered_from(initial_sn: u64) -> Self {
+    /// Whether it `keeps` a batch its link has no room to begin.
+    fn numbered_from(initial_sn: u64, keeps: bool) -> Self {
+        #[cfg(not(wz_data_send))]
+        let _ = keeps;
         Self {
             #[cfg(wz_data_send)]
             place: crate::send_place::SendPlace::numbered(
@@ -4370,11 +4373,7 @@ impl BatchTx {
                     qos: true,
                     compresses: false,
                 },
-                // A batch its link has no room to begin is kept and offered again: a link
-                // answers so while it writes the rest of an earlier frame, which is no room a
-                // wait under the conduit's lock would make. A build whose links keep none waits
-                // for the link's room before it writes.
-                cfg!(wz_link_keeps),
+                keeps,
             ),
             #[cfg(not(wz_data_send))]
             sn: crate::sn::ConduitSn::new(crate::sn::from_wire(initial_sn), crate::sn::Sn::MAX),
@@ -4982,7 +4981,12 @@ type HeldConduit<R> = <R as wz_runtime_core::Runtime>::Mutex<BatchTx>;
 
 /// An empty conduit whose channels' first frames are numbered `initial_sn`.
 fn new_conduit<R: SessionRuntime>(initial_sn: u64) -> HeldConduit<R> {
-    R::new_mutex_held_across_waits(BatchTx::numbered_from(initial_sn))
+    // A batch its link has no room to begin is kept and offered again: a link answers so while it
+    // writes the rest of an earlier frame, which is no room a wait under the conduit's lock would make.
+    // A build whose links keep none, and a session whose every send ends in its call, waits for the
+    // link's room before it writes or as it does.
+    let keeps = cfg!(wz_link_keeps) && !R::SENDS_END_IN_CALL;
+    R::new_mutex_held_across_waits(BatchTx::numbered_from(initial_sn, keeps))
 }
 
 /// Run `f` on the batch of `conduit`, waiting for its holder.

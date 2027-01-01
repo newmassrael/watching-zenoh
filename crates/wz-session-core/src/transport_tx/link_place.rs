@@ -155,6 +155,11 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         self.route.links_wait()
     }
 
+    /// A link that waits for its room in the call waits in the hand-over.
+    fn offers_wait(&self) -> bool {
+        self.route.links_wait()
+    }
+
     /// Handed to the link the conduit routes to: a datagram the link did not write is lost and
     /// counted there, but one it let go for want of room on a route that gives such a datagram up
     /// (`TransportTx::told`), and one whose writer went closes the link's send gate.

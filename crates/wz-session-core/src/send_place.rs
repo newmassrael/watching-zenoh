@@ -411,6 +411,13 @@ pub trait PlaceWire {
         None
     }
 
+    /// Whether an offer waits in the link for the room it lacks, as long as its sender may: a batch is
+    /// then kept (`BatchLend::offer_kept`) only for a sender that gives none up, and not for what of its
+    /// wait another offer would spend.
+    fn offers_wait(&self) -> bool {
+        false
+    }
+
     /// Whether a sender may come back for the chain its link found no room for, which the place
     /// keeps for it (`tx-kept-chain`): not where every send ends in the call that makes it
     /// ([`crate::link::SessionRuntime::SENDS_END_IN_CALL`]), whose place is written without it.
@@ -2183,7 +2190,8 @@ impl PlaceState {
         // One offer in the loop: a lender whose offer finds the socket full only where the batch is
         // kept (a link's) has the offer inlined here, and the wait compiled out with it.
         let offered = loop {
-            let may_keep = ahead && (!until.gives_up || until.wait_us != 0);
+            let waits_again = until.wait_us != 0 && !io.wire.offers_wait();
+            let may_keep = ahead && (!until.gives_up || waits_again);
             #[cfg(wz_place_keeps)]
             let keeps = may_keep || self.keeps_refused;
             #[cfg(not(wz_place_keeps))]
