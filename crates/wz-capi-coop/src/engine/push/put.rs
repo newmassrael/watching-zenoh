@@ -723,7 +723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn lays_at(&mut self, at: usize) -> bool {
+    fn lays_at(&mut self, at: usize) -> Result<(), direct::NoPlace> {
         self.session.lay_put(self.legs, at)
     }
 
@@ -5561,20 +5561,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// wait: whoever takes the place next sends it, ahead of what is sent there after it
     /// (`OwedAnswers::lay`), and the face's reader is woken to. Whether it was laid, the put then sent as
     /// far as its caller is told; not one of a form the build writes from no parts, nor one the ring has no
-    /// room for.
+    /// room for, nor one the session's close came before, which is told that close.
     #[cfg(wz_lays_puts)]
     #[cold]
     #[inline(never)]
-    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> bool {
-        if !self.laid_on(at, legs.reached, legs.leg, legs.sender) {
-            return false;
+    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> Result<(), direct::NoPlace> {
+        let laid = self.laid_on(at, legs.reached, legs.leg, legs.sender);
+        match laid {
+            Ok(()) => {
+                #[cfg(wz_write_reports)]
+                if let Some(report) = legs.leg.report() {
+                    report.settle_fate(at, LegFate::Took, None);
+                }
+                legs.wait.answered(LegFate::Took, None, || None);
+            }
+            Err(direct::NoPlace::Closing) => {
+                #[cfg(wz_write_reports)]
+                if let Some(report) = legs.leg.report() {
+                    report.settle(at, link_report::LinkOutcome::Aborted);
+                }
+                legs.wait.failed_on(Some(FanoutError::SessionClosed));
+            }
+            Err(_) => {}
         }
-        #[cfg(wz_write_reports)]
-        if let Some(report) = legs.leg.report() {
-            report.settle_fate(at, LegFate::Took, None);
-        }
-        legs.wait.answered(LegFate::Took, None, || None);
-        true
+        laid
     }
 
     /// What a put whose wait was spent behind those kept on the link of `actions` is answered: a drop
