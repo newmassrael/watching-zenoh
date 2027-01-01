@@ -82,6 +82,28 @@ pub(super) fn take_of_links() -> Vec<String> {
     LINKS_WARNED.take()
 }
 
+/// How many messages the warnings of the session's links this thread wrote since it last asked say
+/// never left.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "model",
+    feature = "listen",
+    feature = "push",
+    feature = "threads"
+))]
+pub(super) fn never_left() -> usize {
+    let said = take_of_links();
+    let counts = said
+        .iter()
+        .filter_map(|line| line.split_once(" never left"));
+    counts
+        .map(|(told, _)| {
+            let count = told.split(' ').find_map(|word| word.parse::<usize>().ok());
+            count.unwrap_or_else(|| panic!("how many never left: {told}"))
+        })
+        .sum()
+}
+
 /// A thread that asked for no warnings is kept none, though another test's thread installed the
 /// sink. Turned red by a sink that keeps every thread's, whose text a test that counts what its own
 /// thread takes of the heap would count.

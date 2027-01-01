@@ -15,6 +15,7 @@ use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
 use super::super::super::sim::{in_one_order, SetClock, Sim};
+use super::super::super::warnings;
 use super::{
     on_scene, Act, Call, CongestionControl, Locality, Names, Over, PublishOptions, Scene, Told,
     WireKey, CALLS, KEY,
@@ -391,15 +392,33 @@ fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close(
     }
 }
 
-/// How long a close of a session over `over` takes in all, in the microseconds of its clock, beside a put of
-/// `congestion` whose thread stands still after `at` of its steps for twice as long as a close may take:
-/// `None` where the put has no such step.
+/// What a close beside a put whose thread stands still came to.
+struct CameTo {
+    /// How long the close took in all, in the microseconds of its clock.
+    took_us: u64,
+    /// The puts answered as taken.
+    answered: usize,
+    /// Those of them the peer heard.
+    heard: usize,
+    /// The messages the log says never left.
+    said: usize,
+}
+
+/// A close of a session over `over` beside a put of `congestion` whose thread stands still after `at` of
+/// its steps for twice as long as a close may take, and, where `another`, behind a droppable put that
+/// another thread made meanwhile: `None` where the first has no such step.
 fn close_beside_a_thread_that_stands(
     over: Over,
     congestion: CongestionControl,
+    another: bool,
     at: usize,
-) -> Option<u64> {
-    in_one_order(move |sim| on_scene(sim, over, Stood { congestion, at }))
+) -> Option<CameTo> {
+    let stood = Stood {
+        congestion,
+        another,
+        at,
+    };
+    in_one_order(move |sim| on_scene(sim, over, stood))
 }
 
 /// All a close waits for, in microseconds.
@@ -408,69 +427,117 @@ const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 /// The scene of [`close_beside_a_thread_that_stands`].
 struct Stood {
     congestion: CongestionControl,
+    another: bool,
     at: usize,
 }
 
 impl Act for Stood {
-    type Out = Option<u64>;
+    type Out = Option<CameTo>;
 
-    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Option<u64> {
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Option<CameTo> {
         use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
 
-        let Self { congestion, at } = self;
-        let Scene { engine, .. } = scene;
+        let Self {
+            congestion,
+            another,
+            at,
+        } = self;
+        let Scene { router, engine, .. } = scene;
         let read = matches!(over, Over::TcpRead).then(|| ReadTask::started(&engine));
+        let before = router.seen(|seen| seen.pushes);
         sim.waits_sleep();
+        let put = |congestion| {
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(congestion);
+            let made = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"stands", &options);
+            usize::from(made.is_ok())
+        };
+        warnings::keep();
         let play = || {
+            warnings::keep();
             scope(|threads| {
-                let put = threads.spawn(|| {
+                let first = threads.spawn(|| {
+                    warnings::keep();
                     stand_back_after(at, 2_000 * CLOSE_US);
-                    let options = PublishOptions::put()
-                        .with_locality(Locality::Remote)
-                        .with_congestion_control(congestion);
-                    let _ =
-                        engine.publish_on_wire_all(KEY, &WireKey::literal(), b"stands", &options);
-                    stood_back()
+                    let answered = put(congestion);
+                    (answered, warnings::never_left(), stood_back())
                 });
                 // Until the put stands or is done.
                 Parker::new().park_timeout_ns(1);
+                let second = if another {
+                    put(CongestionControl::Drop)
+                } else {
+                    0
+                };
                 let began = now_ns();
                 SessionDrive::close(&*engine);
                 let took_us = (now_ns() - began) / 1_000;
-                put.join().then_some(took_us)
+                let (answered, said, stood) = first.join();
+                stood.then(|| CameTo {
+                    took_us,
+                    answered: answered + second,
+                    heard: 0,
+                    said: said + warnings::never_left(),
+                })
             })
         };
-        match read {
+        let came_to = match read {
             Some(read) => scope(|threads| {
                 let played = threads.spawn(play);
                 read.run();
                 played.join()
             }),
             None => play(),
-        }
+        };
+        sim.turns_to_rest();
+        came_to.map(|came_to| CameTo {
+            heard: router.seen(|seen| seen.pushes) - before,
+            said: came_to.said + warnings::never_left(),
+            ..came_to
+        })
     }
 }
 
 /// A close ends within its one time wherever a thread stands still inside a put of its session: with a
 /// link's place in its hands, a lock of the session's, or none, and whatever of the session's own waits
-/// for what it holds. Turned red by a wait of the close that reads no time of its own.
+/// for what it holds. Each put answered as taken, that one and one made meanwhile by another thread, is
+/// heard or said in the log to have never left, once, by whichever thread is the last to hold what the
+/// close needs. Turned red by a wait of the close that reads no time of its own, and by a close that goes
+/// with what another thread holds left to nobody.
 #[test]
 fn a_close_ends_within_its_time_wherever_a_put_stands() {
-    let mut late = Vec::new();
+    let (mut late, mut untold) = (Vec::new(), Vec::new());
     for over in FORMS {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-            let mut stood = 0;
-            for at in 0.. {
-                let Some(took_us) = close_beside_a_thread_that_stands(*over, congestion, at) else {
-                    break;
-                };
-                stood += 1;
-                if took_us > CLOSE_US {
-                    late.push(format!("{over:?} {congestion:?} {at}: {took_us}"));
+            for another in [false, true] {
+                let case = format!("{over:?} {congestion:?}, another {another}");
+                let mut stood = 0;
+                while let Some(came_to) =
+                    close_beside_a_thread_that_stands(*over, congestion, another, stood)
+                {
+                    let CameTo {
+                        took_us,
+                        answered,
+                        heard,
+                        said,
+                    } = came_to;
+                    if took_us > CLOSE_US {
+                        late.push(format!("{case} {stood}: {took_us}"));
+                    }
+                    if heard + said != answered {
+                        untold.push(format!(
+                            "{case} {stood}: {answered} answered, {heard} heard, {said} said"
+                        ));
+                    }
+                    stood += 1;
                 }
+                assert!(stood > 0, "CONTROL: {case}: the put stood");
             }
-            assert!(stood > 0, "CONTROL: a put over {over:?} stood");
         }
     }
-    assert!(late.is_empty(), "late: {late:#?}");
+    assert!(
+        late.is_empty() && untold.is_empty(),
+        "late: {late:#?}, untold: {untold:#?}"
+    );
 }

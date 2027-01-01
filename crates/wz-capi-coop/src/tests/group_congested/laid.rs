@@ -346,15 +346,30 @@ fn a_put_kept_out_of_the_groups_place_beside_a_close_leaves_before_it_or_is_told
     }
 }
 
-/// How long a close of a member the library drives or its program does takes in all, in microseconds,
-/// beside a put of `congestion` on its group whose thread stands still after `at` of its steps for
-/// twice as long as a close may take: `None` where the put has no such step.
+/// What a close of a member beside a put on its group whose thread stands still came to.
+struct CameTo {
+    /// How long the close took in all, in microseconds.
+    took_us: u64,
+    /// The marks of the puts answered as sent.
+    answered: Vec<u8>,
+    /// The marks the group heard.
+    heard: Vec<u8>,
+    /// The messages the log says never left.
+    said: usize,
+}
+
+/// A close of a member the library drives or its program does, beside a put of `congestion` on its group
+/// whose thread stands still after `at` of its steps for twice as long as a close may take, and, where
+/// `another`, behind a droppable put that another thread made meanwhile: `None` where the first has no
+/// such step.
 fn close_beside_a_put_that_stands(
     by_the_library: bool,
     congestion: CongestionControl,
+    another: bool,
     at: usize,
-) -> Option<u64> {
+) -> Option<CameTo> {
     use super::super::sim::in_one_order;
+    use super::super::warnings;
     use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
     use wz_host_sync::Parker;
     in_one_order(move |sim| {
@@ -362,18 +377,33 @@ fn close_beside_a_put_that_stands(
         if by_the_library {
             member.driven_by_the_library();
         }
-        scope(|threads| {
-            let own = threads.spawn(|| {
+        let mut reader = group_reader();
+        let sends = |mark, congestion| put(&member, mark, congestion).is_ok().then_some(mark);
+        warnings::keep();
+        let came_to = scope(|threads| {
+            let first = threads.spawn(|| {
+                warnings::keep();
                 stand_back_after(at, 2_000 * CLOSE_US);
-                let _ = put(&member, 0xd, congestion);
-                stood_back()
+                let answered = sends(0xb, congestion);
+                (answered, warnings::never_left(), stood_back())
             });
             // Until the put stands or is done.
             Parker::new().park_timeout_ns(1);
+            let second = another.then(|| sends(0xd, CongestionControl::Drop));
             let began = now_ns();
             SessionDrive::close(&*member);
             let took_us = (now_ns() - began) / 1_000;
-            own.join().then_some(took_us)
+            let (answered, said, stood) = first.join();
+            stood.then(|| CameTo {
+                took_us,
+                answered: answered.into_iter().chain(second.flatten()).collect(),
+                heard: Vec::new(),
+                said: said + warnings::never_left(),
+            })
+        })?;
+        Some(CameTo {
+            heard: marks_read(&mut reader),
+            ..came_to
         })
     })
 }
@@ -382,27 +412,44 @@ fn close_beside_a_put_that_stands(
 const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
 /// A close ends within its one time wherever a thread stands still inside a put on its group: with the
-/// group's place in its hands, a lock of the session's, or none. Turned red by a wait of the close that
-/// reads no time of its own.
+/// group's place in its hands, a lock of the session's, or none. Each put answered as sent, that one and
+/// one made meanwhile by another thread, is heard or said in the log to have never left, once. Turned red
+/// by a wait of the close that reads no time of its own, and by a close that goes with what another thread
+/// holds left to nobody.
 #[test]
 fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
-    let mut late = Vec::new();
-    for by_the_library in [false, true] {
+    let (mut late, mut untold) = (Vec::new(), Vec::new());
+    for (by_the_library, another) in [(false, false), (false, true), (true, false), (true, true)] {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-            let case = format!("library {by_the_library}, {congestion:?}");
+            let case = format!("library {by_the_library}, {congestion:?}, another {another}");
             let mut stood = 0;
-            while let Some(took_us) =
-                close_beside_a_put_that_stands(by_the_library, congestion, stood)
+            while let Some(came_to) =
+                close_beside_a_put_that_stands(by_the_library, congestion, another, stood)
             {
+                let CameTo {
+                    took_us,
+                    answered,
+                    heard,
+                    said,
+                } = came_to;
                 if took_us > CLOSE_US {
                     late.push(format!("{case} {stood}: {took_us}"));
+                }
+                let heard_of = answered.iter().filter(|mark| heard.contains(mark)).count();
+                if heard_of + said != answered.len() || heard_of != heard.len() {
+                    untold.push(format!(
+                        "{case} {stood}: {answered:?} answered, {heard:?} heard, {said} said"
+                    ));
                 }
                 stood += 1;
             }
             assert!(stood > 0, "CONTROL: {case}: the put stood");
         }
     }
-    assert!(late.is_empty(), "late: {late:#?}");
+    assert!(
+        late.is_empty() && untold.is_empty(),
+        "late: {late:#?}, untold: {untold:#?}"
+    );
 }
 
 /// A program's wait for what its session sent waits for a put laid for the group, and ends once it left.
