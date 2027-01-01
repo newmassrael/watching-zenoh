@@ -746,6 +746,9 @@ fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
         };
         let turns = Turns::new(0x5eed_c0e9);
         let network = Arc::new(Network::default());
+        // The second writes more between two turns than the first's link queues: a stack that dropped
+        // what it has no room for would leave keys declared to nobody.
+        network.keeps.store(true, Ordering::SeqCst);
         let memory = AnyMemory::of(&GUARDED);
         let first = turns
             .open_over(
