@@ -9166,7 +9166,7 @@ impl<
             let named = wz_session_core::wire_id::peer_key(id);
             if let Some(face) = self.tables.faces.get(&face) {
                 if let Some(key) = face.facts.keyexpr_table.get(&named) {
-                    face.runtime.key_form.hear_key_declared(id, key);
+                    face.runtime.hear_key_declared(id, key);
                 }
             }
         }
@@ -17366,6 +17366,8 @@ impl<
     /// received Push/Query, not routed) and witnessed. The empty-chain fast path (no ACL) is
     /// a single predicate read.
     fn admits_ingress(&self, id: FaceId, message: &NetworkMessage, reliable: bool) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        self.hear_number(id, || JudgedFacts::of_message(message, reliable));
         let verdict = self.admit_inbound(id, message, reliable);
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
@@ -17386,6 +17388,8 @@ impl<
     /// frame lies. Only a refused record is made whole, to be charged to its face and, for a
     /// request, ended for whoever asked.
     fn admits_ingress_record(&self, id: FaceId, record: &InPlaceRecord<'_, '_>) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        self.hear_number(id, || JudgedFacts::of_record(record));
         let verdict = self.admit_inbound_facts(id, || JudgedFacts::of_record(record));
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
@@ -17402,6 +17406,43 @@ impl<
             }
         }
         verdict.is_admitted()
+    }
+
+    /// Hear the number by which a message of `facts` names its key, one the peer of face `id` declared no
+    /// key by, while the peer has still to show by one that it holds the dictionary
+    /// (`FaceKeyForm::awaits_number`): ahead of the ingress rules, which judge the message by that key.
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_number<'m>(&self, id: FaceId, facts: impl FnOnce() -> JudgedFacts<'m>) {
+        use wz_session_core::judged::JudgedKey;
+        let Some(face) = self.tables.faces.get(&id) else {
+            return;
+        };
+        let key_form = &face.runtime.key_form;
+        if !key_form.awaits_number() {
+            return;
+        }
+        let facts = facts();
+        if let Some(JudgedKey::Wire {
+            id, senders: true, ..
+        }) = facts.key()
+        {
+            let named = wz_session_core::wire_id::peer_key(id);
+            if key_form.ids().is_some_and(|ids| ids.reserves(id))
+                && !face.facts.keyexpr_table.contains_key(&named)
+            {
+                face.runtime.hear_number(id, facts.reliable());
+            }
+        }
+    }
+
+    /// Take the `reading` the link of face `id`, or one joined to it, told of as it lost a message of
+    /// the peer's.
+    #[cfg(feature = "shared-key-ids")]
+    fn take_loss(&self, id: FaceId, reading: wz_session_core::driver_loop::KeyTableReading) {
+        let (id, _) = self.resolve_joined(id);
+        if let Some(face) = self.tables.faces.get(&id) {
+            face.runtime.key_form.take_loss(reading);
+        }
     }
 
     /// A request or an interest that the ingress chain refused is ended for whoever asked, as
@@ -18702,6 +18743,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         if let IterationEvent::AnswerOverlong(answered) = event {
             self.answer_lost(answered);
             return;
+        }
+        // Told ahead of the records of the frame it came with, which are read by it.
+        #[cfg(feature = "shared-key-ids")]
+        if let IterationEvent::KeyTable(reading) = event {
+            self.fwd.on_tables().take_loss(self.id, reading);
         }
         self.host.event(event);
     }

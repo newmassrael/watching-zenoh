@@ -215,7 +215,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * While another thread's put waits for a peer's room,
  * one that may be dropped may be dropped there at once, and is then counted,
  * whatever wait is stated: only a build with tx-held-wait, under that policy,
- * has it wait out of its own wait_before_drop. A put so dropped on every link of
+ * has it wait out of its own wait_before_drop. That policy keeps its name and
+ * its two values: a later library in which neither changes anything still reads
+ * both, and says once in its log that the policy does nothing there.
+ * A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
  * policy is on, and one dropped on a group where no link was there for it in any
  * peer (ZEXT_SEND_DROPPED, zext/publication.h). A thread the system stops amid its
@@ -235,6 +238,17 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * states is the session's limit, WAIT_BEFORE_DROP_US and WAIT_BEFORE_CLOSE_US:
  * zext/limits', else the profile's, else the build's (100 ms unless the build
  * states another, and 5 seconds).
+ * What a batch window (zp_batch_start) holds was answered as sent, so on a link
+ * that has no room for it, it waits as those puts would have: for
+ * wait_before_close where one of them may not be dropped, else for
+ * wait_before_drop. Past that it is given up, and each message in it counted
+ * lost. The call that sends it, a put it has no room for, zp_batch_flush,
+ * zp_batch_stop or z_close, waits once for it and for its own message, z_close
+ * no longer than its own time. A put that may be dropped gives up no window that
+ * holds one that may not: it is dropped itself, and the window stays as it was.
+ * zp_batch_flush and zp_batch_stop answer as a put of what the window holds
+ * would, so not 0 where the host refused it or its wait ran out, except where
+ * such a put is answered as sent all the same.
  * Over udp/ a peer's Close says nothing of which session it ends, as zenoh's and
  * zenoh-pico's do not, so one the network brings late ends a later session of
  * the same two addresses. A dial takes another port each time, so only an

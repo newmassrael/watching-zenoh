@@ -203,15 +203,16 @@ no pace the maker is told of no turn, and what the group's own socket has no roo
 A face keeps since when its link's peer takes nothing of what it was sent (`DirectWords::progress`),
 and a walk whose read stopped is due again when the wait ends. Past `wait_before_close` the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
-closed, as zenoh closes the transport; on, the expiry is counted, what the
-face holds waits on for as long as the link lives, and the puts go ahead of it. The Requests of the link
-do not: none is handed while an answer before it is left, however long that waited, as the link has no
-more room for its own answer than it had (`owed::Debts::requests_wait`). The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
+closed, as zenoh closes the transport; on, the expiry is counted, what the face holds waits on for as
+long as the link lives and holds nothing back, and the read goes on: the Requests kept are handed in
+their order, though the link has no more room for their answers than it had. A reply made then that
+the store has no place for is refused, and its query ends with an Err before its Final. The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
 held while it runs, so the link's KeepAlive and every other link's work go on.
 
 The rest of the peer is one fact of the link, which the read and every send that waits for the link
 (`Session::progress_left_us`) read against a bound of their own: a peer that stopped is waited for
-once, and a put that comes to it later waits for what is left of that wait, or for nothing. The rest counts from when the peer was last found to have taken more. A stack that filled
+once, and an answer or a put that comes to it later waits for what is left of that wait, or for
+nothing. The rest counts from when the peer was last found to have taken more. A stack that filled
 takes no byte until a part of what it holds went, however evenly its peer reads (Linux tells of room
 once a third of the send buffer is free), so the read asks the stack what the peer acknowledged
 (`StreamSocket::acked_by_peer`) as its wait begins and as it ends: where that moved, the peer reads,
@@ -220,8 +221,7 @@ and the rest counts anew.
 A blocking put that finds the wait over, in a session no other thread reads, has what the link owes
 settled there by the same policy (`Session::settle_owed`), and does not wait for the next read to do
 it. What a callback that waited left owed takes up the wait that callback spent: a session such a wait does
-not close loses none of it, as a held reply and a Final go on waiting past theirs, holding nothing back
-but the Requests of their link.
+not close loses none of it, as a held reply and a Final go on waiting past theirs, holding nothing back.
 
 | Link | What says that the peer reads |
 |---|---|
@@ -232,9 +232,9 @@ but the Requests of their link.
 The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
 KeepAlives among it, lies unread in the stream, so nothing the session reads says that it lives; and
 that something lies there says it of no one, as a peer that stopped leaves its last bytes there for
-good. Where the lease ends, and only there, the stack is asked what it counts of the peer
-(`StreamSocket::peer_counts`): the bytes that came, read or not, and those it acknowledged. The peer is
-heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
+good. Nor does what a reply that waited read of the link and the session keeps. Where the lease ends, and
+only there, the stack is asked what it counts of the peer (`StreamSocket::peer_counts`): the bytes that
+came, read or not, and those it acknowledged. The peer is heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
 long as the read stands still, and one that stopped has at most one lease more. A peer whose stream is
 full both ways moves neither, and the lease ends its link: two sessions that stop each other's read
 have that end or the spent wait above, whichever comes first.
@@ -415,7 +415,7 @@ tells of a row that comes free, so past the wait for room the link is looked at 
 stopped read's is (section 4, "The expiry"): a peer that lives keeps it. The tests are
 `tests::queryable::stopped_peer::queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends`,
 `a_query_behind_ends_that_do_not_follow_one_another_still_ends`,
-`queries_of_every_kind_wait_for_room_and_each_ends_once` and
+`a_read_goes_on_over_ends_of_every_kind` and
 `queries_wait_unread_only_while_the_program_keeps_every_row`. A group's read
 never stops for room: it keeps `OWED_FINALS` of them and its congestion drops past them, as it
 drops a reply.
@@ -642,7 +642,8 @@ nothing, has what it owes sent once more as a send whose wait was spent
 (`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry"). Where that
 policy keeps the session, a reply held is not let go of then, as its maker was told it went: it waits
 on for as long as the link lives, as a late Final does, a refused Request's among them, and holds
-nothing back but the Requests of its link (`Session::write_owed`). One whose link ends first is counted among the session's lost messages.
+nothing else back
+(`Session::write_owed`). One whose link ends first is counted among the session's lost messages.
 
 ### The least store
 

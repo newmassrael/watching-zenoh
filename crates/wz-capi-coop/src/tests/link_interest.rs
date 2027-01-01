@@ -3549,7 +3549,7 @@ fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is
             });
             sim.turns_to_rest();
             let told_before = client.seen(|s| s.entity_changes.len());
-            let put = Arc::new(std::sync::Mutex::new(None));
+            let put = Arc::new(std::sync::OnceLock::new());
             let (session, answer) = (EngineHold::downgrade(listener.holder()), put.clone());
             listener
                 .declare_decl_watch(
@@ -3569,7 +3569,7 @@ fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is
                                     .with_locality(Locality::Remote)
                                     .with_congestion_control(CongestionControl::Block),
                             );
-                            *answer.lock().unwrap() = Some(sent);
+                            let _ = answer.set(sent);
                         }
                     })),
                 )
@@ -3587,9 +3587,7 @@ fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is
                 aggregate: false,
             };
             client.send(Command::AskThenSubscribe(ASKED, ask, "alive/**", 9, LIVE));
-            sim.turns_until(&format!("{case}: the put's end"), || {
-                put.lock().unwrap().is_some()
-            });
+            sim.turns_until(&format!("{case}: the put's end"), || put.get().is_some());
             assert_eq!(listener.faces_up(), 1, "{case}: the link stands");
             sim.give_room(at);
             sim.turns_until(&format!("{case}: the answer's end"), || {

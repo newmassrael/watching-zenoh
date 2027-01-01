@@ -9,8 +9,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use wz_capi_port::{FanoutError, ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+#[cfg(wz_beats_wait)]
+use wz_runtime_coop::ClockSource as _;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
+#[cfg(wz_beats_wait)]
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -179,6 +183,65 @@ fn a_put_held_by_a_link_alone_sleeps_for_its_room_beside_a_group() {
         let waits = scene.sim.take_asked_waits();
         let most = MemberEngine::most_waits(CLOSE_WAIT);
         assert!(waits.len() as u64 <= most, "seed {seed:#x}: {waits:?}");
+        SessionDrive::close(&*scene.member);
+    });
+}
+
+/// A heartbeat of a member whose group has no room is not told as sent, though the link beside it took
+/// it: no job owes a group its word, so the period alone says it again, to both, and the link is told
+/// nothing between the two. Turned red by a full group counted as a link its job owes
+/// (`Session::beat_fell_short`), which ends the put with what the links took.
+#[cfg(wz_beats_wait)]
+#[test]
+fn a_heartbeat_a_full_group_did_not_take_is_not_told_as_sent() {
+    const PERIOD_MS: u64 = 60;
+    each_seed(|seed| {
+        let scene = Scene::new(seed, 1, true);
+        let (sim, peer) = (&scene.sim, &scene.peers[0].0);
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (slot, session) = (told.clone(), EngineHold::downgrade(&scene.member));
+        let clock = sim.clock();
+        scene
+            .member
+            .start_ticker(
+                PERIOD_MS,
+                wz_capi_port::Tick::shared(move || {
+                    let member = session.upgrade().expect("the session of its job");
+                    let mut beat = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block);
+                    beat.restates = true;
+                    let began = clock.now_us();
+                    let sent =
+                        member.publish_on_wire_all(ASKED, &WireKey::literal(), b"beat", &beat);
+                    let run = (began, sent.map(|_| ()), clock.now_us());
+                    slot.lock().unwrap().push(run);
+                    true
+                }),
+            )
+            .expect("the engine runs periodic jobs");
+        sim.fill_group(GROUP_AT);
+        let runs = |count| {
+            sim.advance_ms(PERIOD_MS + 1);
+            sim.reads_until(&scene.member, "the beat", || {
+                told.lock().unwrap().len() == count && peer.seen(|s| s.pushes) == count
+            });
+        };
+        runs(1);
+        let first = told.lock().unwrap()[0].1;
+        assert!(
+            matches!(first, Err(FanoutError::NoRoom | FanoutError::TookInPart)),
+            "seed {seed:#x}: {first:?}"
+        );
+        sim.drain_group(GROUP_AT);
+        runs(2);
+        let told = told.lock().unwrap();
+        let ((_, _, ended), (began, second, _)) = (told[0], told[1]);
+        assert_eq!(second, Ok(()), "seed {seed:#x}");
+        assert!(
+            began >= ended + PERIOD_MS * 1_000,
+            "seed {seed:#x}: at {began} after {ended}"
+        );
         SessionDrive::close(&*scene.member);
     });
 }

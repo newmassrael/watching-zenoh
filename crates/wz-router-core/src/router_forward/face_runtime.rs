@@ -60,12 +60,13 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// The declarations the face is told in turns, while some wait
     /// ([`replay_turns`](super::replay_turns)).
     pub(super) replay: L::Lock<Option<Box<Replay>>>,
-    /// The key ids the face's link holds and how a key sent to the face is named, read once from
-    /// the link and the peer's role as the face registers.
+    /// The key ids the face's link holds, which of the peer's are read in them, and how a key sent to
+    /// the face is named, read from the link and the peer's role as the face registers.
     #[cfg(feature = "shared-key-ids")]
     pub(super) key_form: FaceKeyForm,
     /// How the peer's ids of the build's key table are read, as the face's link's handshake left
-    /// it, read once as the face registers (`FaceIo::key_table_reading`).
+    /// it, read once as the face registers (`FaceIo::key_table_reading`). Which are read in the
+    /// dictionary is the key form's to say (`FaceKeyForm::read`).
     pub(super) key_table: wz_session_core::driver_loop::KeyTableReading,
 }
 
@@ -102,16 +103,35 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
         }
     }
 
-    /// How an id the face's peer sent that no declaration names is read: as the link said when the
-    /// face registered, but no id of the peer's space in the dictionary once its declarations showed that
-    /// it numbers keys of its own (`FaceKeyForm::hear_key_declared`).
+    /// How an id the face's peer sent that no declaration names is read: in the build's key table as the
+    /// link said when the face registered, and in the dictionary as it says now.
     pub(super) fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading {
         #[cfg(feature = "shared-key-ids")]
-        if self.key_form.numbers_own() {
-            let ours = wz_session_core::driver_loop::DictionaryRead::Ours;
-            return self.key_table.with_dictionary(ours);
+        {
+            self.key_table.with_dictionary(self.key_form.read())
         }
-        self.key_table
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            self.key_table
+        }
+    }
+
+    /// Tell the face's link that the peer declared `key` under `id`, and read its ids from there on as
+    /// the link answers.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn hear_key_declared(&self, id: wz_session_core::wire_id::ExprId, key: &str) {
+        if let Some(reading) = self.actions.hear_key_declared(id, key) {
+            self.key_form.take_against(reading);
+        }
+    }
+
+    /// Tell the face's link that the peer named a key by `id`, which it was not heard to declare, on
+    /// its `reliable` channel or not, and read its ids from there on as the link answers.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn hear_number(&self, id: wz_session_core::wire_id::ExprId, reliable: bool) {
+        if let Some(reading) = self.actions.hear_number(id, reliable) {
+            self.key_form.take(reading);
+        }
     }
 
     /// The face's id and where its row lies, for whoever is to find it in the tables again.

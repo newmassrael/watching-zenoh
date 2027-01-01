@@ -1702,8 +1702,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed
     }
 
+    // Out of line: a key's row and its entity's, and each kind of declaration, are told by this one
+    // body, what the row says laid out once.
     #[cfg(wz_told_at_once)]
-    #[inline(always)]
+    #[inline(never)]
     fn announce_made(
         &mut self,
         declared: DeclaredRow,
@@ -3426,30 +3428,50 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
-/// Ask the peer of `actions` for all it declares under `id`, its tokens where `tokens`, or, with `ends`, end that ask
-/// (`SessionLinkActions::ask_declarations`), with room asked for once: what the link did with it.
-#[cold]
-#[inline(never)]
-pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    id: EntityId,
-    ends: bool,
-    tokens: bool,
-) -> Wrote {
-    let ask = || actions.ask_declarations(id.into(), ends, tokens).is_ok();
-    tried(actions, Some(RoomAsk::Tries), &mut false, ask)
+/// A message by which what a link lost of its declarations is asked for, or said again to the peer that
+/// asked.
+#[derive(Clone, Copy)]
+pub(super) enum Reasks<'a> {
+    /// Asks for all the peer declares, under the Interest `id` (`SessionLinkActions::ask_declarations`), without
+    /// its tokens where the link's rules refuse an ask for them, which `tokens` is told. The rules are
+    /// asked with this ask alone: some of them note when they last let a message by.
+    All {
+        id: EntityId,
+        tokens: &'a core::cell::Cell<bool>,
+    },
+    /// Ends the ask of this id.
+    End(EntityId),
+    /// Asks for the key the peer declared under this number (`SessionLinkActions::ask_key`).
+    Key(wz_session_core::wire_id::ExprId),
+    /// Says the key this session declared under this number, or that the number stands for none.
+    Says(wz_session_core::wire_id::ExprId, Option<&'a str>),
+    /// Ends the answer to the peer's Interest of this id.
+    Said(u64),
 }
 
-/// Ask the peer of `actions` for the key it declared under `number`, under the Interest `id`
-/// (`SessionLinkActions::ask_key`), with room asked for once: what the link did with it.
+/// Send the peer of `actions` what `asks` says, with room asked for once: what the link did with it.
 #[cold]
 #[inline(never)]
-pub(super) fn ask_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
+pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    id: u64,
-    number: wz_session_core::wire_id::ExprId,
+    asks: Reasks<'_>,
 ) -> Wrote {
-    let ask = || actions.ask_key(id, number).is_ok();
+    let ask = || {
+        let asked = match asks {
+            Reasks::All { id, tokens } => {
+                tokens.set(actions.may_ask_tokens());
+                actions.ask_declarations(id.into(), false, tokens.get())
+            }
+            Reasks::End(id) => actions.ask_declarations(id.into(), true, true),
+            Reasks::Key(number) => actions.ask_key(wz_session_core::reask::key_ask(number), number),
+            Reasks::Says(number, Some(key)) => {
+                return actions.resend_declare_keyexpr(number, key).is_ok()
+            }
+            Reasks::Says(number, None) => actions.say_no_key(number),
+            Reasks::Said(id) => actions.end_answer(id),
+        };
+        asked.is_ok()
+    };
     tried(actions, Some(RoomAsk::Tries), &mut false, ask)
 }
 
@@ -3467,20 +3489,18 @@ pub(super) fn answer_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
     keys: impl FnOnce(&mut dyn FnMut(wz_session_core::wire_id::ExprId, &str) -> bool) -> bool,
 ) {
     use wz_session_core::response_sink::ResponseSink;
-    let took = |send: &dyn Fn() -> bool| {
-        tried(actions, Some(RoomAsk::Tries), &mut false, send) == Wrote::Took
-    };
+    let took = |says: Reasks<'_>| ask(actions, says) == Wrote::Took;
     let burst = actions.begin_burst();
     let mut all = true;
     let told = keys(&mut |number, key| {
-        all = took(&|| actions.resend_declare_keyexpr(number, key).is_ok());
+        all = took(Reasks::Says(number, Some(key)));
         all
     });
     if !told {
-        all = took(&|| actions.say_no_key(number).is_ok());
+        all = took(Reasks::Says(number, None));
     }
     if all {
-        let _ = took(&|| actions.end_answer(id).is_ok());
+        let _ = took(Reasks::Said(id));
     }
     actions.end_burst(burst);
 }

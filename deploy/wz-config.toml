@@ -12186,7 +12186,9 @@ is dropped at once and its sender told, under every queue profile. On, it waits
 for room out of its own wait_before_drop, as zenoh's queue does. Behind a send
 that only writes, it waits for its turn within wait_before_drop either way,
 where faces send from places of their own and a send that waits holds none.
-A build without the tx-held-wait capability has only off.
+A build without the tx-held-wait capability has only off. The name and both
+values stay: a later build in which neither changes anything still reads them,
+and says once in its log that the policy does nothing there.
 '''
 
 [policy.basis]

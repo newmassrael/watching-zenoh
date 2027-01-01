@@ -164,6 +164,8 @@ use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 // R311y739 — this bundle answers for the session's own declarations (`own_keyexprs`), so it IS
 // the `M=0` id space an inbound resolver consults.
 use crate::send_declare_error::SendDeclareError;
+#[cfg(feature = "transport-batching")]
+use crate::send_place::BatchWait;
 use crate::send_wire_error::SendWireError;
 use crate::session_fsm_unicast::SessionFsmUnicastActions as SessionFsmUnicastActionsTrait;
 use crate::session_init_params::{
@@ -3155,6 +3157,25 @@ macro_rules! answer_no_room {
     }};
 }
 
+/// What became of what a batch window held once its link was asked for it
+/// ([`SessionLinkActions::batch_flush_after`]).
+pub use crate::send_place::WindowSent;
+
+/// Which open batches a message does not pass ([`SessionLinkActions::sent_ahead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "transport-qos",
+    wz_data_send
+))]
+enum Ahead {
+    /// Those of every conduit but the Control one: a declaration or its undoing would reach the
+    /// peer apart from the data that names it.
+    Data,
+    /// The Control conduit's, whose declarations the data staged after them may name.
+    Control,
+}
+
 /// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
 /// fail: the message left, or (only on `DispatchStage::PROBE`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
@@ -3600,7 +3621,7 @@ pub fn write_kept_put<'o, B>(
         len: crate::lent_push::name_whole(out, by_id, text)?,
         send: SendAs {
             reliable: conduit.reliable,
-            express: put.express,
+            express: put.message.outbound.qos.is_express(),
             priority: conduit.priority,
         },
         qos: put.message.outbound.qos,
@@ -3615,8 +3636,6 @@ pub struct KeptPut<'a, B = ()> {
     /// What its sender reads beside it at each leg, and no link does.
     pub beside: B,
     message: crate::transport_tx::OutboundMessage<'a>,
-    /// Sent at once, past the batching window.
-    express: bool,
     /// What a link that judges the Put or counts it reads beside the message.
     #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
     parts: KeptParts<'a>,
@@ -3810,7 +3829,6 @@ impl<'a, B> KeptPut<'a, B> {
                 crate::stats::NetworkStatsClass::unread(),
                 encode,
             ),
-            express: send.express,
             #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
             parts: KeptParts {
                 key: key.key,
@@ -4557,15 +4575,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 ),
             ),
         );
-        let sent = sent.map(|_| ());
-        #[cfg(feature = "transport-batching")]
-        let sent = if qos.is_express() {
-            let lost = self.drain_express(qos.priority());
-            sent.and(self.answer_loss_as(crate::transport_tx::LossAnswer::Always, lost))
-        } else {
-            sent
-        };
-        self.reply_went(sent)
+        self.reply_went(sent.map(|_| ()))
     }
 
     /// Whether a reply `sent` so went, or `Err` where its codec refused its own bytes; any other
@@ -7170,7 +7180,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Handed to the link as its last write: behind what the link holds and what the send places
         // keep for it, as upstream's Close waits behind every batch staged before it.
         #[cfg(feature = "transport-batching")]
-        let _ = self.flush_open(by.waits());
+        let _ = self.flush_open(by.waits(), &mut BatchWait::give_up());
         #[cfg(wz_close_asks)]
         if by == ClosedBy::ToldAsking {
             self.ask_at_end();
@@ -13630,41 +13640,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // On one conduit there is nothing to drain: the frame's order is the staging order, so a
         // build without `transport-qos` compiles neither half of the barrier.
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
-        let control = crate::transport_tx::TxConduits::<R>::conduit_index(Priority::Control);
-        #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
-        if priority == Priority::Control && self.tx.conduits.is_auto() {
-            // A conduit's lock is held across its sender's wait for room, so a send that may not
-            // wait does not wait for it either: it goes ahead only when it can drain every
-            // conduit now, and is told there is no room otherwise.
-            #[cfg(feature = "alloc")]
-            if !self
-                .route()
-                .drain_conduits(&|idx| idx != control, !stage.probes())
-                .every
-            {
-                return Ok(Dispatched::NoRoom);
-            }
-            #[cfg(not(feature = "alloc"))]
-            self.route().drain_conduits(&|idx| idx != control, true);
-        }
-        // The barrier's second half: a message staged on another conduit than the Control one
-        // follows the control messages left open there, which leave first. A control message
-        // that left none costs the data path one atomic load.
-        #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
-        if self.tx.conduits.control_left_open()
-            && crate::transport_tx::TxConduits::<R>::conduit_index(priority) != control
-        {
-            #[cfg(feature = "alloc")]
-            if !self
-                .route()
-                .drain_conduits(&|idx| idx == control, !stage.probes())
-                .every
-            {
-                return Ok(Dispatched::NoRoom);
-            }
-            #[cfg(not(feature = "alloc"))]
-            self.route().drain_conduits(&|idx| idx == control, true);
-        }
+        let ahead_us = self.sent_ahead(stage, message, &route, priority, droppable);
+        #[cfg(not(all(feature = "transport-batching", feature = "transport-qos")))]
+        let ahead_us = Some(0);
         // The same barrier on the link's side. Handing the staged data over is not leaving the
         // link first: a link that serves its priorities in strict order sends a Control frame
         // ahead of data queued earlier, and the undeclaration this message may be reached the
@@ -13677,7 +13655,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             });
         }
-        let pushed = self.push_message(stage, message, &route, priority, droppable);
+        let pushed = match ahead_us {
+            Some(ahead_us) => {
+                self.push_message(stage, message, &route, priority, droppable, ahead_us)
+            }
+            None => {
+                crate::transport_tx::Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
+            }
+        };
+        // A batch of a less urgent conduit's window that stands before an express message in the
+        // link's ring leaves too. What this sends is of other senders' windows: a loss of it is
+        // settled and is no answer to the express message.
+        #[cfg(wz_bands_share_ring)]
+        if message.outbound.qos.is_express()
+            && self.tx.conduits.may_hold_open()
+            && matches!(
+                pushed,
+                crate::transport_tx::Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Pushed))
+            )
+        {
+            let drained = route.send_batches_before(priority, true);
+            self.settle_drained(drained.sent.loses());
+        }
         self.answer_push(stage, message, &route, priority, droppable, pushed)
     }
 
@@ -13703,7 +13702,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write `message`, sent at `stage`, on `priority`'s conduit, `droppable` for want of room or
     /// not, and hand over the batch it fills: its room, its number and its frame are the transmit
-    /// state's, under the conduit's lock.
+    /// state's, under the conduit's lock. `ahead_us` of its wait went to what leaves ahead of it.
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn push_message(
@@ -13713,6 +13712,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         route: &crate::transport_tx::TxRoute<'_, R>,
         priority: Priority,
         droppable: bool,
+        ahead_us: u64,
     ) -> crate::transport_tx::Pushed {
         let conduit = message.outbound.conduit;
         // transport-lowlatency — the lean send path (zenoh
@@ -13782,7 +13782,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // that joins the frame open for it, or opens one of a link that answers its room at once,
         // waits for nothing, and its sender reads no lease.
         let control = conduit.priority == Priority::Control;
-        let make = move || self.deadline_at(stage, droppable, control);
+        let make = move || {
+            let mut deadline = self.deadline_at(stage, droppable, control);
+            deadline.spend(ahead_us);
+            deadline
+        };
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -13834,7 +13838,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 ),
                 rides: conduit.rides,
                 reserved,
-                #[cfg(not(feature = "transport-qos"))]
                 express: message.outbound.qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
                 control: conduit.priority == Priority::Control,
@@ -13868,7 +13871,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     PushDeadline::to_the_end(droppable, conf, stage.has(DispatchStage::COVERS))
                 }
                 () if stage.probes() => PushDeadline::probe(droppable, conf),
-                () if stage.has(DispatchStage::WAITED) => PushDeadline::spent(droppable, conf),
+                () if stage.has(DispatchStage::WAITED) => {
+                    let spent = PushDeadline::spent(droppable, conf);
+                    if stage.comes_back() {
+                        spent.comes_back()
+                    } else {
+                        spent
+                    }
+                }
                 () if stage.has(DispatchStage::COVERS) => PushDeadline::covered(droppable, conf),
                 () => PushDeadline::new(droppable, conf),
             }
@@ -14195,7 +14205,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311jq — drain the open batch frames to the link, if any. Private
     /// emit engine shared by [`Self::batch_flush`] / [`Self::batch_stop`] /
     /// the end of a link that says nothing ([`Self::tell_link_end`]). An express
-    /// message drains less (`Self::flush_express`). Keeps the `active` flag
+    /// message drains less (`Self::sent_ahead`). Keeps the `active` flag
     /// untouched.
     /// The emit runs INSIDE the batch lock so a drain cannot interleave
     /// with a concurrent absorb's flush (frame order is wire-visible —
@@ -14213,82 +14223,118 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// in their own SN order because a conduit is emitted whole, in one pass,
     /// under one lock hold.
     ///
-    /// Whether the link failed a frame so drained, which loses what it held.
+    /// A frame the link has no room for is given up. Whether one so drained was, or the link failed it,
+    /// which loses what it held.
+    // Out of line: the wait is written in this one frame.
     #[cfg(feature = "transport-batching")]
+    #[inline(never)]
     fn flush_open_batch(&self) -> bool {
-        self.flush_open(true).lost
+        self.flush_open(true, &mut BatchWait::give_up())
+            .sent
+            .loses()
     }
 
-    /// The one walk of [`Self::flush_open_batch`], which waits for a conduit a sender holds and
-    /// settles what its link lost, and of [`Self::try_flush_open_batch`], which does neither.
+    /// The one walk of [`Self::flush_open_batch`], which waits for a conduit a sender holds
+    /// (`locks`) and settles what its link lost, and of [`Self::try_flush_open_batch`], which does
+    /// neither.
     #[cfg(feature = "transport-batching")]
     // Out of line: the writer's batch, a link's close and a KeepAlive each inlined the route and
     // the drain whole.
     #[inline(never)]
-    fn flush_open(&self, wait: bool) -> crate::transport_tx::Drained {
+    fn flush_open(&self, locks: bool, wait: &mut BatchWait) -> crate::transport_tx::Drained {
         // R2920 — each conduit under its OWN lock, one after the other in
         // ascending band: a conduit is still emitted whole under one hold, so
         // its frames keep their SN order, and the order across conduits is the
         // walk's.
-        let drained = self.route().drain_conduits(&|_| true, wait);
-        if wait {
-            self.settle_drained(drained.lost);
+        let drained = self.route().drain_conduits(&|_| true, locks, wait);
+        if locks {
+            self.settle_drained(drained.sent.loses());
         }
         drained
     }
 
-    /// The drain an express message asks for, once it is staged on `priority`'s conduit: that
-    /// conduit and every more urgent one, ascending, and none of the less urgent ones.
+    /// Send what the conduits hold open ahead of `message`, sent at `stage` on `priority`: how long
+    /// that waited of the message's own wait, or `None` where some of it found no room and stays,
+    /// which the message then does not pass.
     ///
-    /// zenoh moves only the express message's own batch out of its stage
-    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express()`),
-    /// so a less urgent conduit keeps batching across it. The more urgent conduits go first
-    /// because the ascending walk is the whole of wz's temporal priority
-    /// ([`Self::flush_open_batch`]): an express Data message must not overtake a RealTime one
-    /// staged before it. `priority` is the one the message was dispatched on, mapped exactly as
-    /// the dispatch maps it, so a session that negotiated no QoS drains its one conduit. Where no
-    /// conduit may hold a frame open (`TxConduits::may_hold_open`) the message left in its own send,
-    /// after every one before it, and no conduit is asked.
-    ///
-    /// Refused as the message's own send is where the link failed what left ([`Self::answer_loss`]):
-    /// the express message among it, whose send left it staged for this drain.
-    #[cfg(wz_express_drain)]
-    // Out of line: each sender of an express message inlined the walk and the answer whole.
-    #[cfg_attr(feature = "transport-qos", inline(never))]
-    #[cfg_attr(not(feature = "transport-qos"), inline(always))]
-    fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
-        self.answer_loss(self.drain_express(priority))
+    /// Ahead of a control message goes what the link's window holds of every other conduit, ahead of
+    /// any other the control messages left open, and ahead of an express one what the more urgent
+    /// conduits hold ([`crate::transport_tx::TxRoute::drain_ahead_of_express`]). A control message
+    /// that left none costs the data path one atomic load.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "transport-qos",
+        wz_data_send
+    ))]
+    #[inline(always)]
+    fn sent_ahead(
+        &self,
+        stage: DispatchStage,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        route: &crate::transport_tx::TxRoute<'_, R>,
+        priority: Priority,
+        droppable: bool,
+    ) -> Option<u64> {
+        let ahead = if priority == Priority::Control {
+            self.tx.conduits.is_auto().then_some(Ahead::Data)
+        } else {
+            self.tx
+                .conduits
+                .control_left_open()
+                .then_some(Ahead::Control)
+        };
+        let express = message.outbound.qos.is_express() && self.tx.conduits.may_hold_open();
+        if ahead.is_none() && !express {
+            return Some(0);
+        }
+        self.drain_ahead(stage, route, priority, droppable, ahead, express)
     }
 
-    /// The drain of [`Self::flush_express`]: whether the link failed what left.
-    #[cfg(wz_express_drain)]
-    #[inline(always)]
-    fn drain_express(&self, priority: Priority) -> bool {
-        // One conduit: the place sent the message's frame as it wrote it (`TxRoute::push`).
-        #[cfg(not(feature = "transport-qos"))]
-        {
-            let _ = priority;
-            false
-        }
-        #[cfg(feature = "transport-qos")]
-        {
-            if !self.tx.conduits.may_hold_open() {
-                return false;
+    /// The drains of [`Self::sent_ahead`], which spend one wait between them.
+    // Out of line: few messages have anything ahead of them.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "transport-qos",
+        wz_data_send
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn drain_ahead(
+        &self,
+        stage: DispatchStage,
+        route: &crate::transport_tx::TxRoute<'_, R>,
+        priority: Priority,
+        droppable: bool,
+        ahead: Option<Ahead>,
+        express: bool,
+    ) -> Option<u64> {
+        // A conduit's lock is held across its sender's wait for room, so a send that may not wait
+        // does not wait for it either: a control message or one behind it goes ahead only when it
+        // can drain every conduit it follows now, and is told there is no room otherwise.
+        #[cfg(feature = "alloc")]
+        let locks = !stage.probes();
+        #[cfg(not(feature = "alloc"))]
+        let locks = true;
+        let deadline = self.deadline_at(stage, droppable, priority == Priority::Control);
+        let mut wait = BatchWait::of_push(&deadline, route.links_wait());
+        let control = crate::transport_tx::TxConduits::<R>::conduit_index(Priority::Control);
+        if let Some(ahead) = ahead {
+            let of_control = matches!(ahead, Ahead::Control);
+            let drained =
+                route.drain_conduits(&|idx| (idx == control) == of_control, locks, &mut wait);
+            self.settle_drained(drained.sent.loses());
+            if !drained.every || drained.sent.keeps() {
+                return None;
             }
-            let band = crate::transport_tx::TxConduits::<R>::conduit_index(
-                self.conduit_priority(priority),
-            );
-            let route = self.route();
-            let drained = route.drain_conduits(&|idx| idx <= band, true);
-            // What this sends is of other senders' windows: a loss of it is settled and is no
-            // answer to the express message.
-            #[cfg(wz_bands_share_ring)]
-            {
-                let before = route.send_batches_before(self.conduit_priority(priority), true);
-                let _ = self.settle_drained(before.lost);
-            }
-            self.settle_drained(drained.lost)
         }
+        if express {
+            let drained = route.drain_ahead_of_express(priority, locks, &mut wait);
+            self.settle_drained(drained.sent.loses());
+            if drained.sent.keeps() {
+                return None;
+            }
+        }
+        Some(wait.spent_us())
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's
@@ -14312,7 +14358,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `DispatchStage::PROBE`).
     #[cfg(feature = "transport-batching")]
     fn try_flush_open_batch(&self) -> bool {
-        self.flush_open(false).every
+        self.flush_open(false, &mut BatchWait::keep()).every
     }
 
     /// zenoh-pico `zp_batch_start` parity — open a batching window: every
@@ -14350,14 +14396,68 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// A window whose link failed what it held is refused as the link that is not there
     /// ([`SendWireError::TransportUnavailable`]) where the session answers a failed write
     /// (`Self::answer_loss`), as zenoh-pico's flush answers its link's write; one that held
-    /// nothing writes nothing, and fails nothing, as pico's flush of an empty batch does.
+    /// nothing writes nothing, and fails nothing, as pico's flush of an empty batch does. One its
+    /// link has no room for waits as [`Self::batch_flush_after`] says, none of the wait over yet.
     pub fn batch_flush(&self) -> Result<(), SendWireError> {
+        Self::told_of_window(self.batch_flush_after(0, u64::MAX))
+    }
+
+    /// [`Self::batch_flush`] of a caller that waited `spent_us` for the link's room before it. What
+    /// the window holds was answered as sent, so it waits for that room as its messages do
+    /// ([`BatchWait::of_queue`]): up to the queue's `wait_before_close_us` where one of them may not
+    /// be dropped, and to its `wait_before_drop_us` where every one may, and no longer than
+    /// `at_most_us` in all. A link whose sends wait in their call waits here. On any other a window
+    /// with some of that wait left is answered [`WindowSent::kept`] and holds what it had no room for,
+    /// for its caller to wait with nothing held and ask again; past the wait it is given up, counted
+    /// as its messages' loss and answered as one its link failed.
+    pub fn batch_flush_after(
+        &self,
+        spent_us: u64,
+        at_most_us: u64,
+    ) -> Result<WindowSent, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            self.answer_loss(self.flush_open_batch())
+            Ok(self.flush_window(spent_us, at_most_us))
         }
         #[cfg(not(feature = "transport-batching"))]
-        Err(SendWireError::FeatureDisabled)
+        {
+            let _ = (spent_us, at_most_us);
+            Err(SendWireError::FeatureDisabled)
+        }
+    }
+
+    /// The drain of the window its caller asked for, and what that is answered: a loss as
+    /// [`Self::answer_loss`] says, and whatever a link that ended loses as a message that may not be
+    /// dropped, as one that may be is lost with its link then, and not dropped.
+    #[cfg(feature = "transport-batching")]
+    #[inline(never)]
+    fn flush_window(&self, spent_us: u64, at_most_us: u64) -> WindowSent {
+        let mut wait = BatchWait::of_queue(&self.params.tx_queue, spent_us).within(at_most_us);
+        let sent = self.flush_open(true, &mut wait).sent;
+        if !sent.loses() {
+            return sent;
+        }
+        if self.answer_loss(true).is_ok() {
+            return sent.but_lost();
+        }
+        if self.link.tx.transport_available.is_open() {
+            sent
+        } else {
+            sent.with(WindowSent::lost(true))
+        }
+    }
+
+    /// The answer of a flush or a stop whose caller asks no more than whether what the window held
+    /// left ([`Self::batch_flush`]).
+    fn told_of_window(sent: Result<WindowSent, SendWireError>) -> Result<(), SendWireError> {
+        let sent = sent?;
+        if sent.loses() {
+            Err(SendWireError::TransportUnavailable)
+        } else if sent.keeps() {
+            Err(SendWireError::NoRoom)
+        } else {
+            Ok(())
+        }
     }
 
     /// zenoh-pico `zp_batch_stop` parity — close the batching window and
@@ -14378,11 +14478,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a conduit a sender holds, which the link's flush skips, so the window is
     /// empty when this returns.
     ///
-    /// Refused as a flush is where the link failed what the window held.
+    /// Refused as a flush is where the link failed what the window held, or has no room for it.
     pub fn batch_stop(&self) -> Result<(), SendWireError> {
+        Self::told_of_window(self.batch_stop_after(0, u64::MAX))
+    }
+
+    /// [`Self::batch_stop`] of a caller that waited `spent_us` for the link's room before it, and
+    /// waits `at_most_us` in all, as [`Self::batch_flush_after`] says. The window is closed whatever
+    /// this answers: what it holds still leaves ahead of the next message of its conduit, or by this
+    /// asked again.
+    pub fn batch_stop_after(
+        &self,
+        spent_us: u64,
+        at_most_us: u64,
+    ) -> Result<WindowSent, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            let mut lost = false;
+            let mut sent = WindowSent::WHOLE;
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
@@ -14391,12 +14503,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                             link.tx_staged();
                         }
                     }
-                    lost = self.flush_open_batch();
+                    sent = self.flush_window(spent_us, at_most_us);
                 });
-            self.answer_loss(lost)
+            Ok(sent)
         }
         #[cfg(not(feature = "transport-batching"))]
-        Err(SendWireError::FeatureDisabled)
+        {
+            let _ = (spent_us, at_most_us);
+            Err(SendWireError::FeatureDisabled)
+        }
     }
 
     /// Announce the group this binding's link sends to with the JOIN that states `params` and the
@@ -14451,7 +14566,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
     /// handshake offers a group's compression or its conduits, and its members read every datagram of
-    /// the link as the parameters say, the first among them.
+    /// the link as the parameters say, the first among them. Its conduits keep no batch the link
+    /// refused, which no walk offers again.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-join",
@@ -14461,8 +14577,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     #[inline(always)]
     fn settle_group(&self, params: &crate::multicast_params::MulticastParams) {
-        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
+        #[cfg(any(
+            feature = "transport-compression",
+            feature = "transport-qos",
+            wz_group_keeps_none
+        ))]
         if !self.is_established() {
+            #[cfg(wz_group_keeps_none)]
+            self.tx.conduits.keeps_none();
             #[cfg(feature = "transport-compression")]
             {
                 self.fact_is_compression(|compresses| *compresses = params.compression);
@@ -14574,13 +14696,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let named = false;
         let stage = DispatchStage::of_group(ask, named);
         let sent = self.dispatch_network_message_in(stage, message);
-        #[cfg(all(feature = "transport-batching", feature = "codec-push"))]
-        let sent = match sent {
-            Ok(Dispatched::Sent) if message.outbound.qos.is_express() => self
-                .flush_express(message.outbound.conduit.priority)
-                .map(|()| Dispatched::Sent),
-            sent => sent,
-        };
         match sent {
             Ok(Dispatched::Sent) => return PushOutcome::Pushed,
             Err(SendWireError::Codec(refused)) => return PushOutcome::Refused(refused),
@@ -14883,16 +14998,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// few frames as hold them. The link that has no room for one of those frames refuses the message
     /// that filled it and every one after it, and what the frame held is no loss: its sender, who was
     /// answered that each went, says all of them again. Without `room` it refuses them from the
-    /// first. What was open before leaves ahead of it. A window the caller keeps open takes the
+    /// first. What was open before leaves ahead of it, and where that finds no room it stays open and
+    /// the window refuses from the first too. A window the caller keeps open takes the
     /// messages itself.
     #[cfg(wz_told_window)]
     pub fn begin_told_window(&self, room: bool) {
         if !self.tx.conduits.caller_window_open() {
-            self.flush_open_batch();
-            self.tx.conduits.begin_told();
-            if !room {
-                self.tx.conduits.refuse_told();
-            }
+            let before = self.flush_open(true, &mut BatchWait::keep());
+            self.tx.conduits.begin_told(room && !before.sent.keeps());
         }
     }
 
@@ -15162,10 +15275,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::dispatch_push`] for the sends that build the Push they name themselves
-    /// ([`Self::send_push_literal`] and its kin), then the drain of an `express` one
-    /// ([`Self::flush_if_express`]): a Push the link's egress gate refuses is not sent, and
-    /// answers as one that was, as [`Self::send_network_message_qos`] answers it; one it gives a
-    /// QoS of its own is sent on that QoS's band and drained as its express flag says.
+    /// ([`Self::send_push_literal`] and its kin): a Push the link's egress gate refuses is not sent,
+    /// and answers as one that was, as [`Self::send_network_message_qos`] answers it; one it gives a
+    /// QoS of its own is sent on that QoS's band, and at once where its express flag says so.
     #[cfg(feature = "codec-push")]
     #[cfg(feature = "alloc")]
     fn dispatch_own_push(
@@ -15173,10 +15285,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         push: crate::wire::PushOwned,
         reliable: bool,
-        express: bool,
     ) -> Result<(), SendWireError> {
         #[cfg(wz_egress_qos)]
-        let (mut push, mut priority, mut express) = (push, priority, express);
+        let (mut push, mut priority) = (push, priority);
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
             let facts = crate::judged::JudgedFacts::of_push(&push, reliable);
@@ -15188,12 +15299,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     crate::declare_ext_qos::set_push_qos(&mut push, qos)
                         .map_err(SendWireError::Codec)?;
                     priority = qos.priority();
-                    express = qos.is_express();
                 }
             }
         }
-        self.dispatch_push(priority, push, reliable)?;
-        self.flush_if_express(priority, express)
+        self.dispatch_push(priority, push, reliable)
     }
 
     /// [`Self::dispatch_push`] at a given stage, borrowing the message: a probe that finds no
@@ -15322,10 +15431,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// arms on the transport tag.
     ///
     /// B5b-2 inhabits the Push arm (the publish data plane): `dispatch_push`
-    /// mints the SN, frames, and batch-absorbs; then `express` drains the open
-    /// batch window (the `Self::flush_if_express` parity, lifted here
-    /// so a publish that routes through the seam stays transport-agnostic — it
-    /// no longer reaches into the unicast action bundle for the flush). R311mu
+    /// mints the SN, frames, and batch-absorbs, and one whose QoS is express
+    /// leaves with the batch it joined. R311mu
     /// (B5b-2b-2) added the Request arm (the z_get initiator path; a Query
     /// carries no express window). R311mw (B5b-2b-3) added the Declare arm (the
     /// liveliness-token declare / undeclare path; a Declare carries no express
@@ -15377,7 +15484,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// `priority` and `express` are what they are for the dispatch arms behind it: the Push arm
     /// reads `priority`, a Request and a Response read the priority off their own QoS extension,
-    /// and `express` drains the open batch window after a Push.
+    /// and `express` is what the link's egress gate is asked with. That a message leaves its batch at
+    /// once is read off its own QoS, as upstream's pipeline reads it
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express() {`).
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -15714,6 +15823,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared> {
+        // The Push carries its express bit, which the send reads off its QoS.
+        let _ = express;
         let encoded = push.encoded();
         #[cfg(feature = "session-extshm")]
         if encoded.carries_shared_memory() {
@@ -15738,15 +15849,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ),
         );
         match ended {
-            Ok(Dispatched::Sent) => {
-                #[cfg(feature = "transport-batching")]
-                if express {
-                    self.flush_express(priority).map_err(UnsentShared::Failed)?;
-                }
-                #[cfg(not(feature = "transport-batching"))]
-                let _ = express;
-                Ok(())
-            }
+            Ok(Dispatched::Sent) => Ok(()),
             Ok(Dispatched::NoRoom) => Err(UnsentShared::NoRoom),
             #[cfg(feature = "transport-fragmentation")]
             Ok(Dispatched::Chain) => Err(UnsentShared::Chain),
@@ -15884,15 +15987,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return self.send_network_message_qos(other, reliable, express, priority);
             }
         };
-        let sent = self.send_push_owned_at(stage, &push, reliable, express, priority);
+        let sent = self.send_push_owned_at(stage, &push, reliable, priority);
         // Held to here, and not dropped where it was last read, so that the room stays promised
-        // until the frame and its flush are on the link.
+        // until the frame is on the link.
         drop(room);
         sent.map(|_| ())
     }
 
-    /// Send `push` at `stage`, under room its sender holds or the rest of a chain it is back for,
-    /// with its flush where it is `express`.
+    /// Send `push` at `stage`, under room its sender holds or the rest of a chain it is back for.
     #[cfg(feature = "codec-push")]
     #[cfg(feature = "alloc")]
     fn send_push_owned_at(
@@ -15900,7 +16002,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         push: &crate::wire::PushOwned,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<Dispatched, SendWireError> {
         // The handoff transaction is opened before the message is built and given back when it
@@ -15908,13 +16009,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-extshm")]
         let transaction = self.open_shm_tx_push(push, reliable, priority);
         let sent = self.dispatch_push_at(stage, priority, push, reliable);
-        #[cfg(feature = "transport-batching")]
-        let sent = match sent {
-            Ok(left) if express => self.flush_express(priority).map(|()| left),
-            sent => sent,
-        };
-        #[cfg(not(feature = "transport-batching"))]
-        let _ = express;
         #[cfg(feature = "session-extshm")]
         if let (Ok(Dispatched::Sent), Some(transaction)) = (&sent, transaction) {
             transaction.commit();
@@ -16177,8 +16271,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         room: &mut FramesRoom,
     ) -> Result<Probed, SendWireError> {
+        // The Push carries its express bit, which the send reads off its QoS.
+        let _ = express;
         let stage = self.promised_stage(room);
-        let sent = self.send_push_owned_at(stage, msg, reliable, express, priority);
+        let sent = self.send_push_owned_at(stage, msg, reliable, priority);
         drop(room.permit.take());
         sent.map(Probed::of)
     }
@@ -16486,19 +16582,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // depends on which arms compile: the unused-import failure class is
         // unrepresentable here regardless of the fn-gate / arm-gate skew.
         match msg {
-            // Push data-plane arm (B5b-2): mint SN + frame + batch-absorb,
-            // then `express` drains the open batch window (the
-            // flush_if_express parity).
+            // Push data-plane arm (B5b-2): mint SN + frame + batch-absorb. An express one takes its
+            // conduit's open batch with it, by the bit of its own QoS.
             #[cfg(feature = "codec-push")]
             crate::network_message::NetworkMessage::Push(push) => {
-                self.dispatch_push(priority, *push, reliable)?;
-                #[cfg(feature = "transport-batching")]
-                if express {
-                    self.flush_express(priority)?;
-                }
-                #[cfg(not(feature = "transport-batching"))]
                 let _ = express;
-                Ok(())
+                self.dispatch_push(priority, *push, reliable)
             }
             // Request arm (R311mu, B5b-2b-2): the z_get initiator path. A
             // Query carries no express batch window — `dispatch_request`
@@ -16862,7 +16951,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             #[cfg(feature = "key-wire-forms")]
             if self.with_facts(|facts| {
-                facts.link_keys.naming() != crate::shared_key_ids::KeyNaming::Declared
+                facts.link_keys.naming()
+                    != crate::shared_key_ids::KeyNaming(crate::policy::KeyWireForm::Declared)
             }) {
                 return false;
             }
@@ -16996,16 +17086,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // and `commons/zenoh-protocol/src/network/mod.rs` @ `NetworkBodyRef::Request(msg) => msg.ext_qos.is_express(),`,
         // and an express message leaves its batch at once
         // (`io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express() {`).
-        #[cfg(feature = "transport-batching")]
-        let qos = crate::declare_ext_qos::read_request_qos(request);
-        let ended = crate::owned_send::request(request, reliable, class, |message| {
+        crate::owned_send::request(request, reliable, class, |message| {
             self.dispatch_network_message_at(stage, message)
-        })?;
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority())?;
-        }
-        Ok(ended)
+        })
     }
 
     /// See [`Self::dispatch_push`]. The linkstate-peer query RETURN path: a
@@ -17024,9 +17107,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::dispatch_response`] at a stage, borrowing the message so that a probe that finds
-    /// no room leaves it whole with the caller (see `Self::try_send_network_message_qos`). The
-    /// express flush follows only a response that left. Its sender is told of its loss as `told`
-    /// says.
+    /// no room leaves it whole with the caller (see `Self::try_send_network_message_qos`). Its
+    /// sender is told of its loss as `told` says.
     #[cfg(feature = "codec-response")]
     #[cfg(feature = "alloc")]
     fn dispatch_response_at(
@@ -17047,21 +17129,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // was `Priority::DEFAULT` for every reply, so a `RealTime` query was
         // answered in the `Data` band. A non-QoS session still clamps the band
         // downstream.
-        #[cfg(feature = "transport-batching")]
-        let qos = crate::declare_ext_qos::read_response_qos(response);
-        let ended = crate::owned_send::response(response, reliable, class, |message| {
+        crate::owned_send::response(response, reliable, class, |message| {
             self.dispatch_answer(
                 stage,
                 crate::transport_tx::OutboundMessage { told, ..message },
             )
-        })?;
-        // Express drains the open batch window, as the Push arm does for an
-        // express publish; only after a response that left.
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() && ended == Dispatched::Sent {
-            self.answer_loss_as(told, self.drain_express(qos.priority()))?;
-        }
-        Ok(ended)
+        })
     }
 
     /// See [`Self::dispatch_push`].
@@ -17182,25 +17255,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.key_sent(key);
         }
         sent
-    }
-
-    /// R311jp — express short-circuit, zenoh-pico parity: an
-    /// express-flagged message is encoded into the open batch like any
-    /// other, then the whole frame is flushed immediately (`tx.c`
-    /// `_z_transport_tx_get_express_status` arm calls
-    /// `_z_transport_tx_flush_buffer` right after the encode).
-    /// [`Self::dispatch_own_push`] calls this after its dispatch, with the
-    /// flag of the QoS the Push left with. `priority` is the band the sender
-    /// dispatched on; the drain is `Self::flush_express`'s.
-    #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    fn flush_if_express(&self, priority: Priority, express: bool) -> Result<(), SendWireError> {
-        #[cfg(feature = "transport-batching")]
-        if express {
-            return self.flush_express(priority);
-        }
-        #[cfg(not(feature = "transport-batching"))]
-        let _ = (priority, express);
-        Ok(())
     }
 
     /// R239 — outbound `Request.request_id` generator. Returns the
@@ -17620,7 +17674,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             class,
             encode,
         );
-        Some(self.send_push_message(&message, send.express, ask))
+        Some(self.send_push_message(&message, ask))
     }
 
     /// `meta` as this link or group sends a publication of `key`, `kind` and `value` with it: without
@@ -17723,15 +17777,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         }
         let SendAs {
-            reliable,
-            express,
-            priority,
+            reliable, priority, ..
         } = send;
         #[cfg(feature = "session-extshm")]
         let transaction = self.open_shm_tx_push(push, reliable, priority);
         let class = self.outbound_push_class(push);
         let sent = crate::owned_send::push(push, priority, reliable, class, |message| {
-            self.send_push_message(&message, express, PutAsk::Asked(how))
+            self.send_push_message(&message, PutAsk::Asked(how))
         });
         #[cfg(feature = "session-extshm")]
         if let Some(transaction) = transaction.filter(|_| sent == Ok(Probed::Sent)) {
@@ -17742,15 +17794,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The one body below every Push, one its form was judged for ([`Self::put_by`]), an owned one
     /// ([`Self::send_owned_put`]) and one a take kept ([`Self::send_kept`]): `message` handed by address to the transport's one send of a
-    /// network message, at the stage `ask` names, as [`Self::put_by`] says, and flushed at once
-    /// when `express`. Laid in its caller, whose frame a message its link takes leaves by alone;
-    /// what any other answer asks is [`Self::push_unsent`]'s.
+    /// network message, at the stage `ask` names, as [`Self::put_by`] says. Laid in its caller, whose
+    /// frame a message its link takes leaves by alone; what any other answer asks is
+    /// [`Self::push_unsent`]'s.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
     fn send_push_message(
         &self,
         message: &crate::transport_tx::OutboundMessage<'_>,
-        express: bool,
         ask: PutAsk,
     ) -> Result<Probed, SendWireError> {
         // The Push enters the chokepoint itself, asking for room as the session's owner named for
@@ -17759,29 +17810,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sent = self.dispatch_network_message_in(stage, message);
         // A send that ends in its call asked the one way there is, and is sent once.
         if R::SENDS_END_IN_CALL || matches!(sent, Ok(Dispatched::Sent)) {
-            let left = sent?;
-            self.push_left(message, express)?;
-            return Ok(Probed::of(left));
+            return sent.map(Probed::of);
         }
-        self.push_unsent(message, express, ask, asked, sent)
-    }
-
-    /// What follows a Push its link answered, sent `express`: its conduit drained
-    /// ([`Self::flush_express`]), and nothing of any other.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
-    #[inline(always)]
-    fn push_left(
-        &self,
-        message: &crate::transport_tx::OutboundMessage<'_>,
-        express: bool,
-    ) -> Result<(), SendWireError> {
-        #[cfg(feature = "transport-batching")]
-        if express {
-            return self.flush_express(message.outbound.conduit.priority);
-        }
-        #[cfg(not(feature = "transport-batching"))]
-        let _ = (message, express);
-        Ok(())
+        self.push_unsent(message, ask, asked, sent)
     }
 
     /// A Push asked as `ask` whose first send ([`Self::send_push_message`]), which asked for room
@@ -17794,7 +17825,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn push_unsent(
         &self,
         message: &crate::transport_tx::OutboundMessage<'_>,
-        express: bool,
         ask: PutAsk,
         mut asked: RoomAsk,
         mut sent: Result<Dispatched, SendWireError>,
@@ -17810,7 +17840,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => {
                         Err(self.refused_for_room())
                     }
-                    sent => sent.and_then(|left| self.push_left(message, express).map(|()| left)),
+                    sent => sent,
                 };
                 match (left, ask) {
                     #[cfg(feature = "transport-fragmentation")]
@@ -17857,7 +17887,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let conduit = put.message.outbound.conduit;
             let send = SendAs {
                 reliable: conduit.reliable,
-                express: put.express,
+                express: put.message.outbound.qos.is_express(),
                 priority: conduit.priority,
             };
             self.send_put(put.parts.key, parts, send, how)
@@ -17875,7 +17905,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ..*message
                 }
             };
-            Some(self.send_push_message(message, put.express, PutAsk::Asked(how)))
+            Some(self.send_push_message(message, PutAsk::Asked(how)))
         }
     }
 
@@ -17990,8 +18020,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let ask = PutAsk::Asked(PushAsk::Send(ask));
         written.with_message(bytes, |message| {
-            self.send_push_message(message, written.send.express, ask)
-                .map(|_| ())
+            self.send_push_message(message, ask).map(|_| ())
         })
     }
 
@@ -18141,8 +18170,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         let mut push = build_push_literal(keyexpr_suffix, value)?;
                         crate::declare_ext_qos::set_push_qos(&mut push, qos)
                             .map_err(SendWireError::Codec)?;
-                        self.dispatch_push(qos.priority(), push, reliable)?;
-                        return self.flush_if_express(qos.priority(), qos.is_express());
+                        return self.dispatch_push(qos.priority(), push, reliable);
                     }
                 }
             }
@@ -18179,8 +18207,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", not(feature = "tx-lend-only")))]
         {
             let push = build_push_literal(keyexpr_suffix, value)?;
-            self.dispatch_own_push(priority, push, reliable, false)?;
-            Ok(())
+            self.dispatch_own_push(priority, push, reliable)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -18450,8 +18477,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_aliased(mapping_id, suffix, value)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
         {
@@ -18500,8 +18526,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_literal(keyexpr_suffix)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -18527,8 +18552,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_aliased(mapping_id, suffix)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
         {
@@ -18555,8 +18579,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_literal_with_meta(keyexpr_suffix, value, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -18578,8 +18601,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_aliased_with_meta(mapping_id, suffix, value, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -18603,8 +18625,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_literal_with_meta(keyexpr_suffix, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -18626,8 +18647,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_aliased_with_meta(mapping_id, suffix, meta)?;
-            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
-            Ok(())
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -21234,13 +21254,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::extbound::InterestSent;
         cfg!(all(feature = "declare-interest", feature = "alloc"))
             && self.meets_remote_as_peer_hat() == Some(true)
-            && self.carries_interest(InterestSent::Final)
-            && self.carries_interest(InterestSent::Ask {
-                current: true,
-                future: true,
-                entities: true,
-                tokens: true,
-            })
+            && [
+                InterestSent::Final,
+                InterestSent::Ask {
+                    current: true,
+                    future: true,
+                    entities: true,
+                    tokens: true,
+                },
+            ]
+            .into_iter()
+            .all(|sent| self.carries_interest(sent))
     }
 
     /// Ask the peer of this link for the key it declared under `number`, under `interest_id`
@@ -21486,7 +21510,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // constant, and the link lends a slot of this size. A query the writer refuses counts as
         // zero and is refused by the encode below with its own error.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let ended = self.dispatch_network_message_at(
+        self.dispatch_network_message_at(
             DispatchStage::FRESH,
             crate::transport_tx::OutboundMessage::query(
                 qos,
@@ -21499,14 +21523,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     writer.write_wire(out)
                 }),
             ),
-        )?;
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority())?;
-        }
-        #[cfg(not(feature = "transport-batching"))]
-        let _ = ended;
-        Ok(())
+        )
+        .map(|_| ())
     }
 
     /// The owned `Request` of `parts`, sent where [`Self::send_get_parts`] does not write it
@@ -21754,10 +21772,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .map(|_| ());
         #[cfg(feature = "tx-kept-chain")]
         self.set_chain_sender(named);
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() {
-            return sent.and(self.flush_express(qos.priority()));
-        }
         sent
     }
 
@@ -22399,7 +22413,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         return;
                     }
                     #[cfg(feature = "transport-batching")]
-                    self.flush_open_batch();
+                    let _ = self.flush_open(true, &mut BatchWait::keep());
                     #[cfg(all(feature = "codec-frame", wz_data_send))]
                     if crate::sn::GAPS_ARE_REACTED_TO {
                         if let Some(repeated) = self.send_repeated_number() {
@@ -24467,7 +24481,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         // what it holds. A link that leaves an aggregate leaves the window to the links that stay.
         #[cfg(feature = "transport-batching")]
         if alone {
-            let _ = a.flush_open(false);
+            let _ = a.flush_open(false, &mut BatchWait::give_up());
         }
         #[cfg(not(feature = "transport-batching"))]
         let _ = alone;
