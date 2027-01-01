@@ -155,6 +155,17 @@ mod host {
         short: Short,
     }
 
+    /// What the puts of a case came to.
+    struct Came {
+        answers: Vec<Result<usize, FanoutError>>,
+        /// How often each left whole.
+        left: Vec<usize>,
+        /// How many messages the session counted lost, where the build counts them.
+        lost: Option<u64>,
+        /// The first put whose call left a chain of its own on the group.
+        kept: Option<usize>,
+    }
+
     impl Case {
         fn every() -> Vec<Self> {
             let mut shorts = Vec::new();
@@ -181,8 +192,8 @@ mod host {
             every
         }
 
-        /// Make the case's puts, and tell what is wrong with them and how many were refused.
-        fn run(self) -> (Option<String>, usize) {
+        /// Make the case's puts.
+        fn made(self) -> Came {
             let (sim, member) = open_filling(0xd6, |_| {});
             if self.steps {
                 member.driven_by_program();
@@ -226,6 +237,7 @@ mod host {
                 filter
             });
             let marks = marks(SHORT + 2);
+            let kept = std::cell::Cell::new(None);
             let put = |nth: usize| -> Result<usize, FanoutError> {
                 let bytes = value(&marks[nth], self.bytes);
                 let said = match filter {
@@ -236,10 +248,9 @@ mod host {
                     },
                 };
                 #[cfg(all(wz_face_places, wz_send_waits))]
-                assert!(
-                    !member.groups_keep_a_calls_chain(),
-                    "{self:?}: put {nth}, answered {said:?}, left a chain no one comes back for"
-                );
+                if kept.get().is_none() && member.groups_keep_a_calls_chain() {
+                    kept.set(Some(nth));
+                }
                 said
             };
             #[cfg(feature = "link-facts")]
@@ -280,20 +291,45 @@ mod host {
             turn(5);
             turn(5);
             let left = left_whole(&read_all(&mut reader), &marks);
+            #[cfg(feature = "link-facts")]
+            let lost = Some(lost() - before);
+            #[cfg(not(feature = "link-facts"))]
+            let lost = None;
+            SessionDrive::close(&*member);
+            Came {
+                answers,
+                left,
+                lost,
+                kept: kept.get(),
+            }
+        }
+
+        /// What is wrong with the case's puts, and how many were refused.
+        fn run(self) -> (Option<String>, usize) {
+            let Came {
+                answers,
+                left,
+                lost,
+                kept,
+            } = self.made();
             let ledger = Ledger {
                 answers: &answers,
                 left: &left,
                 droppable: self.droppable,
-                #[cfg(feature = "link-facts")]
-                lost: Some(lost() - before),
-                #[cfg(not(feature = "link-facts"))]
-                lost: None,
+                lost,
             };
-            let fault = ledger.fault().or_else(|| {
-                let control = (left[0], left[SHORT + 1]) != (1, 1);
-                control.then(|| format!("CONTROL: answers {answers:?}, left {left:?}"))
-            });
-            SessionDrive::close(&*member);
+            let fault = ledger
+                .fault()
+                .or_else(|| {
+                    let control = (left[0], left[SHORT + 1]) != (1, 1);
+                    control.then(|| format!("CONTROL: answers {answers:?}, left {left:?}"))
+                })
+                .or_else(|| {
+                    kept.map(|nth| {
+                        let said = &answers[nth];
+                        format!("put {nth}, answered {said:?}, left a chain no one comes back for")
+                    })
+                });
             let refused = answers.iter().filter(|said| said.is_err()).count();
             (fault.map(|fault| format!("{self:?}: {fault}")), refused)
         }
@@ -322,6 +358,33 @@ mod host {
             "{} faults:\n{}",
             wrong.len(),
             wrong.join("\n")
+        );
+    }
+
+    /// A droppable put of several fragments that its group's full socket takes a part of, with a JOIN due
+    /// meanwhile, is over for the group as it is dropped: once the socket has room the next put is
+    /// answered as sent and leaves. CONTROL: some put was dropped. Turned red by a put's chain left on
+    /// the group as its call returns (`GroupTx::asks_no_more`) behind a JOIN no message goes before.
+    #[test]
+    fn a_droppable_put_cut_behind_a_join_leaves_its_group_to_the_next() {
+        let (mut stopped, mut dropped) = (Vec::new(), 0);
+        let behind_a_join = Case::every()
+            .into_iter()
+            .filter(|case| case.droppable && case.join_due && !case.steps && case.bytes == 12_000);
+        for case in behind_a_join {
+            let Came { answers, left, .. } = case.made();
+            let refused = Err(FanoutError::HeldConduit);
+            dropped += answers.iter().filter(|said| **said == refused).count();
+            if answers[SHORT + 1] != Ok(0) || left[SHORT + 1] != 1 {
+                stopped.push(format!("{case:?}: answers {answers:?}, left {left:?}"));
+            }
+        }
+        assert!(dropped > 0, "CONTROL: some put was dropped");
+        assert!(
+            stopped.is_empty(),
+            "the group took no put more in {} cases:\n{}",
+            stopped.len(),
+            stopped.join("\n")
         );
     }
 }
