@@ -2631,34 +2631,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "threads")]
     #[inline(always)]
     fn take_held(&mut self) -> Option<super::CoreGuard<'a, L, C, Abi>> {
-        let held = self.held.take();
-        if held.is_some() {
-            self.tells_run(false);
-        }
-        held
-    }
-
-    /// Tell the publishes of other threads whether the hold this thread has is one of a run of
-    /// declarations, which waits on nothing and is let go of for a thread asleep on it
-    /// (`Session::live_to_publish`): told under the hold, and taken back before it is let go of.
-    /// Only a build whose droppable publish asks the faces for room behind another hold reads it.
-    #[cfg(feature = "threads")]
-    #[inline(always)]
-    fn tells_run(&self, run: bool) {
-        #[cfg(all(feature = "push", feature = "tx-held-wait", not(wz_session_turns)))]
-        self.engine.declares_run.store(run, Ordering::Relaxed);
-        #[cfg(not(all(feature = "push", feature = "tx-held-wait", not(wz_session_turns))))]
-        let _ = run;
-    }
-
-    /// Begin the dispatch of a Declare under the hold its record took (`Self::tells_run`).
-    #[cfg(feature = "declare")]
-    #[inline(always)]
-    fn begin_declare(&self) {
-        #[cfg(feature = "threads")]
-        if self.in_take {
-            self.tells_run(true);
-        }
+        self.held.take()
     }
 
     /// End `held`, the hold a Declare was dispatched under and that called nothing of the program.
@@ -2687,7 +2660,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let tells = false;
         if !self.in_take || tells || held.is_awaited() {
             cold_path();
-            self.tells_run(false);
             self.engine.end_declared(held, quiet);
             return;
         }
@@ -2702,7 +2674,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         }
         cold_path();
-        self.tells_run(false);
         let owed = held.let_go_telling();
         self.engine.end_gets(ended);
         self.engine.tell_matching(owed);
@@ -2762,8 +2733,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !held.0.verdicts_stand() || held.0.matching.owed() {
             self.let_go();
             self.take_again();
-        } else {
-            self.tells_run(false);
         }
     }
 
@@ -5002,7 +4971,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
     ) -> bool {
-        self.begin_declare();
         let came = self.engine.dispatch_declare(
             core,
             &self.records,
@@ -5100,7 +5068,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
-        self.begin_declare();
         #[cfg(test)]
         self.engine.takes.record_entries[RecordKind::Declare as usize]
             .fetch_add(1, Ordering::Relaxed);
@@ -5341,8 +5308,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = held.take() else {
             return moved;
         };
-        #[cfg(feature = "threads")]
-        self.tells_run(false);
         #[cfg(feature = "liveliness-get")]
         let face = self.records.face;
         match room.lent {
@@ -7155,7 +7120,7 @@ fn sent_of(took: bool) -> super::owed::Sent {
 
 /// The place the take that decides a publish holds (`FaceTx::deciding`): no row's, so, where the
 /// take reads who holds the session, behind a send on any row, a group's among them, it tries the
-/// session again once that send is done (`Holder::room` answering it `Room::Free`) and is dropped
+/// session again once that send is done (`Holder::behind` answering it `Behind::TryAgain`) and is dropped
 /// on no face, and no face is asked for its room on its behalf; the publish meets each row's own place after the take, where it is
 /// dropped on that row alone if at all. Past every face's place, and below the marks of the
 /// holders that send on no face.
@@ -9331,7 +9296,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     }
 
     /// The place of the face a publish's leg holds alone, which a droppable leg that finds the
-    /// session held answers for (`LinkRooms::for_held`); `None` for a hold that reaches every
+    /// session held answers for (`Holder::behind`); `None` for a hold that reaches every
     /// face.
     #[cfg(all(feature = "push", wz_face_places))]
     pub(super) fn leg_place(&self) -> Option<usize> {
@@ -11517,7 +11482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// The links of the session, held for a wait that names their sockets with nothing of the session held.
-#[cfg(any(wz_waits_beside, all(feature = "push", wz_face_sets)))]
+#[cfg(any(wz_waits_beside, wz_behind_waiters))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> LinkHolds
     for Session<L, C, Abi>
 {
@@ -19458,7 +19423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(SessionClosed);
         };
         // Marked as a holder that holds no send, so a droppable publish that finds the session
-        // held for the wait tries it again at once (`LinkRooms::for_held`).
+        // held for the wait tries it again at once (`Holder::behind`).
         let waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
         let core = &mut held.0;
         let now_us = core.now_us();
@@ -21269,7 +21234,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 looks
             };
             // Marked as a holder that holds no send, so a droppable publish that finds the session
-            // held for the wait tries it again at once (`LinkRooms::for_held`).
+            // held for the wait tries it again at once (`Holder::behind`).
             _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
             let core = &mut held.0;
             // A move of the links made after the due above was read, which the look after this wait
@@ -32883,14 +32848,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a put whose one wait is `wait` has left of it for the next group it is sent on, as for a
-    /// link (`SendWait::left_in_turn`): `None` for one that may not be dropped.
-    #[cfg(all(
-        wz_waits_in_turn,
-        feature = "group",
-        feature = "multicast-beside-unicast"
-    ))]
+    /// link (`SendWait::left_in_turn`): `None` for one that may not be dropped, and for the one send
+    /// of a session whose transport is its one group, which has its whole wait unless the put waited
+    /// for its turn.
+    #[cfg(wz_groups_in_turn)]
     fn left_for_a_group(&self, wait: Option<&super::room_wait::SendWait>) -> Option<u64> {
-        wait?.left_in_turn(self.wait_before_drop_us, || self.due.now_us())
+        let wait = wait?;
+        if !cfg!(feature = "multicast-beside-unicast") && !wait.has_begun() {
+            return None;
+        }
+        wait.left_in_turn(self.wait_before_drop_us, || self.due.now_us())
     }
 
     /// How a put on a group's row whose sends share a lock asks for the group's room, once: waiting
@@ -32917,9 +32884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: GroupPut<'_>,
         reached: Option<super::filter_scope::GroupPlaces>,
-        #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))] wait: Option<
-            &super::room_wait::SendWait,
-        >,
+        #[cfg(wz_groups_in_turn)] wait: Option<&super::room_wait::SendWait>,
     ) -> GroupsSent {
         let mut sent = GroupsSent::NONE;
         #[cfg(feature = "multicast-beside-unicast")]
@@ -32934,9 +32899,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
-            #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+            #[cfg(wz_groups_in_turn)]
             let left_us = self.left_for_a_group(wait);
-            #[cfg(not(all(wz_waits_in_turn, feature = "multicast-beside-unicast")))]
+            #[cfg(not(wz_groups_in_turn))]
             let left_us = None;
             let leg = match row.site.hold_send(Waiter::Program) {
                 None => self.lost_group(row).unwrap_or(GroupsSent::MISSED),
@@ -33122,9 +33087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
-        #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))] wait: Option<
-            &super::room_wait::SendWait,
-        >,
+        #[cfg(wz_groups_in_turn)] wait: Option<&super::room_wait::SendWait>,
     ) -> GroupsSent {
         // A node's router sends its groups the session's puts once it holds them
         // (`Self::route_groups`).
@@ -33135,9 +33098,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sent = GroupsSent::NONE;
         let reached = core.groups_reached(&reach);
         for (at, row) in self.direct.group_rows() {
-            #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+            #[cfg(wz_groups_in_turn)]
             let left_us = self.left_for_a_group(wait);
-            #[cfg(not(all(wz_waits_in_turn, feature = "multicast-beside-unicast")))]
+            #[cfg(not(wz_groups_in_turn))]
             let left_us = None;
             sent.and_row(self.group_row_held(core, row, at, put, (reached, skip), left_us));
         }
@@ -33160,6 +33123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
+        #[cfg(wz_groups_in_turn)] wait: Option<&super::room_wait::SendWait>,
     ) -> GroupsSent {
         // As where groups lie beside the links.
         #[cfg(feature = "router")]
@@ -33170,13 +33134,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(row) = self.direct.get(at) else {
             return GroupsSent::NONE;
         };
+        #[cfg(wz_groups_in_turn)]
+        let left_us = self.left_for_a_group(wait);
+        #[cfg(not(wz_groups_in_turn))]
+        let left_us = None;
         self.group_row_held(
             core,
             row,
             at,
             put,
             (core.groups_reached(&reach), skip),
-            None,
+            left_us,
         )
     }
 

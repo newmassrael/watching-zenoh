@@ -1820,29 +1820,26 @@ fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
     });
 }
 
-/// A droppable put that finds the session held asks the group's socket for room as it asks a
-/// link's: the session's waits for room hold the group's, which answers congestion while the
-/// socket is full and room once it takes datagrams again.
-#[cfg(all(wz_held_waits, feature = "multicast-send-hold"))]
+/// The place of a session's one group in its table of faces, the first past the dial role's.
+#[cfg(all(wz_behind_waiters, wz_held_waits, feature = "multicast-send-hold"))]
+const GROUP_PLACE: usize = 1;
+
+/// A droppable put behind another's wait asks the group's socket for room as it asks a link's: the
+/// session's waits for room hold the group's, which answers none while the socket is full and room
+/// once it takes datagrams again.
+#[cfg(all(wz_behind_waiters, wz_held_waits, feature = "multicast-send-hold"))]
 #[test]
 fn a_held_session_asks_the_group_socket_for_room() {
-    use crate::engine::Room;
+    let takes = |member: &MemberEngine| member.rooms().takes_within(GROUP_PLACE, 1_000, member);
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
-        assert_eq!(
-            member.rooms().within(1_000, &*member),
-            Room::Free,
-            "CONTROL: a socket with room"
-        );
+        assert!(takes(&member), "CONTROL: a socket with room");
         sim.fill_group(GROUP_AT);
         // The put offers the socket its frame, which it refuses and the driver holds.
         put_with(&sim, &member, CongestionControl::Drop);
-        assert!(
-            matches!(member.rooms().within(1_000, &*member), Room::Congested(faces) if faces.len() == 1),
-            "the group's socket is the congestion, and the session's only face"
-        );
+        assert!(!takes(&member), "the group's socket takes none");
         sim.drain_group(GROUP_AT);
-        assert_eq!(member.rooms().within(1_000, &*member), Room::Free);
+        assert!(takes(&member), "it takes datagrams again");
         SessionDrive::close(&*member);
     });
 }
@@ -1852,6 +1849,7 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// group lost inside the wait. Turned red by a join placed over the socket the wait still names
 /// (`DirectIo::dial` asking no `LinkHeld::is_free`), or by one given up for good.
 #[cfg(all(
+    wz_behind_waiters,
     wz_held_waits,
     wz_waits_beside,
     feature = "multicast-send-hold",
@@ -1894,7 +1892,7 @@ fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
                 lost.set(Some(answer_on(&clock, &beside, CongestionControl::Drop).0));
             }
         });
-        let _ = member.rooms().within(1_000_000, &*member);
+        let _ = (member.rooms()).takes_within(GROUP_PLACE, 1_000_000, &*member);
         assert_eq!(
             lost.take(),
             Some(Err(FanoutError::LinkLost)),

@@ -775,15 +775,40 @@ fn main() {
     if one_link || in_place {
         println!("cargo:rustc-cfg=wz_links_wait");
     }
+    // Where a body waits for room with the session's send lock held: each link's send, where sends
+    // wait in place, and a put's leg on a group, which asks its room in its call under that lock
+    // (`direct::Session::group_ask`). Every such body is named here, and here alone.
+    let lock_held_in_room_wait = send_lock && (in_place || set("CARGO_FEATURE_GROUP"));
+    if lock_held_in_room_wait {
+        println!("cargo:rustc-cfg=wz_lock_held_in_room_wait");
+    }
+    // A droppable publish that finds the session, or its face's place, held by another send waits
+    // its `wait_before_drop` out (`tx-held-wait`): not where one thread runs the one link, whose
+    // send no other holds anything from.
+    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
+    if held_waits {
+        println!("cargo:rustc-cfg=wz_held_waits");
+    }
+    // Where the lock it finds held may be held by a send that waits for room, it waits for its turn
+    // in that lock's line, and has for its links and groups what the turn left of its one wait.
+    println!("cargo:rustc-check-cfg=cfg(wz_held_turns)");
+    let held_turns = pushes && held_waits && ((one_lock && takes_faces) || lock_held_in_room_wait);
+    if held_turns {
+        println!("cargo:rustc-cfg=wz_held_turns");
+    }
     // Where a put's sends end in their call on more than one link, each waits for its link's room in
     // turn, and one that may be dropped has for the next what is left of its one wait
     // (`SendWait::left_in_turn`).
     println!("cargo:rustc-check-cfg=cfg(wz_waits_in_turn)");
-    if pushes
-        && in_place
-        && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST"))
-    {
+    let groups_beside = set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST");
+    if pushes && in_place && (set("CARGO_FEATURE_LISTEN") || groups_beside || held_turns) {
         println!("cargo:rustc-cfg=wz_waits_in_turn");
+    }
+    // The same of each group a put is sent on under the lock its sends share, which every form asks
+    // for room in the call: of several groups, of one beside links, and of one alone behind a turn.
+    println!("cargo:rustc-check-cfg=cfg(wz_groups_in_turn)");
+    if pushes && set("CARGO_FEATURE_GROUP") && one_send_place && (held_turns || groups_beside) {
+        println!("cargo:rustc-cfg=wz_groups_in_turn");
     }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
@@ -801,13 +826,6 @@ fn main() {
     let place_turns = pushes && !one_lock && !one_send_place && (threads || takes_faces);
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
-    }
-    // Where a body waits for room with the session's send lock held: each link's send, where sends
-    // wait in place, and a put's leg on a group, which asks its room in its call under that lock
-    // (`direct::Session::group_ask`). Every such body is named here, and here alone.
-    let lock_held_in_room_wait = send_lock && (in_place || set("CARGO_FEATURE_GROUP"));
-    if lock_held_in_room_wait {
-        println!("cargo:rustc-cfg=wz_lock_held_in_room_wait");
     }
     // Where the faces share the session's send lock and no send waits for room with it held, a
     // droppable publish that finds that lock held waits for its turn on it the same way
@@ -1104,17 +1122,10 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_answers_unsent");
     }
-    // A droppable publish that finds the session, or its face's place, held by another send asks
-    // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no
-    // other holds anything from.
-    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
-    if held_waits {
-        println!("cargo:rustc-cfg=wz_held_waits");
-    }
     // A send waits for its link's room with nothing of the session held while another thread may take
     // the link apart: it names the link's socket under a hold of the link (`HeldLinks`), as a send and a
     // close name the socket a full group sends by.
-    let sleeps_on_link = threads && (window_waits || (pushes && held_waits));
+    let sleeps_on_link = threads && (window_waits || (behind_waiters && held_waits));
     // Such a wait on the room of one link (`LinkRooms::sleep_on`).
     if sleeps_on_link {
         println!("cargo:rustc-cfg=wz_sleeps_on_link");
