@@ -215,10 +215,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * While another thread's put waits for a peer's room,
  * one that may be dropped may be dropped there at once, and is then counted,
  * whatever wait is stated: only a build with tx-held-wait, under that policy,
- * has it wait out of its own wait_before_drop. That policy keeps its name and
- * its two values: a later library in which neither changes anything still reads
- * both, and says once in its log that the policy does nothing there.
- * A put so dropped on every link of
+ * has it wait out of its own wait_before_drop. A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
  * policy is on, and one dropped on a group where no link was there for it in any
  * peer (ZEXT_SEND_DROPPED, zext/publication.h). A thread the system stops amid its
