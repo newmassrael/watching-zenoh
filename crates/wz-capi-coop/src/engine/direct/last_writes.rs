@@ -125,7 +125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// close from inside a read, whose reader sits in the seat, leaves the groups' declarations, which
     /// end with the session.
     #[inline(always)]
-    pub(in crate::engine) fn write_rows_left(&self, given_us: u64) -> u64 {
+    pub(in crate::engine) fn write_rows_left(&self, given_us: u64, by: &mut HoldersWait) -> u64 {
         let writes = self.joins_any_group() || self.program_drives() || self.links_owe();
         if !writes {
             return given_us;
@@ -136,16 +136,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return given_us;
         }
         cold_path();
-        self.write_each_left(given_us)
+        self.write_each_left(given_us, by)
     }
 
     #[inline(never)]
-    fn write_each_left(&self, given_us: u64) -> u64 {
+    fn write_each_left(&self, given_us: u64, by: &mut HoldersWait) -> u64 {
         let mut wait = LinksWait::begun_at(self.read_out_clock_us(), given_us);
         loop {
             #[cfg(test)]
             self.takes.last_offers.fetch_add(1, Ordering::Relaxed);
-            self.offer_rows();
+            self.offer_rows(by);
+            // What is left is counted as its link goes, here or by the thread that kept the close waiting.
+            if by.is_spent() {
+                break;
+            }
             // What a group is owed no row says: it is looked at once.
             let looked = wait.looked || !self.joins_any_group();
             if looked && wait.groups == 0 && !self.links_owe() {
@@ -153,7 +157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(test)]
             self.takes.last_looks.fetch_add(1, Ordering::Relaxed);
-            match self.look_at_owed(&mut wait) {
+            match self.look_at_owed(&mut wait, by) {
                 NextLook::Now => {}
                 NextLook::After(us) => {
                     #[cfg(feature = "group")]
@@ -173,10 +177,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     break;
                 }
             }
-            wait.groups = self.write_debts(core::mem::take(&mut wait.room_came));
+            wait.groups = self.write_debts(core::mem::take(&mut wait.room_came), by);
         }
         #[cfg(all(feature = "group", feature = "link-facts"))]
-        self.count_untold_groups();
+        self.count_untold_groups(by);
         wait.left_us(self.read_out_clock_us())
     }
 
@@ -198,20 +202,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait_us.max(LOOK_US)
     }
 
-    /// When a close that begins now and is given `given_us` for all it waits for is over, on the
-    /// session's clock (`Self::read_out_clock_us`): never, in a build whose links linger for nothing
-    /// and are each held to a wait of their own.
+    /// The waits of a close that begins now and is given `given_us` for all of them (`HoldersWait`): no
+    /// end to them in a build whose links linger for nothing and are each held to a wait of their own.
+    /// Whether the session's lock is given up with them is `gives_up`.
     #[cfg(wz_close_waits_place)]
-    pub(in crate::engine) fn close_over_at_us(&self, given_us: u64) -> u64 {
-        if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
-            return u64::MAX;
-        }
-        self.read_out_clock_us().saturating_add(given_us)
+    pub(in crate::engine) fn close_waits(
+        &self,
+        given_us: u64,
+        #[cfg(wz_close_hands_on)] gives_up: bool,
+    ) -> HoldersWait {
+        let given_us = if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
+            u64::MAX
+        } else {
+            given_us
+        };
+        HoldersWait::of_close(
+            self.read_out_clock_us(),
+            given_us,
+            #[cfg(wz_close_hands_on)]
+            gives_up,
+        )
     }
 
     /// Look at the links that are owed something, just offered what they take: whether the close offers
     /// them more, and when.
-    pub(in crate::engine) fn look_at_owed(&self, wait: &mut LinksWait) -> NextLook {
+    pub(in crate::engine) fn look_at_owed(
+        &self,
+        wait: &mut LinksWait,
+        by: &mut HoldersWait,
+    ) -> NextLook {
         // The send this close is made inside of holds its link's place, which is waited for below.
         #[cfg(feature = "app-transport")]
         if self.is_in_program_call() {
@@ -243,7 +262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait.groups != 0 {
             return after;
         }
-        if !self.room_comes() {
+        if !self.room_comes(by) {
             return NextLook::Never;
         }
         let silent_us = now_us.saturating_sub(wait.heard_us);
@@ -330,16 +349,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Offer each link and group the batches its send place holds, and each link's stack the rest of
     /// what it was handed.
-    fn offer_rows(&self) {
+    fn offer_rows(&self, by: &mut HoldersWait) {
         #[cfg(feature = "app-transport")]
         if self.program_drives() {
             for face in self.direct.slots().flatten() {
-                self.write_left(face);
+                self.write_left_by(face, by);
             }
         }
         #[cfg(wz_runtime_link_owes)]
-        {
-            let held = self.lock_called();
+        if let Some(held) = self.lock_by(by) {
             // A link whose stack failed takes no more, which the count of what it took says.
             let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
         }
@@ -406,9 +424,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// how many groups wait for more, whose room comes without the program's own calls. What a group had
     /// no room for is offered again where `room_came`, and by no other look
     /// (`GroupNotes::waits_for_room`).
-    fn write_debts(&self, room_came: bool) -> usize {
+    fn write_debts(&self, room_came: bool, by: &mut HoldersWait) -> usize {
         #[cfg(not(feature = "group"))]
         let _ = room_came;
+        #[cfg(not(wz_close_hands_on))]
+        let _ = by;
         #[cfg(not(feature = "group"))]
         let waiting = 0;
         #[cfg(feature = "group")]
@@ -417,11 +437,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups {
             if let Some(_seat) = self.seat.sit(self) {
                 for (_, face) in self.direct.group_rows() {
+                    // A read that holds the row still says what it owes as its step ends.
+                    #[cfg(wz_close_hands_on)]
+                    let Some(slot) = face.try_slot() else {
+                        continue;
+                    };
+                    #[cfg(not(wz_close_hands_on))]
+                    let slot = face.hold_slot();
                     // What another holder of the place keeps from it goes ahead of the Close.
-                    if let Some(pump) = face.hold_slot().0.rx().group() {
+                    if let Some(pump) = slot.0.rx().group() {
                         if room_came {
                             self.hear_room(face.at(), pump);
                         }
+                        #[cfg(wz_close_hands_on)]
+                        let waits = self.pay_group_by(face, pump, by);
+                        #[cfg(not(wz_close_hands_on))]
                         let _behind = self.answer_owed(
                             #[cfg(wz_read_leaves)]
                             face,
@@ -430,6 +460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if !(self.program_drives() && pump.by_the_program()) {
                             #[cfg(all(test, any(feature = "multicast-send-hold", wz_send_lock)))]
                             (self.takes.group_leave_waits).fetch_add(1, Ordering::Relaxed);
+                            #[cfg(not(wz_close_hands_on))]
                             let waits = pump.waits_for_room(self.place_turn().key());
                             waiting = waiting.saturating_add(usize::from(waits));
                             let notes = pump.notes();
@@ -445,7 +476,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // Declarations first, so no answer overtakes the one that names its key.
-        #[cfg(wz_plans)]
+        #[cfg(wz_close_hands_on)]
+        self.write_told_by(by);
+        #[cfg(all(wz_plans, not(wz_close_hands_on)))]
         for (at, face) in self.owed_rows() {
             if face.words.owes.owes_told() {
                 let _ = self.write_told_of(at, self.program_drives(), None);
@@ -461,6 +494,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
         waiting
+    }
+
+    /// What the group of the row `face` is owed, said under the row's send place and the session, each
+    /// waited for as `by` says: whether the group waits for its link's room to be told the rest. One whose
+    /// place another thread holds still waits for none here: what it is owed is counted as it goes.
+    /// `pump` is the group's, its row's read slot held.
+    #[cfg(all(wz_close_hands_on, feature = "group"))]
+    fn pay_group_by(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        pump: &crate::engine::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>,
+        by: &mut HoldersWait,
+    ) -> bool {
+        let Some(mut place) = self.group_place_to_close(face, by).flatten() else {
+            return false;
+        };
+        let Some(tx) = place.tx() else {
+            return false;
+        };
+        if self.shut().is_none() {
+            let Some(mut held) = self.lock_by(by) else {
+                return false;
+            };
+            self.pay_group(&mut held.0, &pump.notes(), tx, true);
+        }
+        pump.waits_for_room_of(tx)
+    }
+
+    /// Write each link what it is owed of the declarations, under one hold of the session waited for as
+    /// `by` says, each place tried (`Self::write_told_decided`).
+    #[cfg(wz_close_hands_on)]
+    fn write_told_by(&self, by: &mut HoldersWait) {
+        if !(self.owed_rows()).any(|(_, face)| face.words.owes.owes_told()) {
+            return;
+        }
+        let Some(mut held) = self.lock_by(by) else {
+            return;
+        };
+        let (_untold, _) = self.write_told_decided(&mut held.0, None);
+        let _ = self.note_owing(&mut held.0);
+        drop(held);
+        // A topology list is written in the order of the faces, under a hold of its own.
+        #[cfg(feature = "gossip")]
+        for at in _untold.places() {
+            let _ = self.write_told_of(at, false, None);
+        }
     }
 
     /// What the links that are owed something came to (`Owing`). Each is read under its link's send
@@ -519,11 +598,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the room of a link that is owed something comes while the close waits: of its peer's
     /// reading alone, and of no call of the program's.
-    fn room_comes(&self) -> bool {
+    fn room_comes(&self, by: &mut HoldersWait) -> bool {
         if !LINKS_ARE_OWED {
             return false;
         }
-        let held = self.lock_called();
+        let Some(held) = self.lock_by(by) else {
+            return false;
+        };
         let comes = |at| {
             let link = &held.0.faces.face(at)?.link;
             let wire = wz_runtime_coop::faces::LinkWire::wire(link)?;
@@ -539,11 +620,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owed_rows().any(|(at, _)| comes(at) == Some(true))
     }
 
-    /// Count lost what each group was never told of the declarations and of its ends.
+    /// Count lost what each group was never told of the declarations and of its ends. Left to the thread
+    /// that finishes the close (`seat::LEFT_UNTOLD`) where `by` gives the session up.
     #[cfg(all(feature = "group", feature = "link-facts"))]
-    fn count_untold_groups(&self) {
+    pub(in crate::engine) fn count_untold_groups(&self, by: &mut HoldersWait) {
         if self.joins_groups {
-            let mut held = self.lock_called();
+            let Some(mut held) = self.lock_by(by) else {
+                #[cfg(wz_close_hands_on)]
+                let _again = self.seat.leave(crate::engine::seat::LEFT_UNTOLD);
+                return;
+            };
             let core = &mut held.0;
             let left = core.count_untold_groups();
             core.engine.transport.links.retire_never_left(left);
@@ -646,8 +732,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Say what the close left, once the last row of the released session let go of its link
     /// (`EngineState::say_never_left`).
     #[cfg(feature = "link-facts")]
-    pub(in crate::engine) fn say_what_the_close_left(&self) {
-        let mut held = self.lock_called();
+    pub(in crate::engine) fn say_what_the_close_left(&self, by: &mut HoldersWait) {
+        let Some(mut held) = self.lock_by(by) else {
+            return;
+        };
         let core = &mut held.0;
         if core.engine.released && !core.holds_a_link() {
             core.say_never_left();

@@ -8660,20 +8660,20 @@ impl<
     /// room to be told the rest: a declaration it was never told ([`HELD`]), or a datagram its link
     /// keeps, offered again here (`GroupTx::keeps_refused`) under the row's send place, which `key`
     /// names and is waited for. None on a link that carries nothing any more.
+    #[cfg(not(wz_close_hands_on))]
     pub(super) fn waits_for_room(&self, key: PlaceKey<'_>) -> bool {
-        if !(self.place()).is_some_and(|place| place.holds() && place.carries()) {
-            return false;
-        }
-        let notes = self.notes();
-        if notes.cells().holds_declarations() {
-            return true;
+        if let Some(waits) = self.waits_untold() {
+            return waits;
         }
         #[cfg(feature = "multicast-send-hold")]
         {
             let mut keeps = false;
             let take = PlaceTake::Hold;
-            let _lent =
-                notes.lend_row(take, key, LendTx::new(&mut |tx| keeps = tx.keeps_refused()));
+            let _lent = (self.notes()).lend_row(
+                take,
+                key,
+                LendTx::new(&mut |tx| keeps = tx.keeps_refused()),
+            );
             keeps
         }
         #[cfg(not(feature = "multicast-send-hold"))]
@@ -8681,6 +8681,32 @@ impl<
             let _ = key;
             false
         }
+    }
+
+    /// Whether the group's session waits for its link's room to be told the rest, as it does by what its
+    /// row keeps or by a datagram its link keeps, offered again through `tx`, the send part the caller
+    /// holds the row's send place of.
+    #[cfg(wz_close_hands_on)]
+    pub(super) fn waits_for_room_of(&self, tx: &GroupTx<K, C>) -> bool {
+        self.waits_untold().unwrap_or_else(|| {
+            #[cfg(feature = "multicast-send-hold")]
+            let keeps = tx.keeps_refused();
+            #[cfg(not(feature = "multicast-send-hold"))]
+            let keeps = {
+                let _ = tx;
+                false
+            };
+            keeps
+        })
+    }
+
+    /// Whether the group waits for room by what its row keeps alone: never on a link that carries
+    /// nothing any more, and for a declaration it was never told. `None` where its link says.
+    fn waits_untold(&self) -> Option<bool> {
+        if !(self.place()).is_some_and(|place| place.holds() && place.carries()) {
+            return Some(false);
+        }
+        self.notes().cells().holds_declarations().then_some(true)
     }
 
     /// Whether the group's link lies on a transport of the program's, whose room comes of the

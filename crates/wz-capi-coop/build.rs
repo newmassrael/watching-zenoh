@@ -239,6 +239,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_hands_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -1262,6 +1263,12 @@ fn main() {
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
             owners = true;
+            // A close whose time ran out leaves the rest of it to the thread that keeps it waiting, as
+            // that thread lets go: a note in the word of the host's lock, for the session's, or the
+            // wake of a face's place, which names the session where each row keeps a record of it.
+            if !send_lock && set("CARGO_FEATURE_TASK_DEADLINES") {
+                println!("cargo:rustc-cfg=wz_close_hands_on");
+            }
             // A path's receive task owns its links' faces.
             if set("CARGO_FEATURE_LINK_TASKS") {
                 println!("cargo:rustc-cfg=wz_path_reads");
