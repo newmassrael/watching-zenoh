@@ -7873,7 +7873,19 @@ impl Sim {
     /// A stream its peer ended takes one write more from now on, as a host's stack does, which learns of
     /// a peer that went by the reset that answers that write: nothing of it is heard or acknowledged, and
     /// the next one fails.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "declare",
+        feature = "interest-answer",
+        feature = "lease-beside-read",
+        feature = "listen",
+        feature = "liveliness",
+        feature = "model",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(super) fn takes_a_write_past_an_end(&self) {
         self.net.state().takes_past_an_end = true;
     }
