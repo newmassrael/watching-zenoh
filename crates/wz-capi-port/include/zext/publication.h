@@ -801,8 +801,9 @@ zext_publisher_get_capacity(const z_loaned_publisher_t *publisher,
  * whose lease ends, is waited for no more. One that listens and never said it
  * is there is no member, and nothing is told of it.
  *
- * TAKEN needs a receiver that tells how far its program read, which one of
- * another library or of an older revision does not. Where any does not, one
+ * TAKEN needs a receiver that tells how far its program read. None does in
+ * this revision, this library's own included, so for now a wait for it that
+ * finds a receiver always answers as follows. Where any does not tell, one
  * member of a group being enough, the call waits for nothing and answers
  * ZEXT_ERR_SEND_NOT_TOLD, receivers_not_told saying how many; or, with
  * where_not_told = ZEXT_SEND_WAIT_NOT_TOLD_WRITTEN, each of those is waited for
