@@ -28,15 +28,17 @@ const SECTION_HEADER: usize = 40;
 /// database.
 const LF_TYPESERVER2: usize = 0x1515;
 
-/// The absolute directories of `maps` (FROM, TO), as `cl` is given a path, less a drive's root, which is
-/// no directory of a build.
+/// `path` as `cl` is given it, when it is absolute and no drive's root, which is no directory of a build.
+fn directory(path: &str) -> Option<&str> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let path = path.trim_end_matches(['/', '\\']);
+    (Host::Windows.is_absolute(path) && path.len() > 3).then_some(path)
+}
+
+/// The directories of `maps` (FROM, TO).
 fn directories(maps: &[(String, String)]) -> Vec<(&str, &str)> {
     maps.iter()
-        .filter_map(|(from, to)| {
-            let from = from.strip_prefix(r"\\?\").unwrap_or(from);
-            let from = from.trim_end_matches(['/', '\\']);
-            (Host::Windows.is_absolute(from) && from.len() > 3).then_some((from, to.as_str()))
-        })
+        .filter_map(|(from, to)| Some((directory(from)?, to.as_str())))
         .collect()
 }
 
@@ -47,29 +49,49 @@ fn under<'a>(inner: &'a str, outer: &str) -> Option<&'a str> {
         .filter(|rest| !rest.is_empty())
 }
 
-/// The options that have MSVC's `cl` name each directory of `maps` (FROM, TO) by its TO in all it records:
-/// `/pathmap:FROM=TO` for each, and `/experimental:deterministic` before them, without which `cl` takes none
-/// of them (warning D9007). None where there is no directory to map.
+/// The options that have MSVC's `cl` name the directories of `maps` (FROM, TO) by their TO in all it
+/// records: `/pathmap:FROM=TO` for each, and `/experimental:deterministic` before them, without which `cl`
+/// takes none of them (warning D9007). None where there is no directory to map.
 ///
-/// Which map `cl` takes for a path two of them hold is written nowhere, so a directory inside another
-/// is given on both sides of it: the innermost is the first that holds the path and the last.
-pub fn msvc_path_map_flags(maps: &[(String, String)]) -> Vec<String> {
-    let mut directories = directories(maps);
-    if directories.is_empty() {
+/// No two of them hold one path. Which of two `cl` takes is written nowhere, and it is neither the first
+/// nor the last: given a directory before and after the one around it, `cl` 19.52 took the one around it.
+/// So a directory that has another of `maps` in it is not given; in its place are those of `trees`, the
+/// source trees the C is compiled from, that lie in it, each by what `maps` makes of its path. A tree
+/// with a mapped directory in it is given by neither, and what `cl` records of it is refused
+/// ([`names_by_token`]).
+pub fn msvc_path_map_flags(maps: &[(String, String)], trees: &[&str]) -> Vec<String> {
+    let holds = |outer: &str, path: &str| Host::Windows.under(path, outer).is_some();
+    let directories = directories(maps);
+    let mut given: Vec<(&str, String)> = Vec::new();
+    for (at, &(from, to)) in directories.iter().enumerate() {
+        let around = directories
+            .iter()
+            .any(|&(other, _)| under(other, from).is_some());
+        let again = directories[at + 1..]
+            .iter()
+            .any(|&(other, _)| holds(from, other) && holds(other, from));
+        if !around && !again {
+            given.push((from, to.to_string()));
+        }
+    }
+    let rule = Maps::of(maps);
+    let mut trees: Vec<&str> = trees.iter().filter_map(|tree| directory(tree)).collect();
+    trees.sort_by_key(|tree| tree.len());
+    for tree in trees {
+        let apart = |(from, _): &(&str, String)| !holds(from, tree) && !holds(tree, from);
+        if let Some(name) = rule.named(tree.as_bytes()) {
+            if given.iter().all(apart) {
+                given.push((tree, String::from_utf8_lossy(&name).into_owned()));
+            }
+        }
+    }
+    if given.is_empty() {
         return Vec::new();
     }
-    directories.sort_by_key(|(from, _)| core::cmp::Reverse(from.len()));
-    let inner = |from: &str| {
-        directories
-            .iter()
-            .any(|(outer, _)| under(from, outer).is_some())
-    };
-    let again = directories.iter().rev().filter(|(from, _)| inner(from));
     core::iter::once("/experimental:deterministic".to_string())
         .chain(
-            directories
+            given
                 .iter()
-                .chain(again)
                 .map(|(from, to)| format!("/pathmap:{from}={to}")),
         )
         .collect()
@@ -81,8 +103,10 @@ pub fn msvc_path_map_flags(maps: &[(String, String)]) -> Vec<String> {
 /// directory around it leaves of it, and one whose debug information is kept apart are refused.
 pub fn names_by_token(archive: &mut [u8], maps: &[(String, String)]) -> Result<(), String> {
     let maps = Maps::of(maps);
-    for (names, place) in members(archive)? {
-        if names {
+    let members = members(archive)?;
+    for member in &members {
+        let place = member.place.clone();
+        if member.names {
             strings_by_token(&mut archive[place], &maps)?;
         } else if debug_information_apart(&archive[place])? {
             return Err(
@@ -92,24 +116,72 @@ pub fn names_by_token(archive: &mut [u8], maps: &[(String, String)]) -> Result<(
             );
         }
     }
-    let named = |at: &usize| {
-        maps.at(&archive[*at..]).is_some()
-            || maps.left.iter().any(|left| starts(&archive[*at..], left))
+    let left = |at: usize| maps.left.iter().any(|left| starts(&archive[at..], left));
+    let named = |at: &usize| maps.at(&archive[*at..]).is_some() || left(*at);
+    let Some(at) = (0..archive.len()).find(named) else {
+        return Ok(());
     };
-    match (0..archive.len()).find(named) {
-        Some(at) => {
-            let end = archive[at..]
-                .iter()
-                .take(200)
-                .take_while(|b| **b >= b' ')
-                .count();
-            Err(format!(
-                "it names a directory of the build still, so its compiler did not take \
-                 /experimental:deterministic and /pathmap for each of them: {}",
-                String::from_utf8_lossy(&archive[at..at + end])
-            ))
-        }
-        None => Ok(()),
+    let end = archive[at..]
+        .iter()
+        .take(300)
+        .take_while(|b| **b >= b' ')
+        .count();
+    let why = if left(at) {
+        "its compiler took for it the /pathmap of a directory around it"
+    } else {
+        "its compiler was given no /pathmap for it, or took none (it reads them behind \
+         /experimental:deterministic)"
+    };
+    let objects = || members.iter().filter(|member| !member.names);
+    let naming = objects().filter(|member| member.place.clone().any(|at| named(&at)));
+    Err(format!(
+        "it names a directory of the build still, at {}, in {} of its {} objects: {}: {why}",
+        place_in(archive, &members, at),
+        naming.count(),
+        objects().count(),
+        String::from_utf8_lossy(&archive[at..at + end])
+    ))
+}
+
+/// Where the byte `at` of the library `archive` of `members` is: the member, the section of an object and
+/// the offset in it.
+fn place_in(archive: &[u8], members: &[Member], at: usize) -> String {
+    let Some(member) = members.iter().find(|member| member.place.contains(&at)) else {
+        return format!("byte {at:#x} of its headers");
+    };
+    let object = &archive[member.place.clone()];
+    let at = at - member.place.start;
+    let section = sections(object)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|section| section.bytes.contains(&at));
+    let name = member_name(archive, members, member);
+    match section {
+        _ if member.names => format!("byte {at:#x} of its members' names"),
+        Some(section) => format!(
+            "byte {:#x} of the section {} of {name}",
+            at - section.bytes.start,
+            section.name
+        ),
+        None => format!("byte {at:#x} of {name}"),
+    }
+}
+
+/// The name of `member`: its header's, or the one of the long names (`//`) the header gives the offset of.
+fn member_name(archive: &[u8], members: &[Member], member: &Member) -> String {
+    let short = &archive[member.place.start - HEADER..][..16];
+    let short = String::from_utf8_lossy(short).trim_end().to_string();
+    let long = short
+        .strip_prefix('/')
+        .and_then(|offset| offset.parse().ok())
+        .and_then(|offset: usize| {
+            let names = members.iter().find(|member| member.names)?;
+            let text = archive[names.place.clone()].get(offset..)?;
+            text.split(|byte| *byte == 0).next()
+        });
+    match long {
+        Some(long) => String::from_utf8_lossy(long).into_owned(),
+        None => short.trim_end_matches('/').to_string(),
     }
 }
 
@@ -190,8 +262,15 @@ fn u32_at(data: &[u8], at: usize) -> Result<usize, String> {
         .map_err(|err| err.to_string())
 }
 
-/// The places of an archive's long names (true) and of its objects (false), its indexes left out.
-fn members(archive: &[u8]) -> Result<Vec<(bool, Range<usize>)>, String> {
+/// A member of an archive: where its bytes are, after its header, and whether they are the long names of
+/// the others or an object.
+struct Member {
+    names: bool,
+    place: Range<usize>,
+}
+
+/// The long names of an archive and its objects, its indexes left out.
+fn members(archive: &[u8]) -> Result<Vec<Member>, String> {
     if !archive.starts_with(MAGIC) {
         return Err("it is no archive".into());
     }
@@ -209,10 +288,9 @@ fn members(archive: &[u8]) -> Result<Vec<(bool, Range<usize>)>, String> {
             return Err("a member is cut short".into());
         }
         at = place.end + size % 2;
-        if header.starts_with(b"// ") {
-            out.push((true, place));
-        } else if !header.starts_with(b"/ ") {
-            out.push((false, place));
+        let names = header.starts_with(b"// ");
+        if names || !header.starts_with(b"/ ") {
+            out.push(Member { names, place });
         }
     }
     Ok(out)
@@ -233,20 +311,40 @@ fn strings_by_token(table: &mut [u8], maps: &Maps<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the types of the object `object` are in a program database it names. An import's stub, and an
-/// object of a form without COFF's plain header, has no such section to read.
-fn debug_information_apart(object: &[u8]) -> Result<bool, String> {
+/// A section of an object: its name as its header holds it, and where its bytes are.
+struct Section {
+    name: String,
+    bytes: Range<usize>,
+}
+
+/// The sections of the object `object`. An import's stub, and an object of a form without COFF's plain
+/// header, has none to read.
+fn sections(object: &[u8]) -> Result<Vec<Section>, String> {
     if u32_at(object, 0)? == 0xFFFF_0000 {
-        return Ok(false);
+        return Ok(Vec::new());
     }
-    let sections = OBJECT_HEADER + u16_at(object, 16)?;
-    for section in 0..u16_at(object, 2)? {
-        let header = sections + section * SECTION_HEADER;
-        let name = object.get(header..header + 8).ok_or("it is cut short")?;
-        if name == b".debug$T" && u32_at(object, header + 16)? > 0 {
+    let first = OBJECT_HEADER + u16_at(object, 16)?;
+    (0..u16_at(object, 2)?)
+        .map(|section| {
+            let header = first + section * SECTION_HEADER;
+            let name = object.get(header..header + 8).ok_or("it is cut short")?;
+            let start = u32_at(object, header + 20)?;
+            Ok(Section {
+                name: String::from_utf8_lossy(name)
+                    .trim_end_matches('\0')
+                    .to_string(),
+                bytes: start..start + u32_at(object, header + 16)?,
+            })
+        })
+        .collect()
+}
+
+/// Whether the types of the object `object` are in a program database it names.
+fn debug_information_apart(object: &[u8]) -> Result<bool, String> {
+    for section in sections(object)? {
+        if section.name == ".debug$T" && !section.bytes.is_empty() {
             // The signature, then the first record: its length and what it is.
-            let first = u32_at(object, header + 20)? + 4;
-            if u16_at(object, first + 2)? == LF_TYPESERVER2 {
+            if u16_at(object, section.bytes.start + 6)? == LF_TYPESERVER2 {
                 return Ok(true);
             }
         }
@@ -312,21 +410,65 @@ mod tests {
         ])
     }
 
-    /// Turned red by maps without the option that has the compiler read them, by a directory inside
-    /// another given on one side of it alone, and by a map of what is no directory of the build.
+    /// Turned red by maps without the option that has the compiler read them, by a directory given beside
+    /// one inside it, and by a map of what is no directory of the build or lies under none.
     #[test]
-    fn the_compiler_maps_each_directory_and_an_inner_one_on_both_sides() {
+    fn the_compiler_is_given_each_directory_and_the_trees_of_one_around_another() {
+        let trees = [
+            r"C:\wz\vendor\tls\library",
+            r"\\?\C:\wz\vendor\tls",
+            r"C:\wz\crates\tls\",
+            r"C:\wz\target\out",
+            r"C:\wz",
+            r"E:\elsewhere",
+            "csrc",
+        ];
         assert_eq!(
-            msvc_path_map_flags(&maps(r"C:\wz")),
+            msvc_path_map_flags(&maps(r"C:\wz"), &trees),
             [
                 "/experimental:deterministic",
                 r"/pathmap:C:\wz\target=_target",
                 r"/pathmap:D:\cargo=_cargo-home",
-                r"/pathmap:C:\wz=_checkout",
-                r"/pathmap:C:\wz\target=_target",
+                r"/pathmap:C:\wz\vendor\tls=_checkout\vendor\tls",
+                r"/pathmap:C:\wz\crates\tls=_checkout\crates\tls",
             ]
         );
-        assert!(msvc_path_map_flags(&maps(r"C:\wz")[3..]).is_empty());
+        assert!(msvc_path_map_flags(&maps(r"C:\wz")[3..], &trees).is_empty());
+        let twice = ["_first", "_last"].map(|to| (r"C:\wz".to_string(), to.to_string()));
+        assert_eq!(
+            msvc_path_map_flags(&twice, &[])[1..],
+            [r"/pathmap:C:\wz=_last"]
+        );
+    }
+
+    /// The library of a compiler that takes any one of the maps that hold a path is taken, for each of
+    /// them it can take. Turned red by two maps of one path: one leaves the inner directory's name, as
+    /// `cl` left `_checkout\target\...` in every library it was given both for.
+    #[test]
+    fn whichever_map_the_compiler_takes_names_no_directory() {
+        let trees = [r"C:\wz\vendor\tls", r"C:\wz\crates\tls"];
+        let flags = msvc_path_map_flags(&maps(r"C:\wz"), &trees);
+        let given: Vec<(&str, &str)> = flags
+            .iter()
+            .filter_map(|flag| flag.strip_prefix("/pathmap:")?.split_once('='))
+            .collect();
+        for path in [
+            r"C:\wz\target\out\build\library\tls.dir\Release\version_features.obj",
+            r"C:\wz\vendor\tls\library\version_features.c",
+            r"C:\wz\crates\tls",
+            r"D:\cargo\registry\a.h",
+        ] {
+            let taken: Vec<String> = given
+                .iter()
+                .filter_map(|(from, to)| Some(format!("{to}{}", path.strip_prefix(from)?)))
+                .collect();
+            assert!(!taken.is_empty(), "{path}: no map holds it");
+            for recorded in taken {
+                let mut library = archive(&[("a.obj/", object(0x1201, &recorded))]);
+                let named = names_by_token(&mut library, &maps(r"C:\wz"));
+                assert_eq!(named, Ok(()), "{path}");
+            }
+        }
     }
 
     /// Two places of names of other lengths give the linker one name of a member, and the rest of the
@@ -338,7 +480,7 @@ mod tests {
             let written = library(place);
             let mut named = written.clone();
             names_by_token(&mut named, &maps(place)).expect("named");
-            let table = members(&written).expect("an archive")[0].1.clone();
+            let table = members(&written).expect("an archive")[0].place.clone();
             let first = named[table.clone()].split(|b| *b == 0).next();
             assert_eq!(first, Some(&br"_target\out\a.obj"[..]), "{place}");
             assert!(named[table.clone()].ends_with(b"\0kept.obj\0"));
@@ -363,18 +505,46 @@ mod tests {
     /// its separator, or took the outer directory's map for an inner one, which leaves the inner's name.
     #[test]
     fn an_object_that_names_a_directory_still_is_refused() {
-        for left in [
-            r"C:\w\csrc\a.c",
-            "c:/W/target/include/a.h",
-            r"_checkout\target\out\a.obj",
+        for (left, why) in [
+            (r"C:\w\csrc\a.c", "given no /pathmap"),
+            ("c:/W/target/include/a.h", "given no /pathmap"),
+            (r"_checkout\target\out\a.obj", "of a directory around it"),
         ] {
             let mut library = archive(&[("a.obj/", object(0x1201, left))]);
             let refused = names_by_token(&mut library, &maps(r"C:\w")).expect_err("named still");
-            assert!(refused.ends_with(left), "{refused}");
-            assert!(refused.contains("/pathmap"), "{refused}");
+            assert!(refused.contains(&format!("objects: {left}: ")), "{refused}");
+            assert!(refused.contains(why), "{refused}");
         }
         let mut library = archive(&[("a.obj/", object(0x1201, r"_checkout\targets\a.c"))]);
         assert_eq!(names_by_token(&mut library, &maps(r"C:\w")), Ok(()));
+    }
+
+    /// Turned red by a refusal that does not say which bytes it read: the member by its long name, the
+    /// section and the offset in it, and how many of the objects name a directory.
+    #[test]
+    fn a_refusal_says_where_the_name_is_and_in_how_many_objects() {
+        let mut named = object(0x1201, "");
+        let types = named.len() - 13;
+        named[types + 4..types + 10].copy_from_slice(b"C:\\w\\a");
+        for (objects, place) in [
+            (
+                [object(0x1201, "clean"), named],
+                "byte 0x4 of the section .debug$T of tls.dir\\second.obj, in 1 of its 2 objects",
+            ),
+            (
+                [object(0x1201, r"C:\w\a"), object(0x1201, r"C:\w\b")],
+                "of a.obj, in 2 of its 2 objects",
+            ),
+        ] {
+            let [first, second] = objects;
+            let mut library = archive(&[
+                ("//", b"tls.dir\\first.obj\0tls.dir\\second.obj\0".to_vec()),
+                ("a.obj/", first),
+                ("/18", second),
+            ]);
+            let refused = names_by_token(&mut library, &maps(r"C:\w")).expect_err("named still");
+            assert!(refused.contains(place), "{refused}");
+        }
     }
 
     /// Turned red by one of these taken for a library with nothing to name.

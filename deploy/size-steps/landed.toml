@@ -3534,3 +3534,43 @@ change = "I304b9e534dbc74941e96f3ab909e67c79be128bc"
 [[landed]]
 step = "UP-1"
 change = "I100a2fe7a8f31682ddee690a70999c182aee2470"
+
+[[landed]]
+step = "ALLOC-member-rows"
+change = "I06e0b38355258f56062d95bed0f54f541e8163f2"
+
+[[landed]]
+step = "AO-warm-pages"
+change = "Icb33880e85d00350e6870c362484f420ac3332cb"
+
+[[landed]]
+step = "LANE-1"
+change = "Ie33a98fdc77a09027363c8f50529c9da450737a6"
+
+[[landed]]
+step = "LANE-2"
+change = "Icba6bfb1380652bd09aa9ea4a50a58a15c3be475"
+
+[[landed]]
+step = "line-in-order"
+change = "Ia6fce3b4609bd598ba3cd4cc0ede24d483da21bf"
+
+[[landed]]
+step = "one-read-5i6"
+change = "I3194e284b91b925923f75a1a1f2ac9343b37ca6d"
+
+[[landed]]
+step = "open-table-3"
+change = "Ia4dacd59b6bc33a464c5f9ac882a3e717814a1ae"
+
+[[landed]]
+step = "receiver-ledger"
+change = "Ifd53422c7e24b2bb3fb1af680d2e8605f27c3132"
+
+[[landed]]
+step = "token-postings-1"
+change = "I01c97c031cb7c09e9322c5835398c20afe5172f8"
+
+[[landed]]
+step = "token-postings-3"
+change = "I361459cf9e1352adaab904fb78a803fc000b1c68"

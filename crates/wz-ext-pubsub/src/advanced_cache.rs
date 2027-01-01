@@ -892,6 +892,15 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
     filter: &F,
 ) -> (Asked<F>, usize) {
     let params = cache_params(view.parameters);
+    // What is asked for again lay within the get's bounds as it was asked for first.
+    if let Some(skip) = place_of(ring, view.parameters) {
+        let asked = Asked {
+            sn: None,
+            time: None,
+            since: 0,
+        };
+        return (asked, skip);
+    }
     let sn_range = params.sn.map(parse_sn_range);
     // Read as upstream reads it, a `u32`: a cap past one caps no ring's samples, as no cap does.
     let max = params
@@ -920,6 +929,34 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
     });
     let skip = max.map_or(0, |m| matched.saturating_sub(m));
     (asked, skip)
+}
+
+/// How many samples `ring` keeps before the first it holds of those the raw `params` ask from
+/// ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)), or `None` where it holds none. The place
+/// and not the time is what an answer goes on from: a sample another session stamped may be older than
+/// the one before it.
+#[inline(never)]
+fn place_of<R: HeldSamples + ?Sized>(ring: &R, params: Option<&[u8]>) -> Option<usize> {
+    use wz_session_core::selector_params::{each_param, from_word, FROM_PARAM};
+    let list = core::str::from_utf8(params?).ok()?;
+    let mut place = None;
+    for (key, value) in each_param(list) {
+        let word = wz_session_core::credential_identity::lowercase_hex(value);
+        let Some(word) = word.filter(|_| key == FROM_PARAM) else {
+            continue;
+        };
+        let mut before = 0usize;
+        ring.for_each_held(&mut |s| {
+            let is_it = (s.sample.timestamp)
+                .and_then(|(time, zid)| from_word(time, zid))
+                .is_some_and(|held| u128::from(held) == word);
+            if is_it && place.is_none_or(|place| before < place) {
+                place = Some(before);
+            }
+            before += 1;
+        });
+    }
+    place
 }
 
 /// Send the samples `asked` holds of those at `span` in `ring`, oldest first, but for the first

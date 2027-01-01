@@ -19045,7 +19045,7 @@ mod tests {
             /// told others.
             fn gather(&mut self, facts: &[SiteFacts], reach: &AtomicUsize, at: fn(usize) -> usize) {
                 let reached = || facts.iter().take(reach.load(Ordering::Acquire)).enumerate();
-                let put = gather_faces(&mut self.rows, &mut self.kept, true, |mut put| {
+                let walk = |mut put: Option<&mut FacesPut<'_>>| {
                     let mut named = FacesNamed::NO_ROW;
                     for (row, facts) in reached() {
                         let look = facts.look_row();
@@ -19072,6 +19072,10 @@ mod tests {
                         named = named.and(at(row), told);
                     }
                     Some(named)
+                };
+                let look = walk(None);
+                let put = gather_faces(&mut self.rows, &mut self.kept, Some(look), |put| {
+                    walk(Some(put))
                 });
                 assert!(put.is_some(), "no face holds input");
             }

@@ -261,8 +261,8 @@ fn the_rows_that_stand_are_walked_by_their_places() {
         .expect("a filter");
     let rows = [
         DeclaredRow::of(key.handle),
-        sub_row(&sub),
         DeclaredRow::of(filter.handle),
+        sub_row(&sub),
     ];
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
         tables.next_declared::<Said<'_>>(
@@ -286,7 +286,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     }
     assert_eq!(walked, rows, "CONTROL");
     assert_eq!(
-        next(&mut 0, &|table| table == ToldTable::Filters),
+        next(&mut 0, &|table| table == ToldTable::Entities),
         Some(rows[2]),
         "a row not wanted is passed over"
     );
@@ -296,7 +296,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
 }
 
 /// A face is owed every standing declaration in the replay's order, the key expressions first,
-/// then the entities, then the write filters' Interests, each once; a face told everything is
+/// then the write filters' Interests, then the entities, each once; a face told everything is
 /// owed nothing while another face is still owed all of it. The CONTROL is the first declaration
 /// owed. Turned red by a walk out of that order, by `settle_owed` not telling the row, or by a
 /// face's bit told on another's.
@@ -317,11 +317,11 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
         told,
         [
             Owed::Declared(DeclaredRow::of(key.handle)),
+            Owed::Declared(DeclaredRow::of(filter.handle)),
             Owed::Declared(DeclaredRow {
                 table: DeclaredTable::Subscribers,
                 row: sub.handle.to_bits(),
             }),
-            Owed::Declared(DeclaredRow::of(filter.handle)),
         ]
     );
     assert_eq!(owed_to(&tables, 0), None);
@@ -1371,11 +1371,11 @@ fn what_a_face_is_told_is_read_off_the_rows() {
         tables.settle_owed(0, owed);
     };
     pay(&mut tables, Said::Keyexpr(key.id, "demo/told"));
+    pay(&mut tables, Said::Interest(interest, "demo/told/b"));
     pay(
         &mut tables,
         Said::Entity(DeclaredKind::Subscriber, sub.id, Some("demo/told/a"), false),
     );
-    pay(&mut tables, Said::Interest(interest, "demo/told/b"));
     assert_eq!(owed_to(&tables, 0), None, "CONTROL: told everything");
     retract(&mut tables, &sub);
     pay(
@@ -1445,8 +1445,8 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
             rows,
             [
                 DeclaredRow::of(key.handle),
-                sub_row(&sub),
-                DeclaredRow::of(filter.handle)
+                DeclaredRow::of(filter.handle),
+                sub_row(&sub)
             ],
             "CONTROL: the walk passes over the entity of the session's own traffic and the filter \
              that asks no peer"
@@ -1686,6 +1686,10 @@ fn what_a_peer_holds_is_read_with_what_it_is_owed_still() {
                 said(Said::Keyexpr(key.id, "demo/held"))
             ),
             (
+                DeclaredRow::of(filter.handle),
+                said(Said::Interest(asked, "demo/held/c"))
+            ),
+            (
                 sub_row(&stands),
                 said(Said::Entity(
                     DeclaredKind::Subscriber,
@@ -1693,10 +1697,6 @@ fn what_a_peer_holds_is_read_with_what_it_is_owed_still() {
                     Some("demo/held/a"),
                     false
                 ))
-            ),
-            (
-                DeclaredRow::of(filter.handle),
-                said(Said::Interest(asked, "demo/held/c"))
             ),
         ]
     );
@@ -2377,7 +2377,7 @@ fn a_walk_of_some_tables_reads_no_row_of_another() {
         (rows, walked() - before)
     };
     let (every, steps) = rows(ToldPasses::EVERY);
-    assert_eq!(every, [key, sub, queryable, token, filter], "CONTROL");
+    assert_eq!(every, [key, filter, sub, queryable, token], "CONTROL");
     // Three rows and the end of the table, once for each of the four kinds.
     assert_eq!(steps, 16, "CONTROL: every kind's pass reads the table");
     let some = |tables: &[DeclaredTable]| {

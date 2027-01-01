@@ -860,23 +860,42 @@ def selftest() -> int:
     expect("but where nothing else runs", waiting({1: log, 2: reader}) == f"{log.words}; {reader.words}")
     expect("the commands past the room are counted", waiting({n: Process(0, 0.0, f"c{n}") for n in range(1, 6)}) == "c1; c2; c3; 2 more")
 
+    def steps(ready: Callable[[], bool]) -> Callable[[], float]:
+        """A clock that goes on a tenth of a second a look once `ready`, and stands till then: how long a run took to come to
+        what is asked of it is no silence of it. One that never comes to it is a defect, and ends the selftest."""
+        now, hangs = [0.0], time.monotonic() + 300.0
+
+        def clock() -> float:
+            if ready():
+                now[0] += 0.1
+            elif time.monotonic() > hangs:
+                raise TimeoutError("a run did not come to what its clock waits for")
+            return now[0]
+        return clock
+
+    def runs(words: str) -> bool:
+        return any(one.words == words for one in processes_of(os.getpid()).values())
+
     heard: list[str] = []
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
-        ended = call_watching(["bash", "-c", "echo one; echo two >&2; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
+        ended = call_watching(["bash", "-c", "echo one; echo two >&2; exit 3"], dict(os.environ), heard.append, 60.0, 0.05,
+                              clock=lambda: 0.0)
         try:
-            call_watching(["bash", "-c", "echo three; sleep 61 & wait"], dict(os.environ), heard.append, 0.5, 0.05)
+            call_watching(["bash", "-c", "echo three; sleep 61 & wait"], dict(os.environ), heard.append, 0.5, 0.05,
+                          clock=steps(lambda: runs("sleep 61")))
             waits = "it was not ended"
         except Hung as err:
             waits = str(err)
     expect("a run is read to its end and its exit handed back", (ended, heard) == (3, ["one\n", "two\n", "three\n"]), (ended, heard))
     expect("one that stands still is ended and says in what", waits == "sleep 61", waits)
 
-    def ended_for(script: str, idle: float, silent: float | None, beside: bool = False) -> tuple[str, list[str]]:
+    def ended_for(script: str, idle: float, silent: float | None, clock: Callable[[], float],
+                  beside: bool = False) -> tuple[str, list[str]]:
         """Why a run of `script` was ended, or "" where it was not, and what it had said."""
         wrote: list[str] = []
         try:
             call_watching(["bash", "-c", script], dict(os.environ), wrote.append, idle, 0.05, lambda _spent: None, cwd=Path("/"),
-                          silent=silent, beside=beside)
+                          silent=silent, beside=beside, clock=clock)
         except Hung as err:
             return err.why, wrote
         return "", wrote
@@ -884,16 +903,33 @@ def selftest() -> int:
     # Red if a run that works and never says so is waited for until bx ends it, if the name of a test begun on a line it did not
     # end is lost, or if a run that waits for another's lock is ended while that one works.
     busy = "while :; do :; done"
-    got = ended_for(f"pwd; printf 'test a::b ... '; {busy}", 60.0, 0.5)
+    with tempfile.TemporaryDirectory() as made:
+        said_all = Path(made, "said")
+        got = ended_for(f"pwd; printf 'test a::b ... '; : >{said_all}; {busy}", 60.0, 0.5, steps(said_all.exists))
     expect("one that works in silence past what it is given is ended, and the line it had begun is read",
            got == ("worked and said nothing for 0.5 s", ["/\n", "test a::b ... "]), got)
-    other = subprocess.Popen(["bash", "-c", busy])
-    try:
-        got = ended_for("sleep 1", 0.5, None, beside=True)
-        alone = ended_for("sleep 61", 0.5, None)
-    finally:
-        other.kill()
-        other.wait()
+    with tempfile.TemporaryDirectory() as made:
+        told = Path(made, "told")
+        os.mkfifo(told)
+        tells = os.open(told, os.O_RDWR)
+        has_told: list[int] = []
+        other = subprocess.Popen(["bash", "-c", busy])
+
+        def other_worked() -> float:
+            """The seconds the other run worked: a clock on which it works all the time, whatever share of a core it is given.
+            What waits for it is told once it did for a second."""
+            worked = processes_of(other.pid)[other.pid].cpu
+            if worked >= 1.0 and not has_told:
+                # Kept by the pipe, held open here, for one that opens it later.
+                has_told.append(os.write(tells, b"on\n"))
+            return worked
+        try:
+            got = ended_for(f"read -r _ <{told}", 0.5, None, other_worked, beside=True)
+            alone = ended_for("sleep 61", 0.5, None, other_worked)
+        finally:
+            other.kill()
+            other.wait()
+            os.close(tells)
     expect("one that waits while another run of this process works is not ended", got == ("", []), got)
     expect("which is no sign of life of its own", alone[0].startswith("stood still for"), alone)
 

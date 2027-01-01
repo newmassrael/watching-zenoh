@@ -312,6 +312,26 @@ impl<Q> MulticastReplySink<Q> {
 }
 
 impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
+    /// Send the Err `parts` in the form the session writes one in, set on a copy: the group's place
+    /// writes from whole parts.
+    // Out of line: the copy lies under no reply that is none.
+    #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
+    #[inline(never)]
+    fn enqueue_err(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> Enqueued {
+        let parts = parts.with_err_form(self.err_form);
+        self.queue.enqueue_reply(MulticastReply::Parts(&parts))
+    }
+
+    /// Send the Err that stands in the place of the reply `parts`, which could not be written, where
+    /// the session's `unwritable-reply` answers by one: one that cannot be written either has nothing
+    /// in its place.
+    #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
+    #[cold]
+    #[inline(never)]
+    fn enqueue_err_in_place(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> Option<Enqueued> {
+        Some(self.enqueue_err(&parts.err_in_place(self.err_form)?))
+    }
+
     /// Send `reply` through the backing as a staged reply is sent: the door of an engine that
     /// answers a member's Interest from its own tables rather than through an observer's staging.
     #[inline(always)]
@@ -338,23 +358,20 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
     ) -> crate::response_sink::ReplySent {
-        // The group's place writes from whole parts, so the form of an Err is set on a copy.
-        let mut parts = *parts;
-        // One call to the backing for both, so its writer is compiled in here once.
-        let mut own = true;
-        loop {
-            parts = parts.with_err_form(self.err_form);
-            if self.queue.enqueue_reply(MulticastReply::Parts(&parts)) == Enqueued::Taken {
-                return Ok(());
-            }
-            if core::mem::take(&mut own) {
+        // Written from where its maker holds it: an Err alone is written from a copy.
+        #[cfg(feature = "query-reply-err")]
+        if matches!(parts.kind, crate::reply_stage::PartsKind::Err { .. }) {
+            if self.enqueue_err(parts) != Enqueued::Taken {
                 self.queue.count_unwritable_reply();
             }
-            let Some(err) = parts.err_in_place(self.err_form) else {
-                return Ok(());
-            };
-            parts = err;
+            return Ok(());
         }
+        if self.queue.enqueue_reply(MulticastReply::Parts(parts)) != Enqueued::Taken {
+            self.queue.count_unwritable_reply();
+            #[cfg(feature = "query-reply-err")]
+            let _ = self.enqueue_err_in_place(parts);
+        }
+        Ok(())
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(

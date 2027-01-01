@@ -451,6 +451,43 @@ fn zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does() 
     );
 }
 
+/// A history asked for again names each sample it is asked from beside its bounds, and leaves out whole
+/// one that does not fit, so what is asked stays a list a cache reads. Turned red by a bound left out for
+/// a name, or a name cut.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_history_asked_for_again_names_what_fits_beside_its_bounds() {
+    use wz_session_core::selector_params::{each_param, FROM_PARAM};
+    let mut asked = GetParameters::history(ZenohPico, Some(4), None);
+    asked.go_on_from(0xab);
+    asked.go_on_from(u64::MAX);
+    assert_eq!(
+        asked.as_str(),
+        "_anyke;_max=4;_from=ab;_from=ffffffffffffffff"
+    );
+    // An age whose seconds take eleven digits before the point and seventeen behind it.
+    let of_most_digits = Duration::from_millis(34_359_738_367_001);
+    for (most, age, fit) in [
+        (None, None, 4),
+        (Some(4), None, 3),
+        (Some(usize::MAX), Some(Duration::MAX), 1),
+        (Some(usize::MAX), Some(of_most_digits), 0),
+    ] {
+        let mut asked = GetParameters::history(ZenohPico, most, age);
+        let bounds = asked.as_str().to_string();
+        for _ in 0..8 {
+            asked.go_on_from(u64::MAX);
+        }
+        let names = (asked.as_str().strip_prefix(bounds.as_str())).expect("the bounds stay");
+        let named: Vec<_> = each_param(names).filter(|one| !one.0.is_empty()).collect();
+        assert_eq!(
+            named,
+            vec![(FROM_PARAM, "ffffffffffffffff"); fit],
+            "{bounds}"
+        );
+    }
+}
+
 /// The rest of a history is asked for from a time in both texts a cache may read: the word itself, and
 /// the instant, which is no later than the word's and within a nanosecond of it, whatever the day. Turned
 /// red by a leap day misplaced, an instant past the word's, or a longest text cut.

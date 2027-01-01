@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use sce_rust_runtime::json::Value;
 use sce_rust_runtime::saved_state::StateRefusal;
-use sce_rust_runtime::test::{ComponentContext, ComponentMachine, Verdict};
+use sce_rust_runtime::test::{ComponentContext, ComponentMachine, Queued, Verdict};
 use wz_conformance_suite::ats::guard_duration;
 
 use super::expression::{Expression, Held, Kind, Names, Place, Scalar, Taken, MESSAGE};
@@ -568,7 +568,11 @@ impl Machine {
                 Event::Message(port, Some(bound)) => {
                     let arguments = bound.values(&self.variables);
                     context.with_snapshot(port, |head| {
-                        let value = head.and_then(|message| message.value_as::<Datum>());
+                        // Octets no codec reads are no message a template matches.
+                        let Some(Queued::Message(message)) = head else {
+                            return false;
+                        };
+                        let value = message.value_as::<Datum>();
                         value.is_some_and(|value| bound.template.matches(value, &arguments))
                     })
                 }
@@ -581,7 +585,12 @@ impl Machine {
                     context.timeout(timer);
                     None
                 }
-                Event::Message(port, _) => context.receive(port).value_as::<Datum>().cloned(),
+                // What a receive of any message takes is not kept, and may be no message at all.
+                Event::Message(port, None) => {
+                    context.receive_any(port);
+                    None
+                }
+                Event::Message(port, Some(_)) => context.receive(port).value_as::<Datum>().cloned(),
                 Event::None => None,
             };
             return self.take(context, branch, message.as_ref());
@@ -711,8 +720,8 @@ mod tests {
     use std::time::Duration;
 
     use sce_rust_runtime::test::{
-        Configuration, Crossing, Endpoint, Instant, LogKind, ModuleParameters, SystemAdapter,
-        TestCaseResult, TestCaseRun,
+        Clock, Configuration, Crossing, Endpoint, Instant, LogKind, ModuleParameters,
+        SystemAdapter, TestCaseResult, TestCaseRun, TestSystemFailure,
     };
 
     use super::super::source::tests::written;
@@ -746,19 +755,35 @@ mod tests {
     }
 
     impl SystemAdapter for Sends {
-        fn send(&mut self, _: &str, crossing: &Crossing, now: Instant) {
+        fn start(&mut self) -> Result<Clock, TestSystemFailure> {
+            Ok(Clock::Virtual)
+        }
+
+        fn send(
+            &mut self,
+            _: &str,
+            crossing: &Crossing,
+            now: Instant,
+        ) -> Result<(), TestSystemFailure> {
             // A reset is confirmed a millisecond after it, by the number it has.
             if let Crossing::Octets { octets, .. } = crossing {
                 let answer = confirm(octets[octets.len() - 1], 0);
                 self.queue.push((now / 1000 + 1, answer));
             }
+            Ok(())
         }
 
-        fn next_input(&self) -> Option<Instant> {
-            self.queue.iter().map(|(at, _)| at * 1000).min()
+        fn next_input(
+            &mut self,
+            _until: Option<Instant>,
+        ) -> Result<Option<Instant>, TestSystemFailure> {
+            Ok(self.queue.iter().map(|(at, _)| at * 1000).min())
         }
 
-        fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        fn take_inputs_due(
+            &mut self,
+            now: Instant,
+        ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
             let (due, later) = self.queue.drain(..).partition(|(at, _)| at * 1000 <= now);
             self.queue = later;
             let due: Vec<(i64, Vec<u8>)> = due;
@@ -766,7 +791,11 @@ mod tests {
                 type_name: self.takes.clone(),
                 octets,
             });
-            due.map(|crossing| (self.port.clone(), crossing)).collect()
+            Ok(due.map(|crossing| (self.port.clone(), crossing)).collect())
+        }
+
+        fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+            Ok(())
         }
     }
 
@@ -817,6 +846,7 @@ mod tests {
         )
         .with_codecs(sce_rust_runtime::test::Codecs { decode, encode })
         .run()
+        .expect("an adapter that fails at nothing")
     }
 
     fn reason(result: &TestCaseResult, kind: LogKind) -> &str {
