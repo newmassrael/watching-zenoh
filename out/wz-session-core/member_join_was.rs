@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 518b2de9ef215914cac0d979cd5d264a3b527dc805c8b69158c7029d6ea061e5
+// source-hash: b88000e9c511771937fc78da6eff2d2e47050f0160637c3cc5f9a8f31d824f2a
 // source: member_join_was.scxml
-// SCE-MAP: member_join_was.scxml:35 :: _forge_body
+// SCE-MAP: member_join_was.scxml:39 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: none
@@ -19,7 +19,7 @@ use super::member_life;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x518b2de9ef215914;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb88000e9c5117719;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -36,8 +36,9 @@ pub fn member_join_was(life: u32, held: u32, here: bool, at: member_numbers_sche
     if !at.held {
         return member_life_verdict::MemberLifeVerdict::Unknown;
     }
-    if last.held {
-        let near: u32 = member_near::member_near(ring);
+    let near: u32 = member_near::member_near(ring);
+    let on: u32 = u32::wrapping_sub(sent, at.heard) & ring;
+    if last.held && (sent == at.stated || on == 0 || on > near) {
         let ahead: u32 = u32::wrapping_sub(last.heard, at.heard) & ring;
         let behind: u32 = u32::wrapping_sub(at.heard, last.heard) & ring;
         if ahead <= near || behind <= near {
