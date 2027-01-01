@@ -39,7 +39,9 @@ use core::ptr::{addr_of_mut, NonNull};
 #[cfg(wz_owes_answers)]
 use crate::atomic::AtomicPtr;
 use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
-use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutError, QueryRow};
+#[cfg(wz_owes_answers)]
+use wz_capi_port::FanoutError;
+use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, QueryRow};
 use wz_platform::os::{self, Mutex};
 #[cfg(wz_owes_answers)]
 use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
