@@ -4377,7 +4377,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Whether an ask for the tokens on `key` names it whole ([`Self::ask_on`]).
-    #[cfg(feature = "liveliness")]
+    #[cfg(feature = "liveliness-get")]
     pub(super) fn asks_whole(&self, key: &str) -> bool {
         key.len() <= self.ask_room()
     }
