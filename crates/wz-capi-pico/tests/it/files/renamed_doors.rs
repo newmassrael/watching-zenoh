@@ -29,7 +29,10 @@ fn pico_headers(include: &Path) {
         .expect("the zenoh-pico submodule is checked out");
     let config: String = template
         .lines()
-        .filter(|line| !line.starts_with("#cmakedefine"))
+        // A switch with no value is on; the one with a value names a platform header, which the
+        // compiler's own switch picks.
+        .filter(|line| !(line.starts_with("#cmakedefine") && line.contains('@')))
+        .map(|line| line.replacen("#cmakedefine", "#define", 1))
         .filter(|line| !line.starts_with("//"))
         .map(|line| {
             let mut out = String::new();
