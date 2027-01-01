@@ -1636,6 +1636,23 @@ impl SourceState {
         self.came_to(source, held).0
     }
 
+    /// Whether each answer lost something at one place of what this one, `source`, holds in the order of the
+    /// times, or its end where none is under way: nothing later tells it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[cold]
+    fn lacks_some(&self, source: &SourceKey, held: Option<&Held>) -> bool {
+        use crate::advanced_cache::records::Answered;
+        let (SourceKey::Timestamped(_), Some(held)) = (source, held) else {
+            return false;
+        };
+        let under_way = self.links.has(Self::SPEAKS) || self.links.has(Self::OWN_SPEAKS);
+        match held.all_answered(&self.held, Order::Time).0 {
+            Answered::Not => false,
+            Answered::Loose => true,
+            Answered::Linked => !self.delivers() && !under_way && !self.links.has(Self::ENDS),
+        }
+    }
+
     /// Whether `source`, this one, is whole ([`Self::is_whole`]), and the time of its sample an answer may go
     /// on from: of the last handed on, or else of the last up to which the answers left nothing out. Neither
     /// where its samples are not ordered by time.
@@ -2071,11 +2088,16 @@ impl SourceState {
 
     /// What the source `source` names holds back waited as long as it may ([`Self::waits_yet`]) and goes
     /// on at the end of the one get counted from here on ([`State::get_over`]): how many of its samples
-    /// are lost by it, and whether its history came short with nothing to tell so, as none of it came. No
+    /// are lost by it, and whether its history came short with nothing to tell so, as none of it came or as
+    /// each answer lost something at one place of what `held` has, ordered by time. No
     /// word of a get that is out is waited for, of its own or, with `every` out, of every publisher's.
     #[cfg(feature = "engine-host")]
-    fn waited_out(&mut self, source: &SourceKey, every: bool) -> (u64, bool) {
+    fn waited_out(&mut self, source: &SourceKey, every: bool, held: Option<&Held>) -> (u64, bool) {
         let short = !self.delivers() && !self.marks.has(Self::ANSWERS);
+        #[cfg(feature = "advanced-history")]
+        let short = short || self.lacks_some(source, held);
+        #[cfg(not(feature = "advanced-history"))]
+        let _ = held;
         #[cfg(feature = "advanced-history")]
         let lost = {
             if every && matches!(source, SourceKey::Sequenced(_)) {
@@ -7354,12 +7376,13 @@ impl State {
         let every = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let every = false;
+        let held = self.held;
         loop {
             let (tag, key, state) = self.sources.next_held(from)?;
             match state.waits_yet(now_ms, patience_ms) {
                 None => {}
                 Some(0) => {
-                    let (lost, short) = state.waited_out(key, every);
+                    let (lost, short) = state.waited_out(key, every, held.as_ref());
                     self.lost = self.lost.saturating_add(lost);
                     if short && every {
                         self.count_unheard_by(tag);
