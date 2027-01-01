@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: b1f7eb3d23255db44d30039a3836972884e8a6d4aeeb7b449b0f01d7db7c2801
+// source-hash: 28513c3ea8f93eff8bee99dcc85575ca4242419f44e5ce394e19af248d38626d
 // source: member_due.scxml
 // SCE-MAP: member_due.scxml:12 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xb1f7eb3d23255db4;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x28513c3ea8f93eff;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
