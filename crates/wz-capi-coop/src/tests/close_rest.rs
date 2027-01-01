@@ -16,8 +16,6 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{
     GetOf, GetOrder, ListenerAsk, ReplyCallback, SessionDrive, SubscriberSink, WireKey,
 };
-#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
-use wz_runtime_coop::session_drive::LOOK_US;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -585,8 +583,8 @@ fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
             );
             let looks = engine.takes.last_looks.load(Ordering::Relaxed);
             assert!(looks <= MOST_LOOKS, "{case}: {looks} looks");
-            let short = waits.iter().filter(|&&us| us == LOOK_US).count();
-            assert!(short <= MOST_LOOKS, "{case}: {short} waits of a look");
+            let asked = waits.len();
+            assert!(asked <= MOST_LOOKS, "{case}: {asked} waits asked");
         }
     }
 }

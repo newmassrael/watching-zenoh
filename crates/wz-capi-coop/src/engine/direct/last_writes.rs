@@ -347,7 +347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rows.filter_map(|(at, face)| Some((at, face.filter(|face| Self::face_is_owed(face))?)))
     }
 
-    fn links_owe(&self) -> bool {
+    pub(crate) fn links_owe(&self) -> bool {
         self.owed_rows().next().is_some()
     }
 
