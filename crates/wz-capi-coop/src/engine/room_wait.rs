@@ -2104,12 +2104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut owed, mut from) = (false, 0);
         while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
-            let owes = self
-                .direct
-                .get(at)
-                .is_some_and(super::direct::DirectRow::owes_told)
-                && self.live().is_some_and(|live| live.0.sends_first_at(at));
-            if !owes {
+            if !self.live().is_some_and(|mut live| live.0.ask_first(at)) {
                 continue;
             }
             #[cfg(feature = "gossip")]

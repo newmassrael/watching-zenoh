@@ -3018,6 +3018,154 @@ fn a_paced_turn_whose_datagram_is_lost_is_told_again_alone() {
     });
 }
 
+/// A put made while a link still owes its peer tokens goes behind them all and behind nothing else:
+/// amid a paced replay the tokens leave as the put is made, with no time passed, and the rest of the
+/// declarations keep their turns; so where the socket loses the first of them, and where it lost the
+/// whole of a replay that is not paced. One that may be dropped waits no longer than its wait. The
+/// CONTROLs are that the peer knew no token before the put, and that a turn with no put tells its
+/// burst alone. Turned red by a put that no token is asked ahead for (`Replays::ask_first`), which
+/// waits the replay out or goes before them, by tokens told ahead of their turns where no put met
+/// them, or by a link that lets its sends go as it loses what it was told (`Replays::tokens_left_at`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "push",
+    feature = "query",
+    feature = "threads",
+    feature = "udp-listen",
+    wz_tokens_first
+))]
+#[test]
+fn a_put_amid_a_replay_goes_behind_its_tokens_and_behind_nothing_else() {
+    use std::collections::BTreeSet;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::DeclarationSyncPacing;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    // ENOBUFS, as Linux numbers it.
+    const NO_ROOM: i32 = 105;
+    // Longer than a keep-alive and shorter than a token; longer than a token and shorter than a
+    // frame of many.
+    const PAST_A_BEACON: usize = 10;
+    const PAST_ONE: usize = 100;
+    // What a put that may be dropped waits at most.
+    const DROP_WAIT_MS: u64 = 10;
+    let mut cases = Vec::new();
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        if wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+            cases.push((
+                DeclarationSyncPacing::On,
+                LinkedOver::Stream,
+                congestion,
+                false,
+            ));
+            cases.push((
+                DeclarationSyncPacing::On,
+                LinkedOver::Datagrams,
+                congestion,
+                false,
+            ));
+            cases.push((
+                DeclarationSyncPacing::On,
+                LinkedOver::Datagrams,
+                congestion,
+                true,
+            ));
+        }
+        cases.push((
+            DeclarationSyncPacing::Off,
+            LinkedOver::Datagrams,
+            congestion,
+            true,
+        ));
+    }
+    each_seed(|seed| {
+        for &(pacing, over, congestion, lost) in &cases {
+            let case = format!("seed {seed:#x}: {pacing:?}, {over:?}, {congestion:?}, lost {lost}");
+            let paced = pacing == DeclarationSyncPacing::On;
+            let sim = Sim::new(seed);
+            let mut told = RepliesInTurns::begun(&sim, over, pacing);
+            if paced {
+                assert_eq!(told.turn().0, A_TURN, "CONTROL: {case}");
+                if lost {
+                    sim.refuse_next_datagram_of(SESSION_HOST, PAST_A_BEACON, NO_ROOM);
+                }
+            } else {
+                told.lose_link();
+                sim.refuse_datagrams_of(SESSION_HOST, PAST_ONE, (0, usize::MAX), NO_ROOM);
+                told.link_again();
+            }
+            assert_eq!(
+                AskedKind::Token.told(&told.peer),
+                [],
+                "CONTROL: {case}: no token told"
+            );
+            let before = told.declared();
+            let clock = sim.clock();
+            let at_us = clock.now_us();
+            let _ = told.engine.publish_on_wire_all(
+                "car/speed",
+                &WireKey::literal(),
+                b"live",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion),
+            );
+            let waited_ms = (clock.now_us() - at_us) / 1_000;
+            if !lost {
+                assert_eq!(waited_ms, 0, "{case}");
+            } else if congestion == CongestionControl::Drop {
+                assert!(waited_ms <= DROP_WAIT_MS, "{case}: waited {waited_ms} ms");
+            }
+            sim.rest(&told.engine);
+            let (changes, heard) = told
+                .peer
+                .seen(|seen| (seen.entity_changes.clone(), seen.samples.len()));
+            assert!(
+                heard == 1 || (lost && congestion == CongestionControl::Drop),
+                "{case}: {heard} heard"
+            );
+            let tokens = changes.iter().filter(|(kind, _)| *kind == "token");
+            assert!(
+                tokens.clone().all(|(_, puts)| *puts == 0),
+                "{case}: a token behind the put"
+            );
+            if heard == 1 {
+                let known: BTreeSet<u64> = AskedKind::Token
+                    .told(&told.peer)
+                    .into_iter()
+                    .map(|(_, id)| id)
+                    .collect();
+                assert_eq!(known.len(), OF_EACH, "{case}: each token before the put");
+            }
+            if paced && !lost {
+                assert_eq!(
+                    told.declared(),
+                    before + OF_EACH,
+                    "{case}: the tokens alone"
+                );
+                for turn in 0..TOLD_IN {
+                    assert!(told.turn().0 <= A_TURN, "{case}: turn {turn}");
+                }
+                for kind in AskedKind::EACH {
+                    let heard: Vec<u64> = kind
+                        .told(&told.peer)
+                        .into_iter()
+                        .map(|(_, id)| id)
+                        .collect();
+                    assert_eq!(
+                        heard,
+                        told.ids(kind),
+                        "{case}: {kind:?} once each, in order"
+                    );
+                }
+                assert_eq!(told.finals(), [0], "{case}");
+            }
+        }
+    });
+}
+
 /// Two Interests asked while the replay goes on are answered in what its last turn leaves of its
 /// burst, and the second in what the first leaves of its own: no interval tells more than a burst,
 /// and none less while something is owed. Turned red by an answer that begins a turn of its own

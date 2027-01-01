@@ -660,16 +660,28 @@ pub(super) struct Replay {
     /// to say its end: the write that leaves nothing owed settles them ([`settle_aggregates`]).
     #[cfg(all(feature = "interest-answer", not(wz_told_at_once)))]
     unsettled: bool,
-    /// Whether the peer of a link that came up is still to be told a token the session holds: the
-    /// link's other sends stand behind it (`Replays::sends_first_at`), and a pace, which holds
-    /// declarations apart for what the peer has room to take, does not hold it. Gone with the walk
-    /// that leaves no token untold, or that the link refuses.
+    /// The tokens the peer of a link that came up is still to be told, which the link's other sends
+    /// stand behind (`Replays::sends_first_at`).
     #[cfg(wz_tokens_first)]
-    tokens_first: bool,
+    tokens_first: TokensFirst,
     /// What the peer is told ahead of the replay's turns (`Replays::tell_ahead`,
     /// `Replays::owe_at_once`), while the link has not taken it.
     #[cfg(wz_tells_ahead)]
     ahead: Ahead,
+}
+
+/// Whether a link's sends stand behind the tokens its peer was not told yet
+/// (`Replays::sends_first_at`), and when those are told.
+#[cfg(wz_tokens_first)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokensFirst {
+    /// None stands untold: the sends stand behind nothing.
+    Told,
+    /// Some do, each told in its turn: a pace stands while no send waits for them.
+    Owed,
+    /// A send met them (`Replays::ask_first`): they are told ahead of the turns, as a declaration
+    /// the program asks for is (`Replays::tell_ahead`).
+    Asked,
 }
 
 /// What a replay under way tells its peer ahead of its turns (`Replays::tell_ahead`,
@@ -745,7 +757,7 @@ impl Default for Replay {
             #[cfg(all(feature = "interest-answer", not(wz_told_at_once)))]
             unsettled: false,
             #[cfg(wz_tokens_first)]
-            tokens_first: false,
+            tokens_first: TokensFirst::Told,
             #[cfg(wz_tells_ahead)]
             ahead: Ahead::Nothing,
         }
@@ -792,6 +804,10 @@ impl Replay {
     /// is due is owed, the first of a replay just begun among them, whoever writes the face first.
     #[cfg(not(wz_told_at_once))]
     fn waits_its_turn(&self, now_ms: impl FnOnce() -> u64) -> bool {
+        #[cfg(wz_tokens_first)]
+        if self.tokens_ahead() {
+            return false;
+        }
         #[cfg(wz_tells_ahead)]
         if self.ahead != Ahead::Nothing {
             return false;
@@ -914,11 +930,10 @@ impl Replay {
         self.next_turn_ms = pacing.map(|pace| now_ms.saturating_add(pace.interval_ms()));
     }
 
-    /// Whether the peer is told the tokens ahead of the turn under way, `pacing` what paces it: a
-    /// turn that is not paced tells them all, in its own order.
+    /// Whether the peer is told the tokens it is owed ahead of the replay's turns.
     #[cfg(wz_tokens_first)]
-    fn tokens_ahead(&self, pacing: Option<ReplayPacing>) -> bool {
-        self.tokens_first && self.under_way && ReplayPacing::REACHABLE && pacing.is_some()
+    fn tokens_ahead(&self) -> bool {
+        self.under_way && self.tokens_first == TokensFirst::Asked
     }
 
     /// Whether the end of the transfer waits for a turn of its own after the turn that told the
@@ -980,11 +995,6 @@ impl Replay {
             self.last_progress_ms = now_ms;
         }
         self.under_way = true;
-        // What is told again waits for a time and not for room, which no send is to wait out.
-        #[cfg(wz_tokens_first)]
-        {
-            self.tokens_first = false;
-        }
         #[cfg(wz_tells_ahead)]
         {
             self.ahead = Ahead::Nothing;
@@ -1013,7 +1023,7 @@ impl Replay {
         }
         #[cfg(wz_tokens_first)]
         {
-            self.tokens_first = false;
+            self.tokens_first = TokensFirst::Told;
         }
         #[cfg(wz_tells_ahead)]
         {
@@ -1562,6 +1572,18 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// knows whose values it reads.
     #[cfg(wz_holds_sends)]
     fn sends_first_at(&self, at: usize) -> bool;
+
+    /// A send met the hold of the link of the face at `at`: whether it stands behind anything
+    /// ([`Self::sends_first_at`]), the tokens it stands behind told ahead of the replay's turns by the
+    /// face's next write from here on.
+    #[cfg(wz_holds_sends)]
+    fn ask_first(&mut self, at: usize) -> bool;
+
+    /// What the sends of the link of the face at `at`, which stood behind its tokens as a walk of what
+    /// it is owed began, stand behind after it: the tokens still untold, one the link lost again
+    /// among them.
+    #[cfg(wz_tokens_first)]
+    fn tokens_left_at(&mut self, at: usize);
 
     /// Whether the link of the face at `at` begins no chain of fragments now: the session tells it
     /// its declarations and it owes its peer the end of those of its coming up, before which a peer
@@ -2683,15 +2705,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tokens_first = self
             .faces
             .face(at)
-            .is_some_and(|face| face.replay.tokens_first);
+            .map_or(TokensFirst::Told, |face| face.replay.tokens_first);
         let out = match self.walk_owed(at, now_ms, reach, whole) {
             Some(walked) => self.settle_owed(at, reach, whole, &walked),
             None => OwedTurn::NONE,
         };
         // The walk let the link's sends go for its own.
         #[cfg(wz_tokens_first)]
-        if tokens_first {
+        if tokens_first != TokensFirst::Told {
             cold_path();
+            self.tokens_left_at(at);
             let held = self.sends_first_at(at);
             if let Some(wire) = self.faces.face(at).and_then(|face| face.link.wire()) {
                 let _ = reach.on_link(&wire, |actions| actions.hold_sends(held));
@@ -2772,7 +2795,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the walk writes is what the link's other sends stand behind, and no other send has the
         // link while it is written.
         #[cfg(wz_tokens_first)]
-        if replay.tokens_first {
+        if replay.tokens_first != TokensFirst::Told {
             let _ = reach.on_link(&wire, |actions| actions.hold_sends(false));
         }
         let turn = !replay.finished();
@@ -2822,12 +2845,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The place the walks of the tokens told ahead read on from.
         #[cfg(wz_tokens_first)]
         let mut tokens_from = 0;
-        // The walks of what is told ahead of the replay's turns, the tokens of a new link and then
+        // The walks of what is told ahead of the replay's turns, the tokens a send asked for and then
         // the row one names, and then the walk of what the face is owed, each change written here,
         // over the walk's own frame, by one body.
         let ended = loop {
             #[cfg(wz_tokens_first)]
-            let token = match replay.tokens_ahead(pacing) {
+            let token = match replay.tokens_ahead() {
                 true => {
                     OwedWalk::token_ahead(tables, at, told_face, Telling::Again, &mut tokens_from)
                 }
@@ -2835,10 +2858,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(not(wz_tokens_first))]
             let token = None::<OwedWalk>;
-            #[cfg(wz_tokens_first)]
-            if token.is_none() && replay.tokens_ahead(pacing) {
-                replay.tokens_first = false;
-            }
             let of_token = token.is_some();
             #[cfg(feature = "replay-cache")]
             let row = match replay.ahead {
@@ -2939,8 +2958,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // One its link refused is the replay's, whose turn tells it and answers the refusal.
             #[cfg(wz_tokens_first)]
-            if of_token {
-                replay.tokens_first = ended != WriteEnd::Refused;
+            if of_token && ended == WriteEnd::Refused {
+                replay.tokens_first = TokensFirst::Owed;
             }
             #[cfg(feature = "replay-cache")]
             if !of_token {
@@ -3040,12 +3059,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // turn that spent its burst left the rest to the face's next one, which the face is armed at.
         if matches!(ended, WriteEnd::NoRoom | WriteEnd::Refused) || sends_ended {
             self.engine.transport.links.moved();
-        }
-        // A walk the link refused, or whose stream ended, holds no other send back: the refusal is the
-        // pace's to answer, and the end the read's.
-        #[cfg(wz_tokens_first)]
-        if ended == WriteEnd::Refused || sends_ended {
-            face.replay.tokens_first = false;
         }
         // Whether the link stands and lost what the face was told, which it is told again.
         let mut again = false;
@@ -3235,7 +3248,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let holds = !super::tables(&self.app).tokens().is_empty();
         if let Some(face) = self.faces.face_mut(at) {
-            face.replay.tokens_first = holds;
+            face.replay.tokens_first = match holds {
+                true => TokensFirst::Owed,
+                false => TokensFirst::Told,
+            };
         }
     }
 
@@ -3247,9 +3263,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_tokens_first)]
         if let Some(face) = self.faces.face(at) {
-            return face.replay.tokens_first;
+            return face.replay.tokens_first != TokensFirst::Told;
         }
         false
+    }
+
+    #[cfg(wz_holds_sends)]
+    #[cold]
+    fn ask_first(&mut self, at: usize) -> bool {
+        #[cfg(wz_tokens_first)]
+        if let Some(face) = self.faces.face_mut(at) {
+            if face.replay.tokens_first == TokensFirst::Owed {
+                face.replay.tokens_first = TokensFirst::Asked;
+            }
+        }
+        self.sends_first_at(at)
+    }
+
+    #[cfg(wz_tokens_first)]
+    fn tokens_left_at(&mut self, at: usize) {
+        let tables = super::tables(&self.app);
+        let Some(face) = self.faces.face_mut(at) else {
+            return;
+        };
+        let told_face = super::FaceRec::told_face(face);
+        let untold =
+            || OwedWalk::token_ahead(tables, at, told_face, Telling::Again, &mut 0).is_some();
+        face.replay.tokens_first = match face.replay.tokens_first {
+            _ if face.replay.finished() || !untold() => TokensFirst::Told,
+            TokensFirst::Asked => TokensFirst::Asked,
+            TokensFirst::Told | TokensFirst::Owed => TokensFirst::Owed,
+        };
     }
 
     #[cfg(wz_holds_chains)]

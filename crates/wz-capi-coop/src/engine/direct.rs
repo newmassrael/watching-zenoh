@@ -9950,7 +9950,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(all(wz_owes_answers, wz_send_legs, wz_send_lock))]
     fn owes_answers(&self) -> bool;
 
-    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_holds_sends, test)))]
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, test)))]
     fn owes_told(&self) -> bool;
 
     #[cfg(feature = "router")]
@@ -10171,9 +10171,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// (`owed::OwesMark::owes_told`), read with no lock.
     ///
     /// Its readers: a plan's write (`told_owes`) and the tests that hold the face's word to the
-    /// session's marks, and a send that found no room on a face (`Session::tell_first`). A build
-    /// of one lock has no other: its sends read what each face is owed under the session's lock.
-    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_holds_sends, test)))]
+    /// session's marks. A build of one lock has no other: its sends read what each face is owed
+    /// under the session's lock.
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, test)))]
     #[inline(always)]
     fn owes_told(&self) -> bool {
         self.words.owes.owes_told()
@@ -25100,13 +25100,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         state.bring_up_with(at, now_us);
         // No send picks the link before this hold ends, so none goes before what its peer is told
-        // first.
+        // first: one that finds it held writes it (`Self::tell_first`).
         #[cfg(wz_tokens_first)]
         if state.sends_first_at(at) {
             actions.hold_sends(true);
-            // A send that finds it held writes it (`Self::tell_first`), and the look at hand does
-            // otherwise, so no read is made due.
-            let _ = face.words.owes.tell_told(true);
         }
         // Nor does a query under a wider id go to it.
         #[cfg(feature = "query")]
