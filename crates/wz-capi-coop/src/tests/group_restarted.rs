@@ -69,9 +69,14 @@ fn join(lease_ms: u64, next: u64) -> Vec<u8> {
 fn join_of(id: u8, lease_ms: u64, next: u64) -> Vec<u8> {
     let mut stated = params(id);
     stated.lease_ms = lease_ms;
+    joined(&stated, next)
+}
+
+/// The JOIN of the node `stated` describes, whose next number is `next`.
+fn joined(stated: &wz_session_core::multicast_params::MulticastParams, next: u64) -> Vec<u8> {
     let mask = wz_session_core::sn::mask_from_res(stated.seq_num_res);
     let conduits = wz_session_core::sn::MulticastTxConduits::new(mask);
-    let mut join = wz_session_core::multicast_join::encode_join(&stated, &conduits);
+    let mut join = wz_session_core::multicast_join::encode_join(stated, &conduits);
     // The header of the extension that carries the patch level, and the level.
     let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
     let patch = if join.ends_with(&level) {
@@ -1055,6 +1060,19 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
 struct Reopens {
     at: &'static str,
     unread: bool,
+    crowd: Crowd,
+}
+
+/// Who took rows of the group's member table ahead of the node, within a lease: more of them than a get
+/// keeps a bit for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(feature = "liveliness-get")]
+enum Crowd {
+    Nobody,
+    /// The node itself, which opened its transport anew at a port of its own each time.
+    Itself,
+    /// Nodes that ended without a word, each in a row that remembers it.
+    Others,
 }
 
 /// A node that opens its transport anew, as zenoh-pico's does at a message it cannot read
@@ -1072,11 +1090,34 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
     use super::snapshot::{ask, keys};
     const OTHER: u8 = 13;
     const OTHER_AT: &str = "udp/198.51.100.7:40003";
-    let scenes = [NEW_AT, OLD_AT].map(|at| [false, true].map(|unread| Reopens { at, unread }));
-    let scenes = scenes.concat().into_iter().map(Some);
+    /// Past the bits of every form's get.
+    const CROWD: u16 = 400;
+    let crowds = [Crowd::Nobody, Crowd::Itself, Crowd::Others].map(|crowd| {
+        let scene = |at, unread| Reopens { at, unread, crowd };
+        [NEW_AT, OLD_AT].map(|at| [false, true].map(|unread| scene(at, unread)))
+    });
+    let scenes = crowds.concat().concat().into_iter().map(Some);
     for scene in scenes.chain([None]) {
         let mut world = Hears::opens_deaf(PICO_LEASE_MS);
         world.passes(1_500);
+        let crowd = scene.map_or(Crowd::Nobody, |scene| scene.crowd);
+        for nth in (0..CROWD).filter(|_| crowd != Crowd::Nobody) {
+            let at = format!("udp/198.51.100.8:{}", 41_000 + nth);
+            let mut joins = params(NODE);
+            if crowd == Crowd::Others {
+                joins = params(200);
+                joins.zid = wz_session_core::session_zid::SessionZid::new(
+                    &[&[200], &nth.to_le_bytes()[..]].concat(),
+                )
+                .expect("an id");
+                joins.lease_ms = LEASE_MS;
+            }
+            hand_in_from(&world.network, 1, &at, &joined(&joins, 0));
+            world.passes(1);
+        }
+        if crowd == Crowd::Others {
+            world.passes(LEASE_MS + GONE_MS);
+        }
         let hears = |world: &Hears, at, datagram: &[u8]| {
             hand_in_from(&world.network, 1, at, datagram);
             world.turns.turn_of(3, 0);
