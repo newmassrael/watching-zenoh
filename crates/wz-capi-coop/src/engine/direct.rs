@@ -581,15 +581,15 @@ impl<'s> SetPlaces<'s> {
     /// so a set of one word is walked by its bits alone and ends at the first look past them.
     #[inline(always)]
     fn over(words: &'s [u64], every_to: usize) -> Self {
-        let (word, rest) = match words.split_first() {
-            Some((first, rest)) => (*first, rest),
-            None => (places_below(every_to), &[][..]),
+        let (word, rest, next) = match words.split_first() {
+            Some((first, rest)) => (*first, rest, u64::BITS as usize),
+            None => (0, &[][..], 0),
         };
         Self {
             words: rest.iter(),
             word,
             base: 0,
-            next: u64::BITS as usize,
+            next,
             every_to,
         }
     }
@@ -31161,8 +31161,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // other row is read, as zenoh-pico's put reads its one transport and walks no table: a set
         // of one face is one turn of the walk.
         for at in self.set_places(again.unwrap_or(reached)) {
-            if let Some(ended) = self.send_on_place(&mut walk, at, reached, again, leg, pass) {
-                return ended;
+            if !self.send_on_place(&mut walk, at, reached, again, leg, pass) {
+                break;
             }
         }
         self.walk_ends(&walk)
@@ -31176,15 +31176,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn set_places<'s>(&self, walked: &'s DroppedOn) -> SetPlaces<'s> {
         if walked.is_every() {
-            let to = self
-                .direct
-                .walked_at()
-                .last()
-                .map_or(0, |(at, _)| at.wrapping_add(1));
-            SetPlaces::over(&[], to)
+            SetPlaces::over(&[], self.faces_made())
         } else {
             SetPlaces::over(walked.held(), 0)
         }
+    }
+
+    /// The place past the last row a walk of every face reaches.
+    // Out of line: no set a take read stands for every face while its words name each place.
+    #[cfg(wz_face_writes)]
+    #[cold]
+    #[inline(never)]
+    fn faces_made(&self) -> usize {
+        self.direct
+            .walked_at()
+            .last()
+            .map_or(0, |(at, _)| at.wrapping_add(1))
     }
 
     /// What a walk of a publish's faces' legs keeps from one face to the next
@@ -31209,8 +31216,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::walk_face_legs`]): the one body every face of a publish's pass is sent its leg by,
     /// under its own place (`Self::face_leg`). A face whose row is gone, whose link is not the one
     /// the take that read `reached` found, which a pass before this one did not choose (`again`),
-    /// or behind whose waiter a droppable leg is passed over, is not sent it. `Some` of what the
-    /// walk answers where the leg's drop ends it, a publish judged whole dropped on this face.
+    /// or behind whose waiter a droppable leg is passed over, is not sent it. Whether the walk goes on:
+    /// not where the leg's drop ends it, a publish judged whole dropped on this face.
     #[cfg(wz_face_writes)]
     #[inline(always)]
     fn send_on_place<P: ?Sized>(
@@ -31221,23 +31228,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&DroppedOn>,
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
-    ) -> Option<Option<FanoutError>> {
+    ) -> bool {
         // Read in the walk, not through the store's one out-of-line read of a row: the walk reads
         // one row a face it sends to.
         #[cfg(test)]
         self.takes.rows_walked.fetch_add(1, Ordering::Relaxed);
         let Some(face) = self.direct.store().get(at) else {
             leg.no_link(at);
-            return None;
+            return true;
         };
         // The place is one of the set walked, so the take's set names it unless a pass before
         // chose it: what is left to ask of the face is when it took its link.
         if again.is_some_and(|_| !reached.contains(at)) {
-            return None;
+            return true;
         }
         if !face.up_when_read(reached) {
             leg.no_link(at);
-            return None;
+            return true;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
@@ -31254,7 +31261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sent = match sent {
             Ok(None) => {
                 leg.no_link(at);
-                return None;
+                return true;
             }
             Ok(Some(sent)) => {
                 #[cfg(not(wz_lays_puts))]
@@ -31271,22 +31278,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_lays_puts)]
             Err(LegUnplaced::Closing) => {
                 walk.failed = Some(FanoutError::SessionClosed);
-                return (walk.whole && !walk.judged).then(|| self.walk_ends(walk));
+                return !walk.whole || walk.judged;
             }
             Err(why) => {
-                let told = self.tells_no_place(why);
-                self.note_dropped_on(at, told);
+                let told = self.dropped_unplaced(at, why);
                 leg.dropped_at(at);
                 walk.dropped = Some(told || walk.dropped.unwrap_or(false));
                 if walk.whole {
                     leg.dropped_as_one();
-                    return Some(self.walk_ends(walk));
                 }
-                return None;
+                return !walk.whole;
             }
         };
         walk.failed = sent.or(walk.failed);
-        None
+        true
+    }
+
+    /// A leg was dropped on the face at place `at`, whose place it has no hold of as `why` says: counted
+    /// there and noted (`Self::note_dropped_on`), and whether its caller is told.
+    // One body of both walks of a publish's faces, which few legs come to.
+    #[cfg(wz_face_writes)]
+    #[cold]
+    #[inline(never)]
+    fn dropped_unplaced(&self, at: usize, why: LegUnplaced) -> bool {
+        let told = self.tells_no_place(why);
+        self.note_dropped_on(at, told);
+        told
     }
 
     /// What a walk of a publish's faces' legs answers once every face of its set was walked
@@ -31394,29 +31411,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_lays_puts))]
         let place = self.leg_place_of(face, at, drops);
+        #[cfg(not(wz_lays_puts))]
+        let place = place?;
         #[cfg(wz_lays_puts)]
         let place = match place {
-            Err(LegUnplaced::Held) => match leg.lays_at(at) {
-                Ok(()) => return Ok(Some(None)),
-                Err(why) => Err(why),
-            },
-            place => place,
-        };
-        #[cfg(wz_lays_puts)]
-        let place = match place {
-            Err(why)
-                if drops.is_some()
+            Ok(place) => place,
+            Err(why) => {
+                let why = match why {
+                    LegUnplaced::Held => match leg.lays_at(at) {
+                        Ok(()) => return Ok(Some(None)),
+                        Err(why) => why,
+                    },
+                    why => why,
+                };
+                let waits = drops.is_some()
                     && !matches!(why, LegUnplaced::Closing)
-                    && (judged || leg.has_begun()) =>
-            {
-                self.leg_place_of(face, at, None)
+                    && (judged || leg.has_begun());
+                if !waits {
+                    return Err(why);
+                }
+                self.waited_place_of(face, at)?
             }
-            place => place,
         };
-        let mut send = match place {
-            Ok(Some(send)) => send,
-            Ok(None) => return Ok(None),
-            Err(why) => return Err(why),
+        let Some(mut send) = place else {
+            return Ok(None);
         };
         // Read with the place held: a link given the place since the take is not the one it found.
         // On one thread the walk read it already (`Self::send_on_place`), and nothing ran since: a
@@ -31476,6 +31494,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A put refused inside a call of its own link's is told so (`Self::on_dial_unheld`).
         self.place_for_door(row)
             .map_err(|_| LegUnplaced::Dropped(true))
+    }
+
+    /// [`Self::leg_place_of`] of a droppable leg that had no place within its wait and goes on there: one
+    /// of a publish every face is sent, or one whose chain the row's link keeps, which no one else sends
+    /// on or cuts.
+    // Out of line: no leg that had its place by the try of it comes here.
+    #[cfg(any(wz_lays_puts, wz_lays_on_groups))]
+    #[cold]
+    #[inline(never)]
+    fn waited_place_of<'f>(
+        &self,
+        row: &'f DirectFace<L, C, Abi>,
+        at: usize,
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced> {
+        self.leg_place_of(row, at, None)
     }
 
     /// Whether the caller of a leg dropped for want of its row's place, as `why` says, is told so.
@@ -32122,7 +32155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_lays_on_groups)]
         let held = match held {
             Err(why) if begun && !matches!(why, LegUnplaced::Closing) => {
-                self.leg_place_of(row, at, None)
+                self.waited_place_of(row, at)
             }
             held => held,
         };
