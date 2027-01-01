@@ -818,11 +818,18 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
- * A session begins in each group with one Close ahead of its first Join, which
- * ends what the members hold of a session before it at the same address, so a
- * node that starts again there is heard at once. A zenoh node that Close does not
- * reach drops what the session sends until its frames outnumber those of the
- * session before.
+ * A session that sends to a group from a port its endpoint names (#bind=), or
+ * over a link of the program, begins there with one Close and its first Join in
+ * one datagram, which ends what the members hold of a session before it at the
+ * same address, so a node that starts again there is heard at once. A zenoh node
+ * the Close does not reach drops what the session sends until its frames
+ * outnumber those of the session before. A member that reads the Close late may
+ * hold it for the end of this session: it hears the session again within about as
+ * long as the Close was late, up to 800 ms, by Joins said close together in the
+ * first 1,550 ms, and its tokens are told gone and there again. A session whose
+ * sending port the host chose, as of every other endpoint, sends neither: where
+ * the host gives it the port of a session before by chance, a zenoh node drops
+ * its first frames as if no Close had reached it.
  *
  * With the policy group-link-once on (config.h), a value a node says both on a
  * link and to a group is handed on once. A value that came while a callback of

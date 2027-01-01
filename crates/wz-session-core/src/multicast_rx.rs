@@ -551,7 +551,8 @@ where
             let done = MessageRead {
                 next: MulticastRxNext::Done,
                 read: Some(joined.as_ref().and_then(|(_, consumed)| {
-                    followed(whole, whole.len() - bytes.len() + *consumed)
+                    let ahead = whole.len().saturating_sub(bytes.len());
+                    followed(whole, ahead.saturating_add(*consumed))
                 })),
             };
             let read = joined.and_then(|(view, _)| {
