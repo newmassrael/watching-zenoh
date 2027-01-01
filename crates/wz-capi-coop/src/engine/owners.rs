@@ -1142,7 +1142,7 @@ impl Locked {
 
     /// [`Self::wait_changed`] until `by` at the latest.
     #[cfg(feature = "task-deadlines")]
-    fn wait_changed_by(self, by: Option<os::Deadline>) -> Self {
+    fn wait_changed_by(self, by: &super::StopBy) -> Self {
         let Self { guard, laid } = self;
         Self {
             guard: super::wait_by(laid.changed.get(), guard, by),
@@ -2784,7 +2784,7 @@ impl OwnerPool {
         run: Option<usize>,
         owners: &Owners,
         waits: bool,
-        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+        #[cfg(feature = "task-deadlines")] by: &super::StopBy,
     ) -> Reclaimed {
         let of = |of: usize, held: usize| {
             of == session && run.is_none_or(|run| super::stop_ends(held, run))
@@ -2862,7 +2862,7 @@ impl OwnerPool {
             }
             #[cfg(feature = "task-deadlines")]
             {
-                if by.is_some_and(|by| by.passed()) {
+                if by.passed() {
                     ended = false;
                     break;
                 }
@@ -3696,7 +3696,14 @@ mod tests {
         }
         #[cfg(feature = "task-deadlines")]
         {
-            pool.reclaim(session, run, owners, waits, None).0
+            pool.reclaim(
+                session,
+                run,
+                owners,
+                waits,
+                &super::super::StopBy::within_ms(0),
+            )
+            .0
         }
     }
 

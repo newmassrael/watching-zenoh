@@ -5822,17 +5822,13 @@ enum NamedBy {
 }
 
 impl NamedBy {
-    /// Each of them this build tells apart.
-    fn each() -> impl Iterator<Item = Self> {
-        let of = [
-            Self::Number,
-            Self::Time { direct: true },
-            Self::Time { direct: false },
-            Self::AnothersTime,
-        ];
-        let states = wz_session_core::sink::SampleRef::STATES_LINK_PEER;
-        (of.into_iter()).filter(move |by| states || matches!(by, Self::Number))
-    }
+    /// Each of them.
+    const EACH: [Self; 4] = [
+        Self::Number,
+        Self::Time { direct: true },
+        Self::Time { direct: false },
+        Self::AnothersTime,
+    ];
 
     /// The token of the publisher.
     fn token(self) -> String {
@@ -5906,7 +5902,7 @@ fn detecting(script: &Arc<Script>) -> Recorded {
 /// Turned red by a value that goes on past the older ones, which are then late.
 #[test]
 fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_token() {
-    for by in NamedBy::each() {
+    for by in NamedBy::EACH {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -5941,7 +5937,7 @@ fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_toke
 /// what it puts. Turned red by one that goes on for want of a number.
 #[test]
 fn a_first_value_waits_for_its_history_whatever_names_it() {
-    for by in NamedBy::each().filter(|by| *by != NamedBy::Time { direct: false }) {
+    for by in (NamedBy::EACH.into_iter()).filter(|by| *by != NamedBy::Time { direct: false }) {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = detecting(&script);
         script.telling.store(true, Ordering::SeqCst);
@@ -5968,9 +5964,6 @@ fn a_first_value_waits_for_its_history_whatever_names_it() {
 #[test]
 fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = detecting(&script);
     let puts = |v: u8, over: u8, untold: bool| {
@@ -6006,9 +5999,6 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
 #[test]
 fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
     let by = NamedBy::AnothersTime;
-    if !NamedBy::each().any(|of| of == by) {
-        return;
-    }
     let script = Script::new(1);
     let (_subscriber, delivered, _misses) = detecting(&script);
     for v in 1..=3 {
@@ -6024,9 +6014,7 @@ fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
 /// is another publisher's of that node, which its clock names alike. Turned red by a get for it.
 #[test]
 fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
-    for by in NamedBy::each()
-        .filter(|by| matches!(by, NamedBy::Time { direct: true } | NamedBy::AnothersTime))
-    {
+    for by in [NamedBy::Time { direct: true }, NamedBy::AnothersTime] {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());
@@ -6053,9 +6041,6 @@ fn a_node_is_gone_with_the_last_of_its_tokens() {
         (timed, None, true),
         (number, Some(of(0x02)), true),
     ] {
-        if !NamedBy::each().any(|one| one == by) {
-            continue;
-        }
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = detecting(&script);
         token_told(&script, LivelinessSampleKind::Put, &by.token());

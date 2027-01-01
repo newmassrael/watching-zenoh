@@ -2046,7 +2046,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        if tables.owes_retraction(row) && !legs.makes(gone) {
+        if !tables.owes_retraction(row) {
+            return;
+        }
+        // The close tells no peer of a row it takes, so no link that outlives the row owes its going: one
+        // whose place another thread holds still says what it was owed before, and nothing of this.
+        if self.engine.released {
+            tables.untell(row);
+        } else if !legs.makes(gone) {
             let told = tables.told_to(row);
             tables.owe(gone, &told);
         }
