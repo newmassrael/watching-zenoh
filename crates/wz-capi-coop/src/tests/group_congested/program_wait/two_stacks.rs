@@ -92,9 +92,7 @@ fn a_close_beside_sockets_waits_for_the_room_the_programs_stack_makes() {
         step();
         assert_eq!(told(), 0, "CONTROL: the full stack takes nothing");
         let (stack, transport) = (member.stack.clone(), member.transport.clone());
-        member
-            .sim
-            .beside_idle_wait(|| true, move || opens(&stack, &transport));
+        (member.sim).beside_withheld_room(move || opens(&stack, &transport));
         let _ = member.sim.take_waits();
         SessionDrive::close(&*member.engine);
         let waits = member.sim.take_waits();
