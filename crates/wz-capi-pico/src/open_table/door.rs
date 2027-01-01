@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The doors of a table: a session opened from one (`zext_open_from`), a config written into one
-//! (`zext_open_table_from_config`), and one told as text (`zext_open_table_to_text`).
+//! The door of a table: a session opened from one (`zext_open_from`). What makes a table and tells one
+//! as text is no door of this library's (`super::tool`).
 //!
 //! An open from a table states the table of a config of its own and hands that config to
 //! `zext_open`: from there on there is one open, one judge and one session.
@@ -323,89 +323,6 @@ pub unsafe extern "C" fn zext_open_from(
                 forgo_open(session, config, ext);
                 code
             }
-        }
-    })
-}
-
-/// Write what `config` states as a table into `table`, which owns the bytes; `config` is lent and
-/// stays as it was. `flags` is 0 or `ZEXT_OPEN_TABLE_BOUND`.
-///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a flag only a table's own head holds, and
-/// `ZEXT_ERR_UNSUPPORTED` for one this library does not name; `Z_ERR_CONFIG_INVALID_VALUE` for a config that states a secret, the log naming its key and never its
-/// value; the code `z_open` refuses the config with. What only the device brings is judged at the open
-/// alone: a config that names a value of a device's, one that waits for a transport it was not handed,
-/// an own address it does not have, and the material of its TLS files. The slice is null on every
-/// refusal.
-///
-/// # Safety
-/// `table` is null or a writable slice that owns nothing; `config` is null or a live loaned config.
-#[cfg(feature = "open-table-tool")]
-#[no_mangle]
-pub unsafe extern "C" fn zext_open_table_from_config(
-    table: *mut crate::abi::z_owned_slice_t,
-    config: *const z_loaned_config_t,
-    flags: zext_open_table_flags_t,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        let _told = crate::ffi::HandsOn;
-        if table.is_null() {
-            return Z_ERR_NULL;
-        }
-        crate::bytes::z_internal_slice_null(table);
-        let Some(state) = crate::abi::handle_ref::<z_loaned_config_t, ConfigState>(config) else {
-            return Z_ERR_NULL;
-        };
-        if flags & !super::frame::KNOWN_FLAGS != 0 {
-            return ZEXT_ERR_UNSUPPORTED;
-        }
-        if flags & !ZEXT_OPEN_TABLE_BOUND != 0 {
-            return Z_EINVAL;
-        }
-        match super::write::table_of(state, flags) {
-            Ok(bytes) => crate::ffi::step(|| {
-                crate::bytes::z_slice_copy_from_buf(table, bytes.as_ptr(), bytes.len())
-            }),
-            Err(code) => code,
-        }
-    })
-}
-
-/// Write what the table of `len` bytes at `table` states as text for a person to read, and what it
-/// leaves unsaid with the value this library gives it, into `text`. `table` may lie at any address. A
-/// secret is told by its length.
-///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `ZEXT_ERR_UNSUPPORTED` for a table of another layout;
-/// `Z_EINVAL` for bytes that are no table; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a heap with no room. The
-/// string is null on every refusal.
-///
-/// # Safety
-/// `text` is null or a writable string that owns nothing; `table` is null or `len` readable bytes.
-#[cfg(feature = "open-table-tool")]
-#[no_mangle]
-pub unsafe extern "C" fn zext_open_table_to_text(
-    text: *mut crate::abi::z_owned_string_t,
-    table: *const c_void,
-    len: usize,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        let _told = crate::ffi::HandsOn;
-        if text.is_null() {
-            return Z_ERR_NULL;
-        }
-        crate::bytes::z_internal_string_null(text);
-        if table.is_null() {
-            return Z_ERR_NULL;
-        }
-        // Longer than any object, which no slice may be.
-        if isize::try_from(len).is_err() {
-            return NO_TABLE;
-        }
-        // SAFETY: the caller's: as many readable bytes.
-        match super::text::text_of(core::slice::from_raw_parts(table.cast(), len)) {
-            Ok(told) => crate::ffi::step(|| {
-                crate::bytes::z_string_copy_from_substr(text, told.as_ptr().cast(), told.len())
-            }),
-            Err(code) => code,
         }
     })
 }
