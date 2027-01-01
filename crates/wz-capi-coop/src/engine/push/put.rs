@@ -747,56 +747,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// [`PassLeg`] of a pass after the put's first, or of a first one made in the wait, as the one walk of
-/// such passes is lent it (`Session::walk_lent_legs`).
-#[cfg(wz_face_places)]
-struct LaterLeg<
-    'p,
-    'l,
-    'a,
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-> {
-    on: PassLeg<'p, 'l, 'a, L, C, Abi>,
-    no_room: &'p mut DroppedOn,
-}
-
-#[cfg(wz_face_places)]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    direct::FaceLeg<C, SinkOf<L>, ()> for LaterLeg<'_, '_, '_, L, C, Abi>
-{
-    fn send(&mut self, tx: LinkTxOf<'_, C, L>, _: &mut ()) -> Option<FanoutError> {
-        self.on.send(tx, self.no_room)
-    }
-
-    #[cfg(wz_write_reports)]
-    fn no_link(&mut self, at: usize) {
-        self.on.no_link(at);
-    }
-
-    #[cfg(wz_write_reports)]
-    fn dropped_at(&mut self, at: usize) {
-        self.on.dropped_at(at);
-    }
-
-    #[cfg(wz_drops_whole)]
-    fn dropped_as_one(&mut self) {
-        self.on.dropped_as_one();
-    }
-}
-
 /// The offer a pass of a put that states an admission retry makes each face it walks
 /// (`Session::retry_on_faces`): what each link made of it is noted in `passes`, a face that had no room
-/// put in `no_room`, the faces the next pass offers the leg to, and what the last leg that failed came
-/// to in `outcome`, a drop told on a face (`FanoutError::HeldConduit`) only where no other failed.
+/// put in the set the walk lends it, the faces the next pass offers the leg to, and what the last leg
+/// that failed came to in `outcome`, a drop told on a face (`FanoutError::HeldConduit`) only where no
+/// other failed.
 #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
 struct OfferedLeg<'p, 'a> {
     leg: &'p LinkLeg<'a>,
     wait: &'p SendWait,
     ask: EgressAsk,
     passes: &'p mut RetryPasses,
-    no_room: DroppedOn,
     outcome: Result<usize, FanoutError>,
 }
 
@@ -812,10 +773,14 @@ impl OfferedLeg<'_, '_> {
 }
 
 #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> direct::FaceLeg<C, D, ()>
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> direct::FaceLeg<C, D, DroppedOn>
     for OfferedLeg<'_, '_>
 {
-    fn send(&mut self, tx: direct::FaceTx<'_, C, D>, _: &mut ()) -> Option<FanoutError> {
+    fn send(
+        &mut self,
+        tx: direct::FaceTx<'_, C, D>,
+        no_room: &mut DroppedOn,
+    ) -> Option<FanoutError> {
         let at = tx.leg_place().unwrap_or(0);
         let (sent, made) = match tx.alone_wire() {
             Some(alone) => {
@@ -837,7 +802,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> direct::FaceLeg<C, D, ()>
         if let Some(made) = made {
             self.passes.note(made);
             if made == Offered::NoRoom {
-                self.no_room.insert(at);
+                no_room.insert(at);
             }
         }
         if let Err(error) = sent {
@@ -5645,10 +5610,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         no_room: &mut DroppedOn,
     ) -> Option<FanoutError> {
-        let (on, drops) = self.pass_of(legs, spent, again);
-        let mut on = LaterLeg { on, no_room };
+        let (mut on, drops) = self.pass_of(legs, spent, again);
         let faces = again.map(Again::faces);
-        self.walk_lent_legs(drops, whole, legs.reached, faces, &mut on)
+        self.walk_lent_legs(drops, whole, legs.reached, faces, &mut on, no_room)
     }
 
     /// The leg a pass of `legs` sends each face, after the passes `again` names, and the wait its place
@@ -5747,19 +5711,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait,
                 ask,
                 passes: &mut passes,
-                no_room: DroppedOn::none(reached.as_of()),
                 outcome: Ok(0),
             };
+            let mut no_room = DroppedOn::none(reached.as_of());
             if let Some(again) = &again {
                 wait.offered(again.len());
             }
             let drops = droppable.then(|| wait.began());
-            let told_behind =
-                self.walk_lent_legs(drops, false, reached, again.as_ref(), &mut offer);
+            let told_behind = self.walk_lent_legs(
+                drops,
+                false,
+                reached,
+                again.as_ref(),
+                &mut offer,
+                &mut no_room,
+            );
             if let Some(error) = told_behind {
                 offer.failed_with(error);
             }
-            let (pass, no_room) = (offer.outcome, offer.no_room);
+            let pass = offer.outcome;
             if let Some(again) = &again {
                 self.legs_left(wait, false, again, &no_room);
             }
@@ -6065,35 +6035,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
         (drops, again): (Option<&crate::engine::room_wait::DropWait>, Option<&Again>),
-        mut no_room: Option<&mut DroppedOn>,
+        no_room: Option<&mut DroppedOn>,
     ) -> (Result<usize, FanoutError>, Result<Rooms, FanoutError>) {
         let mut asked = Rooms::default();
         let mut refused = None;
-        let mut reserve = |tx: LinkTxOf<'_, C, L>| -> Option<FanoutError> {
-            if refused.is_some() || (how.ends_short() && asked.is_short()) {
-                return None;
-            }
-            let (Some(alone), Some(at)) = (tx.alone_wire(), tx.leg_place()) else {
-                asked.note(LegRoom::Absent);
-                return None;
-            };
-            let room = if how.waits_in_line() && self.passes_over(at, again, false, || false) {
-                Ok(LegRoom::NoRoom)
-            } else {
-                leg.promise_on(&alone.actions, at, verdicts, promises)
-            };
-            match room {
-                Ok(room) => {
-                    if let (LegRoom::NoRoom, Some(no_room)) = (room, no_room.as_deref_mut()) {
-                        no_room.insert(at);
-                    }
-                    asked.note(room);
+        let mut reserve =
+            |tx: LinkTxOf<'_, C, L>, no_room: &mut DroppedOn| -> Option<FanoutError> {
+                if refused.is_some() || (how.ends_short() && asked.is_short()) {
+                    return None;
                 }
-                Err(error) => refused = Some(error),
-            }
-            None
-        };
-        let pass = self.walk_lent_legs(drops, false, reached, None, &mut reserve);
+                let (Some(alone), Some(at)) = (tx.alone_wire(), tx.leg_place()) else {
+                    asked.note(LegRoom::Absent);
+                    return None;
+                };
+                let room = if how.waits_in_line() && self.passes_over(at, again, false, || false) {
+                    Ok(LegRoom::NoRoom)
+                } else {
+                    leg.promise_on(&alone.actions, at, verdicts, promises)
+                };
+                match room {
+                    Ok(room) => {
+                        if let LegRoom::NoRoom = room {
+                            no_room.insert(at);
+                        }
+                        asked.note(room);
+                    }
+                    Err(error) => refused = Some(error),
+                }
+                None
+            };
+        let mut unread = DroppedOn::none(reached.as_of());
+        let no_room = no_room.unwrap_or(&mut unread);
+        let pass = self.walk_lent_legs(drops, false, reached, None, &mut reserve, no_room);
         (pass.map_or(Ok(0), Err), refused.map_or(Ok(asked), Err))
     }
 
@@ -6119,7 +6092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => &promised_on,
         };
         let sender = promises.sender();
-        let mut send = |tx: LinkTxOf<'_, C, L>| -> Option<FanoutError> {
+        let mut send = |tx: LinkTxOf<'_, C, L>, rest: &mut DroppedOn| -> Option<FanoutError> {
             let (alone, at) = (tx.alone_wire()?, tx.leg_place()?);
             let actions = &alone.actions;
             if !pass.first
@@ -6131,7 +6104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             leg.send_under_promise_at(actions, at, promises, pass, rest, false)
                 .err()
         };
-        self.walk_lent_legs(None, false, reached, Some(on), &mut send)
+        self.walk_lent_legs(None, false, reached, Some(on), &mut send, rest)
             .map_or(Ok(0), Err)
     }
 

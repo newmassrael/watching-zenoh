@@ -460,7 +460,7 @@ impl<'a> GroupsBehind<'a> {
 /// What a pass of a put but its first sends on one face under the hold of its send place, lent to the
 /// one walk of them all (`Session::walk_lent_legs`).
 #[cfg(all(wz_face_places, feature = "push"))]
-type LentLeg<'s, C, L> = dyn FaceLeg<C, SinkOf<L>, ()> + 's;
+type LentLeg<'s, C, L> = dyn FaceLeg<C, SinkOf<L>, DroppedOn> + 's;
 
 /// Why a leg that may be dropped holds no place of its row (`Session::leg_place_of`).
 #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
@@ -523,6 +523,20 @@ where
     #[inline(always)]
     fn send(&mut self, tx: FaceTx<'_, C, D>, _: &mut ()) -> Option<FanoutError> {
         self(tx)
+    }
+}
+
+/// A leg under the faces' promises, which gathers the faces it found no room on.
+#[cfg(all(wz_face_places, wz_promises))]
+impl<C, D, F> FaceLeg<C, D, DroppedOn> for F
+where
+    C: ClockSource + 'static,
+    D: ?Sized + DynSink,
+    F: FnMut(FaceTx<'_, C, D>, &mut DroppedOn) -> Option<FanoutError>,
+{
+    #[inline(always)]
+    fn send(&mut self, tx: FaceTx<'_, C, D>, no_room: &mut DroppedOn) -> Option<FanoutError> {
+        self(tx, no_room)
     }
 }
 
@@ -31064,7 +31078,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::walk_face_legs`] for every pass of a put but its first (`Session::unheld_pass`), which
     /// walks them in its own body: one that waited for room, an admission retry's, and those under its
-    /// faces' promises, the asking's and the sending's. One body that calls the leg for all of them.
+    /// faces' promises, the asking's and the sending's, the faces each found no room on put in
+    /// `no_room`. One body that calls the leg for all of them.
     #[cfg(all(wz_face_places, feature = "push"))]
     #[inline(never)]
     pub(super) fn walk_lent_legs(
@@ -31074,8 +31089,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         again: Option<&DroppedOn>,
         leg: &mut LentLeg<'_, C, L>,
+        no_room: &mut DroppedOn,
     ) -> Option<FanoutError> {
-        self.walk_face_legs(drops, whole, reached, again, leg, &mut ())
+        self.walk_face_legs(drops, whole, reached, again, leg, no_room)
     }
 
     /// Whether the first pass of a droppable publish under `held-publish-drop = every-face`
