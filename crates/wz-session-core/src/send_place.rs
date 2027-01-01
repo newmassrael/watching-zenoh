@@ -2806,9 +2806,9 @@ impl PlaceState {
         self.release(io);
     }
 
-    /// The push of `message`, its frame opened behind what [`Self::lay_ahead`] laid. `None` where the
-    /// two are not of one lane or do not fit one batch, or the codec refuses the message: what was laid
-    /// is let go of, and the push goes as with nothing laid.
+    /// Open a frame of `lane` with `body`, which rides it as `rides` says, behind what
+    /// [`Self::lay_ahead`] laid. `false` where the two are not of one lane or do not fit one batch, or the
+    /// codec refuses the message: what was laid is let go of, and the push goes as with nothing laid.
     // Out of line: a push finds something laid only near a JOIN.
     #[cfg(wz_lays_ahead)]
     #[cold]
@@ -2817,11 +2817,9 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
         lane: Lane,
-        message: PlaceMessage,
+        rides: Rides,
         body: WireWriter<'_>,
-        ride: PlaceRide,
-        deadline: &mut impl SenderDeadline,
-    ) -> Option<PushOutcome> {
+    ) -> bool {
         let at = self.len;
         let head = FrameHead {
             lane,
@@ -2836,15 +2834,14 @@ impl PlaceState {
             // Nothing its sender said was lost with it.
             self.lost = false;
             self.take_back_ahead(io);
-            return None;
+            return false;
         };
         self.len = at.saturating_add(written);
         self.holds = Holds::Frame;
-        self.opened(message.rides);
+        self.opened(rides);
         #[cfg(any(not(wz_ring_place), test))]
         io.lend.began();
-        // The one message of its batch, which its link lent the room of.
-        Some(self.written(io, message, ride.in_window, 0, deadline))
+        true
     }
 
     /// Send the batch of a window answered as one (`PushDeadline::rides_told`), waiting for nothing.
@@ -3023,10 +3020,8 @@ impl PlaceState {
     ) -> Result<Option<PushOutcome>, SendWireError> {
         let reserved = KEEPS && ride.reserved;
         #[cfg(wz_lays_ahead)]
-        if self.lies_ahead() {
-            if let Some(pushed) = self.push_behind(io, lane, message, body, ride, deadline) {
-                return Ok(pushed);
-            }
+        if self.lies_ahead() && self.push_behind(io, lane, rides, body) {
+            return Ok(None);
         }
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
