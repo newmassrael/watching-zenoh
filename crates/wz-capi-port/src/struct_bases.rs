@@ -129,7 +129,7 @@ struct_bases! {
     zext_subscriber_options_t: 24, 24;
     zext_task_attributes_t: 56, 56;
     zext_time_base_t: 32, 16;
-    zext_transfer_binding_options_t: 16, 8;
+    zext_transfer_binding_options_t: 40, 20;
     zext_transfer_counts_t: 88, 88;
     zext_transfer_endpoint_counts_t: 16, 16;
     zext_transfer_endpoint_event_t: 112, 104;
