@@ -1782,6 +1782,54 @@ fn a_droppable_put_that_sends_a_blocking_puts_batch_waits_its_own_wait_alone() {
     });
 }
 
+/// The window a refused droppable put met a full stream with stays the window it was: a client's flush
+/// of it waits as the put in it that may not be dropped would. It comes back written once the peer
+/// reads again, which hears that put, or, where the peer reads nothing for that whole wait, comes back
+/// then, and not at once as a flush of an empty window does. CONTROL: the droppable put was refused
+/// once its own wait was spent. Turned red by a batch handed to a stream that takes none of it, as
+/// answered sent there, for the put that may be dropped (`StreamFlow::takes_now`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_flush_after_a_refused_droppable_put_waits_as_the_window_it_left_would() {
+    each_seed(|seed| {
+        for reads_again in [true, false] {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
+                whatami: WhatAmI::Client,
+                ..config
+            }));
+            sim.rest(&client);
+            assert_eq!(client.batch_all(BatchStep::Start), 1);
+            sim.withhold_room(STAND_IN_AT);
+            let held = payload(1, 0, PAYLOAD - 100);
+            let answer = timed_put(&sim, &client, &held, CongestionControl::Block);
+            assert_eq!(answer, (true, 0), "CONTROL: into the batch");
+            let past = payload(2, 0, PAYLOAD);
+            let (taken, took_us) = timed_put(&sim, &client, &past, CongestionControl::Drop);
+            assert_eq!((taken, took_us), (false, DROP_WAIT_US), "CONTROL: refused");
+            let started = sim.clock().now_us();
+            if reads_again {
+                sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+            }
+            let stepped = client.batch_step(BatchStep::Flush);
+            let took_us = sim.clock().now_us() - started;
+            if reads_again {
+                assert!(stepped.written && !client.owes_write(), "{stepped:?}");
+                assert_eq!(took_us, READS_AGAIN_US, "as the peer read again");
+                sim.rest(&client);
+                assert_heard(&heard(&router), &[held], "the put in the window");
+            } else {
+                assert!(
+                    (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+                    "the flush came back after {took_us} us"
+                );
+                assert!(!stepped.written, "{stepped:?}: the peer read nothing");
+            }
+        }
+    });
+}
+
 /// Where each link's room is waited for in its own send, a droppable put whose first peer reads again
 /// within the wait has for the second what the first left of it: the first hears the put, the second
 /// where it reads again in time, and the put returns as it does or as its one wait ends. Turned red by
