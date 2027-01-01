@@ -1443,8 +1443,8 @@ unsafe fn undeclared(
     let Some(released) = zeroed_bytes(options.held_cell) else {
         return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let places = AskPlaces::new(options.slot_count).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    let queries = OwnToken::new().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let places = RowQueries::new(options.slot_count).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let queries = QueriesToken::new().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let mut room = Counted::<Shared>::try_room().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     write_fields!(room.place().as_mut_ptr(), Shared {
         // The loan's words, copied as a C program copies the struct its header declares.
