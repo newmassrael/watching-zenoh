@@ -518,9 +518,14 @@ mod searches {
             (false, PAST_A_CLOSE_NS),
             (true, STILL_NS),
         ];
-        for (by_the_library, (close_stands, still_ns)) in [false, true]
-            .into_iter()
-            .flat_map(|by| stands.map(|stands| (by, stands)))
+        // Off the program's own transport each session sends as one the library drives.
+        let drives: &[bool] = match cfg!(feature = "app-transport") {
+            true => &[false, true],
+            false => &[true],
+        };
+        for (by_the_library, (close_stands, still_ns)) in drives
+            .iter()
+            .flat_map(|by| stands.map(|stands| (*by, stands)))
         {
             let mut came_to = [0; 2];
             // The close comes as the put begins to wait for the place, or once its wait is over.
@@ -529,6 +534,7 @@ mod searches {
                 let (stood, sent) = in_one_order(move |sim| {
                     let world = Linked::up(sim, 1, HeldPublishDrop::HeldFaces, Some(WAIT_US));
                     let listener: &IpEngine = &world.listener;
+                    #[cfg(feature = "app-transport")]
                     if by_the_library {
                         listener.driven_by_the_library();
                     }

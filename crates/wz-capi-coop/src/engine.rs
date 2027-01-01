@@ -25438,6 +25438,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_read_leaves,
                 feature = "router",
                 feature = "multicast-beside-unicast"
+            ),
+            all(
+                debug_assertions,
+                wz_lays_puts,
+                wz_face_places,
+                wz_place_turns,
+                wz_drops_whole,
+                wz_behind_waiters,
+                not(wz_put_marks),
+                feature = "link-facts",
+                feature = "listen",
+                feature = "local-queryable",
+                feature = "model",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "std",
+                feature = "threads"
             )
         )
     ))]
