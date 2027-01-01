@@ -611,7 +611,7 @@ where
                         src,
                         terms,
                         judges_rejoin: !pico,
-                        begins: begun.is_some(),
+                        begins: false,
                         // R2417 — the member's protocol PATCH level, off the SAME beacon: the
                         // level is the sole gate on reading its fragment chains under the
                         // `0x2 First` / `0x3 Drop` rules, and both references read it from
@@ -639,10 +639,15 @@ where
                     // Asked only where a row is grown, and of one type for every sink, so the table's
                     // body is one too.
                     let room: &mut dyn FnMut() -> bool = &mut || on_event.room_for_member();
-                    let met =
+                    let met = if begun.is_some() {
                         dispatcher
                             .exclusive(hold)
-                            .meet_join_seated(heard, &mut *on_evict, room);
+                            .meet_join_begun(heard, &mut *on_evict, room)
+                    } else {
+                        dispatcher
+                            .exclusive(hold)
+                            .meet_join_seated(heard, &mut *on_evict, room)
+                    };
                     // Every JOIN says the list, so no frame of a member is read before its own did.
                     #[cfg(feature = "group-key-form")]
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)

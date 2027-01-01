@@ -528,8 +528,8 @@ pub struct HeardJoin {
     /// re-seeds it. Only a build whose domain of `group-join-rule` holds `zenoh` reads it
     /// ([`ZENOH_JOIN_RULE_BUILT`]); a caller that states it in another build is in error.
     pub judges_rejoin: bool,
-    /// Whether the JOIN came behind the Close a session begins with, in its datagram: what stood at its
-    /// address before is over, unless it is the life this JOIN is of.
+    /// Whether the JOIN came behind the Close a session begins with, in its datagram: the door such a JOIN
+    /// is met by says so (`MulticastDispatcher::meet_join_begun`).
     pub begins: bool,
     /// The protocol PATCH level the JOIN's extension chain announced
     /// (`crate::multicast_join::join_patch`), [`crate::extpatch::NO_PATCH`] where it carries none.
@@ -1356,6 +1356,32 @@ impl<W: MemberRow> PeerSlot<W> {
     /// Whether a member stands in the row: it was admitted at its address and has not gone from there.
     fn stands(&self) -> bool {
         self.src.is_some() && self.ear == Ear::Stands
+    }
+
+    /// Whether the member that stands in the row can no longer be read by it, as a JOIN of `terms` from its
+    /// address says: terms refused that the rule says end a member or, where the rule judges a JOIN against
+    /// the admission (`judged`), another role, lease or offer than the admission's.
+    fn ends_by(&self, terms: &JoinTerms, judged: bool) -> bool {
+        let (baseline, qos_next_sns) = match terms {
+            JoinTerms::Refused { lets_go } => return *lets_go && self.stands(),
+            JoinTerms::Agreed {
+                baseline,
+                qos_next_sns,
+            }
+            | JoinTerms::OfMember {
+                baseline,
+                qos_next_sns,
+            } => (baseline, qos_next_sns),
+        };
+        #[cfg(feature = "transport-qos")]
+        let same_offer = self.offered_qos == qos_next_sns.is_some();
+        // A build of one conduit reads no offer, at the admission or here.
+        #[cfg(not(feature = "transport-qos"))]
+        let same_offer = qos_next_sns.is_none();
+        let same = same_offer
+            && self.rx.whatami() == Some(baseline.whatami)
+            && self.rx.is_held_to(baseline.lease_ms);
+        judged && !same && self.stands()
     }
 
     /// The verdict of the row's gates on `head`, of the member in it, whose row `row` is.
@@ -2954,11 +2980,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// [`Self::meet_join`] for a host that keeps something beside each row: a row grown past the
     /// table's rows is first asked of `room`, which answers whether the host has room for what it
     /// keeps beside it, and a JOIN it has none for is refused as one the table has no row for.
+    #[inline]
+    pub fn meet_join_seated(
+        &mut self,
+        join: HeardJoin,
+        on_evict: impl FnMut(usize, &mut W::Chains),
+        room: impl FnOnce() -> bool,
+    ) -> JoinMet {
+        self.meet_join_behind(Lapsed::NONE, join, on_evict, room)
+    }
+
+    /// [`Self::meet_join_seated`] behind what the departure of what stood at the JOIN's address came to,
+    /// `left`, which the answer carries.
     // Out of line: inlined into the receive's walk, it cost that walk more than the bodies it
     // replaced cost apart.
     #[inline(never)]
-    pub fn meet_join_seated(
+    fn meet_join_behind(
         &mut self,
+        mut left: Lapsed,
         join: HeardJoin,
         mut on_evict: impl FnMut(usize, &mut W::Chains),
         room: impl FnOnce() -> bool,
@@ -2968,7 +3007,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             src,
             terms,
             judges_rejoin,
-            begins,
+            begins: _,
             #[cfg(feature = "reassembly")]
             patch,
             life: _,
@@ -3004,33 +3043,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if !ends_by_terms && peer.rx.zid().is_some_and(|held| *held != zid) {
                 return Some((idx, MulticastPeerLostReason::Replaced));
             }
-            let changed = match (terms, agreed) {
-                (JoinTerms::Refused { lets_go }, _) => lets_go,
-                (_, Some((baseline, qos_next_sns))) if judges_rejoin => {
-                    #[cfg(feature = "transport-qos")]
-                    let same_offer = peer.offered_qos == qos_next_sns.is_some();
-                    // A build of one conduit reads no offer, at the admission or here.
-                    #[cfg(not(feature = "transport-qos"))]
-                    let same_offer = qos_next_sns.is_none();
-                    !(same_offer
-                        && peer.rx.whatami() == Some(baseline.whatami)
-                        && peer.rx.is_held_to(baseline.lease_ms))
-                }
-                _ => false,
-            };
-            // A session that begins at the address on other terms is another life of the node, and
-            // shares them or not as a node met there does.
-            let why = if begins {
-                MulticastPeerLostReason::Replaced
-            } else {
-                MulticastPeerLostReason::CapabilitiesChanged
-            };
-            (changed && peer.stands()).then_some((idx, why))
+            peer.ends_by(&terms, judges_rejoin)
+                .then_some((idx, MulticastPeerLostReason::CapabilitiesChanged))
         });
-        let mut left = Lapsed {
-            lost: None,
-            duties: NodeDuties::NONE,
-        };
         let refused = |left: Lapsed, why| JoinMet {
             left: left.lost,
             gone: left.duties,
@@ -3042,9 +3057,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if !replaced {
                 self.note_incompatible_join();
             }
-            // Another node's id is terms the member is read by under zenoh's rule alone, and none where the
-            // member said that it is over.
-            if (judges_rejoin && !begins || !replaced)
+            // Another node's id is terms the member is read by under zenoh's rule alone.
+            if (judges_rejoin || !replaced)
                 && stands
                 && self.config.known_peer_mismatch.get()
                     == crate::policy::KnownPeerMismatch::EndTransport
@@ -3056,12 +3070,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 Departs::Leaves
             } else {
                 Departs::Falls
-            };
-            // One that a session begins over is told gone as by its own Close.
-            let reason = if begins {
-                MulticastPeerLostReason::Closed
-            } else {
-                reason
             };
             left = self.departs(idx, reason, how, now_ms, OnEvict::new(&mut on_evict));
             if !replaced {
@@ -3124,6 +3132,48 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             ));
         }
         met
+    }
+
+    /// [`Self::meet_join_seated`] for a JOIN that came behind the Close a session begins with, in its
+    /// datagram. What stood at its address is over, told gone as by its own Close whatever the group's
+    /// `known-peer-mismatch` has a JOIN do to a member, unless it is of the node this JOIN is of and on its
+    /// terms, whose life its own row judges: no session changes the terms it began with. The JOIN states its
+    /// terms and its numbers anew, so it is judged against no admission.
+    // Apart from the JOIN's own body, which every beacon of every member goes through: a session begins once.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn meet_join_begun(
+        &mut self,
+        mut join: HeardJoin,
+        mut on_evict: impl FnMut(usize, &mut W::Chains),
+        room: impl FnOnce() -> bool,
+    ) -> JoinMet {
+        let judged = ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
+        let over = self.ear_at(join.src).filter(|idx| {
+            self.peers.get(*idx).is_some_and(|peer| {
+                peer.rx.zid().is_some_and(|held| *held != join.zid)
+                    || peer.ends_by(&join.terms, judged)
+            })
+        });
+        let left = match over {
+            Some(idx) => self.departs(
+                idx,
+                MulticastPeerLostReason::Closed,
+                Departs::Leaves,
+                join.now_ms,
+                OnEvict::new(&mut on_evict),
+            ),
+            None => Lapsed::NONE,
+        };
+        join.judges_rejoin = false;
+        join.begins = true;
+        self.meet_join_behind(left, join, on_evict, room)
     }
 
     /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
@@ -7791,20 +7841,6 @@ mod tests {
                 assert!(!d.is_running());
                 assert_eq!(d.incompatible_joins(), 0);
             }
-            // A session that begins at the address says that the member is over: it ended by its own word.
-            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
-                let begins = HeardJoin {
-                    begins: true,
-                    ..heard(ZID_B, SRC_A, sn0(), true, 1)
-                };
-                let met = d.meet_join(begins, |_, _| {});
-                assert_eq!(
-                    met.left.map(|lost| lost.reason),
-                    Some(MulticastPeerLostReason::Closed)
-                );
-                assert_eq!(met.outcome, JoinOutcome::Admitted);
-                assert!(d.is_running());
-            }
             if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
                 read += 1;
                 let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {});
@@ -7817,6 +7853,133 @@ mod tests {
                 assert_eq!(d.incompatible_joins(), 0);
             }
             assert!(read >= 1, "the build's domain holds a value");
+        }
+
+        /// A JOIN behind the Close a session begins with ends what stood at its address, told gone once as by
+        /// its own Close: another node's member, and a member the JOIN's terms can no longer be read by, whose
+        /// terms are counted and admit none. The group runs on under each `known-peer-mismatch`. The CONTROL is
+        /// the member of the JOIN's own node, which goes on. Another node at the address is answered as one met
+        /// again is, as where no Close came; the JOIN's own node on other terms is another life of it, where
+        /// the rule reads the terms; and a row whose member fell is given up to another node alone. Turned red by
+        /// a JOIN met as one behind no Close is, by a member of its node let go of for the Close, by one of its
+        /// node kept on terms it does not state, or by a JOIN met as if nothing had stood there
+        /// (`MulticastDispatcher::meet_join_begun`).
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "codec-join",
+            feature = "codec-frame",
+            feature = "codec-close"
+        ))]
+        #[test]
+        fn a_join_behind_the_first_close_ends_what_stood_there_and_no_session() {
+            use crate::policy::KnownPeerMismatch;
+            const CLOSED: Option<MulticastPeerLostReason> = Some(MulticastPeerLostReason::Closed);
+            let unshared = JoinOutcome::Refused(JoinRefuse::Unshared);
+            let states = |zid| heard(zid, SRC_A, sn0(), ZENOH_JOIN_RULE_BUILT, 1);
+            let refused = |zid, lets_go| HeardJoin {
+                terms: JoinTerms::Refused { lets_go },
+                ..states(zid)
+            };
+            let cases = [
+                (
+                    "another node",
+                    states(ZID_B),
+                    CLOSED,
+                    JoinOutcome::Admitted,
+                    1,
+                    0,
+                ),
+                (
+                    "another's terms",
+                    refused(ZID_B, false),
+                    CLOSED,
+                    unshared,
+                    0,
+                    1,
+                ),
+                ("its terms", refused(ZID_A, true), CLOSED, unshared, 0, 1),
+                (
+                    "CONTROL: its own",
+                    states(ZID_A),
+                    None,
+                    JoinOutcome::Refreshed,
+                    1,
+                    0,
+                ),
+            ];
+            let mut read = 0;
+            for mismatch in [
+                KnownPeerMismatch::EndTransport,
+                KnownPeerMismatch::ForgetPeer,
+            ] {
+                for (case, join, left, outcome, stand, incompatible) in cases {
+                    let Some(mut d) = member_under(mismatch) else {
+                        continue;
+                    };
+                    read += 1;
+                    let mut evicted = 0;
+                    let met = d.meet_join_begun(join, |_, _| evicted += 1, || true);
+                    assert_eq!(met.left.map(|lost| lost.reason), left, "{case}");
+                    assert_eq!(met.outcome, outcome, "{case}");
+                    assert_eq!(evicted, usize::from(left.is_some()), "{case}");
+                    assert_eq!(d.active_peers(), stand, "{case}");
+                    assert_eq!(d.incompatible_joins(), incompatible, "{case}");
+                    assert!(d.is_running(), "{case}");
+                }
+            }
+            assert!(read >= cases.len(), "the build's domain holds a value");
+            let on_other_terms = JoinBaseline {
+                lease_ms: 4_999,
+                ..sn0()
+            };
+            for mismatch in [
+                KnownPeerMismatch::EndTransport,
+                KnownPeerMismatch::ForgetPeer,
+            ] {
+                if let Some(mut d) = member_under(mismatch).filter(|_| ZENOH_JOIN_RULE_BUILT) {
+                    let join = heard(ZID_A, SRC_A, on_other_terms, true, 1);
+                    let met = d.meet_join_begun(join, |_, _| {}, || true);
+                    assert_eq!(
+                        met.left.map(|lost| lost.reason),
+                        CLOSED,
+                        "its own, {mismatch:?}"
+                    );
+                    assert_eq!(met.outcome, JoinOutcome::Admitted, "{mismatch:?}");
+                    assert!(d.is_running());
+                }
+            }
+            for (zid, known) in [(ZID_B, false), (ZID_A, true)] {
+                let mut d = running_dispatcher::<4>(5_000);
+                let first = heard(ZID_A, SRC_A, sn0(), false, 0);
+                assert_eq!(d.meet_join(first, |_, _| {}).outcome, JoinOutcome::Admitted);
+                assert_eq!(d.sweep(60_000), 1, "CONTROL: its lease ran out");
+                assert!(d.ear_at(SRC_A).is_some(), "CONTROL: its row is known");
+                let join = HeardJoin {
+                    now_ms: 60_001,
+                    ..refused(zid, true)
+                };
+                let met = d.meet_join_begun(join, |_, _| panic!("none stands"), || true);
+                assert_eq!((met.left, met.outcome), (None, unshared));
+                assert_eq!(d.ear_at(SRC_A).is_some(), known, "a fallen row, {zid:?}");
+            }
+            let answers_at = |begun: bool| {
+                let mut d = running_dispatcher::<4>(5_000);
+                let first = heard(ZID_A, SRC_A, sn0(), false, 0);
+                assert_eq!(d.meet_join(first, |_, _| {}).outcome, JoinOutcome::Admitted);
+                assert!(
+                    d.take_owed_join(),
+                    "CONTROL: one never met is answered at once"
+                );
+                let join = heard(ZID_B, SRC_A, sn0(), false, 1);
+                let met = if begun {
+                    d.meet_join_begun(join, |_, _| {}, || true)
+                } else {
+                    d.meet_join(join, |_, _| {})
+                };
+                assert_eq!(met.outcome, JoinOutcome::Admitted);
+                d.join_due_ms()
+            };
+            assert_eq!([true, false].map(answers_at), [JOIN_AGAIN_MS; 2]);
         }
 
         /// A JOIN of terms the node does not share, which the rule says its member can no longer be

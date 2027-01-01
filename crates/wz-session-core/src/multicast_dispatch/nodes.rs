@@ -110,6 +110,14 @@ pub struct Lapsed {
     pub duties: NodeDuties,
 }
 
+impl Lapsed {
+    /// No member went, and its node is owed nothing.
+    pub(super) const NONE: Self = Self {
+        lost: None,
+        duties: NodeDuties::NONE,
+    };
+}
+
 /// The end of an answer a node said, as `group_member.scxml` reads it (`member_answer_schema.scxml`).
 pub type AnswerEnd = GroupMemberAnswerEndRef;
 
@@ -723,10 +731,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             (false, true) => sn::JoinBegins::Perhaps,
             (false, false) => sn::JoinBegins::No,
         };
-        // What a session begins with states its numbers for good, whatever the rule reads of a member's
-        // later JOINs.
-        let stands_on =
-            found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin && !join.begins;
+        let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
         if let Some(slot) = self.peers.get_mut(row) {
             if doubted || !stands_on {
                 slot.reseed(ring, &baseline, qos_next_sns, begins);
@@ -988,10 +993,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         now_ms: u64,
         mut on_evict: OnEvict<'_, W::Chains>,
     ) -> Lapsed {
-        let none = Lapsed {
-            lost: None,
-            duties: NodeDuties::NONE,
-        };
+        let none = Lapsed::NONE;
         let Some(home) = self.home_at(row) else {
             return none;
         };
