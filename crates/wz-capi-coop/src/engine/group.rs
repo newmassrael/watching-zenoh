@@ -9652,9 +9652,8 @@ impl GroupAsked {
     }
 }
 
-/// The key an ask for every token of a group names: a token on a key with a chunk that begins with `@`
-/// is no answer to it, and is asked for apart.
-#[cfg(feature = "liveliness")]
+/// The key an ask for all of a kind that a group's members declared names: what lies on a key with a chunk
+/// that begins with `@` is no answer to it, and is asked for apart.
 pub(super) const EVERY_KEY: &str = "**";
 
 /// How the send place of a group's row is taken ([`GroupRowPlace`]).
