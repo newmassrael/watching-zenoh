@@ -18,6 +18,8 @@ use std::backtrace::Backtrace;
 use std::cell::{Cell, RefCell};
 #[cfg(wz_link_pipeline)]
 use std::ops::RangeInclusive;
+#[cfg(all(unix, feature = "threads"))]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -439,6 +441,21 @@ struct Keeps {
     dialled_before: AtomicUsize,
     /// Whether the waits refuse the ask, as a heap with no room for it would.
     refuse: AtomicBool,
+    /// The code the host refuses the session's wake with; naught where it makes one.
+    #[cfg(all(unix, feature = "threads"))]
+    no_wake: AtomicU32,
+    /// As `no_wake`, of the bell of its sends.
+    #[cfg(all(unix, feature = "threads"))]
+    no_bell: AtomicU32,
+}
+
+/// The refusal of a wake by a host whose code for it is `code`, none where that is naught.
+#[cfg(all(unix, feature = "threads"))]
+fn refused_by(code: &AtomicU32) -> Result<(), wz_runtime_coop::session_drive::WakeRefused> {
+    match code.load(Ordering::SeqCst) {
+        0 => Ok(()),
+        code => Err(wz_runtime_coop::session_drive::WakeRefused::NoWait { code }),
+    }
 }
 
 /// The host's waits, which note what the session asks them to keep ([`Keeps`]).
@@ -480,11 +497,15 @@ impl LinkWaits for KeptWaits {
         self.inner.wait_room(on, timeout_us)
     }
 
-    fn wake(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
+    fn wake(&self) -> Result<Option<Self::Wake>, wz_runtime_coop::session_drive::WakeRefused> {
+        #[cfg(all(unix, feature = "threads"))]
+        refused_by(&self.keeps.no_wake)?;
         self.inner.wake()
     }
 
-    fn bell(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
+    fn bell(&self) -> Result<Option<Self::Wake>, wz_runtime_coop::session_drive::WakeRefused> {
+        #[cfg(all(unix, feature = "threads"))]
+        refused_by(&self.keeps.no_bell)?;
         self.inner.bell()
     }
 
@@ -1035,6 +1056,36 @@ fn an_open_whose_links_waits_cannot_keep_for_its_handles_is_refused_before_it_di
         "refused as the memory refuses"
     );
     assert_eq!(dials.load(Ordering::SeqCst), 0, "nothing was dialled");
+}
+
+/// A host that gives no descriptor for the session's wake, or for the bell of its sends, refuses the
+/// open by the system's code, with nothing dialled: a session without one would look for its links'
+/// room, or for what its other threads ask, a look at a time for as long as it stands. The CONTROL is
+/// the open of a host that makes both, refused at its dial. Turned red by an open that takes the
+/// refusal for a stack that has no wake, and dials.
+#[cfg(all(unix, feature = "threads"))]
+#[test]
+fn an_open_whose_host_makes_no_wake_is_refused_before_it_dials() {
+    const NO_DESCRIPTOR: u32 = libc::EMFILE as u32;
+    let opened = |no_wake: u32, no_bell: u32| {
+        let links = refusing();
+        links.keeps.no_wake.store(no_wake, Ordering::SeqCst);
+        links.keeps.no_bell.store(no_bell, Ordering::SeqCst);
+        let dials = links.dials.clone();
+        let refused = open_refusing(links);
+        (refused, dials.load(Ordering::SeqCst))
+    };
+    let (refused, dials) = opened(0, 0);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))) && dials >= 1,
+        "CONTROL: {refused:?}, {dials} dialled"
+    );
+    let told = Some(OpenError::NoWait {
+        code: NO_DESCRIPTOR,
+    });
+    assert_eq!(opened(NO_DESCRIPTOR, 0), (told.clone(), 0), "no wake");
+    #[cfg(wz_behind_waiters)]
+    assert_eq!(opened(0, NO_DESCRIPTOR), (told, 0), "no bell");
 }
 
 /// The allocations of an open from `source` whose dials are all refused, and that it was refused

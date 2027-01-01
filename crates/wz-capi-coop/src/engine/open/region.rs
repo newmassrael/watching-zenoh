@@ -441,10 +441,10 @@ pub(in crate::engine) fn reserve_session<
     // cause the session work: a get asked from another thread wakes its wait through the ledger, and
     // a clock the program moves wakes it by its word.
     #[cfg(feature = "threads")]
-    let wake = rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?;
+    let wake = rooms.waits().wake()?;
     #[cfg(all(feature = "time-base", not(feature = "threads")))]
     let wake = match clock_told {
-        true => rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?,
+        true => rooms.waits().wake()?,
         false => None,
     };
     // The cell the ports wake it through, a count of the heap's.

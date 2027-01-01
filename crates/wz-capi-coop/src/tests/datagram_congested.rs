@@ -606,3 +606,142 @@ fn a_close_waits_for_the_room_of_what_its_window_holds() {
         });
     }
 }
+
+/// A declaration its host refuses the datagram of is one thing to its program and its peer both. One the
+/// socket had no room for is late and not lost: it is answered as taken, and its peer hears it once and no
+/// retraction of it. One the link lost is refused, and its peer hears nothing of it, then or later.
+///
+/// Turned red by a declaration refused at its write and left owed to its peer until it is taken back
+/// (`Session::planned_told`), which the undeclaration that took it back then told first.
+#[cfg(all(
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    any(
+        all(
+            any(feature = "threads", feature = "link-facts"),
+            feature = "udp-listen"
+        ),
+        all(feature = "declaration-refusal-excludes", not(wz_told_at_once))
+    )
+))]
+#[test]
+fn a_declaration_its_host_refuses_is_taken_and_heard_or_refused_and_never_heard() {
+    use wz_capi_port::{ListenerAsk, QueryableSink, SubscriberSink};
+    /// What the host makes of the datagrams of the declarations, by `errno`: each of the first so many
+    /// refused, and whether that is for want of room.
+    const REFUSALS: [(i32, usize, bool); 6] = [
+        (libc::ENOBUFS, 1, true),
+        (libc::EAGAIN, usize::MAX, true),
+        (libc::EPERM, 1, false),
+        (libc::EPERM, usize::MAX, false),
+        (libc::ENETUNREACH, 1, false),
+        (libc::ECONNREFUSED, 1, false),
+    ];
+    for (errno, times, late) in REFUSALS {
+        for kind in 0..3 {
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, client) = opened(&sim);
+            let heard = || {
+                router.seen(|seen| match kind {
+                    0 => (seen.declares, seen.undeclared_subscribers.len()),
+                    1 => (seen.queryables.len(), seen.undeclared_queryables.len()),
+                    _ => {
+                        let came = seen.token_changes.iter().filter(|(told, _)| *told).count();
+                        (came, seen.token_changes.len() - came)
+                    }
+                })
+            };
+            let before = heard();
+            sim.refuse_datagrams_of(SESSION_HOST, 0, (0, times), errno);
+            let answers: Vec<bool> = (0..3)
+                .map(|nth| {
+                    let ask = match kind {
+                        0 => ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| ())),
+                        1 => ListenerAsk::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            QueryableSink::shared(|_, _, _| ()),
+                        ),
+                        _ => ListenerAsk::token(()),
+                    };
+                    let key = format!("demo/declared/{nth}");
+                    client
+                        .declare_entity_on_wire(&key, WireKey::literal(), None, ask)
+                        .is_ok()
+                })
+                .collect();
+            let taken: Vec<bool> = (0..3).map(|nth| late || nth >= times).collect();
+            // No datagram is longer: the host takes each from here on.
+            sim.refuse_datagrams_of(SESSION_HOST, usize::MAX, (0, 1), errno);
+            sim.rest(&client);
+            sim.spend_idle_waits();
+            sim.rest(&client);
+            let after = heard();
+            let (came, went) = (after.0 - before.0, after.1 - before.1);
+            let stood = taken.iter().filter(|taken| **taken).count();
+            assert_eq!(
+                (answers, came, went),
+                (taken, stood, 0),
+                "kind {kind}, {times} refused for {errno}: answered, heard, retracted"
+            );
+            SessionDrive::close(&*client);
+        }
+    }
+}
+
+/// A declaration its link lost is heard by no one though another thread reads the session meanwhile, whose
+/// read writes what the faces are owed: in every order of the two threads what was answered as taken is heard
+/// once, what was refused never is, and nothing is retracted. CONTROL: some order refuses it. Turned red by a
+/// refused declaration taken back in a take of its own (`Session::planned_in`), which a read goes before.
+#[cfg(all(
+    feature = "declare",
+    feature = "liveliness",
+    feature = "model",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_declaration_its_host_refuses_beside_a_read_is_never_heard() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::ListenerAsk;
+
+    let refused = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&refused);
+    super::sim::every_schedule(move |sim| {
+        let (router, client) = opened(sim);
+        let session: &IpEngine = &client;
+        sim.refuse_datagrams_of(SESSION_HOST, 0, (0, 1), libc::ECONNREFUSED);
+        let taken = wz_host_sync::model::scope(|threads| {
+            let reads = threads.spawn(|| {
+                for _ in 0..2 {
+                    let _ = SessionDrive::read(session, false);
+                }
+            });
+            let own = session.declare_entity_on_wire(
+                "demo/declared/beside",
+                WireKey::literal(),
+                None,
+                ListenerAsk::token(()),
+            );
+            reads.join();
+            own.is_ok()
+        });
+        seen.fetch_add(usize::from(!taken), Ordering::SeqCst);
+        // No datagram is longer: the host takes each from here on.
+        sim.refuse_datagrams_of(SESSION_HOST, usize::MAX, (0, 1), libc::ECONNREFUSED);
+        sim.rest(session);
+        let (came, went) = router.seen(|seen| {
+            let came = seen.token_changes.iter().filter(|(told, _)| *told).count();
+            (came, seen.token_changes.len() - came)
+        });
+        assert_eq!((came, went), (usize::from(taken), 0), "answered {taken}");
+        SessionDrive::close(session);
+    });
+    assert!(refused.load(Ordering::SeqCst) > 0, "CONTROL: one refused");
+}

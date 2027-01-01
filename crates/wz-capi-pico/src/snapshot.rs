@@ -154,3 +154,92 @@ pub unsafe extern "C" fn zext_snapshot_read(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+    use core::ptr::null_mut;
+
+    use wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS;
+    use wz_session_core::resource_snapshot::Snapshot;
+
+    /// How often a test's source was asked and let go of.
+    #[derive(Default)]
+    struct Told {
+        reads: Cell<u32>,
+        drops: Cell<u32>,
+    }
+
+    impl Told {
+        fn context(&self) -> *mut c_void {
+            core::ptr::from_ref(self).cast_mut().cast()
+        }
+    }
+
+    unsafe extern "C" fn seven_tasks(
+        out: *mut zext_resource_reading_t,
+        context: *mut c_void,
+    ) -> i8 {
+        // SAFETY: the library hands a whole reading, and the test a `Told` that outlives the source.
+        unsafe {
+            let told = &*context.cast_const().cast::<Told>();
+            told.reads.set(told.reads.get() + 1);
+            (*out).available = ZEXT_SNAPSHOT_HAS_TASKS;
+            (*out).tasks = 7;
+        }
+        Z_OK
+    }
+
+    unsafe extern "C" fn dropped(context: *mut c_void) {
+        // SAFETY: as in `seven_tasks`.
+        let told = unsafe { &*context.cast_const().cast::<Told>() };
+        told.drops.set(told.drops.get() + 1);
+    }
+
+    /// The doors hand the sampler the program's closure and its bytes: a source is asked and let go
+    /// of once, a read of a null place or of one too short writes nothing, and a whole one holds the
+    /// record. One test, because the sampler is the process's and no other test of this crate takes
+    /// a snapshot. Turned red by a door that drops the closure twice or never, or that writes before
+    /// it has judged.
+    #[test]
+    fn the_doors_hand_the_sampler_the_programs_source_and_bytes() {
+        let told = Told::default();
+        let mut bytes = vec![0xAAu8; zext_snapshot_get_size()];
+        let room = bytes.len();
+        let out = bytes.as_mut_ptr();
+        let mut length = usize::MAX;
+        // SAFETY: null, or live locals of the sizes stated; `told` outlives each source.
+        unsafe {
+            assert_eq!(
+                zext_snapshot_set_source(None, Some(dropped), told.context()),
+                Z_OK
+            );
+            assert_eq!(told.drops.get(), 1, "a source with no read is let go of");
+            assert_eq!(
+                zext_snapshot_set_source(Some(seven_tasks), Some(dropped), told.context()),
+                Z_OK
+            );
+            assert_eq!(
+                zext_snapshot_read(null_mut(), room, &mut length),
+                Z_ERR_NULL
+            );
+            assert_eq!(zext_snapshot_read(out, room, null_mut()), Z_ERR_NULL);
+            assert_eq!(zext_snapshot_read(out, room, &mut length), Z_ERR_GENERIC);
+            assert!(snapshot::poll(|| None), "the first takes a snapshot");
+            assert_eq!(told.reads.get(), 1);
+            assert_eq!(
+                zext_snapshot_read(out, room - 1, &mut length),
+                Z_ERR_OVERFLOW
+            );
+            assert_eq!(length, usize::MAX, "a refusal writes no length");
+            assert_eq!(zext_snapshot_read(out, room, &mut length), Z_OK);
+            assert_eq!(zext_snapshot_set_source(None, None, null_mut()), Z_OK);
+        }
+        assert_eq!((told.reads.get(), told.drops.get()), (1, 2));
+        assert_eq!(length, room);
+        let taken = Snapshot::<SNAPSHOT_HISTOGRAM_BUCKETS>::from_bytes(&bytes)
+            .expect("the record reads back");
+        assert_eq!(taken.tasks, 7);
+    }
+}

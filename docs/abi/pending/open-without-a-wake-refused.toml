@@ -1,0 +1,10 @@
+summary = '''
+On a POSIX host `z_open` answers `Z_ERR_SYSTEM_GENERIC` where the system gives no descriptor for what wakes the
+session's own waits, as in a process that is out of them, and nothing is bound, joined or dialled; the cause
+read beside the code names the system's number. Before, such a session opened, and for as long as it stood
+looked every millisecond for its links' room and for what its other threads asked. On Windows the same
+refusal is answered already where the system makes no completion port.
+'''
+change = "meaning"
+reason = '''a session that opens without its wake spends the processor for its whole life and says so to nobody; the program can close a descriptor and open again. Decided by the coordinator of the work, as one answer on every host, and not by the owner.'''
+approved_by = "the owner's delegate, 2027-01-01"
