@@ -8101,12 +8101,18 @@ impl HoldersWait {
     }
 
     /// No wait for a place: each is tried.
+    #[cfg(wz_close_waits_place)]
     pub(crate) const fn none() -> Self {
         Self {
-            #[cfg(wz_close_waits_place)]
             waits: false,
             ..Self::new()
         }
+    }
+
+    /// No wait for a place: where no close waits for one, the wait holds nothing to say so.
+    #[cfg(not(wz_close_waits_place))]
+    pub(crate) const fn none() -> Self {
+        Self::new()
     }
 
     /// The waits of a close that begins as the session's clock reads `clock_us` and is given

@@ -4468,6 +4468,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 #[cfg(not(feature = "threads"))]
 struct NotCounted<'a>(core::marker::PhantomData<&'a ()>);
 
+/// It ends where the count it stands for would, so the calls that let a count go are the same in
+/// both builds.
+#[cfg(not(feature = "threads"))]
+impl Drop for NotCounted<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {}
+}
+
 /// The count of a drop under way (`Session::under_way`).
 #[cfg(feature = "threads")]
 struct UnderWay<'a> {
@@ -34865,7 +34873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let stop_us = direct::READER_LOOK_US.min(given_us / 2);
         #[cfg(not(wz_close_hands_on))]
         let stop_us = 0;
-        let left_us = given_us - stop_us;
+        let left_us = given_us.saturating_sub(stop_us);
         #[cfg(wz_put_rings)]
         let left_us = self.end_kept_puts(left_us, wait);
         #[cfg(all(wz_put_rings, wz_close_hands_on))]

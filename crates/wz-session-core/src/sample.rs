@@ -959,7 +959,7 @@ pub struct Sample {
     /// ([`SampleRef::stated_link_peer`](crate::sink::SampleRef::stated_link_peer)): a sample kept
     /// and handed on later still names it.
     #[cfg(feature = "sample-link-peer")]
-    pub link_peer: Option<crate::session_zid::SessionZid>,
+    pub link_peer: Option<crate::sink::LinkPeer>,
     /// Reliability classification from the link/transport layer.
     /// Defaults to [`Reliability::Reliable`] (zenoh-pico
     /// `Z_RELIABILITY_DEFAULT`); transport-context wire-up is an
@@ -990,7 +990,7 @@ impl Sample {
             #[cfg(feature = "pubsub-ts-stack")]
             routed: self.routed,
             #[cfg(feature = "sample-link-peer")]
-            link_peer: self.link_peer.map(crate::sink::LinkPeer::told),
+            link_peer: self.link_peer,
             payload_shared: Some(&self.payload),
             attachment_shared: self.attachment.as_ref(),
             ..crate::sink::SampleRef::new(&self.keyexpr, &self.payload, self.kind, self.reliability)
@@ -1028,7 +1028,7 @@ impl Sample {
         }
         #[cfg(feature = "sample-link-peer")]
         {
-            sample.link_peer = record.stated_link_peer();
+            sample.link_peer = record.link_peer;
         }
         sample
     }
