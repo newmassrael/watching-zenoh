@@ -174,9 +174,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match held.0.hand().long_key(face, sender, &parts) {
             LongKeyRead::Long(key) => {
                 let mut handed = PushHanded::DONE;
-                let left = self.hand_under_key(held, key, record, &mut |held, named| {
-                    handed = self.hand_lent_push_held(held, records, named);
-                });
+                let left = self.hand_under_key(
+                    held,
+                    key,
+                    record,
+                    KeyedHand::new(&mut |held, named| {
+                        handed = self.hand_lent_push_held(held, records, named);
+                    }),
+                );
                 if let Some(held) = left {
                     return self.push_unreadable(held, face);
                 }
