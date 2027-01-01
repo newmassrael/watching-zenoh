@@ -11869,16 +11869,19 @@ fn sleep_idle(us: u64) {
 
 /// A wait of `us` on `on` that names a link of the program's, made in a simulated world, whose clock
 /// the program's own waits move not at all: whether what it names came. `None`, nothing done, where it
-/// names none and outside such a world, where the stack makes the wait.
+/// names none and outside such a world, where the stack makes the wait. What else it names is not asked:
+/// waits over the system's sockets too answer for none of theirs (`LinkWaits::any_ready`).
 #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
 fn passed_in_the_world<W: LinkWaits + ?Sized>(
     waits: &W,
     on: &[wz_runtime_coop::session_drive::LinkWait],
     us: u64,
 ) -> Option<bool> {
-    on.iter()
-        .any(|wait| matches!(wait.on, WaitOn::AppLink(_)))
-        .then(|| crate::tests::waits_for_the_program(us, &|| waits.any_ready(on)))
+    let links: std::vec::Vec<_> = (on.iter().copied())
+        .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+        .collect();
+    (!links.is_empty())
+        .then(|| crate::tests::waits_for_the_program(us, &|| waits.any_ready(&links)))
         .flatten()
 }
 
