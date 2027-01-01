@@ -41,7 +41,7 @@ fn subscribing(session: &wz_capi_port::PortEngine) -> Seen {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.link_peer);
+                    into.lock().unwrap().push(sample.stated_link_peer());
                 }),
             ),
         )
