@@ -6167,6 +6167,47 @@ fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What is noted of late values gives its room to samples that wait: from there on the earliest late one
+/// stands for all, so one that came is counted no more, nor is one between it and the first heard. Turned
+/// red by notes that stay while samples are let go of for want of their room, or by a count begun anew once
+/// they went.
+#[test]
+fn the_notes_of_late_values_give_their_room_to_samples() {
+    let by = NamedBy::AnothersTime;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    for full in [false, true] {
+        counting_in(16 * 1024, &options, |script, _delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.answer_leg(0, 0);
+            let over_router = |sample: &Sample| {
+                let over = SessionZid::new(&[ROUTER]).ok();
+                script.callback(0)(&sample.record().stating_link_peer(over));
+            };
+            over_router(&by.live(9));
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            script.reply(1, 0, &by.kept(2));
+            script.answer_leg(1, 0);
+            assert_eq!(losses.load(Ordering::SeqCst), 1, "CONTROL: it came late");
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            let get = script.get_count() - 1;
+            for v in 1..=if full { 30 } else { 1 } {
+                let mut waits = stamped_live(v);
+                waits.payload = RxBytes::from(vec![v; 2000]);
+                over_router(&waits);
+            }
+            let before = losses.load(Ordering::SeqCst);
+            let late = |v: u8| {
+                script.reply(get, 0, &by.kept(v));
+                losses.load(Ordering::SeqCst) - before
+            };
+            assert_eq!(late(2), 0, "full {full}: counted before");
+            assert_eq!(late(5), u64::from(!full), "full {full}");
+            assert_eq!(late(1), 1 + u64::from(!full), "full {full}: older than all");
+        });
+    }
+}
+
 /// The values of a node that forwards what others stamped and never says that it told all go on at once,
 /// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
 #[test]

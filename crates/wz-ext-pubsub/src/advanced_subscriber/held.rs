@@ -1513,6 +1513,40 @@ mod tests {
         }
     }
 
+    /// Of many notes those that begin before a time stay, each found as before and no answer going on with
+    /// it, and the others are let go of: whether any stays is told, and the earliest. Turned red by a note
+    /// that took another's place and is looked for no more, or by a run the next answer goes on with.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    #[test]
+    fn the_notes_from_before_a_time_stay_and_no_answer_goes_on_with_them() {
+        let mut span = Span::of(4000 * block());
+        let mut held = span.held();
+        let whole = held.free();
+        let first = held.first_notes().expect("room for the notes");
+        let name = |nth: u64| name_of_notes(&alloc::format!("demo/{nth}"), 0);
+        // Every other name is noted late.
+        let at = |nth: u64| 1_000 * (nth % 2) + 10 * nth + 10;
+        const NAMES: u64 = 90;
+        for nth in 0..NAMES {
+            for by in [0, 3] {
+                assert!(held.note(first, (name(nth), at(nth) + by), false, true, true));
+            }
+        }
+        assert_eq!(held.earliest_noted(first), at(0));
+        assert!(held.keep_notes_before(first, 1_000));
+        for nth in 0..NAMES {
+            let seen = held.seen(first, (name(nth), at(nth) + 2), false, false);
+            let stays = nth % 2 == 0;
+            assert_eq!(seen, if stays { Seen::Known } else { Seen::New }, "{nth}");
+        }
+        assert!(held.note(first, (name(0), at(0) + 8), false, true, true));
+        let between = held.seen(first, (name(0), at(0) + 5), false, false);
+        assert_eq!(between, Seen::New, "another answer's run");
+        assert!(!held.keep_notes_before(first, at(0)), "none is left");
+        assert_eq!(held.let_go_notes(Some(first)), None);
+        assert_eq!(held.free(), whole, "every block comes back");
+    }
+
     /// Two answers of one cache, one after the other or beside each other in every order their samples can
     /// come in, each having lost any of them: a sample is noted as come where one of the two brought it, and
     /// in no other case, whichever way the cache answers and whether a get of the source's own is one of the
