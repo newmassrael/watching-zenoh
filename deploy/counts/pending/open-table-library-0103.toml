@@ -1,0 +1,4 @@
+[[raise]]
+count = "miri_inventory/unread modules of unsafe code"
+by = 2
+why = "The open table library and its tool module are new C boundaries, run by host tests that no Miri leg forms yet"
