@@ -1183,10 +1183,42 @@ const BEACONS_NEAR: u8 = 7 * BEACON_NEAR;
 /// The next of those beacons is yet to be made due (`GroupTx::beacon_near`): a JOIN that answers a member
 /// left, and no step behind it.
 const BEACON_UNSET: u8 = 128;
-/// The join sends from a port the host chose at it (`JoinedGroup::is_sent_from_new_port`).
-const NEW_PORT: u8 = 64;
 /// A JOIN left that the member table is yet to be told of (`GroupHost::joined_beside`).
-const JOIN_UNTOLD: u8 = 128;
+const JOIN_UNTOLD: u8 = 64;
+// The marks of one word share no bit: two that did would be taken for one another.
+const _: () = {
+    assert!(are_apart(&[
+        AWAITS_ASKS,
+        AWAITS_OWN_ASK,
+        AWAITS_TELLING,
+        JOIN_LEFT,
+        JOIN_AWAITED,
+        JOIN_GOES_ALONG,
+        JOIN_SOON,
+        JOIN_ASKED,
+    ]));
+    assert!(are_apart(&[
+        NO_ROOM,
+        IFACE_ASKED,
+        BEGUN,
+        BEACONS_NEAR,
+        JOIN_UNTOLD,
+        BEACON_UNSET,
+    ]));
+};
+
+/// Whether no two of `marks` share a bit.
+const fn are_apart(marks: &[u8]) -> bool {
+    let (mut at, mut seen) = (0, 0);
+    while at < marks.len() {
+        if seen & marks[at] != 0 {
+            return false;
+        }
+        seen |= marks[at];
+        at += 1;
+    }
+    true
+}
 /// A member that owes a liveliness get its answer came again, and is asked for it once more behind the
 /// next JOIN, by which it knows this session (`GroupNotes::ask_gets_again`).
 #[cfg(feature = "liveliness-get")]
@@ -1444,9 +1476,8 @@ pub(super) struct RowCells {
     /// Beside it, in the same word ([`IFACE_ASKED`]), whether the JOIN that waits had the host asked for
     /// the group's interface (`GroupPump::look_at_interface`), until it leaves. And whether the session
     /// began in the group ([`BEGUN`]) and how many of its beacons are yet to come sooner than the group's
-    /// interval ([`BEACONS_NEAR`]), which every join after keeps; and whether this join sends from a port
-    /// no session before it did ([`NEW_PORT`]), and whether a JOIN left that the member table is yet to be
-    /// told of ([`JOIN_UNTOLD`]).
+    /// interval ([`BEACONS_NEAR`]), which every join after keeps; and whether a JOIN left that the member
+    /// table is yet to be told of ([`JOIN_UNTOLD`]).
     for_room: AtomicU8,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1849,6 +1880,11 @@ impl RowCells {
         self.for_room.fetch_and(!JOIN_UNTOLD, Ordering::AcqRel) & JOIN_UNTOLD != 0
     }
 
+    /// A JOIN left that the member table is told of at the session's next step.
+    fn tell_joined(&self) {
+        self.for_room.fetch_or(JOIN_UNTOLD, Ordering::Release);
+    }
+
     /// A JOIN left, `asked` for by what waited for it: what waited behind it goes at the session's next
     /// look, and the session's next step takes it for its beacon where one came due meanwhile.
     fn note_joined(&self, asked: u8) {
@@ -1863,7 +1899,7 @@ impl RowCells {
         };
         if asked | left != 0 {
             self.await_join(left);
-            self.for_room.fetch_or(JOIN_UNTOLD, Ordering::Release);
+            self.tell_joined();
         }
     }
 
@@ -2057,6 +2093,9 @@ struct JoinFacts {
     /// Whether a read may wait for that input in the group's receive itself while the session runs
     /// (`awaits_own_input`), read off the receive half as the join split it.
     awaited: bool,
+    /// Whether the join sends from a port the host chose at it, which no session before it did
+    /// (`JoinedGroup::is_sent_from_new_port`).
+    new_port: bool,
     /// What a read waits on for the group socket's input, beside the session's links, as one word
     /// (`WaitOn::packed`); the clear word for a stack that gives none, whose group is looked at on
     /// its tick.
@@ -2782,12 +2821,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // row's send part); a group is joined under the session's lock with no step of it under
         // way, so no reference made through a handle of the join before is live.
         let cells = unsafe { slot.begin() };
-        let own_port = joined.is_sent_from_new_port();
+        let new_port = joined.is_sent_from_new_port();
         #[cfg(all(test, feature = "std"))]
-        let own_port = own_port || super::seams::ports_are_own();
-        if own_port {
-            cells.for_room.fetch_or(NEW_PORT, Ordering::Relaxed);
-        }
+        let new_port = new_port || super::seams::ports_are_own();
         // The group as the session's rules judge this join, where the session governs its groups:
         // its subject is read off the half that sends before the link takes it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2824,6 +2860,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "queryable")]
             generation,
             awaited,
+            new_port,
             input,
             #[cfg(any(
                 feature = "host-locators",
@@ -4718,8 +4755,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        if let Some(now_ms) = self.let_go_by() {
-            self.ask_past_the_lease(now_ms);
+        if self.let_go_by() {
+            self.ask_past_the_lease();
         }
         let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
         let sent = if !self.cells().awaits(near_a_join) {
@@ -5655,7 +5692,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// those behind one that ends a silence by which the members may have let go of this node.
     fn join_at_once(&self) -> bool {
         let marks = self.cells().for_room.load(Ordering::Relaxed);
-        let ends_former = marks & (BEGUN | NEW_PORT) == 0;
+        let ends_former = marks & BEGUN == 0 && !self.facts().new_port;
         // A member met from here on may join the group behind it, and awaits another.
         let asked = self
             .cells()
@@ -6225,8 +6262,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// place and the session's lock.
     #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn say_tokens(&self, holds: bool) {
-        let begun = self.cells().beacons_near() > JOINS_ANSWERED + 1
-            && self.cells().for_room.load(Ordering::Relaxed) & NEW_PORT == 0;
+        let begun = self.cells().beacons_near() > JOINS_ANSWERED + 1 && !self.facts().new_port;
         if holds {
             self.cells().say_tokens(if begun { 2 } else { 1 });
             self.arm_row();
@@ -6825,7 +6861,7 @@ where
             return;
         }
         let Some(tx) = self.held.as_mut().and_then(H::tx) else {
-            self.shared.await_join(JOIN_UNTOLD);
+            self.shared.tell_joined();
             return;
         };
         tx.beacon_near(next_join_ms);
@@ -11815,6 +11851,7 @@ mod place_tests {
             #[cfg(feature = "queryable")]
             generation: 0,
             awaited: false,
+            new_port: false,
             input: 0,
             #[cfg(any(
                 feature = "host-locators",
