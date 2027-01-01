@@ -2689,9 +2689,11 @@ impl PlaceState {
         }
         // Waited for by the push, as its message may be.
         let ask = RoomAsk::AtOnce { droppable: true };
+        // The bytes of a whole batch: how long the message behind it is, is not known yet, and a lender
+        // bounds a frame's by a message's.
         if self.len != 0
             || self.held()
-            || self.claim(io, lane, BatchKind::Frame, ask) != Reserved::Claimed
+            || self.claim(io, lane, BatchKind::Batch, ask) != Reserved::Claimed
         {
             return false;
         }
@@ -4598,6 +4600,23 @@ mod tests {
         );
         assert_eq!(refused, Ok(PushOutcome::Refused(CodecError::InvalidUtf8)));
         assert!(place.is_empty() && socket.seen().is_empty());
+        let pushed = push(&mut place, &socket, message(true, false), b"a");
+        assert_eq!(pushed, PushOutcome::Pushed);
+        assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+    }
+
+    /// What is laid ahead is laid in the bytes of a whole batch, as the message behind it is not known yet,
+    /// and taken back gives them back. Turned red by bytes claimed for a frame, which a lender bounds by
+    /// the message it was told of last (`PlaceState::lay_ahead`).
+    #[test]
+    #[cfg(wz_lays_ahead)]
+    fn what_is_laid_ahead_has_the_bytes_of_a_whole_batch() {
+        let socket = Socket::with_room(8);
+        let mut place = SendPlace::<_>::new(Lender::new(true), limits(64), false);
+        assert!(place.lay_ahead(&socket, Priority::DEFAULT, true, b"ahead"));
+        assert_eq!(place.lend.wants, [(BatchKind::Batch, 64)]);
+        place.take_back_ahead(&socket);
+        assert_eq!(place.lend.releases, 1);
         let pushed = push(&mut place, &socket, message(true, false), b"a");
         assert_eq!(pushed, PushOutcome::Pushed);
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
