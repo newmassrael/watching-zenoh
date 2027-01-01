@@ -9233,9 +9233,10 @@ fn what_one_node_lost_is_told_of_its_own_sources_alone() {
 /// on while another node's history is asked for again: gone on, they are whole still, and the history is
 /// over as the other's is. The CONTROLS are a loss nobody names the node of after them, which may be of a
 /// sample of theirs another node keeps, and samples an earlier answer left a hole between, which the whole
-/// one begins past: what nobody can say of is counted. Turned red by one that went on whole taken for one
-/// nothing is known of (`State::node_answered`), by a loss of anybody's that leaves it whole
-/// (`State::follows_loss`), or by a wait that ends whole whatever is held.
+/// one begins past, and all of the other's lost each time: what nobody can say of is counted. Turned red by
+/// one that went on whole taken for one nothing is known of (`State::node_answered`), by a loss of
+/// anybody's that leaves it whole (`State::follows_loss`), by a wait that ends whole whatever is held, or
+/// by what went on whole taken for the word of every node (`State::history_told`).
 #[test]
 fn what_went_on_whole_leaves_no_hole_in_the_history_of_every_node() {
     use LostBefore::{Nothing, OfAny, OfResponder};
@@ -9250,28 +9251,42 @@ fn what_went_on_whole_leaves_no_hole_in_the_history_of_every_node() {
     };
     let (own, other) = (0x02, 0x03);
     // What each answer brings of the node heard, with the first of which or the second it is heard whole,
-    // what the other's loses in the first, and how many are counted and asked.
-    let cells: [(&str, [Part; 2], usize, LostBefore, (u64, usize)); 3] = [
+    // what the other's loses in the first, none for all of it in each, and how many are counted and asked.
+    type Cell = (
+        &'static str,
+        [Part; 2],
+        usize,
+        Option<LostBefore>,
+        (u64, usize),
+    );
+    let cells: [Cell; 4] = [
         (
             "whole",
             [&[(1, Nothing), (2, Nothing)], &[]],
             0,
-            OfResponder,
+            Some(OfResponder),
             (0, 2),
         ),
         (
             "CONTROL: of nobody named",
             [&[(1, Nothing), (2, Nothing)], &[]],
             0,
-            OfAny,
+            Some(OfAny),
             (1, 3),
         ),
         (
             "CONTROL: past a hole",
             [&[(1, Nothing), (3, OfResponder)], &[(5, Nothing)]],
             1,
-            OfResponder,
+            Some(OfResponder),
             (1, 3),
+        ),
+        (
+            "CONTROL: all of the other's",
+            [&[(1, Nothing), (2, Nothing)], &[]],
+            0,
+            None,
+            (1, 4),
         ),
     ];
     for (name, brings, heard_at, lost, expected) in cells {
@@ -9289,13 +9304,20 @@ fn what_went_on_whole_leaves_no_hole_in_the_history_of_every_node() {
                     assert_eq!(*delivered.lock().unwrap(), went, "{name}");
                 }
                 // The other's answer loses one the next brings.
-                let after = if get == 0 { lost } else { Nothing };
-                script.reply_past(get, &of(other, 11), Nothing);
-                if get != 0 {
-                    script.reply_past(get, &of(other, 12), Nothing);
+                if let Some(lost) = lost {
+                    script.reply_past(get, &of(other, 11), Nothing);
+                    if get != 0 {
+                        script.reply_past(get, &of(other, 12), Nothing);
+                    }
+                    let after = if get == 0 { lost } else { Nothing };
+                    script.reply_past(get, &of(other, 13), after);
                 }
-                script.reply_past(get, &of(other, 13), after);
-                script.calling(get, 0).note_end(GetOutcome::HOLED_EARLIER);
+                let end = if lost.is_some() {
+                    GetOutcome::HOLED_EARLIER
+                } else {
+                    GetOutcome::HOLED
+                };
+                script.calling(get, 0).note_end(end);
                 script.end_leg(get, 0);
             }
             let came = (losses.load(Ordering::SeqCst), script.get_count());
