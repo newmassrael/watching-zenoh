@@ -6,3 +6,14 @@ commit = "d162b71d5b6b1b7ac47171f8424db4f363b67f00"
 base = "41c4e6ce487772c33cd29342628e517f0917a394"
 machine = "mf977c53d872e"
 at = 1798824862
+
+[return]
+reason = "violated"
+detail = "item 5371 breaks the checks on top of 41c4e6ce4877: pre-push: refused by: held_counts.py: pre-push: refused by: held_counts.py"
+report = "m4ebcafa55b94:0000005371-be133645c065/attempt-1.log"
+at = 1798825287
+
+[[return.actions]]
+name = "pre-push"
+state = "fail"
+tail = ["pre-push: [gate 1p] a gate above did not pass this push, so what it changes was NOT", "compiled: that is asked once they pass.", "pre-push: the hook took 128 s, its gates side by side: held_counts.py 122 s, host_test_rule_gate 117 s, deterministic_test_layer_gate 114 s, retired_script_gate 105 s, merge_keeps_parents_gate.py 13 s, wz_fmt_landed 9 s, wz_home_path_range ...", "pre-push: 1 gate(s) above refused this push; each printed its own", "[gate N] reason before it was recorded.", "pre-push: refused by: held_counts.py"]
