@@ -1267,10 +1267,10 @@ const fn are_apart(mut marks: &[u8]) -> bool {
 }
 /// A member that owes a liveliness get its answer came again, and is asked for it once more behind the
 /// next JOIN, by which it knows this session (`GroupNotes::ask_gets_again`).
-#[cfg(feature = "liveliness-get")]
+#[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
 const GETS_AGAIN: u8 = 1 << 2;
 /// That JOIN left.
-#[cfg(feature = "liveliness-get")]
+#[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
 const GETS_DUE: u8 = 1 << 3;
 /// A liveliness subscriber hears the group's tokens from here on.
 #[cfg(feature = "liveliness")]
@@ -2067,9 +2067,9 @@ impl RowCells {
     /// A JOIN left, `asked` for by what waited for it: what waited behind it goes at the session's next
     /// look, and the session's next step takes it for its beacon where one came due meanwhile.
     fn note_joined(&self, asked: u8) {
-        #[cfg(feature = "liveliness-get")]
+        #[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
         let gets = self.gets_fall_due();
-        #[cfg(not(feature = "liveliness-get"))]
+        #[cfg(not(all(feature = "liveliness-get", feature = "interest-answer")))]
         let gets = false;
         let left = if gets || self.awaits(BEHIND_JOIN) {
             JOIN_LEFT
@@ -2083,7 +2083,7 @@ impl RowCells {
     }
 
     /// The gets asked once more behind a JOIN are due, one having left: whether there are any.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
     fn gets_fall_due(&self) -> bool {
         if self.heeds.load(Ordering::SeqCst) & GETS_AGAIN == 0 {
             return false;
@@ -7860,14 +7860,14 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
+    #[cfg(feature = "interest-answer")]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
 
     /// A member that owes a liveliness get its answer came again: it is asked for it once more behind the
     /// JOIN it is owed, or at once where it is owed none. Under the session's lock.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
     #[cold]
     pub(super) fn ask_gets_again(&self) {
         let _ = self.awaits_join();
@@ -7879,13 +7879,13 @@ impl<
     }
 
     /// Ask the gets once more behind the next JOIN, whichever it is.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
     pub(super) fn keep_gets_again(&self) {
         (self.cells().heeds).fetch_or(GETS_AGAIN, Ordering::SeqCst);
     }
 
     /// Whether gets are to be asked once more now, taken. Under the row's send place.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
     pub(super) fn takes_gets_due(&self) -> bool {
         let marks = &self.cells().heeds;
         marks.load(Ordering::SeqCst) & GETS_DUE != 0
