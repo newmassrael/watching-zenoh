@@ -3823,7 +3823,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(droppable).carrying(carries);
         match self.legs_unheld(leg, reached, &wait) {
             None if wait.took() && wait.none_missed() => Some(Ok(0)),
-            failed => self.prepared_short(failed, &wait, reached, droppable),
+            failed => self.prepared_short(failed, &wait, reached),
         }
     }
 

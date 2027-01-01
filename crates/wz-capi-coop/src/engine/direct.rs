@@ -31343,8 +31343,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
     ) -> Result<Option<Option<FanoutError>>, LegUnplaced> {
-        // One slot of the frame the leg is sent from, whichever asking it was had by.
-        #[cfg_attr(not(wz_lays_puts), allow(unused_mut))]
+        // One slot of the frame the leg is sent from, whichever asking it was had by. A leg that comes back
+        // stands in the face's line already, which its send reads (`Self::passes_over_owing`).
+        #[cfg(wz_lays_puts)]
+        let mut place = match drops.filter(|_| back) {
+            Some(wait) => self.tried_place_of(face, at, wait),
+            None => self.leg_place_of(face, at, drops),
+        };
+        #[cfg(not(wz_lays_puts))]
         let mut place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
         if let Err(why) = place {
@@ -31355,7 +31361,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
                 why => why,
             };
-            if !judged || drops.is_none() || matches!(why, LegUnplaced::Closing) {
+            let goes_on = judged || leg.has_begun();
+            if !goes_on || drops.is_none() || matches!(why, LegUnplaced::Closing) {
                 return Err(why);
             }
             self.place_of_judged(face, at, &mut place);
