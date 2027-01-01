@@ -3628,7 +3628,7 @@ impl LinkWaits for SimWaits {
 
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
     // wait's is.
-    fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn wake(&self) -> Result<Option<StackWake>, wz_runtime_coop::session_drive::WakeRefused> {
         let id = uncounted(|| {
             let mut state = self.net.state();
             let id = state.handle();
@@ -3649,7 +3649,7 @@ impl LinkWaits for SimWaits {
     }
 
     // A handle of its own, as a wait that finds one ready makes it quiet.
-    fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn bell(&self) -> Result<Option<StackWake>, wz_runtime_coop::session_drive::WakeRefused> {
         let bell = self.wake()?;
         if let Some(WaitOn::Wake(id)) = bell.as_ref().map(|bell| bell.on) {
             uncounted(|| self.net.state().sends_wakes.insert(id));

@@ -1314,7 +1314,7 @@ mod searches {
             true
         }
 
-        fn bell(&self) -> Result<Option<ModelBell>, wz_session_core::link::HeapRefused> {
+        fn bell(&self) -> Result<Option<ModelBell>, wz_runtime_coop::session_drive::WakeRefused> {
             Ok(Some(self.0.clone()))
         }
     }
@@ -1353,7 +1353,7 @@ mod searches {
             self.0.wait_room(on, timeout_us)
         }
 
-        fn bell(&self) -> Result<Option<ModelBell>, wz_session_core::link::HeapRefused> {
+        fn bell(&self) -> Result<Option<ModelBell>, wz_runtime_coop::session_drive::WakeRefused> {
             self.0.bell()
         }
 

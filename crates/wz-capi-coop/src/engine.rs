@@ -3093,10 +3093,11 @@ pub enum OpenError {
     /// The heap had no room for a link's shared handle, or, at the open, for the tasks of
     /// its paths. Nothing of the link, or of the session, stays.
     HeapRefused,
-    /// The host made none of what the session's waits are made of (`LinksRefused::NoWait`): on
-    /// Windows its completion port, or the timer of high resolution its waits end at. The
-    /// system's code. Nothing was bound, joined or dialled.
-    #[cfg(windows)]
+    /// The host made none of what the session's waits are made of: on Windows its completion port,
+    /// or the timer of high resolution its waits end at (`LinksRefused::NoWait`), and on a POSIX
+    /// host the descriptor another thread wakes one of them by (`WakeRefused::NoWait`), as where the
+    /// process is out of them. The system's code. Nothing was bound, joined or dialled.
+    #[cfg(any(unix, windows))]
     NoWait {
         /// The system's code.
         code: u32,
@@ -3264,6 +3265,20 @@ impl From<TransportRefusal> for OpenError {
 impl From<ArenaRefused> for OpenError {
     fn from(refused: ArenaRefused) -> Self {
         OpenError::Arena(refused)
+    }
+}
+
+/// The refusal of an open whose stack made no wake for the session: one that went on without it would
+/// look at its links' room, and at what its other threads ask, by the clock for as long as it stands.
+#[cfg(any(wz_behind_waiters, feature = "threads", feature = "time-base"))]
+impl From<wz_runtime_coop::session_drive::WakeRefused> for OpenError {
+    fn from(refused: wz_runtime_coop::session_drive::WakeRefused) -> Self {
+        use wz_runtime_coop::session_drive::WakeRefused;
+        match refused {
+            WakeRefused::Heap => OpenError::HeapRefused,
+            #[cfg(unix)]
+            WakeRefused::NoWait { code } => OpenError::NoWait { code },
+        }
     }
 }
 
@@ -7310,7 +7325,7 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// Make the bell of the sends that sleep in the stack's waits, before any does.
     #[cfg(wz_behind_waiters)]
-    pub(crate) fn hang_bell(&mut self) -> Result<(), wz_session_core::link::HeapRefused> {
+    pub(crate) fn hang_bell(&mut self) -> Result<(), wz_runtime_coop::session_drive::WakeRefused> {
         self.bell = self.waits.bell()?;
         Ok(())
     }

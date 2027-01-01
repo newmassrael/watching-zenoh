@@ -31398,7 +31398,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Err(why) => return Err(why),
         };
         // Read with the place held: a link given the place since the take is not the one it found.
-        if !face.up_when_read(reached) {
+        // On one thread the walk read it already (`Self::send_on_place`), and nothing ran since: a
+        // change left to a held place is carried out by the hold it was left to, not by the next.
+        if <CoopForm as ThreadForm>::OTHER_THREADS && !face.up_when_read(reached) {
             return Ok(None);
         }
         // Let go of before the send, so the mark is cleared under the hold.

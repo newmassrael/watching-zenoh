@@ -1234,7 +1234,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         &self,
     ) -> Result<
         Option<wz_runtime_coop::session_drive::StackWake>,
-        wz_session_core::link::HeapRefused,
+        wz_runtime_coop::session_drive::WakeRefused,
     > {
         Ok(self
             .port
@@ -1254,12 +1254,14 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         &self,
     ) -> Result<
         Option<wz_runtime_coop::session_drive::StackWake>,
-        wz_session_core::link::HeapRefused,
+        wz_runtime_coop::session_drive::WakeRefused,
     > {
         let Ok(port) = &self.port else {
             return Ok(None);
         };
-        let waker = port.bell().ok_or(wz_session_core::link::HeapRefused)?;
+        let waker = port
+            .bell()
+            .ok_or(wz_runtime_coop::session_drive::WakeRefused::Heap)?;
         Ok(Some(wz_runtime_coop::session_drive::StackWake {
             on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id(completion::BELL_KEY)),
             waker,

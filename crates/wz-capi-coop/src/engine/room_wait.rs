@@ -1180,7 +1180,11 @@ impl SendWait {
     }
 
     /// Whether the message may not be dropped, as its sender said of it.
-    #[cfg(all(feature = "push", wz_send_lock, wz_peer_puts_go_on))]
+    #[cfg(all(
+        feature = "push",
+        any(wz_send_lock, wz_face_places),
+        wz_peer_puts_go_on
+    ))]
     pub(super) fn may_not_drop(&self) -> bool {
         self.owes
     }

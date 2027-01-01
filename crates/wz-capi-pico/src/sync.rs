@@ -813,7 +813,7 @@ mod tests {
     }
 
     /// What a real host refuses is answered by the table's codes: a wait until a time that is none,
-    /// a join of the task by itself, and a task whose stack is past the address space. Linux alone
+    /// a join of a task started detached, and a task whose stack is past the address space. Linux alone
     /// can be made to refuse each. Turned red by a backend that says a refusal is a deadline, or by
     /// an export that answers one row by another's.
     #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
@@ -822,19 +822,17 @@ mod tests {
         use crate::result::Z_ERR_SYSTEM_TASK_FAILED;
         use std::sync::mpsc;
 
-        extern "C" fn joins_itself(arg: *mut c_void) -> *mut c_void {
+        extern "C" fn outlives_its_join(arg: *mut c_void) -> *mut c_void {
             // SAFETY: the channel ends the test leaked for this thread.
             let ends = unsafe { Box::from_raw(arg.cast::<Ends>()) };
-            let mut own = ends.0.recv().expect("the test sends the task");
-            // SAFETY: a copy of this thread's own handle, which the host refuses to join here.
-            let answer = unsafe { z_task_join(&mut own) };
-            ends.1.send(answer).expect("the test waits for the answer");
+            ends.0.recv().expect("the test says it was answered");
+            ends.1.send(()).expect("the test waits for the task");
             core::ptr::null_mut()
         }
         extern "C" fn never(_: *mut c_void) -> *mut c_void {
             core::ptr::null_mut()
         }
-        type Ends = (mpsc::Receiver<z_owned_task_t>, mpsc::Sender<ZResult>);
+        type Ends = (mpsc::Receiver<()>, mpsc::Sender<()>);
 
         let mut m: z_owned_mutex_t = unsafe { std::mem::zeroed() };
         let mut cv: z_owned_condvar_t = unsafe { std::mem::zeroed() };
@@ -850,17 +848,25 @@ mod tests {
             assert_eq!(z_mutex_drop(z_mutex_move(&mut m)), Z_OK);
         }
 
-        let (own, takes) = mpsc::channel();
-        let (says, answer) = mpsc::channel();
-        let ends: Box<Ends> = Box::new((takes, says));
+        // A refusal no second join of the same task follows, as one of a task that joins itself needs:
+        // ThreadSanitizer forgets a thread at its first join, refused or not, and stops at the next.
+        let (answered, waits) = mpsc::channel();
+        let (says, ended) = mpsc::channel();
+        let ends: Box<Ends> = Box::new((waits, says));
         let mut task: z_owned_task_t = os::TASK_NULL;
         unsafe {
+            let mut attr: z_task_attr_t = std::mem::zeroed();
+            assert_eq!(libc::pthread_attr_init(&mut attr), 0);
+            let detached = libc::PTHREAD_CREATE_DETACHED;
+            assert_eq!(libc::pthread_attr_setdetachstate(&mut attr, detached), 0);
             let arg = Box::into_raw(ends).cast::<c_void>();
-            let started = z_task_init(&mut task, core::ptr::null_mut(), Some(joins_itself), arg);
+            let started = z_task_init(&mut task, &mut attr, Some(outlives_its_join), arg);
             assert_eq!(started, Z_OK);
-            own.send(task).expect("the task waits for its handle");
-            assert_eq!(answer.recv(), Ok(Z_ERR_SYSTEM_GENERIC));
-            assert_eq!(z_task_join(z_task_move(&mut task)), Z_OK);
+            // The task runs until it is told, so its handle names a thread as it is refused.
+            assert_eq!(z_task_join(z_task_move(&mut task)), Z_ERR_SYSTEM_GENERIC);
+            answered.send(()).expect("the task waits to be told");
+            assert_eq!(ended.recv(), Ok(()));
+            libc::pthread_attr_destroy(&mut attr);
         }
 
         unsafe {
