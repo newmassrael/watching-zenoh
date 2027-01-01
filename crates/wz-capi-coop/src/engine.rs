@@ -9327,8 +9327,9 @@ type TakenEntity<Abi> = Option<wz_session_core::session_tables::TakenRow<CoopRow
 
 /// What a row's going left the call that takes it out past the session's lock: an undeclaration's, and
 /// that of a declaration a link refused, written under the hold that took the row out
-/// (`Session::take_row`) and let go of by `Session::row_taken`. The row and the aggregates lie in places
-/// of the call's own, which this borrows and keeps nothing of.
+/// (`Session::take_row`) and let go of by `Session::row_taken`. The row lies in a place of the call's
+/// own, which this borrows and keeps nothing of, and the aggregates it retired in another, handed
+/// beside it.
 struct RowGoing<'a, 'c, Abi: EngineCallbacks> {
     /// The row, with the program's callback.
     taken: &'c mut TakenEntity<Abi>,
@@ -9339,9 +9340,6 @@ struct RowGoing<'a, 'c, Abi: EngineCallbacks> {
     /// Whether it was a token counted with the router's, which tell of its going.
     #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
     counted: bool,
-    /// The aggregates it retired, which the router hosted for it.
-    #[cfg(all(feature = "router", feature = "open-plan"))]
-    retired: &'c mut Vec<DeclaredRow>,
     /// Counted from the hold that retires the row until its callback's drop ended: a close on
     /// another thread finds the row stands no more, whether its taker waits for a call
     /// of it still or drops it, and waits for the count (`Session::join_rest`).
@@ -9349,19 +9347,14 @@ struct RowGoing<'a, 'c, Abi: EngineCallbacks> {
 }
 
 impl<'c, Abi: EngineCallbacks> RowGoing<'_, 'c, Abi> {
-    /// A going of nothing yet, to be written into the call's places, both empty.
-    fn into_places(
-        taken: &'c mut TakenEntity<Abi>,
-        #[cfg(all(feature = "router", feature = "open-plan"))] retired: &'c mut Vec<DeclaredRow>,
-    ) -> Self {
+    /// A going of nothing yet, its row to be written into `taken`, which is empty.
+    fn into_place(taken: &'c mut TakenEntity<Abi>) -> Self {
         Self {
             taken,
             joined: None,
             matched: false,
             #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
             counted: false,
-            #[cfg(all(feature = "router", feature = "open-plan"))]
-            retired,
             under_way: None,
         }
     }
@@ -26578,12 +26571,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // program's callback with it: let go of as the call ends.
         let mut taken = None;
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        let mut retired = Vec::new();
-        let refused = core::cell::RefCell::new(RowGoing::into_places(
-            &mut taken,
-            #[cfg(all(feature = "router", feature = "open-plan"))]
-            &mut retired,
-        ));
+        let retired = core::cell::RefCell::new(Vec::new());
+        let refused = core::cell::RefCell::new(RowGoing::into_place(&mut taken));
         // The declarations of a liveliness subscriber's key the peers are told with its ask, where
         // it asks behind its history.
         #[cfg(feature = "liveliness")]
@@ -26876,7 +26865,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                            legs| {
                     if let Ok((entity, _, _)) = declared {
                         let going = &mut refused.borrow_mut();
-                        let _ = self.take_row(core, legs, entity.row, None, self.joins(), going);
+                        let _ = self.take_row(
+                            core,
+                            legs,
+                            entity.row,
+                            None,
+                            self.joins(),
+                            going,
+                            #[cfg(all(feature = "router", feature = "open-plan"))]
+                            &mut retired.borrow_mut(),
+                        );
                     }
                 }),
             )
@@ -26909,7 +26907,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.undeclare_row(row);
                 return Err(not_taken(Declined::Closed));
             }
-            self.row_taken_back(row, refused.into_inner());
+            self.row_taken_back(
+                row,
+                refused.into_inner(),
+                #[cfg(all(feature = "router", feature = "open-plan"))]
+                retired.into_inner(),
+            );
             let why = self.refused_by_links(Declined::ExceedsCapacity);
             return Err(if key_first {
                 DeclareRefusal::Key(why)
@@ -27195,11 +27198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut taken = None;
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut retired = Vec::new();
-        let mut going = RowGoing::into_places(
-            &mut taken,
-            #[cfg(all(feature = "router", feature = "open-plan"))]
-            &mut retired,
-        );
+        let mut going = RowGoing::into_place(&mut taken);
         // Whether the row is a token its session's own subscribers hear, left as it stands.
         #[cfg(feature = "liveliness-to-self")]
         let mut heard = false;
@@ -27220,7 +27219,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     told.read(core, row);
                 }
-                let removed = self.take_row(core, legs, row, word, joins, &mut going);
+                let removed = self.take_row(
+                    core,
+                    legs,
+                    row,
+                    word,
+                    joins,
+                    &mut going,
+                    #[cfg(all(feature = "router", feature = "open-plan"))]
+                    &mut retired,
+                );
                 unsent = legs.retraction_unsent(core.engine.fails_whole(true));
                 removed
             });
@@ -27249,9 +27257,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         going.joined = joined;
                         going.under_way = Some(self.under_way());
                         #[cfg(all(feature = "router", feature = "open-plan"))]
-                        going
-                            .retired
-                            .extend(core.0.engine.aggregation.take_retired());
+                        retired.extend(core.0.engine.aggregation.take_retired());
                     }))
                 }),
             };
@@ -27289,7 +27295,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let retraction =
             match found {
                 Some(Ok(Ok(()))) => {
-                    self.row_taken(row, going);
+                    self.row_taken(
+                        row,
+                        going,
+                        #[cfg(all(feature = "router", feature = "open-plan"))]
+                        retired,
+                    );
                     ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
@@ -27342,6 +27353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::row_taken`] past the hold: the one body of an undeclaration on a session that stands and
     /// of a declaration a link refused, taken back.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn take_row<'s>(
         &'s self,
         core: &mut EngineState<L, C, Abi>,
@@ -27350,6 +27362,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         word: Option<u64>,
         joins: bool,
         going: &mut RowGoing<'s, '_, Abi>,
+        // Where the aggregates it retired go, a place of the call's own beside `going`'s.
+        #[cfg(all(feature = "router", feature = "open-plan"))] retired: &mut Vec<DeclaredRow>,
     ) -> Result<Result<(), MatchingListenerHandle>, StaleWord> {
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         let own_id = row
@@ -27366,7 +27380,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             going.counted = self.counts_own_token(id, None);
         }
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        going.retired.extend(core.engine.aggregation.take_retired());
+        retired.extend(core.engine.aggregation.take_retired());
         // A listener that counted the row may now match no more.
         if self.counted_locally(row.table) {
             going.matched = self.matching_moved(core);
@@ -27381,19 +27395,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// may have counted it as it was declared, lets go of it too.
     #[cold]
     #[inline(never)]
-    fn row_taken_back(&self, row: DeclaredRow, going: RowGoing<'_, '_, Abi>) {
+    fn row_taken_back(
+        &self,
+        row: DeclaredRow,
+        going: RowGoing<'_, '_, Abi>,
+        #[cfg(all(feature = "router", feature = "open-plan"))] retired: Vec<DeclaredRow>,
+    ) {
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
-        self.row_taken(row, going);
+        self.row_taken(
+            row,
+            going,
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            retired,
+        );
     }
 
     /// Let go of `row`, taken out of the tables, and tell what its going moved, as `going` says, with
     /// nothing of the session held: its callback dropped, or waited for where a call of it runs.
-    fn row_taken(&self, row: DeclaredRow, going: RowGoing<'_, '_, Abi>) {
+    fn row_taken(
+        &self,
+        row: DeclaredRow,
+        going: RowGoing<'_, '_, Abi>,
+        // The aggregates `take_row` retired beside it.
+        #[cfg(all(feature = "router", feature = "open-plan"))] retired: Vec<DeclaredRow>,
+    ) {
         // The aggregate the row stood on last, which the router hosted for it, is let go of with
         // it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        for aggregate in core::mem::take(going.retired) {
+        for aggregate in retired {
             self.unhost_in_router(aggregate);
         }
         if going.taken.is_some() {
@@ -31806,12 +31836,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let row = DeclaredRow::of(handle);
         let mut taken = None;
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        let mut retired = Vec::new();
-        let refused = core::cell::RefCell::new(RowGoing::into_places(
-            &mut taken,
-            #[cfg(all(feature = "router", feature = "open-plan"))]
-            &mut retired,
-        ));
+        let retired = core::cell::RefCell::new(Vec::new());
+        let refused = core::cell::RefCell::new(RowGoing::into_place(&mut taken));
         let take_back = |core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
             let _ = self.take_row(
                 core,
@@ -31820,6 +31846,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None,
                 self.joins(),
                 &mut refused.borrow_mut(),
+                #[cfg(all(feature = "router", feature = "open-plan"))]
+                &mut retired.borrow_mut(),
             );
         };
         let asked = self.planned_back(
@@ -31843,7 +31871,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A client's one link refused the ask: the declaration fails whole, as one that hands no
             // history does, taken back in the take that read the refusal.
             Some(_) => {
-                self.row_taken_back(row, refused.into_inner());
+                self.row_taken_back(
+                    row,
+                    refused.into_inner(),
+                    #[cfg(all(feature = "router", feature = "open-plan"))]
+                    retired.into_inner(),
+                );
                 let why = self.refused_by_links(Declined::ExceedsCapacity);
                 Err(DeclareRefusal::Entity(why))
             }
