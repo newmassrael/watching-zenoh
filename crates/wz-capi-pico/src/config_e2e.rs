@@ -785,7 +785,7 @@ pub(crate) const SYNTHETIC_CATALOG: &str = r#"{
 fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) -> Result<(), CapacityFull<()>> {
     let mut keys = heap_rows(rows.len())?;
     for row in rows.iter() {
-        push_heap_row(&mut keys, key(row)).map_err(|_| CapacityFull(()))?;
+        push_heap_row(&mut keys, key(row))?;
     }
     let order = key_order(&keys)?;
     permute(rows, &order);
@@ -800,7 +800,7 @@ fn key_order(keys: &[&str]) -> Result<Vec<usize>, CapacityFull<()>> {
     let mut order: Vec<usize> = heap_rows(keys.len())?;
     for (at, key) in keys.iter().enumerate() {
         let place = order.partition_point(|placed| keys.get(*placed).is_some_and(|k| k <= key));
-        push_heap_row(&mut order, at).map_err(|_| CapacityFull(()))?;
+        push_heap_row(&mut order, at)?;
         if let Some(after) = order.get_mut(place..) {
             after.rotate_right(1.min(after.len()));
         }
