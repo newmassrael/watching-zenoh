@@ -105,7 +105,7 @@ use wz_runtime_coop::session_drive::LinkListener;
 use wz_runtime_coop::session_drive::{
     AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, HeldUnit, KeepDial, LinkProto, LinkWait,
     LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
-    StackWake, WaitOn, WalkedBy,
+    StackWake, WaitOn, WalkedBy, LOOK_US,
 };
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::{AnySet, ReadySet};
@@ -3881,8 +3881,28 @@ impl Bell {
 impl SimWaits {
     /// Turn the world if the schedule says so, then sort the ready waits of `on` to its front:
     /// how many are ready.
+    ///
+    /// One of a world whose peers go on beside a wait for room (`Sim::turns_beside_waits`) turns it each
+    /// millisecond of the wait, and not once for the whole of it.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         WORLD.with(|world| world.asked(timeout_us, on.len()));
+        let mut left_us = timeout_us;
+        while left_us > LOOK_US
+            && left_us != u64::MAX
+            && self.for_room(on)
+            && WORLD.with(|world| world.turns_beside.get() && !world.turning.get())
+        {
+            let ready = self.ready_after_one_turn(on, LOOK_US);
+            if ready != 0 {
+                return ready;
+            }
+            left_us -= LOOK_US;
+        }
+        self.ready_after_one_turn(on, left_us)
+    }
+
+    /// [`Self::ready_after_turn`] of a wait the world turns once in at most.
+    fn ready_after_one_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         #[cfg(all(
             feature = "push",
             feature = "listen",
@@ -5312,6 +5332,8 @@ struct World {
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     responders: RefCell<Vec<Weak<ResponderInner>>>,
     waits: RefCell<Vec<AskedWait>>,
+    /// Whether the peers go on beside a session's wait for room (`Sim::turns_beside_waits`).
+    turns_beside: Cell<bool>,
     /// How many of them were asked as the session's close told its waits it began.
     #[cfg(all(
         feature = "listen",
@@ -5899,6 +5921,7 @@ impl Sim {
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
+            world.turns_beside.set(false);
             #[cfg(all(
                 feature = "listen",
                 feature = "liveliness",
@@ -9450,6 +9473,18 @@ impl Sim {
             .into_iter()
             .map(|wait| wait.bound_us)
             .collect()
+    }
+
+    /// Have the world's peers go on beside each wait of the session's for room from here on, a turn in
+    /// each millisecond of it, as those of a host do: a wait turns the world once else, however long.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(super) fn turns_beside_waits(&self) {
+        WORLD.with(|world| world.turns_beside.set(true));
     }
 
     /// The waits the session asked of its links since the last take, in order, each with the

@@ -20554,8 +20554,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The turn of each link the drain left owing (`Session::drain_links`), and of what the session
     /// keeps behind it, its last the link's end as the drain ends one.
+    // Out of line: the waits named lie in this frame, which is gone before a row is closed
+    // (`Self::close_row`), whose calls lie deep.
     #[cfg(wz_reads_out_beside)]
+    #[inline(never)]
     fn write_left_owing(&self, now_us: u64) {
+        use wz_runtime_coop::faces::{DrainRest, OwingWaits};
         #[cfg(all(wz_send_lock, wz_in_place))]
         let _send = self.send_held();
         let held = self.lock_called();
@@ -20563,7 +20567,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = core.engine.transport.links.close_turn(
             &core.faces,
             now_us,
-            &mut wz_runtime_coop::faces::OwingWaits::new_static(),
+            &mut OwingWaits::new_static(),
+            &mut DrainRest::default(),
             |_| false,
             &super::LeftStanding,
         );
@@ -20575,8 +20580,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before it reads on. A close made inside a call of this thread's own read finds that read in the
     /// seat, with the read slot of the row it turns: the links are read where their faces' places hold
     /// them, no slot taken again (`LinkSupervisor::read_out_turn`).
+    ///
+    /// Whether it read the peer of each link: a wait the drain then makes may end at what one sends.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub(super) fn read_out_beside_the_drain(&self, now_us: u64) {
+    pub(super) fn read_out_beside_the_drain(&self, now_us: u64) -> bool {
+        use wz_runtime_coop::session_drive::CloseTurn;
         // A peer that stands closed on this thread reads in its turns alone.
         #[cfg(wz_reads_out_beside)]
         if wz_runtime_coop::reading_out::any() {
@@ -20596,10 +20604,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_leaders))]
         let by_rows = seat.is_some();
         if by_rows {
-            self.close_rows(&mut HoldersWait::none(), |_, read| {
-                self.read_out_turn(read, now_us);
+            let mut each = true;
+            let mut read = 0_usize;
+            self.close_rows(&mut HoldersWait::none(), |_, row| {
+                each &= self.read_out_turn(row, now_us) != CloseTurn::Held;
+                read = read.wrapping_add(1);
                 true
             });
+            // A row passed over is read by whoever holds it.
+            each && read == self.direct.iter().count()
         } else if mine {
             #[cfg(all(wz_send_lock, wz_in_place))]
             let _send = self.send_held();
@@ -20608,7 +20621,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine
                 .transport
                 .links
-                .read_out_turn(&core.faces, now_us);
+                .read_out_turn(&core.faces, now_us)
+        } else {
+            false
         }
     }
 

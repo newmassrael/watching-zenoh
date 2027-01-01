@@ -158,6 +158,21 @@ pub struct CloseClock {
     now_us: u64,
 }
 
+/// How many times in the lease a peer said the close that waits for it looks whether it was silent for
+/// all of it: nothing tells of a byte the peer's stack took, so each look hears of those since the one
+/// before, and a peer that falls silent is waited for at most that part of its lease past it.
+const SILENCE_LOOKS: u64 = 64;
+
+/// How long a close may rest without hearing of a peer that is given `silence_us` to be silent in.
+pub const fn hears_within_us(silence_us: u64) -> u64 {
+    let us = silence_us / SILENCE_LOOKS;
+    if us < CloseClock::TICK_US {
+        CloseClock::TICK_US
+    } else {
+        us
+    }
+}
+
 impl CloseClock {
     /// The least a wait between two turns counts: a millisecond, the shortest wait a platform
     /// that counts in milliseconds makes, as a look is.

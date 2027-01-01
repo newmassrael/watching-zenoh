@@ -159,6 +159,7 @@ fn heard(peer: &StandIn) -> Vec<u32> {
 /// session's close that falls: a wait for room moves the clock itself, and one for input a
 /// millisecond.
 fn read_again(sim: &Sim, peers: Vec<Rc<StandIn>>, after_ms: u64) -> Beside {
+    sim.turns_beside_waits();
     let clock = sim.clock();
     let at_us = clock.now_us() + after_ms * 1_000;
     let turned = clock.clone();
@@ -592,6 +593,81 @@ fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
             assert!(asked <= MOST_LOOKS, "{case}: {asked} waits asked");
         }
     }
+}
+
+/// A close whose links hold what they took and are owed nothing past it sleeps in the drain until a
+/// link's stack takes bytes, and looks at the links between to hear of their peers alone, a fixed number
+/// of times in the lease: no more often for a peer that reads again after six times as long. The CONTROLs
+/// are the drain, which waited, the close, which waited for the peer, and the puts, all heard.
+/// Turned red by a drain that looks at its links each millisecond
+/// (`wz_runtime_coop::faces::drain_closes`).
+#[test]
+fn a_drain_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
+    const LEASE_MS: u64 = 4_000;
+    const MOST_LOOKS: usize = 64 + 8;
+    for stops_ms in [500, 3_000] {
+        let case = format!("read again after {stops_ms} ms");
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled(&sim, LEASE_MS);
+        sim.reset_takes_unread();
+        sim.bound_streams(SIP);
+        router.freeze();
+        assert!(put(&engine, 0, LONG, &blocking()), "CONTROL {case}");
+        let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
+        let _ = sim.take_waits();
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        let asked = sim.take_waits().len();
+        sim.turns_to_rest();
+        assert_eq!(heard(&router), [0], "CONTROL {case}");
+        assert!(
+            (stops_ms..LINGER_MS).contains(&took_ms),
+            "CONTROL {case}: closed in {took_ms} ms"
+        );
+        let waits = engine.takes.drain_waits.load(Ordering::Relaxed);
+        assert!(waits > 0, "CONTROL {case}: nothing drained");
+        // The put reaches the peer in as many reads as its window fits in it.
+        let most = MOST_LOOKS + LONG / SIP;
+        assert!(waits <= most, "{case}: {waits} waits of the drain");
+        assert!(asked <= 2 * most, "{case}: {asked} waits asked");
+    }
+}
+
+/// A peer that has more to send than its stream end holds before it reads on is read as its bytes come
+/// while the session's close waits for that link's room: it sends them all at once, and not a part each
+/// time the close looks at the links. The CONTROL is the put it reads once it sent them.
+/// Turned red by a drain that waits for its links' room alone where its own thread reads the peers
+/// (`DrainRest::of`).
+#[test]
+fn a_drain_reads_a_peer_that_sends_before_it_reads_on() {
+    const LEASE_MS: u64 = 16_000;
+    const SENDS: usize = 8 * SIP;
+    /// Half the time between two looks at a peer of that lease.
+    const WITHIN_MS: u64 = LEASE_MS / 64 / 2;
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (router, engine) = dialled(&sim, LEASE_MS);
+    sim.reset_takes_unread();
+    sim.bound_streams(SIP);
+    router.freeze();
+    assert!(put(&engine, 0, LONG, &blocking()), "CONTROL");
+    let _runs = read_again(&sim, vec![], 0);
+    let (reads_on, sent) = (Rc::clone(&router), Cell::new(0));
+    let _sends = sim.beside_each_turn(move || {
+        while sent.get() < SENDS
+            && write_beside(
+                STAND_IN_AT,
+                &[SPOKEN_KEEP_ALIVE[sent.get() % SPOKEN_KEEP_ALIVE.len()]],
+            ) == 1
+        {
+            sent.set(sent.get() + 1);
+        }
+        if sent.get() == SENDS {
+            reads_on.thaw();
+        }
+    });
+    let took_ms = closed_in_ms(&sim.clock(), &engine);
+    sim.turns_to_rest();
+    assert_eq!(heard(&router), [0], "CONTROL: closed in {took_ms} ms");
+    assert!(took_ms < WITHIN_MS, "closed in {took_ms} ms");
 }
 
 /// A peer that says once while the close sleeps that it lives, and then falls silent, is waited for the

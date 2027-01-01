@@ -27,16 +27,11 @@
 use super::*;
 #[cfg(feature = "link-facts")]
 use crate::engine::FaceWires;
-use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
+use wz_runtime_coop::session_drive::{hears_within_us, CloseClock, LOOK_US};
 
 /// Whether the build's links may be owed something past their batches (`Session::face_is_owed`): not
 /// one that sends each declaration as it is made and keeps no answer.
 const LINKS_ARE_OWED: bool = !cfg!(all(wz_told_at_once, not(wz_owes_answers)));
-
-/// How many times in the lease a peer said the close looks whether it was silent for all of it: nothing
-/// tells of a byte the peer's stack took, so each look hears of those since the one before, and a peer
-/// that falls silent is waited for at most that part of its lease past it.
-const SILENCE_LOOKS: u64 = 64;
 
 /// What the links that are owed something at the close came to, as one look at them finds.
 #[derive(Clone, Copy)]
@@ -258,14 +253,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             true => after,
             false => NextLook::Room(us.min(left_us)),
         };
-        // How long a rest may hear of none of the links' peers.
-        let hears_us = |lease_us: u64| (lease_us / SILENCE_LOOKS).max(LOOK_US);
         // A group's room comes by itself, and says no word of the wait that a lease could be read of. The
         // peers of the links beside it are heard meanwhile, so each is waited for from its last word; a
         // lease of naught is no link's.
         if wait.groups != 0 {
             let lease_us = owing.lease_us.filter(|&lease_us| lease_us != 0);
-            return until(lease_us.map_or(left_us, hears_us));
+            return until(lease_us.map_or(left_us, hears_within_us));
         }
         if !self.room_comes() {
             return NextLook::Never;
@@ -279,7 +272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_owed_silent(silent_us);
             return NextLook::Never;
         }
-        until(hears_us(lease_us).min(lease_us.saturating_sub(silent_us)))
+        until(hears_within_us(lease_us).min(lease_us.saturating_sub(silent_us)))
     }
 
     /// Tell each link that is owed something that its peer was silent for `silent_us`, so the drain
@@ -450,20 +443,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_behind_waiters)]
         let came = self.rooms.rest_in_stack(seen, &mut rooms, us);
-        #[cfg(all(
-            not(wz_behind_waiters),
-            test,
-            feature = "std",
-            feature = "app-transport",
-            feature = "group"
-        ))]
-        let came = super::super::passed_in_the_world(self.rooms.waits(), &rooms, us)
-            .unwrap_or_else(|| self.rooms.waits().wait_ready(&mut rooms, us) != 0);
-        #[cfg(not(any(
-            wz_behind_waiters,
-            all(test, feature = "std", feature = "app-transport", feature = "group")
-        )))]
-        let came = self.rooms.waits().wait_ready(&mut rooms, us) != 0;
+        #[cfg(not(wz_behind_waiters))]
+        let came = super::super::InStack(self.rooms.waits()).wait_ready(&mut rooms, us) != 0;
         wait.room_told = came;
         wait.room_came = came;
         #[cfg(feature = "group")]
