@@ -6502,6 +6502,65 @@ struct Slept {
     moved: bool,
 }
 
+/// The one note of the table's lock (`wz_host_sync::NotedRawMutex`): the session closed, for whoever
+/// holds the table to ring the sends that sleep.
+#[cfg(wz_close_hands_on)]
+const ROOMS_CLOSED: u8 = 1;
+
+/// A hold of the table of rooms ([`LinkRooms::table`]), which does as it lets go what a close left it
+/// meanwhile ([`LinkRooms::close`]).
+#[cfg(wz_close_hands_on)]
+struct HeldRooms<'r, W: LinkWaits> {
+    rooms: &'r LinkRooms<W>,
+    /// Taken out once, as the hold ends.
+    guard: core::mem::ManuallyDrop<MutexGuard<'r, RoomTable>>,
+}
+
+#[cfg(wz_close_hands_on)]
+impl<'r, W: LinkWaits> HeldRooms<'r, W> {
+    fn of(rooms: &'r LinkRooms<W>, guard: MutexGuard<'r, RoomTable>) -> Self {
+        Self {
+            rooms,
+            guard: core::mem::ManuallyDrop::new(guard),
+        }
+    }
+
+    /// The hold's guard, the hold over.
+    #[cfg(wz_behind_waiters)]
+    fn into_guard(self) -> MutexGuard<'r, RoomTable> {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: taken once: `this` is neither read nor dropped after.
+        unsafe { core::mem::ManuallyDrop::take(&mut this.guard) }
+    }
+}
+
+#[cfg(wz_close_hands_on)]
+impl<W: LinkWaits> core::ops::Deref for HeldRooms<'_, W> {
+    type Target = RoomTable;
+    fn deref(&self) -> &RoomTable {
+        &self.guard
+    }
+}
+
+#[cfg(wz_close_hands_on)]
+impl<W: LinkWaits> core::ops::DerefMut for HeldRooms<'_, W> {
+    fn deref_mut(&mut self) -> &mut RoomTable {
+        &mut self.guard
+    }
+}
+
+#[cfg(wz_close_hands_on)]
+impl<W: LinkWaits> Drop for HeldRooms<'_, W> {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here: the hold is over (`Self::into_guard` runs no drop).
+        let guard = unsafe { core::mem::ManuallyDrop::take(&mut self.guard) };
+        if let Err((guard, _closed)) = MutexGuard::unlock_noted(guard) {
+            cold_path();
+            self.rooms.ring_closed(Self::of(self.rooms, guard));
+        }
+    }
+}
+
 /// The waits of the session's stack (`W`, [`SessionLinks::waits`]), and what each face that is
 /// up names for a wait for its room, kept outside the engine's state so that a publish that finds the
 /// session held asks them with nothing of it held, and a read waits with them with nothing of it
@@ -6513,6 +6572,10 @@ struct Slept {
 pub(crate) struct LinkRooms<W: LinkWaits> {
     waits: W,
     rooms: Mutex<RoomTable>,
+    /// Whether the session closed (`Self::close`): from then on nobody waits for the table, which the
+    /// thread that holds it may keep for as long as it is stopped (`Self::table`).
+    #[cfg(wz_close_hands_on)]
+    closed: AtomicBool,
     /// What a send passed over on every face it waits on sleeps on, the table's lock let go of, until
     /// what holds it back there may have gone (`Self::ring`).
     #[cfg(wz_behind_waiters)]
@@ -7134,7 +7197,7 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn begins(&mut self) -> bool {
         let begins = self.seen.is_none();
         if begins {
-            self.seen = Some(lock(&self.rooms.rooms).rings);
+            self.seen = Some(self.rooms.table().map_or(0, |rooms| rooms.rings));
         }
         begins
     }
@@ -7390,6 +7453,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         // so each field is too, and each is written once.
         unsafe {
             core::ptr::addr_of_mut!((*at).waits).write(waits());
+            #[cfg(wz_close_hands_on)]
+            core::ptr::addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).table_reads)
                 .write(core::sync::atomic::AtomicUsize::new(0));
@@ -7415,6 +7480,26 @@ impl<W: LinkWaits> LinkRooms<W> {
         &self.waits
     }
 
+    /// The table, taken, and waited for while the session is open. `None` once it closed, where another
+    /// thread holds the table: no send waits for room any more, so each asker answers as of a table of
+    /// no face, and no close waits for a thread that is stopped with it.
+    #[cfg(wz_close_hands_on)]
+    fn table(&self) -> Option<HeldRooms<'_, W>> {
+        let guard = if self.closed.load(Ordering::Acquire) {
+            self.rooms.try_lock()?
+        } else {
+            lock(&self.rooms)
+        };
+        Some(HeldRooms::of(self, guard))
+    }
+
+    /// The table, taken.
+    #[cfg(not(wz_close_hands_on))]
+    #[inline(always)]
+    fn table(&self) -> Option<MutexGuard<'_, RoomTable>> {
+        Some(lock(&self.rooms))
+    }
+
     /// Whether a send waits for the room of the link of the face at place `at`: the one at the front of
     /// its line is woken by it, and rings the rest.
     #[cfg(feature = "group")]
@@ -7436,7 +7521,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
         #[cfg(wz_held_waits)]
         {
-            let place = lock(&self.rooms).places.get(at).copied().flatten();
+            let place = self.table()?.places.get(at).copied().flatten();
             place?.on
         }
         #[cfg(not(wz_held_waits))]
@@ -7469,7 +7554,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// face named before (a group joined again keeps the mark it took the place at), or as the face
     /// that takes the place now.
     pub(crate) fn hold(&self, at: usize, on: WaitOn) {
-        let mut guard = lock(&self.rooms);
+        let Some(mut guard) = self.table() else {
+            return;
+        };
         let rooms = &mut *guard;
         let mark = rooms.mark.wrapping_add(1);
         let Some(place) = rooms.place_to_take(at) else {
@@ -7504,7 +7591,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// Let go of what the face at place `at` named: its link is lost, or the face has gone. Its
     /// place is free.
     pub(crate) fn forget(&self, at: usize) {
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return;
+        };
         if let Some(place) = rooms.places.get_mut(at) {
             *place = None;
         }
@@ -7518,7 +7607,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// stays the group's.
     #[cfg(all(feature = "group", feature = "threads", wz_held_waits))]
     pub(crate) fn unname(&self, at: usize) {
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return;
+        };
         if let Some(Some(place)) = rooms.places.get_mut(at) {
             place.on = None;
         }
@@ -7541,20 +7632,63 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn ring(&self) {
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.rings.fetch_add(1, Ordering::Relaxed);
-        self.ring_held(lock(&self.rooms));
+        if let Some(rooms) = self.table() {
+            self.ring_held(rooms);
+        }
+    }
+
+    /// The session closed, which its mark says already: each send that sleeps finds it so. A thread that
+    /// holds the table is waited for by nothing: it is left the ring, which it makes as it lets go
+    /// (delegation to the lock's holder, as the rest of a close is left to the session's).
+    #[cfg(wz_close_hands_on)]
+    pub(crate) fn close(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        loop {
+            if let Some(rooms) = self.table() {
+                return self.ring_closed(rooms);
+            }
+            if self.rooms.leave_held(ROOMS_CLOSED) {
+                // Those asleep already wake beside that one.
+                #[cfg(wz_behind_waiters)]
+                {
+                    self.rung.notify_all();
+                    self.ring_bell();
+                }
+                return;
+            }
+        }
     }
 
     /// The session closed, which its mark says already: each send that sleeps finds it so.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(all(wz_behind_waiters, not(wz_close_hands_on)))]
     pub(crate) fn close(&self) {
         let mut rooms = lock(&self.rooms);
         rooms.closed = true;
         self.ring_held(rooms);
     }
 
+    /// Ring for the session's close, the table held.
+    #[cfg(wz_close_hands_on)]
+    fn ring_closed(&self, rooms: HeldRooms<'_, W>) {
+        #[cfg(wz_behind_waiters)]
+        {
+            let mut rooms = rooms;
+            rooms.closed = true;
+            self.ring_held(rooms);
+        }
+        #[cfg(not(wz_behind_waiters))]
+        drop(rooms);
+    }
+
     /// Let go of the table and wake the sends that sleep, if any does.
     #[cfg(wz_behind_waiters)]
-    fn ring_held(&self, mut rooms: MutexGuard<'_, RoomTable>) {
+    fn ring_held(
+        &self,
+        #[cfg(wz_close_hands_on)] mut rooms: HeldRooms<'_, W>,
+        #[cfg(not(wz_close_hands_on))] mut rooms: MutexGuard<'_, RoomTable>,
+    ) {
         rooms.rings = rooms.rings.wrapping_add(1);
         rooms.unrung = rooms.in_stack;
         let (asleep, in_stack) = (rooms.asleep != 0, rooms.in_stack != 0);
@@ -7589,7 +7723,14 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> Slept {
-        let mut rooms = lock(&self.rooms);
+        // What a table taken by nobody any more answers: the session closed.
+        let over = Slept {
+            rings: seen.unwrap_or(0),
+            moved: true,
+        };
+        let Some(mut rooms) = self.table() else {
+            return over;
+        };
         let rings = rooms.rings;
         // What `rooms` came to since.
         let slept = |rooms: &RoomTable| Slept {
@@ -7606,17 +7747,28 @@ impl<W: LinkWaits> LinkRooms<W> {
                 drop(rooms);
                 let look_us = bound_us.min(wz_runtime_coop::session_drive::LOOK_US);
                 if crate::tests::passes_in_the_world(look_us) {
-                    return slept(&lock(&self.rooms));
+                    return self.table().map_or(over, |rooms| slept(&rooms));
                 }
                 self.sleep_us.store(bound_us, Ordering::Relaxed);
-                rooms = lock(&self.rooms);
+                let Some(again) = self.table() else {
+                    return over;
+                };
+                rooms = again;
                 if rooms.closed || rooms.rings != rings || (others_bell && rooms.unrung == 0) {
                     return slept(&rooms);
                 }
             }
             rooms.asleep = rooms.asleep.saturating_add(1);
             let ms = u64::from(wz_runtime_coop::session_drive::wait_ms(bound_us));
-            (rooms, _) = self.rung.wait_timeout_ms(rooms, ms);
+            #[cfg(wz_close_hands_on)]
+            {
+                let (guard, _) = self.rung.wait_timeout_ms(rooms.into_guard(), ms);
+                rooms = HeldRooms::of(self, guard);
+            }
+            #[cfg(not(wz_close_hands_on))]
+            {
+                (rooms, _) = self.rung.wait_timeout_ms(rooms, ms);
+            }
             rooms.asleep = rooms.asleep.saturating_sub(1);
             return slept(&rooms);
         }
@@ -7637,7 +7789,11 @@ impl<W: LinkWaits> LinkRooms<W> {
             .unwrap_or_else(|| self.waits.wait_ready(on, bound_us) != 0);
         #[cfg(not(all(test, feature = "std", feature = "app-transport", feature = "group")))]
         let found = self.waits.wait_ready(on, bound_us) != 0;
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            // The holder rings the others; the bell this wait took from them is rung again for them.
+            self.ring_bell();
+            return over;
+        };
         rooms.in_stack = rooms.in_stack.saturating_sub(1);
         let told = rooms.rings != rings;
         if told {
@@ -7671,7 +7827,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`).
     #[cfg(all(wz_behind_waiters, wz_window_waits))]
     pub(crate) fn rings_now(&self) -> u32 {
-        lock(&self.rooms).rings
+        self.table().map_or(0, |rooms| rooms.rings)
     }
 
     /// Sleep for the room of one link, `left_us` at most, with nothing of the session held but what the
@@ -7754,7 +7910,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn stand(&self, line: &mut Line, set: &DroppedOn) -> bool {
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return false;
+        };
         let (behind, lined, left) = rooms.stand(line, set);
         self.lined.store(lined, Ordering::Release);
         if left {
@@ -7802,7 +7960,9 @@ impl<W: LinkWaits> LinkRooms<W> {
             return;
         }
         let held = held();
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return;
+        };
         let place = rooms.places.get_mut(at).and_then(Option::as_mut);
         if place.is_some_and(|place| place.line.owed_left(held)) {
             self.ring_held(rooms);
@@ -7822,7 +7982,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
     fn line_at<O>(&self, at: usize, asked: impl FnOnce(&mut FaceLine) -> O) -> Option<O> {
-        let mut rooms = lock(&self.rooms);
+        let mut rooms = self.table()?;
         let place = rooms.places.get_mut(at)?.as_mut()?;
         Some(asked(&mut place.line))
     }
@@ -7842,7 +8002,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     fn behind_in_table(&self, at: usize, line: Option<&Line>) -> bool {
         #[cfg(all(test, feature = "std"))]
         self.read_table();
-        let Some(place) = lock(&self.rooms).place(at).flatten() else {
+        let place = self.table().and_then(|mut rooms| rooms.place(at)).flatten();
+        let Some(place) = place else {
             return false;
         };
         line.map_or(place.line.waited(), |line| line.behind_at(at, &place))
@@ -7859,7 +8020,9 @@ impl<W: LinkWaits> LinkRooms<W> {
         }
         #[cfg(all(test, feature = "std"))]
         self.read_table();
-        let mut rooms = lock(&self.rooms);
+        let Some(mut rooms) = self.table() else {
+            return DroppedOn::none(0);
+        };
         let mut waited = DroppedOn::none(rooms.mark);
         for (at, place) in rooms.held_rows() {
             if place.line.waited() {
@@ -8034,15 +8197,15 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// session held, and `None` where the place names no wait: what is left of the time is left in
     /// `left_us`. A face that goes in the wait has room: the send after it finds the link's end.
     ///
-    /// The link is held from under the table's lock, which its end takes before it closes the socket
-    /// (`Self::forget`), to the wait's end. One that cannot be held is asked under that lock alone,
-    /// a look apart.
+    /// The link is held from under the table's lock to the wait's end, and its socket is asked under that
+    /// hold alone: a close that finds the table held ends the link beside it. One that cannot be held
+    /// ended, or has all the waits for its room a link counts: it is looked at again a look apart.
     #[cfg(all(feature = "push", wz_held_waits))]
     fn room_within(&self, at: usize, left_us: &mut u64, links: &impl LinkHolds) -> Option<bool> {
         // Let go of after the table's lock, whichever way the wait ends.
         #[cfg(feature = "threads")]
         let mut held = HeldLinks::none(links);
-        let mut rooms = lock(&self.rooms);
+        let mut rooms = self.table()?;
         #[cfg(not(feature = "threads"))]
         {
             let _ = links;
@@ -8061,14 +8224,8 @@ impl<W: LinkWaits> LinkRooms<W> {
                 #[cfg(wz_behind_waiters)]
                 let seen = rooms.rings;
                 let holds = held.hold(at);
-                let room = if holds {
-                    drop(rooms);
-                    self.waits.wait_room(on, 0)
-                } else {
-                    let room = self.waits.wait_room(on, 0);
-                    drop(rooms);
-                    room
-                };
+                drop(rooms);
+                let room = holds && self.waits.wait_room(on, 0);
                 if room || *left_us == 0 {
                     return Some(room);
                 }
@@ -8079,7 +8236,10 @@ impl<W: LinkWaits> LinkRooms<W> {
                     holds.then_some(on),
                     *left_us,
                 );
-                rooms = lock(&self.rooms);
+                let Some(again) = self.table() else {
+                    return Some(true);
+                };
+                rooms = again;
                 #[cfg(wz_behind_waiters)]
                 if rooms.closed {
                     return Some(true);
@@ -8099,7 +8259,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         all(feature = "group", wz_face_places, wz_send_waits)
     ))]
     fn mark(&self) -> u64 {
-        lock(&self.rooms).mark
+        self.table().map_or(0, |rooms| rooms.mark)
     }
 
     /// Ask each face that is up for room, within `wait_us` in all: the first face that takes none
@@ -8111,7 +8271,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn within(&self, wait_us: u64, links: &impl LinkHolds) -> Room {
         let mut left_us = wait_us;
         let (mark, places) = {
-            let rooms = lock(&self.rooms);
+            let Some(rooms) = self.table() else {
+                return Room::Unasked;
+            };
             (rooms.mark, rooms.places.len())
         };
         let mut congested = DroppedOn::none(mark);
@@ -33667,7 +33829,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.raise(Standing::CLOSING);
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::CLOSED);
-        #[cfg(wz_behind_waiters)]
+        #[cfg(any(wz_behind_waiters, wz_close_hands_on))]
         self.rooms.close();
         #[cfg(feature = "threads")]
         if !joins {
