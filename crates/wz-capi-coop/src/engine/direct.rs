@@ -10441,7 +10441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// on the link told to the place as it lets go; `None` while the place holds no link.
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
-    // with its place waited for, as is what a plan's decision left a face owed.
+    // with its place waited for.
     #[cfg(wz_lends_actions)]
     fn lend_actions<U>(
         &self,
@@ -26144,13 +26144,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.note_chain_ahead(face, actions);
             }
         };
-        let off_link = if wait {
-            face.lend_actions(PlaceKey::unlocked().waiting(Waiter::Program), step)
-                .is_none()
-        } else {
-            matches!(face.try_lend_actions(step), Lend::Empty)
-        };
-        if off_link && wait {
+        // One lend, whichever it is: `step` lies in this frame, and no copy of it under the write.
+        if matches!(face.lend_actions_where(wait, step), Lend::Empty) && wait {
             self.wrote_off_link();
         }
         refused
@@ -30357,7 +30352,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut takes_back: super::TakesBack<'_, U, L, C, Abi>,
     ) -> Option<(U, super::AtWrite)> {
         let mut decided = None;
-        let mut planning = self.plan_decided(key, made, decide, &mut decided)?;
+        // Borrowed where it was answered: one moved out is laid out twice under the write.
+        let mut planned = self.plan_decided(key, made, decide, &mut decided);
+        let planning = planned.as_mut()?;
         let takes = takes_back.is_some();
         let mut take_back =
             |(): &(), core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>| {
@@ -30369,7 +30366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             true => Some(&mut take_back),
             false => None,
         };
-        let written = self.finish_plan(&mut planning, Some(made), key, None, take_back);
+        let written = self.finish_plan(planning, Some(made), key, None, take_back);
         Some((decided?, written))
     }
 
