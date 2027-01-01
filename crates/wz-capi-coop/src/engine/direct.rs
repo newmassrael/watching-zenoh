@@ -3175,12 +3175,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         for duty in of.duties {
             self.member_lines(member, duty, every);
             // It hears this session from the JOIN it is owed on, as a node met does.
-            #[cfg(feature = "interest-answer")]
             if matches!(duty, Duty::DoubtLife | Duty::DoubtLifeAgain | Duty::EndLife) {
                 #[cfg(feature = "threads")]
                 self.let_go();
                 let held = self.engine.live();
                 if let Some(group) = self.group.as_ref().filter(|_| held.is_some()) {
+                    let _ = group.notes.awaits_join();
+                    #[cfg(feature = "interest-answer")]
                     group.notes.owe_newcomer(member);
                 }
             }
@@ -5221,6 +5222,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if matches!(event, IterationEvent::MulticastSource(_)) {
                 self.calls.frame_begins();
             }
+        }
+        // A member met drops all this session says until a JOIN of it: marked as it is met, so what
+        // a callback says later in the same step takes the JOIN ahead.
+        #[cfg(feature = "group")]
+        if let (IterationEvent::MulticastPeerArrived(_), Some(group)) = (&event, &self.group) {
+            let _ = group.notes.awaits_join();
         }
         // Ahead of the JOIN it is answered with, which it waits behind.
         #[cfg(all(feature = "group", feature = "interest-answer"))]
