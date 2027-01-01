@@ -1899,6 +1899,32 @@ mod one_thread_world_tests {
         world.end([driven, listening]);
     }
 
+    /// Two sessions of one thread, each stepped in its turn, hear each other's puts over a pair of
+    /// datagram links as over a stream's, the CONTROL: nothing but the steps reads or answers, the
+    /// dial's handshake among them. Turned red by a datagram link that waits for a thread of its own.
+    #[cfg(feature = "udp-listen")]
+    #[test]
+    fn puts_cross_a_datagram_pair_as_a_streams_by_steps_alone() {
+        for world in [World::new(), World::datagram()] {
+            let listening = world.listening();
+            let driven = world.driven();
+            world.turns_until("both ends of the link to come up", || {
+                faces_up(&driven) == 1 && faces_up(&listening) == 1
+            });
+            for (from, to) in [(&driven, &listening), (&listening, &driven)] {
+                let heard = AtomicUsize::new(0);
+                let mut subscriber = subscribe(to, &heard);
+                world.turns_until("a put heard across the link", || {
+                    put_at(Place::of(from));
+                    heard.load(Ordering::SeqCst) > 0
+                });
+                // SAFETY: the subscriber declared above, let go of once, before its counter.
+                unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+            }
+            world.end([driven, listening]);
+        }
+    }
+
     /// A put another thread makes in turn with the drive thread is taken and held: no byte of it
     /// reaches the program's transport there, so the listener hears nothing, however often it
     /// is stepped, until the drive thread's step writes it. The CONTROL is the listener's steps

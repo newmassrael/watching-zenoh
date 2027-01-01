@@ -147,9 +147,9 @@
  *
  * STABLE AND EXPERIMENTAL. A function is Stable unless its text says
  * Experimental, and so are the types and the constants it takes: under one ABI
- * major (zext_version_info) a later library keeps each as it is and only adds,
- * a field at the end of a sized struct, a constant, a function. What says
- * Experimental may change or go in any revision.
+ * major (zext_library_get_version_info) a later library keeps each as it is and
+ * only adds, a field at the end of a sized struct, a constant, a function. What
+ * says Experimental may change or go in any revision.
  *
  * NEW CONSTANTS. A later library may hand a program a constant its header does
  * not name (a phase, an outcome, a kind). Where the text of the constant does

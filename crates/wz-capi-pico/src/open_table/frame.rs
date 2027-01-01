@@ -19,8 +19,9 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
 pub(crate) const NO_TABLE: ZResult = Z_EINVAL;
 
 /// How the bytes after the head are laid out. It moves where a reader of the one before would misread
-/// them, never for a new part or a new field, and a library reads every one up to its own.
-pub(crate) const FORMAT: u32 = 1;
+/// them, never for a new part or a new field, and only with the major of the ABI, whose structs its
+/// rows are: a library reads its own alone.
+pub(crate) const FORMAT: u32 = 2;
 
 /// The bytes of the head this library writes, and reads of any.
 pub(crate) const HEAD_BYTES: usize = 56;
@@ -513,13 +514,13 @@ impl<'t> Table<'t> {
     fn admit_layout(format: u32) -> Result<(), ZResult> {
         match format {
             0 => Err(NO_TABLE),
-            1..=FORMAT => Ok(()),
-            later => Err(absent(format_args!("itself in layout {later}"))),
+            FORMAT => Ok(()),
+            other => Err(absent(format_args!("itself in layout {other}"))),
         }
     }
 
     /// The table `words` are, whole: [`NO_TABLE`] for bytes that are none or that are cut, and
-    /// `ZEXT_ERR_UNSUPPORTED` for one of a later layout, or whose head states what this library does
+    /// `ZEXT_ERR_UNSUPPORTED` for one of another layout, or whose head states what this library does
     /// not know. Which build it is bound to is the open's to ask ([`Self::admit_build`]).
     pub(crate) fn of(words: &'t [u32]) -> Result<Self, ZResult> {
         // SAFETY: words are bytes, borrowed as long.
@@ -864,7 +865,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::open_table::format_1;
+    use crate::open_table::format_2;
     use crate::open_table::tests::{
         bringing, bytes_of, counted, joined, part, stated, table, value, word, words, LEN,
     };
@@ -909,7 +910,7 @@ mod tests {
     /// length read past what is there.
     #[test]
     fn a_table_cut_short_is_refused() {
-        let whole = bytes_of(&format_1::TABLE);
+        let whole = bytes_of(&format_2::TABLE);
         let mut ends = Vec::from([HEAD_BYTES]);
         while let Some(len) = ends.last().and_then(|at| whole.get(at + 4..at + 8)) {
             let len = u32::from_le_bytes(len.try_into().expect("four bytes")) as usize;

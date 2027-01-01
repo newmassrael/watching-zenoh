@@ -397,6 +397,11 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 #[derive(Clone, Default)]
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
+/// Past the last of the JOINs a session of a group says close together: 1,550 ms behind the first it
+/// says, and 1,400 ms behind one that answers a member met.
+#[cfg(feature = "group")]
+pub(super) const OPENING_MS: u64 = 1_600;
+
 impl SetClock {
     /// What the clock reads, asked by the world of its own: it moves nothing (`Self::move_as_read`), as
     /// the world asks with the state of its network held, which a turn of the world would take again.
@@ -788,9 +793,14 @@ struct NetState {
         feature = "group",
         feature = "push",
         feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        any(
+            wz_request_waits,
+            all(
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            )
+        )
     ))]
     fills_behind: Option<(SocketAddr, usize, u64)>,
     /// The hosts whose datagram sockets have no room for a datagram, each with the time of the clock
@@ -4510,9 +4520,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
                 feature = "group",
                 feature = "push",
                 feature = "query",
-                feature = "queryable",
-                any(feature = "threads", feature = "link-facts"),
-                feature = "udp-listen"
+                any(
+                    wz_request_waits,
+                    all(
+                        feature = "queryable",
+                        any(feature = "threads", feature = "link-facts"),
+                        feature = "udp-listen"
+                    )
+                )
             ))]
             if let Some((group, takes, us)) = state.fills_behind.filter(|at| at.0 == sender.group) {
                 let left = takes - 1;
@@ -7868,11 +7883,12 @@ impl Sim {
     /// often enough from `from_us` to now, in a session of the lease `lease_ms`: a KeepAlive one
     /// interval after the KeepAlive before it, and after anything else as late as the session's pace
     /// lets it (`KeepAlivePace`: two intervals under `tick`), either late by no more than a look of the
-    /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
+    /// wait and the unit the next look's time is held in, and by `call_us`, the time the longest
+    /// callback takes that the thread that sends it is in as it falls due. The longest silence is what the peer counts against the lease,
     /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
     /// written on it meanwhile.
     #[cfg(all(feature = "listen", feature = "push", wz_peer_progress))]
-    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
+    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64, call_us: u64) {
         use wz_session_core::policy::KeepAlivePace;
         use wz_session_core::session_init_params::KeepAliveConf;
         const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
@@ -7890,7 +7906,7 @@ impl Sim {
         let (mut last_us, mut most_us) = (from_us, spoke_us);
         let judge = |last_us: u64, most_us: u64, at_us: u64| {
             assert!(
-                at_us - last_us <= most_us + LATE_US,
+                at_us - last_us <= most_us + LATE_US + call_us,
                 "seed {:#x}: silent from {last_us} us to {at_us} us, {most_us} us at most",
                 self.seed
             );
@@ -8263,9 +8279,14 @@ impl Sim {
         feature = "group",
         feature = "push",
         feature = "query",
-        feature = "queryable",
-        any(feature = "threads", feature = "link-facts"),
-        feature = "udp-listen"
+        any(
+            wz_request_waits,
+            all(
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            )
+        )
     ))]
     pub(super) fn fill_group_behind(&self, group: SocketAddr, datagrams: usize, us: u64) {
         if datagrams == 0 {
@@ -9130,6 +9151,15 @@ impl Sim {
     pub(super) fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
         WORLD.with(World::moved);
+    }
+
+    /// Let [`OPENING_MS`] pass, a `step` of the sessions each ten milliseconds.
+    #[cfg(feature = "group")]
+    pub(super) fn opening_passes(&self, mut step: impl FnMut()) {
+        for _ in 0..OPENING_MS / 10 {
+            self.advance_ms(10);
+            step();
+        }
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.

@@ -121,8 +121,8 @@ use wz_session_core::link::{KeptLinkEnds, LinkKind, LinkSubject};
 use wz_session_core::link::{LinkDropCause, LinkSendOutcome};
 use wz_session_core::locator::{SerialEndpoint, SerialTarget};
 use wz_session_core::serial_link::{
-    encode_frame_stuffing, pending_init_header, DecodedFrame, HandshakeStep, SerialFrameError,
-    SerialFrameReader, SerialHandshake, SerialRole, StuffBuffer, SERIAL_MAX_COBS_BUF, SERIAL_MTU,
+    encode_frame_stuffing, DecodedFrame, HandshakeStep, SerialFrameError, SerialFrameReader,
+    SerialHandshake, SerialRole, StuffBuffer, SERIAL_MAX_COBS_BUF, SERIAL_MTU,
 };
 
 /// Steady-state data-frame header — no handshake flag set. The receiver
@@ -266,13 +266,17 @@ impl SerialByteStream for DuplexStream {
 ///
 /// The returned header is the one frame the handshake is given back; everything else
 /// taken here is dropped. See the module docs for the two-sided contract.
+#[cfg(any(
+    test,
+    all(feature = "transport-link-tcp", feature = "transport-unicast")
+))]
 pub(crate) fn flush_for_accept<S>(stream: &mut S) -> io::Result<Option<u8>>
 where
     S: SerialByteStream + ?Sized,
 {
     let received = stream.take_received()?;
     stream.clear_unsent()?;
-    Ok(pending_init_header(&received))
+    Ok(wz_session_core::serial_link::pending_init_header(&received))
 }
 
 /// A serial stream with its concrete type erased -- what a [`SerialPort`] and a

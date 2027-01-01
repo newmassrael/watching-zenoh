@@ -215,7 +215,7 @@ impl Pair {
     }
 
     unsafe fn phase(&self) -> u8 {
-        zext_replay_publisher_get_phase(zext_replay_publisher_loan(&self.peer.cache))
+        super::publisher_phase(zext_replay_publisher_loan(&self.peer.cache))
     }
 
     /// What the cache counted.
@@ -918,7 +918,7 @@ mod held {
                 let asked = ask(&asker);
                 world.for_ms(100);
                 assert_eq!(
-                    zext_replay_publisher_get_phase(cache),
+                    crate::files::replay_cache_doors::publisher_phase(cache),
                     ZEXT_REPLAY_SERVING_ANSWERING,
                     "CONTROL"
                 );

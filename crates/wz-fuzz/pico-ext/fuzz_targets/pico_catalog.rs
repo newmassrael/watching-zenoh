@@ -83,7 +83,10 @@ fuzz_target!(|data: &[u8]| {
     let this = unsafe { zext_message_catalog_loan(&catalog) };
     if holds {
         // SAFETY: `this` is a live loaned catalog.
-        let len = unsafe { zext_message_catalog_len(this) };
+        let mut len = 0usize;
+        // SAFETY: as above; `len` is writable.
+        let rc = unsafe { zext_message_catalog_get_len(this, &mut len) };
+        assert_eq!(rc, Z_OK, "message_catalog_get_len");
         for index in 0..len.min(MOST_ENTRIES) {
             let entry = entry_of(this, index);
             for node in 0..NODES {
@@ -102,7 +105,10 @@ fuzz_target!(|data: &[u8]| {
             "a refused entry is not zeroed"
         );
         // SAFETY: as above.
-        let _ = unsafe { zext_message_catalog_get_supervision_start_delay(this) };
+        let mut delay = 0u32;
+        // SAFETY: as above; `delay` is writable.
+        let rc = unsafe { zext_message_catalog_get_supervision_start_delay(this, &mut delay) };
+        assert_eq!(rc, Z_OK, "message_catalog_get_supervision_start_delay");
     }
     for name in &names {
         ask(this, name, holds);
@@ -117,9 +123,10 @@ fuzz_target!(|data: &[u8]| {
         );
         zext_message_catalog_drop(zext_message_catalog_move(&mut catalog));
         let this = zext_message_catalog_loan(&catalog);
+        let mut len = 1usize;
         assert_eq!(
-            zext_message_catalog_len(this),
-            0,
+            (zext_message_catalog_get_len(this, &mut len), len),
+            (Z_ERR_NULL, 0),
             "a dropped catalog has messages"
         );
         let mut entry = zext_message_entry_t::default();
@@ -229,7 +236,14 @@ fn made_for(
     entry: &zext_message_entry_t,
 ) {
     // SAFETY: `this` is a live loaned catalog.
-    let direction = unsafe { zext_message_catalog_get_direction(this, index, node) };
+    let mut direction = 0;
+    // SAFETY: as above; `direction` is writable.
+    let rc = unsafe { zext_message_catalog_get_direction(this, index, node, &mut direction) };
+    stated("message_catalog_get_direction", rc, &[Z_OK, Z_EINVAL]);
+    assert!(
+        rc == Z_OK || direction == 0,
+        "a refused direction is not zeroed"
+    );
     assert_eq!(
         direction & !(ZEXT_MESSAGE_PUBLISHES | ZEXT_MESSAGE_SUBSCRIBES),
         0,

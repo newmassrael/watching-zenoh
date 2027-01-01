@@ -1,0 +1,10 @@
+summary = '''
+`zext_interface_warn`, of the extension interface (`zext_spi.h`), in a build with `log-sink` and
+`transfer-endpoint`: a library of the additional features built apart from the core writes a warning to the
+core's log, which `zext_log_set_callback` hands to the program. By it a transfer endpoint in such a library
+says that a sample of its channel came over a multicast group, of which it receives none; before, that
+warning went to a log no program gives a sink. The interface is version 3.0, and `zext_pfn_interface_warn_t`
+is the function's type. No function of `zext.h` changes, and a program calls none of these. The function and
+its two refusals are by the judgment of the owner's delegate of 2027-01-01.
+'''
+change = "addition"

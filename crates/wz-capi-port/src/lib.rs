@@ -159,7 +159,7 @@ pub use scout_ask::ScoutAsk;
 #[cfg(feature = "replay-cache")]
 pub use wz_session_core::after_answer::{
     AfterAnswer, AfterLink, AfterRefused, AfterRun, Awaited, LeftPut, LinkAsk, LinkOf, AGAIN, CUT,
-    ENDED, HELD, LEFT, LINK, PUTS,
+    ENDED, HELD, LEFT, LINE, LINK, PUTS,
 };
 pub use wz_session_core::callbacks::EngineDeliveries;
 // What came of an endpoint of a session is the core's, whose looks at the links' lives tell it.
@@ -1260,11 +1260,14 @@ pub enum FanoutError {
     /// [`Self::TookInPart`] is.
     LostInPart,
     /// The publish was made by a run that puts what waited for an answer
-    /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it, or for the
-    /// one the run made before it: the run comes again once that link has, and makes the publish
-    /// again then, which goes to the links that did not take it. Nothing of it was handed to a
-    /// subscriber of the session.
+    /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it: the run comes
+    /// again once that link has, and makes the publish again then, which goes to the links that did
+    /// not take it. Nothing of it was handed to a subscriber of the session.
     ComesBack,
+    /// The publish was made by such a run and is not begun, past the puts one run may make or behind
+    /// one that comes back ([`Self::ComesBack`]): no link was asked for room and none has any of it.
+    /// The run comes again, and its publish then goes as any other.
+    NotBegun,
     /// The publish is of an entity the session holds no more: undeclared, its caller kept a handle of
     /// it. Nothing was sent, and nothing tells its key.
     EntityGone,

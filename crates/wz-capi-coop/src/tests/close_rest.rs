@@ -32,6 +32,8 @@ use super::sim::{
 #[cfg(feature = "link-facts")]
 use super::sim::{leave_stream_beside, Leaves};
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
+#[cfg(feature = "link-facts")]
+use crate::CloseReport;
 use crate::{CoopConfig, EngineHold};
 
 const KEY: &str = "demo/close/rest";
@@ -622,6 +624,44 @@ fn a_peer_that_falls_silent_while_the_close_sleeps_is_waited_for_its_lease_from_
     assert!(took_ms <= most_ms, "closed in {took_ms} ms, past {most_ms}");
 }
 
+/// The tokens a link was not told are counted as the close lets go of the session's rows whether the link's
+/// send place is free then or another holds it, as the send a close is made below does, and once: a count
+/// after it finds none. The CONTROL is the free place. Turned red by a count that passes a held link over
+/// (`Session::count_untold_links`), or that leaves what it counted owed (`Replays::count_owed`).
+#[cfg(all(
+    feature = "link-facts",
+    feature = "listen",
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads",
+    debug_assertions,
+    wz_face_places,
+    not(wz_told_at_once)
+))]
+#[test]
+fn what_a_held_link_was_not_told_is_counted_as_a_free_ones_is() {
+    let counted = |held: bool| {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (_router, engine, _) = tokens_behind_a_full_link(&sim, 4_000, PUT_WAIT_MS, false);
+        let before = engine.messages_lost_on_the_books();
+        let count = || engine.count_untold_links();
+        if held {
+            (engine.holding_the_send_place_of(0, count)).expect("the place holds the link");
+        } else {
+            count();
+        }
+        let once = engine.messages_lost_on_the_books() - before;
+        count();
+        (once, engine.messages_lost_on_the_books() - before)
+    };
+    let free = counted(false);
+    assert_ne!(free.0, 0, "CONTROL: some were not told");
+    assert_eq!(free.0, free.1, "CONTROL: once");
+    assert_eq!(counted(true), free);
+}
+
 /// The whole close waits for its peer once, for the linger of a link's close, whatever the session holds
 /// for it past the link: a peer that says all the while that it lives and reads nothing is let go of
 /// then, and one that says nothing once the lease it said is over, sooner. Each time the log says what was
@@ -785,12 +825,35 @@ fn a_close_that_gives_up_says_a_put_kept_for_the_links_place_with_the_rest() {
 fn closed_and_told(sim: &Sim, engine: &IpEngine) -> (Vec<String>, u64) {
     let _ = warnings::take_of_links();
     let before = engine.messages_lost_on_the_books();
+    assert_eq!(engine.close_report(), CloseReport::Stands, "CONTROL: open");
     SessionDrive::close(engine);
     sim.turns_to_rest();
-    (
-        warnings::take_of_links(),
-        engine.messages_lost_on_the_books() - before,
-    )
+    let told = warnings::take_of_links();
+    reports_as_told(engine, &told);
+    (told, engine.messages_lost_on_the_books() - before)
+}
+
+/// The report of the close of `engine` holds the numbers of the line `told` of it, and none where no line
+/// was said; a second close tells them again, and says no second line.
+/// Turned red by a record the log's line takes with it (`EngineState::left_by_the_close`).
+#[cfg(feature = "link-facts")]
+fn reports_as_told(engine: &IpEngine, told: &[String]) {
+    let report = engine.close_report();
+    let CloseReport::Over(left) = report else {
+        panic!("{report:?} once the close is over: {told:?}");
+    };
+    let line = wz_session_core::link::CloseLeft {
+        never_left: left.messages,
+        of: "messages",
+        bytes: left.bytes,
+        unacknowledged: left.unacknowledged,
+        limit_us: LINGER_MS * 1_000,
+    };
+    let lines = Vec::from_iter((!line.is_none()).then(|| line.to_string()));
+    assert_eq!(told, lines, "{left:?}");
+    SessionDrive::close(engine);
+    assert_eq!(engine.close_report(), report, "told again");
+    assert_eq!(warnings::take_of_links(), Vec::<String>::new());
 }
 
 /// How a close's wait for a peer that reads nothing comes to an end.

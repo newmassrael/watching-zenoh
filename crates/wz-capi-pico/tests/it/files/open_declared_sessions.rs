@@ -26,14 +26,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_pico::open_declared::{
-    zext_close, zext_close_options_default, zext_close_options_t, zext_declaration_data_t,
-    zext_declaration_kind_t, zext_declaration_publisher_t, zext_declaration_subscriber_t,
-    zext_declaration_t, zext_open, zext_open_options_default, zext_open_options_t,
-    zext_session_start, ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, ZEXT_DECLARE_PUBLISHER,
+    zext_close, zext_close_options_default, zext_close_options_t, zext_close_report_t,
+    zext_declaration_data_t, zext_declaration_kind_t, zext_declaration_publisher_t,
+    zext_declaration_subscriber_t, zext_declaration_t, zext_open, zext_open_options_default,
+    zext_open_options_t, zext_session_start, ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE,
+    ZEXT_CLOSE_REPORT_NONE, ZEXT_CLOSE_REPORT_OVER, ZEXT_DECLARE_PUBLISHER,
     ZEXT_DECLARE_SUBSCRIBER, ZEXT_OPEN_START_LATER,
 };
 use wz_capi_pico::result::{
-    ZEXT_ERR_SESSION_NOT_STARTED, ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED,
+    ZEXT_ERR_SESSION_NOT_STARTED, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
 };
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
@@ -836,6 +837,90 @@ fn stay_closing_with_a_deadline_closes_a_prepared_session() {
         );
     }
     World::release(node);
+}
+
+/// A report of `struct_size` bytes that holds what no close tells.
+fn unwritten_report(struct_size: usize) -> zext_close_report_t {
+    zext_close_report_t {
+        struct_size,
+        reserved_size: [0; 8 - std::mem::size_of::<usize>()],
+        messages_never_left: u64::MAX,
+        bytes_never_left: u64::MAX,
+        bytes_unacknowledged: u64::MAX,
+        state: u8::MAX,
+        unacknowledged_untold: true,
+        reserved: [0; 6],
+    }
+}
+
+/// A close writes the report its options name whatever it answers once it took them: nothing told where
+/// the session stands still (a NULL array refused, and a NULL session), and the numbers of the close
+/// where it is over, which a second close tells again and one after a `z_close` tells of that one. One
+/// whose size is short of the struct's base is refused with the session open and no byte of it written.
+/// In a build without `link-facts` every report is refused so, with `ZEXT_ERR_UNSUPPORTED`. The
+/// CONTROL is the session, open after each refusal. Turned red by a report left unwritten on a path
+/// (`zext_close`), by one taken past a refusal (`report_asked`), or by numbers told for a session open.
+#[test]
+fn a_close_tells_in_its_report_what_it_left_and_nothing_where_the_session_stands() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    const SIZE: usize = std::mem::size_of::<zext_close_report_t>();
+    let nothing = |state| zext_close_report_t {
+        messages_never_left: 0,
+        bytes_never_left: 0,
+        bytes_unacknowledged: 0,
+        state,
+        unacknowledged_untold: false,
+        ..unwritten_report(SIZE)
+    };
+    // SAFETY: every pointer is null or to a live value of this frame.
+    unsafe {
+        let mut config = listening(&streams, Streams::LOCATOR);
+        let mut session =
+            open_with(&world, &mut config, std::ptr::null_mut(), 0).expect("the session opens");
+        let mut told = |count: usize, struct_size: usize| {
+            let mut report = unwritten_report(struct_size);
+            let mut ext = close_options(std::ptr::null_mut(), count);
+            ext.report = &mut report;
+            let answered = close_with(&world, &mut session, &ext);
+            let closed = z_session_is_closed(z_session_loan(&*session));
+            (answered, report, closed)
+        };
+        if !cfg!(feature = "link-facts") {
+            let refused = (ZEXT_ERR_UNSUPPORTED, unwritten_report(SIZE), false);
+            assert_eq!(told(0, SIZE), refused);
+            assert_eq!(close_with(&world, &mut session, std::ptr::null()), Z_OK);
+            World::release(session);
+            return;
+        }
+        let short = (Z_EINVAL, unwritten_report(SIZE - 1), false);
+        assert_eq!(told(0, SIZE - 1), short);
+        let stands = (Z_ERR_NULL, nothing(ZEXT_CLOSE_REPORT_NONE), false);
+        assert_eq!(told(1, SIZE), stands, "no array of a count of one");
+        let over = (Z_OK, nothing(ZEXT_CLOSE_REPORT_OVER), true);
+        assert_eq!(told(0, SIZE), over);
+        assert_eq!(told(0, SIZE), over, "a closed session's, again");
+        World::release(session);
+
+        let mut config = listening(&streams, Streams::LOCATOR);
+        let mut session =
+            open_with(&world, &mut config, std::ptr::null_mut(), 0).expect("the session opens");
+        assert_eq!(world.close_keeping(&mut session), Z_OK);
+        let mut report = unwritten_report(SIZE);
+        let mut ext = close_options(std::ptr::null_mut(), 0);
+        ext.report = &mut report;
+        assert_eq!(close_with(&world, &mut session, &ext), Z_OK);
+        assert_eq!(report, nothing(ZEXT_CLOSE_REPORT_OVER), "a z_close's");
+        World::release(session);
+
+        report = unwritten_report(SIZE);
+        ext.report = &mut report;
+        assert_eq!(
+            zext_close(std::ptr::null_mut(), std::ptr::null(), &ext),
+            Z_ERR_NULL
+        );
+        assert_eq!(report, nothing(ZEXT_CLOSE_REPORT_NONE), "no session");
+    }
 }
 
 /// A session that owes its program nothing is closed under `ZEXT_CLOSE_PENDING_REFUSE` as

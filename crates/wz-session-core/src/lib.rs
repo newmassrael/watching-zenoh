@@ -786,8 +786,9 @@ mod feature_bits_generated {
 // the session's kernel and a transport table's rows are made so. Named by its textual scope
 // (`#[macro_use]`, declared before the modules that expand it), as the macro above is, and by its
 // path where an engine makes a value in a place of this crate's (`placed::ValuePlace::write_with`).
-#[macro_use]
-mod write_fields;
+#[macro_use(write_fields)]
+extern crate wz_heap;
+pub use wz_heap::write_fields;
 
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
@@ -1437,6 +1438,9 @@ pub mod message_name;
 // rule for the wire id (see the module's own header).
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
+
+// How one publication rides the wire: the channel, the express flag and the priority.
+pub mod send_as;
 
 // What one publish asks for, independent of the engine that sends it (`PublishOptions`, the
 // plain-put facts, the typed refusal). Moved down from `wz-runtime-tokio`, which re-exports it,

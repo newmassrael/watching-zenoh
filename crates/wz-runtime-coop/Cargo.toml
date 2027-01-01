@@ -159,12 +159,6 @@ posted-reads = []
 # (`StreamSocket::holds_its_input`), its buffer taking only a batch that lies in no one run: what a stack
 # whose streams say so names. A build without it carries none of it.
 placed-reads = []
-# Writes a stream leaves standing on its stack once the stack has no room for them, posted from the
-# record of the link's ring they lie in and taken from there after the call, as a socket on a
-# completion port does (`StreamSocket::COMPLETES_FROM_BUFFER`): what a stack whose streams say so
-# names. A build without it carries none of a posted write's table entries or paths, and refuses
-# such a stream where its table is made.
-posted-writes = []
 # A send a datagram link's socket had no room for is offered again for as long as its sender may wait
 # (`stream_link`'s `sent_after_room`), the socket holding the sender between two tries
 # (`DatagramSocket::wait_to_send`): what a stack whose sockets answer a send at once and can hold a
@@ -563,6 +557,11 @@ handshake-sieve = []
 # whose one thread reads every session, and `ws`, whose client's frames wait for the answer to its
 # opening request.
 keeps-rest = []
+# `hears-parts`: a stream link lends what it holds of a unit that is not whole yet
+# (`session_drive::SessionDatagramLink::held_part`), which a session whose gets count their time from their
+# last answer reads an answer on its way by. Named by the engine that asks such gets, and off in a
+# build that names nothing: a get of any other program ends at its deadline, whatever is on its way.
+hears-parts = ["session-unicast", "wz-session-core/reply-loss-marks"]
 # `reader-never-waits`: such a link says how long its stream took none of what it is owed
 # (`stream_link::rest`), which the session bounds where `LINK_TX_NO_PROGRESS_MS` is stated. Named by
 # the pico ABI's capability of the same name.
@@ -883,8 +882,9 @@ wz-platform = { path = "../wz-platform" }
 # test build alone; the links are asked their TCP connection (`tcp-mss-batch`), as in a library
 # that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a
 # ring does only past one batch or through `test-doors`. A walk that is over still takes the end of
-# what the host asked, which the core looks for where it reads a get's Final.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["codec-response-final", "policy-selection", "rx-response", "tcp-mss-batch", "test-doors"] }
+# what the host asked, which the core looks for where it reads a get's Final, and a part of a unit
+# is read for the reply it is of.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["codec-response", "codec-response-final", "policy-selection", "rx-response", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
 wz-test-panics = { path = "../wz-test-panics" }

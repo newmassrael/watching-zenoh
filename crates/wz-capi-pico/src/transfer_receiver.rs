@@ -27,7 +27,7 @@ use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
-use wz_session_core::bounded::heap_rows;
+use wz_heap::heap_rows;
 use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;
@@ -41,7 +41,7 @@ use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, value_into};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::refusal_slot::{refuse_document, refuse_told};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -98,9 +98,6 @@ pub type zext_transfer_phase_t = u8;
 pub const ZEXT_TRANSFER_IDLE: zext_transfer_phase_t = 0;
 pub const ZEXT_TRANSFER_RECEIVING: zext_transfer_phase_t = 1;
 pub const ZEXT_TRANSFER_COMPLETE: zext_transfer_phase_t = 2;
-/// What `zext_transfer_receiver_get_phase` answers for a null receiver, the gravestone or no
-/// such stream.
-pub const ZEXT_TRANSFER_NO_RECEIVER: zext_transfer_phase_t = 255;
 
 /// An owned receiver: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -998,26 +995,32 @@ pub unsafe extern "C" fn zext_transfer_receiver_reset(
     })
 }
 
-/// Where `stream` stands: `ZEXT_TRANSFER_IDLE`, `_RECEIVING` or `_COMPLETE`, and
-/// `ZEXT_TRANSFER_NO_RECEIVER` for a null receiver, the gravestone or no such stream.
+/// Write to `out` where `stream` stands: `ZEXT_TRANSFER_IDLE`, `_RECEIVING` or `_COMPLETE`.
+/// `Z_EINVAL` for no such stream, `Z_ERR_NULL` for a null receiver, the gravestone or a null `out`;
+/// zeroed on every error.
 ///
 /// # Safety
-/// `this_` is null or a loaned receiver.
+/// `this_` is null or a loaned receiver; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_transfer_receiver_get_phase(
     this_: *const zext_loaned_transfer_receiver_t,
     stream: usize,
-) -> zext_transfer_phase_t {
-    guard_val(|| {
-        let Some(state) = behind::<State>(word(this_)) else {
-            return ZEXT_TRANSFER_NO_RECEIVER;
-        };
-        match locked(state).streams.get(stream).map(Reassembler::phase) {
-            Some(Phase::Idle) => ZEXT_TRANSFER_IDLE,
-            Some(Phase::Receiving) => ZEXT_TRANSFER_RECEIVING,
-            Some(Phase::Complete) => ZEXT_TRANSFER_COMPLETE,
-            None => ZEXT_TRANSFER_NO_RECEIVER,
-        }
+    out: *mut zext_transfer_phase_t,
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            behind::<State>(word(this_))
+                .ok_or(Z_ERR_NULL)
+                .and_then(|state| {
+                    match locked(state).streams.get(stream).map(Reassembler::phase) {
+                        Some(Phase::Idle) => Ok(ZEXT_TRANSFER_IDLE),
+                        Some(Phase::Receiving) => Ok(ZEXT_TRANSFER_RECEIVING),
+                        Some(Phase::Complete) => Ok(ZEXT_TRANSFER_COMPLETE),
+                        None => Err(Z_EINVAL),
+                    }
+                }),
+        )
     })
 }
 
@@ -1375,6 +1378,16 @@ mod tests {
         (receipt, verdict)
     }
 
+    /// Where the door says `stream` stands, read over a value no phase has.
+    unsafe fn phase_of(
+        this: *const zext_loaned_transfer_receiver_t,
+        stream: usize,
+    ) -> (ZResult, zext_transfer_phase_t) {
+        let mut out = 9;
+        let code = zext_transfer_receiver_get_phase(this, stream, &mut out);
+        (code, out)
+    }
+
     unsafe fn counts(owned: &zext_owned_transfer_receiver_t) -> zext_transfer_counts_t {
         let mut out = zext_transfer_counts_t {
             struct_size: core::mem::size_of::<zext_transfer_counts_t>(),
@@ -1509,10 +1522,7 @@ mod tests {
             let mut owned =
                 made(&mut storage, &shape(1), SEGMENTS, None, Some(&told)).expect("a receiver");
             let this = zext_transfer_receiver_loan(&owned);
-            assert_eq!(
-                zext_transfer_receiver_get_phase(this, 0),
-                ZEXT_TRANSFER_IDLE
-            );
+            assert_eq!(phase_of(this, 0), (Z_OK, ZEXT_TRANSFER_IDLE));
 
             let (first, verdict) = receive(&owned, &frames[0]);
             assert_eq!(verdict.status, ZEXT_E2E_FIRST);
@@ -1521,10 +1531,7 @@ mod tests {
                 (ZEXT_TRANSFER_FIRST, 3, 0, 0)
             );
             assert!(first.message.is_null());
-            assert_eq!(
-                zext_transfer_receiver_get_phase(this, 0),
-                ZEXT_TRANSFER_RECEIVING
-            );
+            assert_eq!(phase_of(this, 0), (Z_OK, ZEXT_TRANSFER_RECEIVING));
 
             let (last, _) = receive(&owned, &frames[2]);
             assert_eq!(
@@ -1544,10 +1551,7 @@ mod tests {
                 core::slice::from_raw_parts(closing.message, closing.message_len),
                 MESSAGE
             );
-            assert_eq!(
-                zext_transfer_receiver_get_phase(this, 0),
-                ZEXT_TRANSFER_COMPLETE
-            );
+            assert_eq!(phase_of(this, 0), (Z_OK, ZEXT_TRANSFER_COMPLETE));
             assert_eq!(
                 *told.events.borrow(),
                 vec![(3, ZEXT_TRANSFER_ENDING_NONE, Some(MESSAGE.to_vec()), 10, 10)]
@@ -1602,10 +1606,7 @@ mod tests {
                 told.events.borrow()[1],
                 (4, ZEXT_TRANSFER_ENDING_RESET, None, 4, 10)
             );
-            assert_eq!(
-                zext_transfer_receiver_get_phase(this, 0),
-                ZEXT_TRANSFER_IDLE
-            );
+            assert_eq!(phase_of(this, 0), (Z_OK, ZEXT_TRANSFER_IDLE));
             let counted = counts(&owned);
             assert_eq!((counted.superseded, counted.reset), (1, 1));
             gone(&mut owned);
@@ -1649,10 +1650,7 @@ mod tests {
             assert_eq!(verdict.status, ZEXT_E2E_INTEGRITY);
             assert_eq!(damaged.outcome, ZEXT_TRANSFER_NOT_INTACT);
             let this = zext_transfer_receiver_loan(&owned);
-            assert_eq!(
-                zext_transfer_receiver_get_phase(this, 0),
-                ZEXT_TRANSFER_IDLE
-            );
+            assert_eq!(phase_of(this, 0), (Z_OK, ZEXT_TRANSFER_IDLE));
 
             let mut receipt = zext_transfer_receipt_t {
                 transfer: 9,
@@ -1681,17 +1679,14 @@ mod tests {
                 ),
                 Z_ERR_NULL
             );
-            assert_eq!(
-                zext_transfer_receiver_get_phase(this, 1),
-                ZEXT_TRANSFER_NO_RECEIVER
-            );
+            assert_eq!(phase_of(this, 1), (Z_EINVAL, 0));
             let counted = counts(&owned);
             assert_eq!((counted.not_segment, counted.not_intact), (1, 1));
             gone(&mut owned);
             gone(&mut owned);
             assert_eq!(
-                zext_transfer_receiver_get_phase(zext_transfer_receiver_loan(&owned), 0),
-                ZEXT_TRANSFER_NO_RECEIVER
+                phase_of(zext_transfer_receiver_loan(&owned), 0),
+                (Z_ERR_NULL, 0)
             );
             assert_eq!(
                 zext_transfer_receiver_poll(

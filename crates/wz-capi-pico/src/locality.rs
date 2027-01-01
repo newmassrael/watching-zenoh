@@ -25,7 +25,10 @@
 
 #[cfg(any(
     feature = "locality-options-sub",
-    feature = "locality-options-query",
+    all(
+        feature = "locality-options-query",
+        any(feature = "query", feature = "queryable")
+    ),
     feature = "locality-check",
     feature = "entity-settings",
     test
@@ -70,7 +73,10 @@ impl From<NoField> for crate::result::ZResult {
 /// read a locality a program states, has a value to read.
 #[cfg(any(
     feature = "locality-options-sub",
-    feature = "locality-options-query",
+    all(
+        feature = "locality-options-query",
+        any(feature = "query", feature = "queryable")
+    ),
     feature = "locality-check",
     feature = "entity-settings",
     test

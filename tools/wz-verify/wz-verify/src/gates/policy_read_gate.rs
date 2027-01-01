@@ -81,6 +81,11 @@ pub const ALLOWED: &[Site] = &[
         "a build-time check of the rows an open writes ahead of its face's row, on the layout of the build's own policy; it runs as the engine is compiled, before any session hands a snapshot",
     ),
     Site::new(
+        "crates/wz-capi-coop/src/engine.rs",
+        "OPEN_PAGES",
+        "a build-time count of the pages an open writes, on the layout of the build's own policy; it is worked out as the engine is compiled, before any session hands a snapshot",
+    ),
+    Site::new(
         "crates/wz-open-plan/src/open_plan.rs",
         "resolve_snapshot",
         "creator: the snapshots the document's zext member resolved, else the build defaults",

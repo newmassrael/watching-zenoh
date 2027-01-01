@@ -179,7 +179,7 @@ const _: () = {
 crate::sized_in::sized_in!(unsafe zext_declaration_t, reserved: [reserved]);
 
 /// When `zext_open` opens the session's links (`ZEXT_OPEN_START_*`).
-pub type zext_open_start_t = u32;
+pub type zext_open_start_t = u8;
 /// With the open, as `z_open` does.
 pub const ZEXT_OPEN_START_NOW: zext_open_start_t = 0;
 /// At `zext_session_start`: the open makes the session and declares into it, and opens no link
@@ -201,7 +201,7 @@ pub struct zext_open_options_t {
     /// `ZEXT_OPEN_START_*`.
     pub start: zext_open_start_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
 // The header's layout: the two members after the three words, with no padding on either width.
@@ -215,7 +215,7 @@ impl zext_open_options_t {
     /// Whether the options ask for the links at `zext_session_start`: `Z_EINVAL` for a `start` no
     /// `ZEXT_OPEN_START_*` names, `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
     fn starts_later(&self) -> Result<bool, ZResult> {
-        if self.reserved != [0; core::mem::size_of::<usize>() - 4] {
+        if self.reserved != [0; core::mem::size_of::<usize>() - 1] {
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         match self.start {
@@ -227,7 +227,7 @@ impl zext_open_options_t {
 }
 
 /// What a step of `zext_close` that fails does (`ZEXT_CLOSE_*`).
-pub type zext_close_failure_t = u32;
+pub type zext_close_failure_t = u8;
 /// Every step is made and the session closed; the answer is the first step's that failed.
 pub const ZEXT_CLOSE_CONTINUE: zext_close_failure_t = 0;
 /// The first step that fails stops the close: the session stays open.
@@ -241,7 +241,7 @@ pub const ZEXT_CLOSE_KEEP_OPEN: zext_close_failure_t = 1;
 pub const ZEXT_CLOSE_STAY_CLOSING: zext_close_failure_t = 2;
 
 /// What `zext_close` does with what the session still owes its program (`ZEXT_CLOSE_PENDING_*`).
-pub type zext_close_pending_t = u32;
+pub type zext_close_pending_t = u8;
 /// The close ends a get still waiting and a query still held, as `z_close` does.
 pub const ZEXT_CLOSE_PENDING_END: zext_close_pending_t = 0;
 /// The close is refused while a get waits for its end or a query for its Final.
@@ -255,9 +255,123 @@ pub const ZEXT_CLOSE_PENDING_REFUSE_KEPT: zext_close_pending_t = 2;
 #[cfg(feature = "session-state")]
 pub const ZEXT_CLOSE_WAIT_FOREVER: u32 = u32::MAX;
 
+/// Where what a close left stands (`ZEXT_CLOSE_REPORT_*`).
+pub type zext_close_report_state_t = u8;
+/// Nothing is told: the session is not closed, or the call may not ask it.
+pub const ZEXT_CLOSE_REPORT_NONE: zext_close_report_state_t = 0;
+/// The session is closed, and a link of it is let go of later: the numbers are not known yet.
+pub const ZEXT_CLOSE_REPORT_PENDING: zext_close_report_state_t = 1;
+/// The close is over: the numbers are its own.
+pub const ZEXT_CLOSE_REPORT_OVER: zext_close_report_state_t = 2;
+
+/// What a close left behind, which `zext_close` writes: the numbers of the library's one line in the
+/// log for it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct zext_close_report_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The messages answered as sent that never left this end, counted for each link one was for.
+    pub messages_never_left: u64,
+    /// Their bytes.
+    pub bytes_never_left: u64,
+    /// The bytes that left and that the host of a peer that lived had not acknowledged as the close
+    /// gave up on it.
+    pub bytes_unacknowledged: u64,
+    /// `ZEXT_CLOSE_REPORT_*`.
+    pub state: zext_close_report_state_t,
+    /// Whether the system counts nothing of what some such peer's host acknowledged.
+    pub unacknowledged_untold: bool,
+    /// Zero.
+    pub reserved: [u8; 6],
+}
+
+// The header's layout, one on either width.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_close_report_t, messages_never_left) == 8);
+    assert!(offset_of!(zext_close_report_t, bytes_unacknowledged) == 24);
+    assert!(offset_of!(zext_close_report_t, unacknowledged_untold) == 33);
+    assert!(size_of::<zext_close_report_t>() == 40);
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+crate::sized::sized_out!(unsafe zext_close_report_t);
+
+/// The report a close's options name, found long enough; `None` where they name none.
+///
+/// # Safety
+/// `report` is null or a struct of `struct_size` writable bytes, for as long as the answer is used.
+unsafe fn report_asked(
+    report: *mut zext_close_report_t,
+) -> Result<Option<crate::sized::Out<zext_close_report_t>>, ZResult> {
+    if report.is_null() {
+        return Ok(None);
+    }
+    if !cfg!(feature = "link-facts") {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    // SAFETY: the caller's.
+    unsafe { crate::sized::Out::of(report) }.map(Some)
+}
+
+impl zext_close_report_t {
+    /// Nothing told.
+    const NONE: Self = Self {
+        struct_size: core::mem::size_of::<Self>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        messages_never_left: 0,
+        bytes_never_left: 0,
+        bytes_unacknowledged: 0,
+        state: ZEXT_CLOSE_REPORT_NONE,
+        unacknowledged_untold: false,
+        reserved: [0; 6],
+    };
+
+    /// What the engine's `report` tells.
+    #[cfg(feature = "link-facts")]
+    fn of(report: wz_capi_coop::CloseReport) -> Self {
+        use wz_capi_coop::CloseReport;
+        match report {
+            CloseReport::Stands => Self::NONE,
+            CloseReport::Pending => Self {
+                state: ZEXT_CLOSE_REPORT_PENDING,
+                ..Self::NONE
+            },
+            CloseReport::Over(left) => Self {
+                messages_never_left: left.messages,
+                bytes_never_left: left.bytes,
+                bytes_unacknowledged: left.unacknowledged.bytes.into(),
+                state: ZEXT_CLOSE_REPORT_OVER,
+                unacknowledged_untold: left.unacknowledged.untold,
+                ..Self::NONE
+            },
+        }
+    }
+}
+
+/// What the close of `session` left, as it stands after the call that closes it.
+///
+/// # Safety
+/// `session` is null or a live loan.
+unsafe fn close_told(session: *const z_loaned_session_t) -> zext_close_report_t {
+    #[cfg(feature = "link-facts")]
+    {
+        // SAFETY: the caller's.
+        zext_close_report_t::of(unsafe { crate::session::close_report(session) })
+    }
+    #[cfg(not(feature = "link-facts"))]
+    {
+        let _ = session;
+        zext_close_report_t::NONE
+    }
+}
+
 /// What `zext_close` adds to `z_close`: the declarations, an array of `count` elements, whose
-/// entities are undeclared before the session is closed, and what a failed step and what is still
-/// pending do. Sized as [`zext_open_options_t`] is; all-zero members are `z_close`'s
+/// entities are undeclared before the session is closed, where the close says what it left, and what
+/// a failed step and what is still pending do. Sized as [`zext_open_options_t`] is; all-zero members are `z_close`'s
 /// behaviour.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -268,28 +382,30 @@ pub struct zext_close_options_t {
     pub declarations: *mut zext_declaration_t,
     /// How many elements `declarations` holds.
     pub count: usize,
-    /// What a step that fails does.
-    pub on_failure: zext_close_failure_t,
-    /// What a get or a query the session still owes its program does.
-    pub pending: zext_close_pending_t,
+    /// Where the close says what it left; NULL for none.
+    pub report: *mut zext_close_report_t,
     /// Under `ZEXT_CLOSE_STAY_CLOSING`, how many milliseconds from the call that sets the close's
     /// deadline the close waits, over every call of it, for the session's threads and callbacks to
     /// end; `ZEXT_CLOSE_WAIT_FOREVER` for as long as they take, 0 for the close that waits as
     /// `z_close` does.
     pub timeout_ms: u32,
+    /// What a step that fails does.
+    pub on_failure: zext_close_failure_t,
+    /// What a get or a query the session still owes its program does.
+    pub pending: zext_close_pending_t,
     /// Zero.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
+    pub reserved: [u8; 2],
 }
 
-// The header's layout: the four members after the three words, with no padding on either width.
+// The header's layout: the members after the four words, with no padding on either width.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_close_options_t, on_failure) == size_of::<[usize; 3]>());
-    assert!(offset_of!(zext_close_options_t, timeout_ms) == size_of::<([usize; 3], [u32; 2])>());
-    #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<zext_close_options_t>() == 40);
-    #[cfg(target_pointer_width = "32")]
-    assert!(size_of::<zext_close_options_t>() == 24);
+    const WORDS: usize = size_of::<[usize; 4]>();
+    assert!(offset_of!(zext_close_options_t, report) == size_of::<[usize; 3]>());
+    assert!(offset_of!(zext_close_options_t, timeout_ms) == WORDS);
+    assert!(offset_of!(zext_close_options_t, on_failure) == WORDS + 4);
+    assert!(offset_of!(zext_close_options_t, pending) == WORDS + 5);
+    assert!(size_of::<zext_close_options_t>() == WORDS + 8);
 };
 
 impl zext_open_options_t {
@@ -299,7 +415,7 @@ impl zext_open_options_t {
         declarations: core::ptr::null_mut(),
         count: 0,
         start: ZEXT_OPEN_START_NOW,
-        reserved: [0; core::mem::size_of::<usize>() - 4],
+        reserved: [0; core::mem::size_of::<usize>() - 1],
     };
 }
 
@@ -309,10 +425,11 @@ impl zext_close_options_t {
         struct_size: core::mem::size_of::<Self>(),
         declarations: core::ptr::null_mut(),
         count: 0,
+        report: core::ptr::null_mut(),
+        timeout_ms: 0,
         on_failure: ZEXT_CLOSE_CONTINUE,
         pending: ZEXT_CLOSE_PENDING_END,
-        timeout_ms: 0,
-        reserved: [0; core::mem::size_of::<usize>() - 4],
+        reserved: [0; 2],
     };
 }
 
@@ -358,7 +475,7 @@ impl CloseWay {
     /// a close under `ZEXT_CLOSE_STAY_CLOSING` that waits for the session's threads, which a build
     /// without `close-keep-closing` reads none of: [`Self::refused`] says with what.
     fn of(ext: &zext_close_options_t) -> Option<Self> {
-        if ext.reserved != [0; core::mem::size_of::<usize>() - 4] {
+        if ext.reserved != [0; 2] {
             return None;
         }
         let on_failure = match ext.on_failure {
@@ -406,9 +523,9 @@ impl CloseWay {
     fn refused(
         on_failure: zext_close_failure_t,
         pending: zext_close_pending_t,
-        reserved: [u8; core::mem::size_of::<usize>() - 4],
+        reserved: [u8; 2],
     ) -> ZResult {
-        if reserved != [0; core::mem::size_of::<usize>() - 4] {
+        if reserved != [0; 2] {
             return ZEXT_ERR_UNSUPPORTED;
         }
         // Each value named and `of` still refused: a deadline, or a refusal for a kept query.
@@ -840,6 +957,8 @@ struct Declaring<'a> {
     handed: usize,
     /// Of those, the elements declared, from the first.
     declared: usize,
+    /// Whether the session waits for the program's start.
+    later: bool,
 }
 
 impl BeforeLinks for Declaring<'_> {
@@ -866,6 +985,10 @@ impl BeforeLinks for Declaring<'_> {
             }
         }
         self.declared = 0;
+    }
+
+    fn starts_later(&self) -> bool {
+        self.later
     }
 }
 
@@ -978,8 +1101,9 @@ unsafe fn open_judged(
         elements,
         handed: 0,
         declared: 0,
+        later,
     };
-    let code = open_before_links(session, config, options, later, &mut declaring);
+    let code = open_before_links(session, config, options, &mut declaring);
     if code != Z_OK {
         elements.forgo(declaring.handed);
     }
@@ -1015,13 +1139,19 @@ unsafe fn open_judged(
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
 /// the base, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
 /// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` or element with a byte
-/// set past this build's, and for a close that waits for the session's threads in a build without `close-keep-closing`;
-/// nothing undeclared or closed on these. An element whose handle is null is passed over.
+/// set past this build's, for a close that waits for the session's threads in a build without `close-keep-closing`,
+/// and for a `report` in one without `link-facts`; nothing undeclared or closed on these. An element
+/// whose handle is null is passed over.
+///
+/// A `report` is written whatever the close answers once it and the members beside it are taken, by what
+/// the engine keeps of its one line in the log (`wz_capi_coop::Session::close_report`): so a second
+/// close tells it again, and a close after a `z_close` tells that one's.
 ///
 /// # Safety
 /// `session` is null or a live loan; `options` null or close options; `ext` is null or holds
 /// its `struct_size` readable bytes, its `declarations` null or an array of `count` elements of
-/// the size its first states, each handle null or one of the kind the element names.
+/// the size its first states, each handle null or one of the kind the element names, its `report` null
+/// or a struct of its `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_close(
     session: *mut z_loaned_session_t,
@@ -1041,6 +1171,30 @@ pub unsafe extern "C" fn zext_close(
             CloseWay::refused(ext.on_failure, ext.pending, ext.reserved)
         });
     };
+    let report = match report_asked(ext.report) {
+        Ok(report) => report,
+        Err(code) => return crate::ffi::guarded(|| code),
+    };
+    let code = close_as(session, options, &ext, way);
+    if let Some(report) = report {
+        crate::ffi::aside(|| {
+            report.put(&close_told(session));
+            Z_OK
+        });
+    }
+    code
+}
+
+/// [`zext_close`] the way its options `ext` state.
+///
+/// # Safety
+/// As [`zext_close`]'s.
+unsafe fn close_as(
+    session: *mut z_loaned_session_t,
+    options: *const z_close_options_t,
+    ext: &zext_close_options_t,
+    way: CloseWay,
+) -> ZResult {
     if ext.count == 0 && !way.refuse_pending && !way.waits_for_threads() {
         return z_close(session, options.cast());
     }
@@ -1268,7 +1422,7 @@ pub(crate) mod tests {
     fn a_start_is_named_by_its_member_and_an_unknown_one_is_refused() {
         let with = |start, reserved: u8| zext_open_options_t {
             start,
-            reserved: [reserved; core::mem::size_of::<usize>() - 4],
+            reserved: [reserved; core::mem::size_of::<usize>() - 1],
             ..zext_open_options_t::DEFAULT
         };
         assert_eq!(with(ZEXT_OPEN_START_NOW, 0).starts_later(), Ok(false));
@@ -1406,6 +1560,50 @@ pub(crate) mod tests {
         assert!(parts.takes_closure());
     }
 
+    /// Each thing the engine's report of a close says is its own member, and its numbers are told with the
+    /// state that says the close is over alone. Turned red by two members told for each other, or by a
+    /// state that is another's.
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn a_closes_report_tells_each_number_by_its_own_member() {
+        use wz_capi_coop::CloseReport;
+        use wz_session_core::link::{NeverLeft, Unacknowledged};
+        let told = |bytes, untold| {
+            zext_close_report_t::of(CloseReport::Over(NeverLeft {
+                messages: 3,
+                bytes: 2_100,
+                unacknowledged: Unacknowledged { bytes, untold },
+            }))
+        };
+        let over = zext_close_report_t {
+            messages_never_left: 3,
+            bytes_never_left: 2_100,
+            bytes_unacknowledged: 700,
+            state: ZEXT_CLOSE_REPORT_OVER,
+            ..zext_close_report_t::NONE
+        };
+        assert_eq!(told(700, false), over);
+        assert_eq!(
+            told(0, true),
+            zext_close_report_t {
+                bytes_unacknowledged: 0,
+                unacknowledged_untold: true,
+                ..over
+            }
+        );
+        assert_eq!(
+            zext_close_report_t::of(CloseReport::Stands),
+            zext_close_report_t::NONE
+        );
+        assert_eq!(
+            zext_close_report_t::of(CloseReport::Pending),
+            zext_close_report_t {
+                state: ZEXT_CLOSE_REPORT_PENDING,
+                ..zext_close_report_t::NONE
+            }
+        );
+    }
+
     /// The close's members name a way each, 0 being `z_close`'s, and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read, a reserved
     /// byte set `ZEXT_ERR_UNSUPPORTED`, and `Z_EINVAL` a deadline or the refusal for a kept query of a close that does not wait
     /// for the session's threads. The close that leaves the session closing is named in a build
@@ -1458,7 +1656,7 @@ pub(crate) mod tests {
         #[cfg(target_pointer_width = "64")]
         for on_failure in [ZEXT_CLOSE_CONTINUE, 2, 3] {
             let reserved = zext_close_options_t {
-                reserved: [1; core::mem::size_of::<usize>() - 4],
+                reserved: [1; 2],
                 ..timed(on_failure, ZEXT_CLOSE_PENDING_END, 250)
             };
             assert_eq!(way_of(&reserved), Err(ZEXT_ERR_UNSUPPORTED), "{reserved:?}");

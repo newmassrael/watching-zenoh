@@ -536,13 +536,7 @@ impl Node {
                 feature = "face-send-places",
                 feature = "link-peer"
             ),
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            )
+            feature = "replay-cache"
         )
     ))]
     pub(crate) fn into_place(self) -> *mut z_owned_session_t {
@@ -566,13 +560,7 @@ impl Node {
                 feature = "face-send-places",
                 feature = "link-peer"
             ),
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            )
+            feature = "replay-cache"
         )
     ))]
     pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
@@ -753,7 +741,7 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         any(
-            all(feature = "replay-cache", feature = "advanced", feature = "query"),
+            feature = "replay-cache",
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -985,14 +973,7 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         any(
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            ),
-            all(feature = "replay-cache", feature = "advanced"),
+            feature = "replay-cache",
             feature = "call-cause",
             all(
                 feature = "multi-thread",
@@ -1022,14 +1003,7 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         any(
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            ),
-            all(feature = "replay-cache", feature = "advanced"),
+            feature = "replay-cache",
             feature = "call-cause",
             all(
                 feature = "multi-thread",
@@ -1049,12 +1023,29 @@ impl World {
             .extend(unread.into_iter().map(|(end, _)| (end, 0)));
     }
 
-    /// [`Self::read_again`] of the one stream `node` dialled, the others read by none still.
+    /// Whether all `from` sent lies read at each of `to`, and `from` owes the program no write: that
+    /// link's part of the world's rest ([`Self::rests`]), which one whose sessions have periodic jobs
+    /// due at every pass comes to while the whole never does.
     #[cfg(all(
         test,
         not(wz_additional_apart),
         feature = "advanced",
         feature = "query",
+        feature = "replay-cache",
+        feature = "config-policy"
+    ))]
+    pub(crate) fn has_reached<'a>(
+        &self,
+        from: &Node,
+        to: impl IntoIterator<Item = &'a Node>,
+    ) -> bool {
+        !owes_write(from.key())
+            && (to.into_iter()).all(|node| self.transport_rests(node.transport()))
+    }
+
+    /// [`Self::read_again`] of the one stream `node` dialled, the others read by none still.
+    #[cfg(all(
+        not(wz_additional_apart),
         feature = "replay-cache",
         feature = "config-policy"
     ))]

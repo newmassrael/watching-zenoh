@@ -467,12 +467,19 @@ mod history_tests {
         use crate::history_storage::{
             zext_advanced_publisher_options_t, zext_declare_advanced_publisher,
             zext_history_storage_t, ZEXT_HISTORY_EVICT_OLDEST, ZEXT_HISTORY_REFUSE_NEW,
+            ZEXT_HISTORY_STORAGE_ALIGN,
         };
+
+        /// Bytes at the alignment the door asks of lent ones: an array of words is at 4 where a
+        /// pointer is.
+        #[repr(C, align(8))]
+        struct Words([u64; 256]);
+        const _: () = assert!(align_of::<Words>() == ZEXT_HISTORY_STORAGE_ALIGN);
 
         const DEPTH: usize = 64;
         let world = World::new();
         let node = world.listening();
-        let lent = |words: &mut [u64], overflow| {
+        let lent = |Words(words): &mut Words, overflow| {
             let (key, options) = (view(c"demo/lost/lent"), cached(DEPTH));
             let ext = zext_advanced_publisher_options_t {
                 storage: zext_history_storage_t {
@@ -499,7 +506,7 @@ mod history_tests {
             assert_eq!(code, Z_OK);
             publisher
         };
-        let mut words = [0u64; 256];
+        let mut words = Words([0; 256]);
         let evicting = lent(&mut words, ZEXT_HISTORY_EVICT_OLDEST);
         for _ in 0..DEPTH {
             assert_eq!(put(&evicting, b"a sample of the lent cache"), Z_OK);

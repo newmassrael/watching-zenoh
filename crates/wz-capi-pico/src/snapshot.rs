@@ -94,14 +94,21 @@ pub unsafe extern "C" fn zext_snapshot_set_source(
 }
 
 /// Take a snapshot if the build's period has passed since the last, of the session `session`'s
-/// received messages and whatever the source answers. 1 when one was taken, 0 when none was due,
-/// `Z_ERR_NULL` for a null or spent session. The first call takes one.
+/// received messages and whatever the source answers, and write to `out_taken`, which may be null,
+/// whether one was. `Z_ERR_NULL` for a null or spent session; false on every error. The first call
+/// takes one.
 ///
 /// # Safety
-/// `session` is a loaned session of this library, or null.
+/// `session` is a loaned session of this library, or null; `out_taken` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_snapshot_poll(session: *const z_loaned_session_t) -> ZResult {
+pub unsafe extern "C" fn zext_snapshot_poll(
+    session: *const z_loaned_session_t,
+    out_taken: *mut bool,
+) -> ZResult {
     crate::ffi::guarded(|| {
+        if !out_taken.is_null() {
+            *out_taken = false;
+        }
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
@@ -110,9 +117,12 @@ pub unsafe extern "C" fn zext_snapshot_poll(session: *const z_loaned_session_t) 
         if handle.drive.engine_ref().is_in_program_call() {
             return crate::session::refused_in_call();
         }
-        ZResult::from(snapshot::poll(|| {
-            wz_capi_port::SessionApi::message_reading(handle.drive.engine_ref())
-        }))
+        let taken =
+            snapshot::poll(|| wz_capi_port::SessionApi::message_reading(handle.drive.engine_ref()));
+        if !out_taken.is_null() {
+            *out_taken = taken;
+        }
+        Z_OK
     })
 }
 

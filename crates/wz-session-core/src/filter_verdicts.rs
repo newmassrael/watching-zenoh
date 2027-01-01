@@ -657,7 +657,7 @@ mod ways {
         Some(PlainPutParams {
             destination,
             qos: (word & QOS_SET != 0).then(|| QosLevel::from_raw((word & QOS) as u8)),
-            send: crate::publish_options::SendAs {
+            send: crate::send_as::SendAs {
                 reliable: word & RELIABLE != 0,
                 express: word & EXPRESS != 0,
                 priority: Priority::from_wire((word.wrapping_shr(PRIORITY_AT) & 0b111) as u8),
@@ -747,7 +747,7 @@ mod ways {
                             let params = PlainPutParams {
                                 destination,
                                 qos,
-                                send: crate::publish_options::SendAs {
+                                send: crate::send_as::SendAs {
                                     reliable,
                                     express,
                                     priority,
@@ -762,7 +762,7 @@ mod ways {
             let reserved = PlainPutParams {
                 destination: Locality::Any,
                 qos: Some(QosLevel::from_raw(0x45)),
-                send: crate::publish_options::SendAs {
+                send: crate::send_as::SendAs {
                     reliable: true,
                     express: false,
                     priority: Priority::Data,

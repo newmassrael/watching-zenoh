@@ -146,7 +146,7 @@ int main(void) {
         CHECK(strcmp(frame, GOLDEN[i]) == 0, "wrap #%d frame %s, expected %s", i,
               frame, GOLDEN[i]);
     }
-    CHECK(wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&sender), &next),
+    CHECK(wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&sender), &next) == Z_OK,
           "a next value exists");
     CHECK(next == 44, "next is %llu, expected 44", (unsigned long long)next);
 
@@ -154,7 +154,7 @@ int main(void) {
     z_result_t rc = wrap(&sender, "{\"nope\":1}", "", doc, sizeof doc);
     CHECK(rc == Z_OK, "a refused text is a successful diagnosis, got %d", (int)rc);
     CHECK(strstr(doc, "\"ok\":false") != NULL, "refusal document: %s", doc);
-    CHECK(wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&sender), &next) &&
+    CHECK(wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&sender), &next) == Z_OK &&
               next == 44,
           "a refusal consumed no value, next is %llu", (unsigned long long)next);
 
@@ -197,7 +197,9 @@ int main(void) {
         frame_of(doc, frame, sizeof frame);
         CHECK(erc == Z_OK && strcmp(frame, GOLDEN_255) == 0,
               "the last frame is %s, expected %s", frame, GOLDEN_255);
-        CHECK(!wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&end), &next),
+        CHECK(wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(&end), &next) ==
+                      WZ_CAPI_C_E_NOT_FOUND &&
+                  next == 0,
               "no next value after the largest");
         erc = wrap(&end, "{}", "abc", doc, sizeof doc);
         CHECK(erc == Z_OK && strstr(doc, "\"ok\":false") != NULL &&
@@ -219,7 +221,7 @@ int main(void) {
     }
 
     /* A null handle is not a live one. */
-    CHECK(!wz_capi_c_e2e_sender_get_next(NULL, &next), "next(NULL) is false");
+    CHECK(wz_capi_c_e2e_sender_get_next(NULL, &next) == Z_ENULL, "next(NULL) is Z_ENULL");
 
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
