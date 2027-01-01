@@ -4059,6 +4059,18 @@
 "wz-capi-coop:tests::group_congested::untold:::dca9e900 std" = ""
 "wz-capi-coop:tests::group_congested::untold:::dca9e900 transport-stats" = ""
 
+# The Close a session that begins again at its address sends its group first, as a zenoh node, a node
+# of the release before and a wz node read it in its turn or late, with the tokens said behind the
+# JOINs after it (`tests::group_first_close::`, 5), which no other leg compiles.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_first_close:::e57dbe5b" = "wz-capi-coop|hook|tests::group_first_close::|"
+"wz-capi-coop:tests::group_first_close:::e57dbe5b app-transport" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b group" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b interest-answer" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b listen" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b liveliness" = ""
+"wz-capi-coop:tests::group_first_close:::e57dbe5b session-counts" = ""
+
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
 # (`tests::group_held::`, 1).
