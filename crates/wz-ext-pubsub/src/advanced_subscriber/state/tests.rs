@@ -658,7 +658,7 @@ fn handle_heartbeat_requests_bounded_get_when_ahead() {
     // A GET is now in flight -> a second beacon is a no-op.
     assert!(state.handle_heartbeat(&key.0, key.1, 5, NOW).is_none());
     // A caught-up beacon (<= last_delivered) on a fresh source is a no-op.
-    seq_mut(&mut state, &src(&key.0, key.1)).pending_queries = 0;
+    seq_mut(&mut state, &src(&key.0, key.1)).asking.out = 0;
     assert!(state.handle_heartbeat(&key.0, key.1, 1, NOW).is_none());
 
     let mut plain = silent(false);
@@ -767,16 +767,12 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
     );
     state.finish_recovery(old.tag);
     assert_eq!(
-        seq(&state, &next).pending_queries,
+        seq(&state, &next).asking.out,
         1,
         "the old get closed nothing"
     );
     state.finish_recovery(asked.tag);
-    assert_eq!(
-        seq(&state, &next).pending_queries,
-        0,
-        "its own get closes it"
-    );
+    assert_eq!(seq(&state, &next).asking.out, 0, "its own get closes it");
 }
 
 /// R2617 — a beacon from a publisher this subscriber has NEVER SEEN is
@@ -906,7 +902,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
         .expect("nothing out, the beacon asks from no number");
     assert_eq!((req.from_sn, req.to_sn), (None, Some(5)));
     assert!(state.handle_heartbeat(&[0x0F], 3, 6, NOW).is_none());
-    assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).pending_queries, 1);
+    assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).asking.out, 1);
 }
 
 /// A source nothing of which was delivered is asked for by a beacon only with nothing out that
@@ -1187,7 +1183,7 @@ fn a_second_global_get_holds_the_buffers_the_first_would_have_released() {
 
     // An unidentified publisher's token opens a SECOND global slot.
     state.open_global_history_slot();
-    assert_eq!(state.global_pending_queries, 2);
+    assert_eq!(state.every.out, 2);
 
     let _ = state.ingest(timestamped(300, 0xC3), true, NOW);
     assert!(
@@ -1198,7 +1194,7 @@ fn a_second_global_get_holds_the_buffers_the_first_would_have_released() {
     // FIRST completion. A `bool` would be cleared here and everything held
     // would be released while the second GET is still answering.
     state.finish_history();
-    assert_eq!(state.global_pending_queries, 1);
+    assert_eq!(state.every.out, 1);
     assert!(
         delivered.lock().unwrap().is_empty(),
         "the first of two global GETs must NOT release the buffers"
@@ -1211,7 +1207,7 @@ fn a_second_global_get_holds_the_buffers_the_first_would_have_released() {
 
     // SECOND completion: now the buffers drain, in clock order.
     state.finish_history();
-    assert_eq!(state.global_pending_queries, 0);
+    assert_eq!(state.every.out, 0);
     assert_eq!(
         *delivered.lock().unwrap(),
         vec![0xC1, 0xC3],
@@ -1355,7 +1351,7 @@ fn recovery_completing_mid_history_defers_flush() {
     // A per-source recovery GET is in flight (pending_queries=1) and has
     // buffered sn 1, while the startup history GET is also in flight.
     let mut source = SourceState::new(NOW);
-    source.pending_queries = 1;
+    source.asking.out = 1;
     put(&mut state, src(&key.0, key.1), source);
     let (slot, row) = state
         .sources
@@ -1584,15 +1580,15 @@ fn every_token_of_a_late_publisher_asks_its_history() {
     let first = state
         .handle_late_publisher(&zid, 4, NOW)
         .expect("a first token asks");
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 4)).asking.out, 1);
     assert_eq!(state.handle_late_publisher(&zid, 4, NOW), Some(first));
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 2);
+    assert_eq!(seq(&state, &src(&zid, 4)).asking.out, 2);
     // A distinct publisher has its own count.
     assert!(state.handle_late_publisher(&zid, 5, NOW).is_some());
-    assert_eq!(seq(&state, &src(&zid, 5)).pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 5)).asking.out, 1);
     // One get's end closes one of the two.
     state.finish_recovery(first);
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
+    assert_eq!(seq(&state, &src(&zid, 4)).asking.out, 1);
 }
 
 /// R2553 — the TIMESTAMPED trigger's own count, and the property the sequenced test above cannot
@@ -1613,22 +1609,22 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
         state.handle_late_timestamped_publisher(&zid, NOW),
         Some(tag)
     );
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 2);
+    assert_eq!(ts(&state, &ts_src(&zid)).asking.out, 2);
 
     // A SEQUENCED publisher on the SAME zid is a different source.
     assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 2);
+    assert_eq!(seq(&state, &src(&zid, 4)).asking.out, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).asking.out, 2);
 
     // A distinct zid has its own count.
     assert!(state
         .handle_late_timestamped_publisher(&other, NOW)
         .is_some());
-    assert_eq!(ts(&state, &ts_src(&other)).pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&other)).asking.out, 1);
 
     // A get's terminal Final closes one.
     state.finish_recovery(tag);
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).asking.out, 1);
 }
 
 /// What the machine hands its callback, recorded as where its payload lies and its first byte, read
@@ -2420,7 +2416,7 @@ fn a_sample_the_rows_leave_no_room_for_gives_up_no_other_publishers_wait() {
 #[test]
 fn a_history_longer_than_the_hold_back_goes_on_whole_beside_a_live_sample() {
     full_of(3, &sequenced(0, 0), |state, delivered, misses| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         let request = state
             .ingest(sequenced(9, 9), true, NOW)
             .expect("the held sample's source is asked for");
@@ -2532,7 +2528,7 @@ fn a_history_is_handed_on_whole_though_live_samples_fill_the_hold_back() {
     for (answered, handed, missed) in cases {
         for recovers in [false, true] {
             full_of(3, &sequenced(0, 0), |state, delivered, misses| {
-                state.global_pending_queries = 1;
+                state.every.out = 1;
                 state.retransmission = recovers;
                 let _ = state.ingest(sequenced(answered.start, 0), false, NOW);
                 let mut asked = None;
@@ -2564,7 +2560,7 @@ fn a_history_is_handed_on_whole_though_live_samples_fill_the_hold_back() {
 #[test]
 fn what_went_for_room_while_a_history_was_out_is_recovered() {
     full_of(3, &sequenced(0, 0), |state, delivered, misses| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         let _ = state.ingest(sequenced(7, 0), false, NOW);
         let asked = (10..16).fold(None, |asked, sn| {
             asked.or(state.ingest(sequenced(sn, 0), true, NOW))
@@ -2623,7 +2619,7 @@ fn a_publisher_of_long_samples_takes_no_others_history() {
     const PUT: u32 = 60;
     let of = |eid, sn| from_publisher(eid, sn, vec![0; if eid == 10 { 600 } else { 1 }]);
     full_of(48, &of(7, 0), |state, _, misses| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         state.retransmission = false;
         let heard = heard_of(state);
         for eid in 7..=10 {
@@ -2678,7 +2674,7 @@ fn a_source_whose_node_was_heard_takes_no_room_of_one_that_waits_for_its_own() {
         sample
     };
     full_of(4, &of(0), |state, _, _| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         let heard = heard_of(state);
         let own = state.ingest(of(10), true, NOW).expect("asked for").tag;
         assert!(state.finish_recovery(own).is_none());
@@ -2713,7 +2709,7 @@ fn what_no_room_can_be_made_for_goes_on_and_its_history_is_told() {
     let long = bytes_of_records(4, &of(7, 0).record());
     for publishers in [1, 7] {
         full_of(4, &of(7, 0), |state, _, misses| {
-            state.global_pending_queries = 1;
+            state.every.out = 1;
             state.retransmission = false;
             let heard = heard_of(state);
             let eids = 7..7 + publishers;
@@ -2788,7 +2784,7 @@ fn numbered_samples_let_go_of_are_asked_for_until_none_is() {
             for recovers in [false, true] {
                 let of = format!("{overflow:?}, {kept}, {room}, {rounds}, {recovers}");
                 full_of(room, &sequenced(0, 0), |state, _, misses| {
-                    state.global_pending_queries = 1;
+                    state.every.out = 1;
                     (state.overflow, state.retransmission) = (overflow, recovers);
                     let heard = heard_of(state);
                     // Of what the cache held as it was asked, the first before any live one.
@@ -2846,7 +2842,7 @@ fn numbered_samples_let_go_of_are_asked_for_until_none_is() {
 fn samples_let_go_of_and_gone_are_told_missed() {
     for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
         full_of(1, &sequenced(0, 0), |state, _, misses| {
-            state.global_pending_queries = 1;
+            state.every.out = 1;
             (state.overflow, state.retransmission) = (overflow, false);
             let heard = heard_of(state);
             let _ = state.ingest(sequenced(0, 0), false, NOW);
@@ -2873,7 +2869,7 @@ fn samples_let_go_of_and_gone_are_told_missed() {
 #[test]
 fn samples_of_no_number_that_went_for_room_are_counted_once() {
     full_of(2, &timestamped(0, 0), |state, _, _| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         let heard = heard_of(state);
         let _ = state.ingest(timestamped(50, 0), false, NOW);
         for time in [100, 200, 300, 400, 500, 600] {
@@ -2994,7 +2990,7 @@ fn histories_longer_than_the_hold_back_are_whole_for_every_publisher_of_a_node()
     for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
         for depth in [usize::MAX, 4, 1] {
             full_of(8, &timestamped(0, 0), |state, _, _| {
-                state.global_pending_queries = 1;
+                state.every.out = 1;
                 (state.overflow, state.max_history_depth) = (overflow, depth);
                 let heard = heard_of(state);
                 let _ = state.ingest(timestamped(time(0, 0), 0), false, NOW);
@@ -3084,7 +3080,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
             let gets: [(&str, Gets); 3] = [
                 ("one get", |state, answer, all| answer(state, 0, all)),
                 ("two gets at once", |state, answer, all| {
-                    state.global_pending_queries += 1;
+                    state.every.out += 1;
                     state.note_get();
                     for at in 0..all {
                         answer(state, at, at + 1);
@@ -3097,7 +3093,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                 }),
                 ("cut short and asked again", |state, answer, all| {
                     answer(state, 0, all * 2 / 3);
-                    state.global_pending_queries += 1;
+                    state.every.out += 1;
                     state.note_get();
                     let _ = state.ended_beside_others();
                     answer(state, 0, all);
@@ -3111,7 +3107,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                     let keeps_all = !names && named.contains("two gets");
                     let unsure = !names && publishers != 1 && named.contains("cut short");
                     full_of(64, &long(0), |state, _, _| {
-                        state.global_pending_queries = 1;
+                        state.every.out = 1;
                         state.note_get();
                         state.overflow = overflow;
                         let heard = heard_of(state);
@@ -3180,13 +3176,13 @@ fn a_history_of_more_keys_than_can_be_noted_is_asked_for_by_the_room_it_takes() 
     let records = (1 << 20) / 96;
     for (gets, most) in [("one", 0), ("two at once", 6), ("cut", 6)] {
         full_of(records, &of(0), |state, _, _| {
-            state.global_pending_queries = 1;
+            state.every.out = 1;
             state.note_get();
             let heard = heard_of(state);
             match gets {
                 "one" => answers(state, 0),
                 "two at once" => {
-                    state.global_pending_queries += 1;
+                    state.every.out += 1;
                     state.note_get();
                     for publisher in 0..PUBLISHERS {
                         answer(state, publisher);
@@ -3196,7 +3192,7 @@ fn a_history_of_more_keys_than_can_be_noted_is_asked_for_by_the_room_it_takes() 
                 }
                 _ => {
                     (0..PUBLISHERS * 3 / 4).for_each(|one| answer(state, one));
-                    state.global_pending_queries += 1;
+                    state.every.out += 1;
                     state.note_get();
                     let _ = state.ended_beside_others();
                     answers(state, 0);
@@ -3241,7 +3237,7 @@ fn what_no_answer_brings_back_is_counted_lost_and_all_else_goes_on() {
     ];
     for (named, brings) in answers {
         full_of(8, &timestamped(0, 0), |state, _, _| {
-            state.global_pending_queries = 1;
+            state.every.out = 1;
             let heard = heard_of(state);
             let _ = state.ingest(timestamped(FIRST, 0), false, NOW);
             for &time in &whole {
@@ -3276,7 +3272,7 @@ fn a_sample_no_hold_back_holds_goes_on_in_its_place_once_it_is_asked_for_again()
         sample
     };
     full_of(4, &timestamped(0, 0), |state, _, _| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         let heard = heard_of(state);
         // The history begins to come.
         let _ = state.ingest(of(100), false, NOW);
@@ -3305,7 +3301,7 @@ fn a_put_from_a_callback_waits_for_what_its_publisher_holds() {
     let of = |eid, sn| from_publisher(eid, sn, vec![0]);
     for recovers in [false, true] {
         full_of(16, &of(7, 0), |state, _, misses| {
-            state.global_pending_queries = 1;
+            state.every.out = 1;
             state.retransmission = recovers;
             let heard = heard_of(state);
             for sn in 1..3 {
@@ -3358,7 +3354,7 @@ fn a_held_sample_reads_no_more_records_as_its_source_holds_more() {
             count as usize + 1,
             &sequenced(0, 0),
             |state, delivered, misses| {
-                state.global_pending_queries = 1;
+                state.every.out = 1;
                 let before = TOUCHED.get();
                 let mut asked = None;
                 for at in 0..count {
@@ -3413,7 +3409,7 @@ fn a_held_sample_reads_no_more_records_as_its_source_holds_more() {
 #[test]
 fn what_a_history_cut_short_did_not_bring_is_not_passed_over() {
     full_of(16, &sequenced(0, 0), |state, delivered, misses| {
-        state.global_pending_queries = 1;
+        state.every.out = 1;
         let asked = state.ingest(sequenced(10, 0), true, NOW);
         for sn in 0..=5 {
             let _ = state.ingest(sequenced(sn, 0), false, NOW);
@@ -3644,7 +3640,7 @@ fn a_timestamped_sample_a_full_ring_has_no_room_for_is_counted_lost() {
             .unwrap()
             .push(s.timestamp.expect("a timestamped sample").time)
     })));
-    state.global_pending_queries = 1;
+    state.every.out = 1;
     // The history begins to come.
     let _ = state.ingest(timestamped(50, 0), false, NOW);
 
