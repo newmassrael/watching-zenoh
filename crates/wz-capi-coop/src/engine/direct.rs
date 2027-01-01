@@ -31669,10 +31669,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )))
     }
 
-    /// The place of `face`, at `at`, put in `place` for the leg of a publish judged to go to every face,
-    /// which had none within its wait and was not laid: waited for as one that may not be dropped is.
+    /// The place of `face`, a face's row or a group's at `at`, put in `place` for the leg of a publish
+    /// judged to go to every face, or of a put the row's link keeps a chain of, which no one else sends on
+    /// or cuts: it had none within its wait and was not laid, and is waited for as one that may not be
+    /// dropped is.
     // Out of line: no leg that had its place asks for it again.
-    #[cfg(all(wz_face_writes, wz_lays_puts))]
+    #[cfg(any(all(wz_face_writes, wz_lays_puts), wz_lays_on_groups))]
     #[cold]
     #[inline(never)]
     fn place_of_judged<'f>(
@@ -31720,21 +31722,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A put refused inside a call of its own link's is told so (`Self::on_dial_unheld`).
         self.place_for_door(row)
             .map_err(|_| LegUnplaced::Dropped(true))
-    }
-
-    /// [`Self::leg_place_of`] of a droppable leg that had no place within its wait and goes on there: one
-    /// of a publish every face is sent, or one whose chain the row's link keeps, which no one else sends
-    /// on or cuts.
-    // Out of line: no leg that had its place by the try of it comes here.
-    #[cfg(any(wz_lays_puts, wz_lays_on_groups))]
-    #[cold]
-    #[inline(never)]
-    fn waited_place_of<'f>(
-        &self,
-        row: &'f DirectFace<L, C, Abi>,
-        at: usize,
-    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, LegUnplaced> {
-        self.leg_place_of(row, at, None)
     }
 
     /// Whether the caller of a leg dropped for want of its row's place, as `why` says, is told so.
@@ -32379,12 +32366,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The chain the group keeps of it is for no one else to send or to cut.
         #[cfg(wz_lays_on_groups)]
-        let held = match held {
-            Err(why) if begun && !matches!(why, LegUnplaced::Closing) => {
-                self.waited_place_of(row, at)
-            }
-            held => held,
-        };
+        let mut held = held;
+        #[cfg(wz_lays_on_groups)]
+        if begun && matches!(&held, Err(why) if !matches!(why, LegUnplaced::Closing)) {
+            self.place_of_judged(row, at, &mut held);
+        }
         match held {
             Ok(Some(send)) => Ok(send),
             Ok(None) => Err(self.lost_group(row).unwrap_or(GroupsSent::MISSED)),
