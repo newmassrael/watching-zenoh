@@ -616,9 +616,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let at = face.at();
         let tx = &actions.link.tx;
         tx.sends_nowhere(|| {
-            // Declarations first, as they would have left.
+            // Declarations first, as they would have left, unless the close counted them.
             #[cfg(not(wz_told_at_once))]
-            if closes {
+            if closes && !core.engine.untold_counted {
                 core.send_owed_nowhere(at, actions);
             }
             #[cfg(wz_owes_answers)]
@@ -664,15 +664,65 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = (core, closes);
     }
 
-    /// Say what the close left, once the last row of the released session let go of its link
-    /// (`EngineState::say_never_left`).
-    #[cfg(feature = "link-facts")]
-    pub(in crate::engine) fn say_what_the_close_left(&self) {
+    /// Count what each link that stands as the close lets go of the session's rows was not told of the
+    /// declarations, which only the rows say: read past them, each declaration the peer was told would
+    /// count as a retraction owed it, and the close tells no peer of those (`Session::let_go_of_rows`).
+    /// A link whose send place another holds is not waited for, as the close may be made below a call that
+    /// holds it: its messages are counted, and their bytes are not.
+    #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+    pub(crate) fn count_untold_links(&self) {
         let mut held = self.lock_called();
         let core = &mut held.0;
-        if core.engine.released && !core.holds_a_link() {
-            core.say_never_left();
+        if core.holds_a_link() {
+            for (at, face) in self.direct.slots().enumerate() {
+                let mut held = match face.map_or(Lend::Empty, |face| {
+                    wz_runtime_coop::faces::hold_written(face, false)
+                }) {
+                    Lend::Lent(held) => held,
+                    Lend::Held => {
+                        let messages = core.count_owed(at);
+                        let links = &mut core.engine.transport.links;
+                        links.retire_lost(messages.into());
+                        links.retire_never_left(wz_session_core::link::NeverLeft {
+                            messages: messages.into(),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+                    Lend::Empty => continue,
+                };
+                if let Some(wire) = held.tx().and_then(|tx| tx.wire()) {
+                    let actions = &wire.actions;
+                    let tx = &actions.link.tx;
+                    tx.sends_nowhere(|| core.send_owed_nowhere(at, actions));
+                }
+            }
         }
+        core.engine.untold_counted = true;
+    }
+
+    /// Say what the close left, once the last row of the released session let go of its link
+    /// (`EngineState::left_by_the_close`).
+    #[cfg(feature = "link-facts")]
+    pub(in crate::engine) fn say_what_the_close_left(&self) {
+        let _ = self.close_report();
+    }
+
+    /// What the session's close left: the numbers of its one line in the log, which is said by now
+    /// where there is anything to say. The same at each call once it is over.
+    #[cfg(feature = "link-facts")]
+    #[cold]
+    #[inline(never)]
+    pub fn close_report(&self) -> CloseReport {
+        let mut held = self.lock_called();
+        let core = &mut held.0;
+        if !core.engine.released {
+            return CloseReport::Stands;
+        }
+        if core.holds_a_link() {
+            return CloseReport::Pending;
+        }
+        CloseReport::Over(core.left_by_the_close())
     }
 }
 

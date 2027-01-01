@@ -53,7 +53,8 @@ struct_bases! {
     zext_call_cause_t: 24, 20;
     zext_channel_counts_t: 88, 64;
     zext_channel_options_t: 40, 20;
-    zext_close_options_t: 32, 20;
+    zext_close_options_t: 40, 24;
+    zext_close_report_t: 40, 40;
     zext_config_plan_t: 696, 588;
     zext_datagram_meta_t: 32, 16;
     zext_declaration_listener_options_t: 16, 8;

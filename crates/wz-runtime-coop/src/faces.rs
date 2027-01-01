@@ -5289,6 +5289,12 @@ impl<
         self.never_left.add(left);
     }
 
+    /// `link-loss-count` — what [`Self::take_never_left`] would answer, which it still does.
+    #[cfg(feature = "link-loss-count")]
+    pub fn never_left(&self) -> wz_session_core::link::NeverLeft {
+        self.never_left
+    }
+
     /// `link-loss-count` — the messages the links let go of answered as sent and never sent, since
     /// this was last asked: what the log says of them, each once.
     #[cfg(feature = "link-loss-count")]
