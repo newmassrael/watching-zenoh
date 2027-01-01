@@ -31037,15 +31037,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-        let sent = self.face_leg(walk.tries, face, at, reached, leg, pass);
-        // One judged already goes to this face, by its ring or, where that has no room, in its turn.
-        #[cfg(wz_lays_puts)]
-        let sent = match sent {
-            Err(_) if walk.judged && walk.tries.is_some() => {
-                self.face_leg(None, face, at, reached, leg, pass)
-            }
-            sent => sent,
-        };
+        let sent = self.face_leg(
+            walk.tries,
+            #[cfg(wz_lays_puts)]
+            walk.judged,
+            face,
+            at,
+            reached,
+            leg,
+            pass,
+        );
         let sent = match sent {
             Ok(None) => {
                 leg.no_link(at);
@@ -31152,23 +31153,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its send place (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with
     /// `leg` not run, while the place holds no parts, or holds a link the take that read `reached`
     /// did not find up. One whose place another thread holds past its wait is laid for the next to take
-    /// it (`FaceLeg::lays_at`), and `Err` where it is dropped there, with whether its caller is told.
+    /// it (`FaceLeg::lays_at`), and `Err` where it is dropped there, with whether its caller is told. A
+    /// leg of a publish `judged` already, which goes to every face, is laid so too or has the place in
+    /// its turn.
+    // The place is what is asked twice, and the leg sent from one point: a second would inline the
+    // whole of the send again.
     #[cfg(wz_face_writes)]
     #[inline(always)]
+    #[cfg_attr(wz_lays_puts, allow(clippy::too_many_arguments))]
     fn face_leg<P: ?Sized>(
         &self,
         drops: Drops<'_>,
+        #[cfg(wz_lays_puts)] judged: bool,
         face: &DirectFace<L, C, Abi>,
         at: usize,
         reached: &DroppedOn,
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
     ) -> Result<Option<Option<FanoutError>>, bool> {
-        let mut send = match self.leg_place_of(face, at, drops) {
+        let place = self.leg_place_of(face, at, drops);
+        #[cfg(wz_lays_puts)]
+        let place = match place {
+            Err(NoPlace::Held) if leg.lays_at(at) => return Ok(Some(None)),
+            Err(_) if judged && drops.is_some() => self.leg_place_of(face, at, None),
+            place => place,
+        };
+        let mut send = match place {
             Ok(Some(send)) => send,
             Ok(None) => return Ok(None),
-            #[cfg(wz_lays_puts)]
-            Err(NoPlace::Held) if leg.lays_at(at) => return Ok(Some(None)),
             Err(why) => return Err(self.tells_no_place(why)),
         };
         // Read with the place held: a link given the place since the take is not the one it found.
