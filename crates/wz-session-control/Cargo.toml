@@ -43,6 +43,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false }
 # The tests name a kind of entity, and tell the faces of tables that keep what each was told.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "declare-subscriber",
+    "liveliness-token",
     "told-rows",
 ] }
 wz-test-panics = { path = "../wz-test-panics" }

@@ -3724,6 +3724,7 @@ mod searches {
                 }
             });
             let engine: &IpEngine = &listener;
+            let _turned = sim.beside(&listener);
             let _peer = scope(|threads| {
                 let putting = threads.spawn(move || {
                     spoke.park();
