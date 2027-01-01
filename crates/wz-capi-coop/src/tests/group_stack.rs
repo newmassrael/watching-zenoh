@@ -467,7 +467,7 @@ pub(super) fn capped_config(
 }
 
 /// A peer's config that dials nothing and joins `endpoint` under `profile`.
-fn joining(member: u8, endpoint: &str, profile: GroupProfile) -> crate::tests::Stated {
+pub(super) fn joining(member: u8, endpoint: &str, profile: GroupProfile) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
