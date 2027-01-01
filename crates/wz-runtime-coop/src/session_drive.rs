@@ -1525,6 +1525,13 @@ pub trait LinkWaits: Send + Sync {
     /// provided form does nothing, as a stack that names no waker beside its links.
     fn beside_waited(&self) {}
 
+    /// The close of the session these waits are of began: each bounded wait made from now on ends on
+    /// the host's time as well as on the session's clock. The program may move that clock itself and
+    /// move it no more until the close it called returns, which would leave a wait past a look
+    /// ([`LOOK_US`]) to what it names alone. Called by the close ahead of its first wait. The provided
+    /// form does nothing, as a stack whose waits the host's time ends.
+    fn close_began(&self) {}
+
     /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
     /// wakes it (and whatever [`Self::wake_beside`] named). An entry of another stack's is not

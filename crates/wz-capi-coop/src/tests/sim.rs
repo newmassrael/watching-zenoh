@@ -3525,6 +3525,19 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    fn close_began(&self) {
+        WORLD.with(|world| world.close_told.set(Some(world.waits.borrow().len())));
+    }
+
     fn waits_for_room(&self, on: WaitOn) -> bool {
         let _ = on;
         !self.net.state().room_waits_at_once
@@ -5299,6 +5312,17 @@ struct World {
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     responders: RefCell<Vec<Weak<ResponderInner>>>,
     waits: RefCell<Vec<AskedWait>>,
+    /// How many of them were asked as the session's close told its waits it began.
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    close_told: Cell<Option<usize>>,
     quiet: Cell<u32>,
     /// The draws of the schedule the seed gives the world's turns.
     draws: Cell<u64>,
@@ -5875,6 +5899,16 @@ impl Sim {
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
+            #[cfg(all(
+                feature = "listen",
+                feature = "liveliness",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                wz_window_waits,
+                not(wz_told_at_once)
+            ))]
+            world.close_told.set(None);
             world.quiet.set(0);
             world.draws.set(seed ^ SCHEDULE_STREAM);
             world.turn_in.set(0);
@@ -9422,6 +9456,21 @@ impl Sim {
     /// inputs it named: what a test of what one wait covers reads.
     pub(super) fn take_asked_waits(&self) -> Vec<AskedWait> {
         WORLD.with(|world| core::mem::take(&mut *world.waits.borrow_mut()))
+    }
+
+    /// How many waits the session asked since the last take as its close told them it began
+    /// (`LinkWaits::close_began`); `None` where none did.
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    pub(super) fn close_told_after(&self) -> Option<usize> {
+        WORLD.with(|world| world.close_told.get())
     }
 
     /// Whether from here on each step the test or the world makes of a session is a read of the session's own
