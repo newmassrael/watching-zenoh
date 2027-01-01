@@ -146,7 +146,7 @@ mod no_source_tests {
             Block::try_new([7u8; 4]).is_err(),
             "the value is handed back"
         );
-        assert!(Block::<[u8; 4]>::try_uninit().is_none());
+        assert!(Block::<[u8; 4]>::try_written(|_| panic!("no block to write in")).is_none());
     }
 }
 

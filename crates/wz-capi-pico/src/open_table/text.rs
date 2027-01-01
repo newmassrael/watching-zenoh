@@ -16,12 +16,12 @@ use super::frame::{
     Cell, Field, Kind, Part, Row, Rows, Stated, Table, ASKS_TRANSPORT, ASKS_VALUES, BOUND,
     NO_TABLE, OWN_DIGEST,
 };
-use super::values::HeapText as Text;
 use super::write::{secret_of, Secret};
 use crate::config_policy::PolicyStatements;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_session_core::bounded::heap_rows;
 use wz_session_core::endpoint::ShownEndpoint;
+use wz_session_core::text_out::HeapText as Text;
 
 /// Writes into the text what is quoted there, each character as a quotation holds it, so that none
 /// ends a line or the quotation.
@@ -53,9 +53,9 @@ pub(crate) fn text_of(bytes: &[u8]) -> Result<String, ZResult> {
             whole(rows)?;
         }
     }
-    let mut out = Text::default();
+    let mut out = Text::new();
     tell(&table, bytes.len(), &mut out).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    Ok(out.0)
+    out.finish().map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
 
 /// Every row of `rows`, and of the rows within them, is one.
