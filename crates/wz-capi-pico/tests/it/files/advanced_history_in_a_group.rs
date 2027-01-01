@@ -188,11 +188,12 @@ unsafe fn late(
 }
 
 /// What the cache of a member in the group left in, asked for its history by a member that came late,
-/// each datagram's values in order, and what the asker's subscriber was told. The asker's stack keeps
-/// `keeps` bytes its session has not read yet, as a socket does, and loses what comes past them. The
+/// each datagram's values in order, what the asker's subscriber was told, and how many datagrams were
+/// lost on the way. The asker's stack keeps `keeps` bytes its session has not read yet, as a socket
+/// does, and loses what comes past them. The
 /// cache's session tells its declarations at a pace where `paced` (`declaration-sync-pacing`), a burst
 /// of the default limit in each millisecond.
-fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
+fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>, usize) {
     let told = Told::default();
     let world = World::new();
     let streams = Streams::new();
@@ -228,7 +229,7 @@ fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
         answers
     };
     let heard = told.lock().unwrap().clone();
-    (answers, heard)
+    (answers, heard, streams.lost_in_groups())
 }
 
 /// What a second member does with each question it is asked, beside the one whose cache answers it.
@@ -823,7 +824,7 @@ fn whole() -> Vec<usize> {
 #[test]
 fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
     let _program = crate::programs::admit();
-    let (answers, heard) = asked_late(false, KEPT * 1_024);
+    let (answers, heard, _) = asked_late(false, KEPT * 1_024);
     assert_eq!(answers.concat(), whole());
     assert_eq!(heard, whole());
     let datagrams = answers.len();
@@ -835,17 +836,19 @@ fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
 
 /// A cache whose session tells its declarations at a pace answers a group at it too: no more values
 /// than the burst leave in an instant, so a late member whose socket holds a small part of the history,
-/// which its asker cannot tell the cache, hears all of it, every value once and in order. CONTROL: with
-/// no pace the same socket loses some. Turned red by an answer to a group that knows no turn, by one
-/// whose maker is not told to come back once its turn came, and by a rest that is passed over.
+/// which its asker cannot tell the cache, loses none of it and hears every value once and in order.
+/// CONTROL: with no pace the same socket loses some, which the asker may ask for again and hear then, so
+/// the losses are counted and not what was heard. Turned red by an answer to a group that knows no turn,
+/// by one whose maker is not told to come back once its turn came, and by a rest that is passed over.
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_late_members_history_leaves_at_the_sessions_pace() {
     let _program = crate::programs::admit();
-    let (_, heard) = asked_late(false, SOCKET);
-    assert!(heard.len() < KEPT, "CONTROL: {} heard", heard.len());
+    let (.., lost) = asked_late(false, SOCKET);
+    assert!(lost > 0, "CONTROL: a socket of {SOCKET} bytes had room");
 
-    let (answers, heard) = asked_late(true, SOCKET);
+    let (answers, heard, lost) = asked_late(true, SOCKET);
+    assert_eq!(lost, 0, "a burst found no room");
     let burst = wz_session_core::caps::DECLARATION_SYNC_BURST_MESSAGES;
     assert!(answers.iter().all(|values| values.len() <= burst));
     assert_eq!(answers.concat(), whole());

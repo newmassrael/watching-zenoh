@@ -798,7 +798,10 @@ fn fill_gets(world: &World, node: &Node) -> QueriesToken {
             break;
         }
         waiting += 1;
-        assert!(waiting <= 4096, "a session bounds its gets");
+        assert!(
+            waiting <= wz_session_core::caps::MAX_PENDING_QUERIES,
+            "a session bounds its gets"
+        );
         world.turn();
     }
     assert!(waiting > 0, "CONTROL: a get within the bound");
