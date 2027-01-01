@@ -29,6 +29,7 @@ others of `docs/formal` are.
 | `GroupMemberNumbers_by_chance.cfg`, `_counts_near_quiet` | Violates: a life that begins near a number that is held, and a node of two counts near one another that says nothing at one (section 3). |
 | `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
 | `GroupMemberKnowledge_live_strays*.cfg`, `_live_ghosts.cfg` | A word heard by another address than its member was met at last: one of this life, and one of the life before. |
+| `GroupMemberKnowledge_live_turns.cfg`, `_live_turns_deaf.cfg` | A member that counts apart at each of two addresses, as one of zenoh with two links to the group: the numbers each of its JOINs goes on from are those of its own address; `_deaf` where no subscriber hears tokens till one begins. |
 | `GroupMemberKnowledge_live_unkeyed.cfg`, `_live_beside.cfg` | A token on a key whose number was not heard, and a number missing of a channel no token goes by. |
 | `GroupMemberKnowledge_live_began*.cfg`, `_began_alike.cfg` | A life that says as it begins that what was heard before is over, in one datagram with its first JOIN: heard in its turn, late or not at all; `_alike` where its first number follows the last one heard. |
 | `GroupMemberKnowledge_live_rejoin*.cfg` | A member that is cut off and joins again in the life it was in; `_lives` beside one that starts anew. |
@@ -68,6 +69,7 @@ Of one member (`GroupMemberKnowledge`):
 | `StoodTrusted` | one that was there before the session is asked for no token nobody wants | the same (`AskedForCause`) |
 | `OnceMet` | a node met is asked once, behind its JOIN, whatever answer was on its way | the end of an answer whose tokens came ahead of the JOIN taken for a whole one (`Returns`) |
 | `DoubtAsked` | a life that was doubted and goes on is asked | a token whose word was read as the other life's missing for good (`Returns`) |
+| `RestSettles` | and once an answer ended, though it was for no token, as that is all a session none of whose subscribers hears tokens asks for; what may be missing of them stays known for the one that will hear | the member asked again behind each of its JOINs, where it counts apart at each of two addresses (`Rests`) |
 | `HoleUnsures` | a hole leaves no line sure, whatever ask is due | a line sure that its node ended (`SureHeld`) |
 | `OwedAsked` | the answer owed to a subscriber is asked for as it does not end | the token missing for good, the subscriber's ask lost (`Returns`) |
 | `OneAwaited` | and at once where another subscriber asks beside it, as an end does not say whose ask it is of | the token of the one told to nobody, the end for the other taken for both (`WantedHeld`) |

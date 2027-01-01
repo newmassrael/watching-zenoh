@@ -19,6 +19,7 @@
         "StoodTrusted": "TRUE",
         "OnceMet": "TRUE",
         "DoubtAsked": "TRUE",
+        "RestSettles": "TRUE",
         "HoleUnsures": "TRUE",
         "OwedAsked": "TRUE",
         "OneAwaited": "TRUE",
@@ -139,6 +140,16 @@
         },
         {
           "config": "GroupMemberKnowledge_live_paths_life.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_turns.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_turns_deaf.cfg",
           "expect": "holds",
           "states": 1
         },
@@ -408,6 +419,14 @@
           "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
         },
         {
+          "config": "GroupMemberKnowledge_without_rest_settles.cfg",
+          "expect": "violates",
+          "property": "Rests",
+          "without": "RestSettles",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: it says nothing of how often a member is asked"
+        },
+        {
           "config": "GroupMemberKnowledge_without_hole_unsures.cfg",
           "expect": "violates",
           "invariant": "SureHeld",
@@ -639,8 +658,7 @@
           "expect": "violates",
           "invariant": "NoneCut",
           "without": "OursAnywhere",
-          "promise": "kept",
-          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+          "promise": "broken"
         },
         {
           "config": "GroupMemberKnowledge_without_unread_asked.cfg",
@@ -701,6 +719,7 @@
         "StoodTrusted": "TRUE",
         "OnceMet": "TRUE",
         "DoubtAsked": "TRUE",
+        "RestSettles": "TRUE",
         "HoleUnsures": "TRUE",
         "OwedAsked": "TRUE",
         "OneAwaited": "TRUE",
@@ -792,6 +811,11 @@
         },
         {
           "config": "GroupMemberAsChart_late_paths.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberAsChart_turns.cfg",
           "expect": "holds",
           "states": 1
         },
@@ -957,6 +981,12 @@
           "expect": "violates",
           "property": "AsTheChart",
           "without": "DoubtAsked"
+        },
+        {
+          "config": "GroupMemberAsChart_without_rest_settles.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "RestSettles"
         },
         {
           "config": "GroupMemberAsChart_without_hole_unsures.cfg",
