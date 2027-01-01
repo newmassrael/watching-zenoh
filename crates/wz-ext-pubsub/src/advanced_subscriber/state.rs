@@ -1077,6 +1077,19 @@ impl Marks {
     }
 }
 
+/// What an answer to a get says of itself before its sample is read ([`State::note_answer`]).
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+pub(super) struct AnswerOf<'a> {
+    /// It is to a get of a source's own, not of every publisher's history.
+    pub(super) own: bool,
+    /// What was lost before it.
+    pub(super) lost: wz_session_core::reply_sink::LostBefore,
+    /// The node that answers.
+    pub(super) node: Option<&'a [u8]>,
+    /// The node that stamped its sample, one that says no number.
+    pub(super) stamper: Option<&'a [u8]>,
+}
+
 /// What came of the nodes that owe a history the end of their answers, by what may tell what is missing of
 /// it: the last of these that is so of a source of theirs.
 #[cfg(feature = "engine-host")]
@@ -1230,6 +1243,11 @@ impl SourceState {
     /// asked again.
     #[cfg(feature = "advanced-recovery")]
     const JOB: Marks = Marks(1);
+    /// An answer to every publisher's history brought a sample of this timestamped source from another node
+    /// than the one that stamps its samples: what that one loses may be of this source too. A mark of the
+    /// numbered sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BY_ANOTHER: Marks = Self::JOB;
     /// The last recovery get of this sequenced source asked for a hole whole: one with no bound of its
     /// own, asked while a later sample was held, so all of the hole was put by then. Not once what is
     /// held went on ([`Self::unasked`]).
@@ -5354,7 +5372,7 @@ impl State {
                         back.let_go_notes(state.noted());
                     }
                 }
-                if state.marks.has(SourceState::JOB) {
+                if matches!(source, SourceKey::Sequenced(_)) && state.marks.has(SourceState::JOB) {
                     out.stop_job(tag);
                 }
             }
@@ -6620,19 +6638,66 @@ impl State {
         asked
     }
 
-    /// An answer to a get is about to be walked: whether that is a source's `own`, not of every publisher's
-    /// history, and whether something the get is asked for was lost since its answer before (`lost`), or was
-    /// not given with an error said of it (`refused`). The loss stays until a sample comes, as an answer may
-    /// bring none.
+    /// An answer to a get is about to be walked, `of` what it says: whether something the get is asked for was
+    /// lost since its answer before, or was not given with an error said of it (`refused`). The loss stays
+    /// until a sample comes, as an answer may bring none.
+    ///
+    /// What one node lost of every publisher's history is of the sources that node answers for alone
+    /// ([`Self::lost_of_node`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn note_answer(&mut self, own: bool, lost: bool, refused: bool) {
-        self.losses.set(Self::OWN, own);
+    pub(super) fn note_answer(&mut self, of: AnswerOf<'_>, refused: bool) {
+        use wz_session_core::reply_sink::LostBefore;
+        self.losses.set(Self::OWN, of.own);
         if refused {
             self.losses.set(Self::REFUSED, true);
         }
+        let (lost, loss) = match (of.lost, of.node) {
+            (LostBefore::OfResponder, Some(node)) if !of.own => {
+                self.lost_of_node(node);
+                (false, Self::LOSS)
+            }
+            (lost, _) if of.own => (lost != LostBefore::Nothing, Self::OWN_LOSS),
+            (lost, _) => (lost != LostBefore::Nothing, Self::LOSS),
+        };
         if lost || refused {
-            self.losses
-                .set(if own { Self::OWN_LOSS } else { Self::LOSS }, true);
+            self.losses.set(loss, true);
+        }
+        let Some(stamper) = of.stamper.and_then(TimestampZid::new) else {
+            return;
+        };
+        let by_another = (of.node)
+            .is_none_or(|node| !wz_session_core::peer_target::names_node(stamper.as_slice(), node));
+        let lost = self.losses.has(Self::LOST);
+        if let Some((_, state)) =
+            (self.sources.get_mut(&SourceKey::Timestamped(stamper))).filter(|_| by_another)
+        {
+            // What that one lost before of it was told of no source that it was not known to answer for.
+            if !state.marks.has(SourceState::BY_ANOTHER) {
+                state.marks.set(SourceState::BY_ANOTHER, true);
+                if lost {
+                    state.links.set(SourceState::LOST, true);
+                }
+            }
+        }
+    }
+
+    /// Something the node `node` answers every publisher's history with was lost: it may be of each source
+    /// whose samples that node stamps, and of each another node than its own brought a sample of
+    /// ([`SourceState::BY_ANOTHER`]), until an answer brings the next of that one. A source with numbers may
+    /// be any node's.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[cold]
+    #[inline(never)]
+    fn lost_of_node(&mut self, node: &[u8]) {
+        self.losses.set(Self::LOST, true);
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if matches!(source, SourceKey::Sequenced(_))
+                || state.marks.has(SourceState::BY_ANOTHER)
+                || wz_session_core::peer_target::names_node(source.node(), node)
+            {
+                state.links.set(SourceState::LOST, true);
+            }
         }
     }
 

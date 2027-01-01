@@ -28,7 +28,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
-use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::reply_sink::{LostBefore, ReplyRef};
 use wz_session_core::row_callback::EntityCallback;
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint};
 use wz_session_core::serde_codec::z_serialize;
@@ -403,6 +403,11 @@ impl Script {
     /// [`Self::reply`], where a message of the node was lost since the reply before (`after_loss`).
     fn reply_after(&self, get: usize, reply: &InboundReply, after_loss: bool) {
         let callback = self.calling(get, 0);
+        let after_loss = if after_loss {
+            LostBefore::OfAny
+        } else {
+            LostBefore::Nothing
+        };
         callback.call(&ReplyRef {
             after_loss,
             ..reply.record()

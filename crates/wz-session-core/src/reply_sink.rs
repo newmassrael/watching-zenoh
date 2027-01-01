@@ -54,6 +54,19 @@ pub enum ReplyKind {
     Err,
 }
 
+/// What was lost of the nodes a get is asked of before a reply of it (`ReplyRef::after_loss`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LostBefore {
+    /// Nothing, since the get's reply before it.
+    #[default]
+    Nothing,
+    /// A message of one node or another, since the get's reply before it: which one's is not known.
+    OfAny,
+    /// A message of the node that answers with this one, since that node's reply before it, and nothing
+    /// that may be another's.
+    OfResponder,
+}
+
 /// A reply to a get, as one value: zenoh-pico's `_z_reply_data_t`
 /// (`vendor/zenoh-pico/include/zenoh-pico/net/reply.h` @ `typedef struct _z_reply_data_t {`), the
 /// sample or the error with the id of the node that answered.
@@ -97,7 +110,7 @@ pub struct ReplyRef<'a> {
     /// Whether a message of a node its get is asked of was lost since the get's reply before it, as the
     /// link it came by tells: a reply that message may have been comes before this one.
     #[cfg(feature = "reply-loss-marks")]
-    pub after_loss: bool,
+    pub after_loss: LostBefore,
     /// The node and the entity that answered, as the Response's responder extension names them:
     /// the zid's bytes and the entity id, what upstream hands an application as
     /// `Reply::replier_id`.
@@ -158,7 +171,7 @@ impl<'a> ReplyRef<'a> {
             #[cfg(feature = "storage-profile")]
             qos: None,
             #[cfg(feature = "reply-loss-marks")]
-            after_loss: false,
+            after_loss: LostBefore::Nothing,
             responder: None,
             #[cfg(feature = "alloc")]
             payload_shared: None,

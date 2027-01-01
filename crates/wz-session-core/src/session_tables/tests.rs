@@ -5911,7 +5911,7 @@ fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
                 named,
                 GetKind::Query,
                 ASKED_AT,
-                None,
+                (None, 0),
                 &reply,
                 &mut taken,
             ) {
@@ -6606,7 +6606,7 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
     };
     let admit_of = |tables: &mut LatchedTables, face, taken: &mut Taken| {
         let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
-        tables.admit_reply_placed(get, GetKind::Query, face, None, &reply, taken)
+        tables.admit_reply_placed(get, GetKind::Query, face, (None, 0), &reply, taken)
     };
     for (kind, at) in [
         (GetKind::Snapshot, ASKED_AT),
@@ -6716,7 +6716,7 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
 #[cfg(feature = "reply-loss-marks")]
 #[test]
 fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
-    use crate::reply_sink::{ReplyKind, ReplyRef};
+    use crate::reply_sink::{LostBefore, ReplyKind, ReplyRef};
     if !MAY_TELL_CUT {
         return;
     }
@@ -6729,6 +6729,7 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     };
     let get = tables.begin_get(ask, latched(1)).unwrap().handle;
     assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let none = LostBefore::Nothing;
     let admit = |tables: &mut LatchedTables| {
         let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
         tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply)
@@ -6739,20 +6740,24 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     };
     let running = passed(&mut tables);
     // SAFETY: the tables are not moved while a call runs, here and below.
-    assert!(!unsafe { running.row() }.after_loss(), "CONTROL: none lost");
-    tables.miss_replies(ASKED_AT, None, 0);
+    assert_eq!(unsafe { running.row() }.after_loss(), none, "CONTROL");
+    tables.miss_replies(ASKED_AT, None, 0, true);
     for _ in 0..2 {
         assert!(matches!(admit(&mut tables), ReplyAdmitted::Held));
     }
     // SAFETY: as above.
-    assert!(!unsafe { running.row() }.after_loss(), "it came before");
+    assert_eq!(
+        unsafe { running.row() }.after_loss(),
+        none,
+        "it came before"
+    );
     // SAFETY: as above.
     let _ = unsafe { running.finish() };
     let mut said = Vec::new();
     while let Some(waited) = tables.take_waiting() {
         // SAFETY: as above, and the rows lent are read no more past their giving back.
         unsafe {
-            assert!(!waited.call.row().after_loss());
+            assert_eq!(waited.call.row().after_loss(), none);
             waited
                 .held
                 .each(|reply| said.push(reply.record(0).after_loss));
@@ -6760,9 +6765,10 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
             waited.held.give_back();
         }
     }
-    assert_eq!(said, [true, false], "the one after the loss alone");
-    tables.miss_replies(ASKED_AT, None, 0);
-    for after in [true, false] {
+    let any = LostBefore::OfAny;
+    assert_eq!(said, [any, none], "the one after the loss alone");
+    tables.miss_replies(ASKED_AT, None, 0, true);
+    for after in [any, none] {
         let call = passed(&mut tables);
         // SAFETY: as above.
         unsafe {
@@ -7521,10 +7527,10 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
         (begin(2, ASKED_AT + 1), ASKED_AT + 1),
         (begin(3, ASKED_AT), ASKED_AT),
     ];
-    tables.miss_replies(ASKED_AT, None, 0);
+    tables.miss_replies(ASKED_AT, None, 0, true);
     let told = gets.map(|(get, at)| {
         assert_eq!(tables.answer_leg(get, at), Some(LegEnded::Over));
-        tables.miss_replies(at, None, 0);
+        tables.miss_replies(at, None, 0, true);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
             .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
@@ -7570,7 +7576,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
         tables.end_member(get, ASKED_AT, ENDS);
         assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
         let after = begin(&mut tables, 2, &[ENDS, OWES, COMES]);
-        tables.miss_replies(ASKED_AT, None, loses);
+        tables.miss_replies(ASKED_AT, None, loses, true);
         let cut = [get, after].map(|get| {
             let row = tables.kept_pending_get(get).expect("the get stands");
             row.over() == GetFate::Holed
@@ -19951,7 +19957,7 @@ fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
     let other: &[u8] = &[0xb0];
     let admitted = |tables: &mut SessionTables<Calls, Built>, member: Option<&[u8]>| {
         matches!(
-            tables.admit_reply_from(get, GetKind::Query, ASKED_AT, member, &reply),
+            tables.admit_reply_from(get, GetKind::Query, ASKED_AT, (member, 0), &reply),
             ReplyAdmitted::Passed(_)
         )
     };
