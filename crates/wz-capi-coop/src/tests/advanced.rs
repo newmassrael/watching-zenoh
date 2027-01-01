@@ -2301,9 +2301,10 @@ fn a_loss_of_one_publishers_history_is_not_counted_of_anothers() {
 
 /// As many publishers of one key as a get names samples of, and more: each value that comes is handed on,
 /// and none that does not come is silent, whether a group loses some of their answers or a full socket all
-/// that is past its room. A loss names no node, so what came first of one behind another's loss may have
-/// lost some before it: one may be counted though all came. Turned red by one of them left out of what is
-/// counted, or by a value lost for one the get has no room to name.
+/// that is past its room. What a group lost is told of the publisher that sent it, so where all came none is
+/// counted; one may be where the last answers of a full socket, or one of several histories out at once,
+/// lost some again. Turned red by one of them left out of what is counted, by a value lost for one the get
+/// has no room to name, or by a loss told of every publisher.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2345,7 +2346,11 @@ fn the_histories_of_many_publishers_never_come_short_silently() {
                     heard.len()
                 );
                 assert!(whole || full, "{run}");
-                assert!(lost == 1 || whole && lost == 0, "{run}: {lost}");
+                let estimates = full || detects;
+                assert!(
+                    lost == u64::from(!whole) || estimates && lost == 1,
+                    "{run}: {lost}"
+                );
             }
         }
     }
