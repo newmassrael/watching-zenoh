@@ -27263,13 +27263,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     ))]
     pub(crate) fn keeps_an_answer(&self) -> bool {
+        self.keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer)
+    }
+
+    /// Whether a link of the session keeps a chain under a name `of` answers for.
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(
+            wz_request_waits,
+            all(
+                wz_owes_answers,
+                any(
+                    wz_runtime_link_owes,
+                    all(feature = "replay-cache", feature = "link-facts")
+                )
+            )
+        )
+    ))]
+    pub(crate) fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
         self.direct.slots().flatten().any(|face| {
             let turn = self.place_turn();
             let mut send = face.site.hold_send_under(turn.key().waiting(Waiter::Link));
             let tx = send.as_mut().and_then(|send| send.tx());
             matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
                 .actions
-                .keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer))
+                .keeps_chain_of(of))
         })
     }
 
