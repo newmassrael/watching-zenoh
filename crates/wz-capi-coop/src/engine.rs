@@ -24239,6 +24239,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "threads"
             ),
             all(
+                wz_lays_on_groups,
+                not(wz_put_marks),
+                feature = "lease-beside-read",
+                feature = "link-facts",
+                feature = "listen",
+                feature = "liveliness",
+                feature = "model",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            ),
+            all(
                 feature = "std",
                 feature = "listen",
                 feature = "query",
