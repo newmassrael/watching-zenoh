@@ -6971,20 +6971,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const BESIDE: ExprId = 31;
         let told =
             |row: &KeyexprRow<'_, P::Key, P::KeyLen>| row.told() && face.hears(row.told_on());
-        let asked = keyexpr_row_by_id(self.keyexprs(), number).filter(|(_, row)| told(row));
-        let Some((_, asked)) = asked else {
-            return false;
-        };
-        if !say(number, asked.key()) {
-            return true;
-        }
-        for (_, row) in self.keyexpr_rows() {
-            let past = row.id().saturating_sub(number);
-            if (1..=BESIDE).contains(&past) && told(&row) && !say(row.id(), row.key()) {
+        // The one asked for before the rest, which are not said where it stands for none.
+        let mut stands = false;
+        for asked in [true, false] {
+            for (_, row) in self.keyexpr_rows() {
+                let past = row.id().checked_sub(number).filter(|past| *past <= BESIDE);
+                if past.is_some_and(|past| (past == 0) == asked) && told(&row) {
+                    stands = true;
+                    if !say(row.id(), row.key()) {
+                        return true;
+                    }
+                }
+            }
+            if !stands {
                 break;
             }
         }
-        true
+        stands
     }
 
     /// The form of an entity's key whose wire names the declaration `mapping_id` (`0` for none):
@@ -9266,7 +9269,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
-        self.admit_reply_placed(handle, answers, at, None, reply, &mut None)
+        self.admit_reply_placed(handle, answers, at, (None, 0), reply, &mut None)
     }
 
     /// Take what an answer of the kind `answers` names that comes from the face at place `at` to the get
@@ -9368,18 +9371,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::admit_reply`] of a reply that came from `member`, the member of the group whose
     /// face is at place `at` that sent it, by the id its JOIN gave; `None` where the engine
-    /// names none. A get narrowed to one node ([`Self::admit_answers_only_of`]) takes only that
-    /// member's replies.
-    #[cfg(all(feature = "storage-profile", feature = "addressed-gets"))]
+    /// names none, and the tag its records are handed under, 0 for a link's peer. A get narrowed to one
+    /// node (`Self::admit_answers_only_of`) takes only that member's replies.
+    #[cfg(feature = "storage-profile")]
     pub fn admit_reply_from(
         &mut self,
         handle: PendingGetHandle,
         answers: GetKind,
         at: usize,
-        member: Option<&[u8]>,
+        from: (Option<&[u8]>, u64),
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
-        self.admit_reply_placed(handle, answers, at, member, reply, &mut None)
+        self.admit_reply_placed(handle, answers, at, from, reply, &mut None)
     }
 
     /// [`Self::admit_reply_from`] of a reply that holds `taken`, where it does
@@ -9391,7 +9394,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: PendingGetHandle,
         answers: GetKind,
         at: usize,
-        member: Option<&[u8]>,
+        (member, sender): (Option<&[u8]>, u64),
         reply: &crate::reply_sink::ReplyRef<'_>,
         taken: &mut Option<Reserved<RowCall<PendingGet<F, P>>>>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
@@ -9410,7 +9413,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return match self.narrow_get_of(handle) {
                 Some(get) if answers == GetKind::Query => {
-                    self.admit_reply_placed(get, answers, at, member, reply, taken)
+                    self.admit_reply_placed(get, answers, at, (member, sender), reply, taken)
                 }
                 _ => ReplyAdmitted::Dropped,
             };
@@ -9441,7 +9444,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | crate::reply_hold::Consolidated::Refused(_) => {
                 // The calls of one get never overlap: a reply let through beside one waits for its
                 // end, behind those that wait already ([`Self::take_waiting`]).
-                let after_loss = row.passes_loss();
+                let its = member
+                    .zip(reply.sample_node())
+                    .map(|(member, node)| crate::peer_target::names_node(node, member));
+                let after_loss = row.passes_loss(at, sender, its);
                 if <F::Latch as RowLatch>::OTHER_THREADS {
                     let mut place = match taken.take() {
                         Some(Reserved::Call(call)) => {
@@ -9574,8 +9580,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Messages of the face at place `at`, of `member` of a group there where the engine names one,
-    /// whose records are handed under the tag `sender` (0 for a link's peer), were lost, and nothing
-    /// says what they were
+    /// whose records are handed under the tag `sender` (0 for a link's peer) and whose node stands at no
+    /// other address there where it is `alone`, were lost, and nothing says what they were
     /// ([`IterationEvent::AnswersMissed`](crate::driver_loop::IterationEvent)): every standing get
     /// that peer still owes an answer is told at its end that its answer may be cut
     /// ([`GetFate::Holed`]). One whose Final the peer said (`Self::end_member`), or that was asked
@@ -9583,11 +9589,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
-    pub fn miss_replies(&self, at: usize, member: Option<&[u8]>, sender: u64) {
+    pub fn miss_replies(&mut self, at: usize, member: Option<&[u8]>, sender: u64, alone: bool) {
         let mut cursor = 0;
-        while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.owes_from(at, sender) && row.answered_by(member) {
-                row.cut(GetFate::Holed);
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if !row.owes_from(at, sender) || !row.answered_by(member) {
+                continue;
+            }
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                row.lose_reply(at, sender, alone);
             }
         }
     }
@@ -9801,6 +9810,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             return Some(LegEnded::Owed);
         }
+        #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+        row.joins_losses(None);
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -9841,6 +9852,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(row) = self.kept_pending_get_mut(handle).filter(|_| owed) {
             for sender in members {
                 let _ = row.owed.set_member(at, sender, true);
+            }
+            // A token that answers a snapshot is admitted under no member's tag.
+            #[cfg(feature = "reply-loss-marks")]
+            if row.is_query() {
+                row.owed.mark_losses(at);
             }
         }
         owed
@@ -10156,6 +10172,53 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_none_or(|row| row.owed.set_member(at, sender, false) != Some(false))
     }
 
+    /// The node of the group at place `at` whose records are handed under the tag `sender` began again, or,
+    /// where it `may_go_on`, may have, or opened its transport anew at another address: a snapshot asked
+    /// of it before is asked of it once more ([`Self::next_asked_again`]) and goes on owed, whether one
+    /// does. A query is not, as a queryable would answer it twice: the node owes it nothing but where it
+    /// may go on ([`Self::member_left`]).
+    #[cfg(feature = "session-multicast")]
+    #[cold]
+    pub fn member_began_anew(&mut self, at: usize, sender: u64, may_go_on: bool) -> bool {
+        use crate::get_legs::LegColumn;
+        let (mut cursor, mut asks) = (0, false);
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            let again = (self.kept_pending_get_mut(handle))
+                .is_some_and(|row| row.stands_as_snapshot() && row.owed.came_again(at, sender));
+            if !again && !may_go_on {
+                let _ = self.end_member(handle, at, sender);
+            }
+            asks |= again;
+        }
+        asks
+    }
+
+    /// The next snapshot at or after `cursor` that a member of the group at place `at` owed its answer to
+    /// as it came again, and that the group owes yet: what the group is asked for once more, by the same
+    /// Interest. The cursor moves past it.
+    #[cfg(all(feature = "session-multicast", feature = "liveliness-get"))]
+    #[cold]
+    pub fn next_asked_again(&self, at: usize, cursor: &mut usize) -> Option<&PendingGet<F, P>> {
+        use crate::get_legs::LegColumn;
+        while let Some((_, row)) = self.next_kept_pending_get(cursor) {
+            if row.stands_as_snapshot() && row.owed.asks_again(at) {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    /// Whether the member of the group at place `at` tagged `sender` owes the snapshot `handle` names no
+    /// answer though it is asked for one more ([`Self::next_asked_again`]): what it says of it then it said
+    /// before, or was not asked.
+    #[cfg(all(feature = "session-multicast", feature = "liveliness-get"))]
+    pub fn said_already(&self, handle: PendingGetHandle, at: usize, sender: u64) -> bool {
+        use crate::get_legs::LegColumn;
+        self.kept_pending_get(handle).is_some_and(|row| {
+            row.owed.asks_again(at) && row.owed.member_owes(at, sender) == Some(false)
+        })
+    }
+
     /// The member of the group at place `at` whose records were handed under the tag `sender` left it,
     /// and says no Final there: whoever is met in its row next owes none of the gets asked before.
     /// What the group owes them without it is [`Self::end_left`]'s.
@@ -10288,6 +10351,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if row.fate() != GetFate::Standing {
             return false;
         }
+        #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
+        row.joins_losses(None);
         row.give_fate(over(row));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -10431,7 +10496,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let row = self.kept_pending_get(handle)?;
             row.held.set(chain);
             // Each reply that waited says so of itself.
-            row.hands_after_loss(false);
+            row.hands_after_loss(crate::reply_sink::LostBefore::Nothing);
             let call = row.begin()?;
             return Some(WaitingReplies { handle, held, call });
         }

@@ -268,6 +268,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_windows_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
@@ -761,6 +762,16 @@ fn main() {
     if one_link || in_place {
         println!("cargo:rustc-cfg=wz_links_wait");
     }
+    // Where a put's sends end in their call on more than one link, each waits for its link's room in
+    // turn, and one that may be dropped has for the next what is left of its one wait
+    // (`SendWait::left_in_turn`).
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_in_turn)");
+    if pushes
+        && in_place
+        && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_MULTICAST_BESIDE_UNICAST"))
+    {
+        println!("cargo:rustc-cfg=wz_waits_in_turn");
+    }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
     // can take the room the wait is for: a read task beside the program's calls, in every form of
@@ -861,6 +872,11 @@ fn main() {
     let send_waits = (send_legs || plans) && !in_place;
     if send_waits {
         println!("cargo:rustc-cfg=wz_send_waits");
+    }
+    // What a batch window holds waits so too for the room its link refused it
+    // (`Session::end_windows`). A link that waits in its call waits for that batch there.
+    if send_waits && !one_link {
+        println!("cargo:rustc-cfg=wz_windows_wait");
     }
     // A face's link lent with its place waited for (`DirectRow::lend_actions`): by a send written
     // after its take, a plan or the router, and by an order to close and a reading of the counts.
@@ -1367,6 +1383,20 @@ fn main() {
             .any(set));
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
+    }
+    // A new link's sends stand behind the tokens its peer is to be told (`Replay::tokens_first`): one
+    // that hears a put before the token of its publisher holds that publisher for one it knows
+    // nothing of, and asks it for no history. Where a put comes back for what it found no room for.
+    println!("cargo:rustc-check-cfg=cfg(wz_tokens_first)");
+    let tokens_first = set("CARGO_FEATURE_LIVELINESS") && send_waits && !one_link && !told_at_once;
+    if tokens_first {
+        println!("cargo:rustc-cfg=wz_tokens_first");
+    }
+    // A face's sends stand behind something its peer is told first (`Replays::sends_first_at`): the
+    // tokens, or the topology list of a session that gossips.
+    println!("cargo:rustc-check-cfg=cfg(wz_holds_sends)");
+    if tokens_first || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {
+        println!("cargo:rustc-cfg=wz_holds_sends");
     }
     // A link that owes its peer the end of the declarations it was told as it came up
     // (`wz_initial_final`) begins no chain of fragments before it: a send of one waits with nothing

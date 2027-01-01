@@ -80,7 +80,7 @@ typedef uint8_t zext_e2e_status_t;
 #define ZEXT_E2E_NO_NEW_DATA ((zext_e2e_status_t)7)
 
 /* The bits of a verdict's failed. */
-typedef uint8_t zext_e2e_failed_t;
+typedef uint16_t zext_e2e_failed_t;
 #define ZEXT_E2E_FAILED_CRC ((zext_e2e_failed_t)1)
 /* the identifier is not the expected one */
 #define ZEXT_E2E_FAILED_IDENT ((zext_e2e_failed_t)2)
@@ -105,7 +105,7 @@ typedef uint8_t zext_e2e_unslotted_t;
 
 /* The bits of a verdict's has: which of its numbers hold a value (0
  * otherwise). */
-typedef uint8_t zext_e2e_has_t;
+typedef uint16_t zext_e2e_has_t;
 #define ZEXT_E2E_HAS_COUNTER ((zext_e2e_has_t)1)
 #define ZEXT_E2E_HAS_STEP ((zext_e2e_has_t)2)
 #define ZEXT_E2E_HAS_KIND ((zext_e2e_has_t)4)
@@ -139,13 +139,13 @@ typedef uint8_t zext_e2e_has_t;
  * marked present again, which counts their deadlines from that moment. The
  * sender is a number of the program's own, given with each stream.
  *
- * STORAGE. The table is the program's: an array of zext_stream_slot_t, one
- * per stream, and under the build's e2e-supervision-notify policy last-value a
- * byte area of one cell per slot, where the last payload of each stream is
- * kept for the loss to hand back. The supervisor writes both when it is made
- * and owns them until it is dropped. The slots are at most the process's
- * E2E_SUPERVISED_STREAMS (zext_runtime_limits_apply_document), itself at most
- * the build's: a longer array is refused when it is given.
+ * STORAGE. The table lies in storage of the program's (STORAGE OF THE
+ * PROGRAM'S in zext.h): one row per stream, and under the build's
+ * e2e-supervision-notify policy last-value one cell per stream, where its last
+ * payload is kept for the loss to hand back. The supervisor owns it until it is
+ * dropped. The streams are at most the process's E2E_SUPERVISED_STREAMS
+ * (zext_runtime_limits_apply_document), itself at most the build's: a longer
+ * table is refused when it is asked for.
  *
  * TIME is milliseconds in 32 bits that wrap, which the library derives from
  * the program's time base given at creation (zext/node.h), or reads from its
@@ -174,27 +174,20 @@ typedef uint8_t zext_e2e_has_t;
  * @arm-end
  */
 
-/* One row of the program's table, owned by the supervisor while it lives. Its
- * size is fixed with this header, as an array of rows the program allocates
- * is strided by it: a library that needs more per row takes a new type. */
-typedef struct zext_stream_slot_t {
-  uint32_t _opaque[5];
-} zext_stream_slot_t;
-
 /* One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a
  * 32-bit one, with no padding. It and the value it points to are valid only for the call. */
 typedef struct zext_stream_loss_t {
   size_t struct_size;   /* the bytes the library filled (THE STRUCTS A
                            CALLBACK IS HANDED, at zext_declaration_event_t in
                            routing.h) */
+  const uint8_t *value; /* under last-value the stream's last payload; NULL
+                           under status-only or when none was kept */
+  size_t value_len;
   uint32_t stream;      /* the number zext_stream_supervisor_add gave it */
   uint32_t sender;      /* the sender it was added with */
   uint8_t errors;       /* the stream's error count, this loss included */
   uint8_t node_errors;  /* the node's error count, this loss included */
-  uint8_t reserved[sizeof(size_t) - 2]; /* zero; value at one word */
-  const uint8_t *value; /* under last-value the stream's last payload; NULL
-                           under status-only or when none was kept */
-  size_t value_len;
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_stream_loss_t;
 
 typedef struct zext_owned_stream_supervisor_t {
@@ -207,25 +200,37 @@ typedef struct zext_moved_stream_supervisor_t {
   zext_owned_stream_supervisor_t _this;
 } zext_moved_stream_supervisor_t;
 
-/* A supervisor of no stream yet over slot_count rows at slots and, under
- * last-value, slot_count cells of value_cell bytes at values (not read under
- * status-only, where it may be NULL). It reads the time of time_base, which it
+/* The storage a supervisor of slot_count streams takes, wherever it begins,
+ * written to out (0 on every error); under last-value with a cell of value_cell
+ * bytes for each stream's last payload (not read under status-only). Z_OK;
+ * ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a slot_count of 0 or past 2^32 - 1,
+ * and under last-value for such a value_cell; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for
+ * a size past what an object may take.
+ * Since revision @abi-revision(supervisor-storage-told-its-length). */
+#if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_storage_size(
+    size_t slot_count, size_t value_cell, size_t *out);
+
+/* A supervisor of no stream yet, for slot_count streams, made in the len bytes
+ * at storage, which may start at any address and hold anything, and are the
+ * program's again once the supervisor is dropped. value_cell is as for
+ * zext_stream_supervisor_storage_size. It reads the time of time_base, which it
  * holds until it is dropped, or the library's monotonic clock for a NULL one;
  * the start delay runs from its first poll. this_ holds the null state on
  * every error.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL this_ or slots, a NULL values under
- * last-value, or a dropped time base; ZEXT_ERR_UNSUPPORTED for a time base
- * in a build without the time base's functions; Z_EINVAL for a slot_count of 0
- * or past 2^32 - 1, a start delay past 2147483647, or under last-value a
- * value_cell of 0; ZEXT_ERR_OVERFLOW for a slot_count past the process's
- * E2E_SUPERVISED_STREAMS; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no
- * room for the supervisor. */
-#if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
-ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
-    zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
-    size_t slot_count, uint8_t *values, size_t value_cell,
-    uint32_t start_delay_ms, const zext_loaned_time_base_t *time_base);
+ * Z_OK; ZEXT_ERR_NULL for a NULL this_ or storage, or a dropped time base;
+ * ZEXT_ERR_UNSUPPORTED for a time base in a build without the time base's
+ * functions; Z_EINVAL for a slot_count or a value_cell
+ * zext_stream_supervisor_storage_size refuses, a len short of what it answers,
+ * or a start delay past 2147483647; ZEXT_ERR_OVERFLOW for a slot_count past the
+ * process's E2E_SUPERVISED_STREAMS; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap
+ * has no room for the supervisor.
+ * Since revision @abi-revision(supervisor-storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new_in(
+    zext_owned_stream_supervisor_t *this_, void *storage, size_t len,
+    size_t slot_count, size_t value_cell, uint32_t start_delay_ms,
+    const zext_loaned_time_base_t *time_base);
 
 /* Supervise a stream of period_ms that may miss factor periods, from sender,
  * and write its number to out_stream (which may be NULL). An awaited stream can
@@ -394,14 +399,11 @@ typedef struct zext_moved_e2e_sender_t {
  * zext_e2e_sender_options_default and changes what it needs. */
 typedef struct zext_e2e_sender_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t first_counter; /* the first frame of every stream carries it */
   size_t streams;         /* how many streams, at least 1 */
+  uint64_t first_counter; /* the first frame of every stream carries it */
   zext_e2e_rollover_t rollover; /* ZEXT_E2E_ROLLOVER_* */
   bool crc_cache;         /* keep each stream's last frame */
-  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
+  uint8_t reserved[6];    /* zero */
 } zext_e2e_sender_options_t;
 
 /* The parts of the profile's message cell one frame states for itself, in
@@ -473,7 +475,7 @@ zext_e2e_sender_protect(const zext_loaned_e2e_sender_t *this_, size_t stream,
  * cell cell gives, on the stream's one counter: the frame takes the stream's
  * next value whichever cell it carries. As zext_e2e_sender_protect, and also
  * ZEXT_ERR_NULL for a NULL cell; Z_EINVAL for a cell whose struct_size is
- * short of the struct, or a part the frame cannot state (one the profile's
+ * short of the base, or a part the frame cannot state (one the profile's
  * cell does not name, one derived from the node's address, a value that does
  * not fit its part), refusal saying why; ZEXT_ERR_UNSUPPORTED for a reserved
  * byte of cell set. Anything but Z_OK writes nothing to out and consumes no
@@ -524,16 +526,13 @@ typedef struct zext_moved_e2e_receiver_t {
  * zext_e2e_receiver_options_default and changes what it needs. */
 typedef struct zext_e2e_receiver_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
-                             0 for the profile's own */
   const uint64_t *senders; /* the bound list, BORROWED for the call */
   size_t senders_len;
   size_t streams;         /* streams, or sender slots, at least 1 */
+  uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
+                             0 for the profile's own */
   zext_e2e_keying_t keying; /* ZEXT_E2E_KEYING_* */
-  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
+  uint8_t reserved[7];    /* zero */
 } zext_e2e_receiver_options_t;
 
 /* One stream named by the program, the profile's gap. */
@@ -548,12 +547,18 @@ zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
  * the frame's first ones, before the header, and these are the rest. */
 typedef struct zext_e2e_verdict_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
+  size_t stream;     /* the stream or slot it was judged in */
+  size_t payload_offset;
+  size_t payload_len;
+  uint64_t counter;
+  uint64_t step;     /* from the stream's baseline */
+  uint64_t kind;     /* the message cell's parts */
+  uint64_t result;
+  uint64_t sender;
+  uint64_t silence_ms;
   zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
   zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
+  zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
   bool timeout;                   /* the stream is silent past the profile's
                                      timeout, this frame judged: never for one
                                      that ends the silence (_OK, _FIRST,
@@ -566,19 +571,7 @@ typedef struct zext_e2e_verdict_t {
                                      states no timeout */
   zext_e2e_unslotted_t unslotted; /* ZEXT_E2E_SLOTTED, _NOT_LISTED or
                                      _SLOTS_FULL */
-  uint8_t reserved[3];
-  uint64_t counter;
-  uint64_t step;     /* from the stream's baseline */
-  uint64_t kind;     /* the message cell's parts */
-  uint64_t result;
-  uint64_t sender;
-  uint64_t silence_ms;
-  size_t stream;     /* the stream or slot it was judged in */
-  size_t payload_offset;
-  size_t payload_len;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
-#endif
+  uint8_t reserved;
 } zext_e2e_verdict_t;
 
 /* The intact frames a receiver judged in no slot, by reason
@@ -632,7 +625,7 @@ zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
  * judges it; the identifier, the length and every other listed field or part
  * are judged as the receiver was made. As zext_e2e_receiver_judge, and also
  * ZEXT_ERR_NULL for a NULL cell; Z_EINVAL for a cell whose struct_size is
- * short of the struct, or a part the receiver cannot expect (one the
+ * short of the base, or a part the receiver cannot expect (one the
  * profile's cell does not name, one derived from the node's address, one no
  * field of judge.expect judges, a value that does not fit its part), out
  * zeroed and nothing moved; ZEXT_ERR_UNSUPPORTED for a reserved byte of cell
@@ -667,7 +660,7 @@ zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_,
 
 /* With e2e-sender-demux: how many frames were judged in no slot, by reason,
  * written to out (Z_OK; ZEXT_ERR_NULL for a NULL receiver or out; Z_EINVAL
- * for a struct_size short of the struct, nothing written then), and the
+ * for a struct_size short of the base, nothing written then), and the
  * sender a slot holds (false for a free slot or no such slot). */
 #if defined(ZEXT_FEATURE_E2E_SENDER_DEMUX) && ZEXT_FEATURE_E2E_SENDER_DEMUX == 1
 ZEXT_API z_result_t ZEXT_CALL
@@ -702,7 +695,7 @@ zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
  * ZEXT_ERR_NOT_FOUND for a sample of a key no protected message of the node
  * names, a delete, a frame of no stream of its message, a sample of a
  * session whose config states no zext/e2e and a clone of a sample, out
- * zeroed; Z_EINVAL for a struct_size short of the struct, nothing written
+ * zeroed; Z_EINVAL for a struct_size short of the base, nothing written
  * then; ZEXT_ERR_NULL for a NULL sample or out. Requires: config-e2e. */
 #if defined(ZEXT_FEATURE_CONFIG_E2E) && ZEXT_FEATURE_CONFIG_E2E == 1
 ZEXT_API z_result_t ZEXT_CALL
@@ -723,10 +716,12 @@ zext_session_get_stream_supervisor(const z_loaned_session_t *session);
 
 /* ================================================ pointer types of the functions */
 
-typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_new_t)(
-    zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
-    size_t slot_count, uint8_t *values, size_t value_cell,
-    uint32_t start_delay_ms, const zext_loaned_time_base_t *time_base);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_storage_size_t)(
+    size_t slot_count, size_t value_cell, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_new_in_t)(
+    zext_owned_stream_supervisor_t *this_, void *storage, size_t len,
+    size_t slot_count, size_t value_cell, uint32_t start_delay_ms,
+    const zext_loaned_time_base_t *time_base);
 typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_add_t)(
     zext_loaned_stream_supervisor_t *this_, uint32_t period_ms, uint16_t factor,
     uint32_t sender, bool awaited, uint32_t *out_stream);

@@ -473,17 +473,20 @@ mod tests {
         assert_eq!(again.group().port(), first.group().port());
     }
 
-    /// A join sends from a port the host chose unless its endpoint names one. Turned red by a joiner that
-    /// says so of a named port, whose session would begin with no Close where one before it sent from it,
-    /// or of none.
+    /// A join sends from a port the host chose unless its endpoint names one, which it says before the
+    /// host is asked, so what the host answers of a port the test holds is no part of this. Turned red
+    /// by a joiner that says so of a named port, whose session would begin with no Close where one
+    /// before it sent from it, or of none.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_join_says_whether_the_host_chose_the_port_it_sends_from() {
         let port = core::cell::Cell::new(None);
+        let held = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port of the loopback");
+        let held_at = held.local_addr().expect("the port the host gave").port();
         for (keys, new) in [
-            ("", true),
-            ("#bind=127.0.0.1:0", true),
-            ("#bind=127.0.0.1:47447", false),
+            (std::string::String::new(), true),
+            (std::string::String::from("#bind=127.0.0.1:0"), true),
+            (std::format!("#bind=127.0.0.1:{held_at}"), false),
         ] {
             let iface = if keys.is_empty() {
                 "#iface=lo"
@@ -492,9 +495,8 @@ mod tests {
             };
             let group = read(&std::format!("udp/224.0.0.1:0{keys}{iface}"));
             let joined = JoinedGroup::read(None, &port, []);
-            groups()
-                .join(&group, GroupOptions::default(), UNSIZED, &joined)
-                .expect("the group is joined on the loopback");
+            let answer = groups().join(&group, GroupOptions::default(), UNSIZED, &joined);
+            assert!(answer.is_ok() || !new, "{keys}: joined on the loopback");
             // A build that reads no key leaves every port to the host.
             let new = new || !cfg!(feature = "multicast-locator-keys");
             assert_eq!(joined.is_sent_from_new_port(), new, "{keys}");

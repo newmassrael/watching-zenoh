@@ -4,8 +4,8 @@
  *
  * zext/handles.h -- the forms every handle and callback shares: how the
  * library calls a program's callbacks, the closures it calls again and
- * again, the time base's types, and the generic zext_loan / zext_loan_mut /
- * zext_move / zext_drop.
+ * again, the types of the time base, of the entropy source and of the calendar
+ * clock, and the generic zext_loan / zext_loan_mut / zext_move / zext_drop.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -60,7 +60,9 @@ extern "C" {
  *   - just after the link came up, until the session has told the node there
  *     of all it has declared;
  *   - while the link has no room yet for a reply, or for the end of a query's
- *     replies, that the session has to send on it.
+ *     replies, that the session has to send on it, for as long as a message that
+ *     may not be dropped waits for the node there (block/wait_before_close,
+ *     zext/config.h).
  * What waits is kept in one fixed place of the session's. Once that is full the
  * oldest of what waits that is no query is handed before the queries it came
  * behind, as many as make room, so that two sessions that fill each other's
@@ -69,13 +71,18 @@ extern "C" {
  * sent before it; the program's log says when it first happens, and at each
  * doubling of the count. Only then may a program that answers from what its
  * subscriber was handed answer with a value the asking node wrote after it
- * asked. While its link is up the query is late and not lost, however long the
- * link has no room. Two sessions that ask each other more queries than that
- * place keeps, with no room left on the link either way, both stand still: the
- * link between them ends then, by its lease within two of them at the latest,
- * and every get that waited on it ends with it. A node
- * whose next write must never reach the answer writes once every reply of its
- * get has come. The queries of a group do not wait so.
+ * asked. A node whose next write must never reach the answer writes once every
+ * reply of its get has come. The queries of a group do not wait so.
+ * A node that took nothing for the whole of that wait is waited for no longer.
+ * Under a tx-expiry-keeps-session policy that is off, its link is closed. Under
+ * one that is on, which it is unless stated, the queries that wait are handed in
+ * their order with the link as full as before, and until that node takes
+ * something their answers wait for nothing: a reply the session has no place
+ * left to keep is refused, z_query_reply answers ZEXT_ERR_TRANSPORT_TX_FAILED
+ * (-100), and the get it was for ends with an error and then its end. Each get
+ * is ended once. The end of one get may then come after a reply to a later one:
+ * the order the ends of two gets come in is promised by neither this library nor
+ * zenoh-pico, which finds the get an end is for by its number.
  *
  * The library lets go of a callback once, after its last call has returned:
  * then its drop runs, and z_undeclare_subscriber returns after it, as
@@ -485,7 +492,7 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_closure_transfer_check_t)(
  *
  * The calls the program supplies. now_ns is required; drop may be NULL.
  * struct_size is sizeof(zext_time_base_t) as the program's header declares
- * it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its context
+ * it (THE SIZE OF A TABLE, at zext_transport_new_in). A vtable: its context
  * comes first, as the receiver. */
 typedef struct zext_time_base_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -494,22 +501,9 @@ typedef struct zext_time_base_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
-/* Where a time base lies: storage of the program's, which it gives
- * zext_time_base_new (zext/node.h). It is all zero when first given (a
- * static, or ZEXT_TIME_BASE_STORAGE_INIT), and the program never frees it nor
- * uses it for anything else while it runs: a session may read the time base
- * after its last reference went. Once the time base's drop(context) ran, the
- * program may give the storage to zext_time_base_new again. Its bytes are
- * the library's to write. The same size on every target. */
-#define ZEXT_TIME_BASE_STORAGE_SIZE 120
-typedef struct zext_time_base_storage_t {
-  uint64_t _opaque[ZEXT_TIME_BASE_STORAGE_SIZE / 8];
-} zext_time_base_storage_t;
-#define ZEXT_TIME_BASE_STORAGE_INIT {{0}}
-
-/* The handle of a time base the library holds, made by zext_time_base_new
- * (zext/node.h) from a zext_time_base_t: owned by the program until its
- * drop, lent to the functions that read its time. */
+/* The handle of a time base the library holds, made by
+ * zext_time_base_new_in (zext/node.h) from a zext_time_base_t: owned by the
+ * program until its drop, lent to the functions that read its time. */
 typedef struct zext_owned_time_base_t {
   void *_handle;
 } zext_owned_time_base_t;
@@ -527,7 +521,7 @@ typedef struct zext_moved_time_base_t {
  *
  * The calls the program supplies. fill is required; drop may be NULL.
  * struct_size is sizeof(zext_entropy_t) as the program's header declares it
- * (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its context comes
+ * (THE SIZE OF A TABLE, at zext_transport_new_in). A vtable: its context comes
  * first, as the receiver. */
 typedef struct zext_entropy_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -536,18 +530,8 @@ typedef struct zext_entropy_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_entropy_t;
 
-/* Where an entropy source lies: storage of the program's, which it gives
- * zext_entropy_new (zext/node.h) and keeps where it is, using it for nothing
- * else, until the source's drop(context) ran; from that call on it is the
- * program's again. Its bytes are the library's to write until then. The same
- * size on every target. */
-#define ZEXT_ENTROPY_STORAGE_SIZE 32
-typedef struct zext_entropy_storage_t {
-  uint64_t _opaque[ZEXT_ENTROPY_STORAGE_SIZE / 8];
-} zext_entropy_storage_t;
-
 /* The handle of an entropy source the library holds, made by
- * zext_entropy_new (zext/node.h) from a zext_entropy_t: owned by the program
+ * zext_entropy_new_in (zext/node.h) from a zext_entropy_t: owned by the program
  * until its drop, lent to the functions that draw from it. */
 typedef struct zext_owned_entropy_t {
   void *_handle;
@@ -558,6 +542,23 @@ typedef struct zext_loaned_entropy_t {
 typedef struct zext_moved_entropy_t {
   zext_owned_entropy_t _this;
 } zext_moved_entropy_t;
+
+/* ================================================ the calendar clock
+ *
+ * The time since an epoch a program supplies, where a function takes one: the
+ * clock it registers for the process (zext/node.h) and the one it gives a
+ * session's advanced publishers (zext/memory.h). */
+
+/* A clock the program registers (zext_clock_source_register): it reads the
+ * time since the Unix epoch as whole seconds and the nanoseconds within the
+ * second (below 1000000000). It answers Z_OK with both written, or any other
+ * code when the clock cannot say what time it is: not set, not yet
+ * synchronised, its bus silent. It is called from whichever thread stamps,
+ * possibly several at once and with no lock of the library held, and must be
+ * safe to call that way. Since revision @abi-revision(zext-final-form). */
+typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
+                                                uint32_t *nanos,
+                                                void *context);
 
 #ifdef __cplusplus
 }

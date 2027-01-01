@@ -62,7 +62,7 @@ static struct {
     z_owned_mutex_t lock;
     int count;
     uint8_t status[FRAMES];
-    uint8_t failed[FRAMES];
+    zext_e2e_failed_t failed[FRAMES];
     int payload_ok[FRAMES];
 } judged;
 

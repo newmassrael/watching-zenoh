@@ -3,7 +3,7 @@
 
 //! The calls that wait on the caller's thread, of a session the library drives and of a scout,
 //! measure what they wait for on the time base the program states
-//! (`wz_capi_c_config_time_base`).
+//! (`wz_capi_c_config_set_time_base`).
 //!
 //! The world's time is moved by the calls' own looks at it and by nothing else
 //! (`World::timed_by_looks`), so the time a call returned at says which clock it read: one that

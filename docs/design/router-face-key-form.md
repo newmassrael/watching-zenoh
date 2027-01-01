@@ -105,6 +105,16 @@ what it sends under `declared` is the literal. A router peer under `shared` is s
 (the module rule, `shared_key_ids.rs:32-33`), which is why `names_by_ids` folds the peer's role
 (`FaceIo::peer_whatami_wire`) in at `register`.
 
+**Which of the peer's ids are read in it** moves while the face is up, for a peer that announced no
+dictionary: it is read on its link's having lost nothing, and a number it used or a key it declared
+shows what it is. That judgement is the link's alone (`LinkKeys`). The router tells the link what the
+peer named and declared (`FaceIo::hear_number`, `FaceIo::hear_key_declared`), which the records of a
+router face reach no session to do, and takes the link's answer and the loss its receive tells of
+(`IterationEvent::KeyTable`) into one byte of the face, which every key is read by with no lock. Links joined to one face are read side
+by side: a number or a loss moves the byte only while the peer has shown nothing, and a declaration against
+the dictionary always. One case is the router's own: over a link that may lose a declaration it reads no
+number of a peer no one vouches for, where a session reads those of what the peer declares.
+
 **The read** is one new `FaceIo` method under `wz-router-core`'s `shared-key-ids`,
 `fn link_keys(&self) -> Option<LinkKeys>`: a copy of the link's `LinkKeys`
 (`SessionLinkActions::link_keys`), `None` while the face holds no link. `SessionFace`

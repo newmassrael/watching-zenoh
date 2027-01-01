@@ -2252,11 +2252,60 @@ fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() 
     }
 }
 
+/// The histories of several publishers of one key that number nothing, over a group that loses some of
+/// every member's datagrams: what comes whole counts none, and what does not counts one. A loss of one
+/// publisher's answer says nothing of another's, nor does one whose node answered whole at once leave the
+/// others' in doubt. Turned red by a loss taken for every member's, after which the next value of each is
+/// never known to be its neighbour's, or by what went on before the others taken for what is not known.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_loss_of_one_publishers_history_is_not_counted_of_anothers() {
+    let mut wrong = Vec::new();
+    // The seeds past the first are where one node's whole answer came before another's.
+    let cells: [(&[u8], u64, &[u64]); 5] = [
+        (&[1, 3], 5, &[0, 1, 2, 3, 4, 5, 6, 7]),
+        (&[1, 3], 10, &[0, 1, 2, 3, 4, 5, 6, 7, 21]),
+        (&[1, 3, 4, 5], 1, &[15]),
+        (&[1, 3, 4, 5], 5, &[0, 1, 2, 3, 4, 5, 6, 7, 12, 26]),
+        (&[1, 3, 4, 5], 10, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 23]),
+    ];
+    for (publishers, of_a_thousand, seeds) in cells {
+        for &seed in seeds {
+            let mut state = seed ^ 0x5eed;
+            let loses = move |_: &[u8]| {
+                wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand
+            };
+            let (heard, lost, asked) =
+                histories_over_a_lossy_group(seed, loses, false, publishers, Puts::None);
+            let whole = heard.len() == 400 * publishers.len();
+            if lost != u64::from(!whole) {
+                wrong.push(format!(
+                    "{} publishers, {of_a_thousand} of 1000, seed {seed}: {} heard, {lost} counted, asked {asked}",
+                    publishers.len(),
+                    heard.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// As many publishers of one key as a get names samples of, and more: each value that comes is handed on,
 /// and none that does not come is silent, whether a group loses some of their answers or a full socket all
-/// that is past its room. A loss names no node, so what came first of one behind another's loss may have
-/// lost some before it: one may be counted though all came. Turned red by one of them left out of what is
-/// counted, or by a value lost for one the get has no room to name.
+/// that is past its room. What a group lost is told of the publisher that sent it, so where all came none is
+/// counted; one may be where the last answers of a full socket, or one of several histories out at once,
+/// lost some again. Turned red by one of them left out of what is counted, by a value lost for one the get
+/// has no room to name, or by a loss told of every publisher.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2298,7 +2347,11 @@ fn the_histories_of_many_publishers_never_come_short_silently() {
                     heard.len()
                 );
                 assert!(whole || full, "{run}");
-                assert!(lost == 1 || whole && lost == 0, "{run}: {lost}");
+                let estimates = full || detects;
+                assert!(
+                    lost == u64::from(!whole) || estimates && lost == 1,
+                    "{run}: {lost}"
+                );
             }
         }
     }

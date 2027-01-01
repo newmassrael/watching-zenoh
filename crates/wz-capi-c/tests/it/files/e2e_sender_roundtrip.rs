@@ -92,7 +92,7 @@ fn wrap(sender: &wz_capi_c_owned_e2e_sender_t, values: &str, payload: &[u8]) -> 
     let values = CString::new(values).expect("no NUL");
     let mut out = text_slot();
     let rc = unsafe {
-        wz_capi_c_e2e_sender_wrap(
+        wz_capi_c_e2e_sender_protect(
             wz_capi_c_e2e_sender_loan(sender),
             values.as_ptr(),
             if payload.is_empty() {
@@ -109,7 +109,7 @@ fn wrap(sender: &wz_capi_c_owned_e2e_sender_t, values: &str, payload: &[u8]) -> 
 
 fn next(sender: &wz_capi_c_owned_e2e_sender_t) -> Option<u64> {
     let mut value = 0u64;
-    unsafe { wz_capi_c_e2e_sender_next(wz_capi_c_e2e_sender_loan(sender), &mut value) }
+    unsafe { wz_capi_c_e2e_sender_get_next(wz_capi_c_e2e_sender_loan(sender), &mut value) }
         .then_some(value)
 }
 
@@ -162,7 +162,7 @@ fn the_end_of_the_counter_is_a_refusal_and_wrap_is_a_choice_made_by_name() {
         assert!(document.contains("largest value, 255"), "{document}");
     }
     assert_eq!(
-        unsafe { wz_capi_c_e2e_sender_set(wz_capi_c_e2e_sender_loan(&sender), 3) },
+        unsafe { wz_capi_c_e2e_sender_set_next(wz_capi_c_e2e_sender_loan(&sender), 3) },
         Z_OK
     );
     let (_, again) = wrap(&sender, "{}", b"");
@@ -282,7 +282,7 @@ fn the_arguments_a_caller_can_get_wrong_are_refused_by_code() {
     let mut out = text_slot();
     assert_eq!(
         unsafe {
-            wz_capi_c_e2e_sender_wrap(
+            wz_capi_c_e2e_sender_protect(
                 wz_capi_c_e2e_sender_loan(&live),
                 values.as_ptr(),
                 std::ptr::null(),
@@ -295,7 +295,7 @@ fn the_arguments_a_caller_can_get_wrong_are_refused_by_code() {
     );
     assert_eq!(
         unsafe {
-            wz_capi_c_e2e_sender_wrap(
+            wz_capi_c_e2e_sender_protect(
                 std::ptr::null(),
                 values.as_ptr(),
                 std::ptr::null(),
@@ -305,6 +305,6 @@ fn the_arguments_a_caller_can_get_wrong_are_refused_by_code() {
         },
         Z_ENULL
     );
-    assert!(!unsafe { wz_capi_c_e2e_sender_next(std::ptr::null(), &mut 0u64) });
+    assert!(!unsafe { wz_capi_c_e2e_sender_get_next(std::ptr::null(), &mut 0u64) });
     drop_sender(&mut live);
 }

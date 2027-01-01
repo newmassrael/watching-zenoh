@@ -26,7 +26,7 @@ const DTLS: &str = "DEP_WZ_SESSION_CORE_DTLS";
 /// The features with a door that reads a struct the program sized whole (`src/sized_in.rs`,
 /// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
 /// them in one body of their own, over the two halves of the same rule.
-const READS_SIZED: [&str; 22] = [
+const READS_SIZED: [&str; 23] = [
     "ADVANCED_LENT_STORAGE",
     "APP_TRANSPORT",
     "PUBLICATION_OPTIONS",
@@ -48,6 +48,7 @@ const READS_SIZED: [&str; 22] = [
     "DECLARATIONS_SYNCED_EVENT",
     "OPEN_DECLARED",
     "MEMORY_PROVIDER",
+    "OBJECT_POOL",
     "TASK_ATTRIBUTES",
 ];
 
@@ -157,6 +158,15 @@ fn main() {
         || std::env::var_os("CARGO_CFG_WINDOWS").is_some()
     {
         println!("cargo:rustc-cfg=wz_pools_late");
+    }
+    // Whether the build has a door that answers what an open takes (`src/open_measure.rs`): the plan
+    // of a config, or the bytes of a region for its session.
+    println!("cargo:rustc-check-cfg=cfg(wz_open_measured)");
+    if ["CONFIG_PLAN", "OBJECT_POOL_REGION"]
+        .iter()
+        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some())
+    {
+        println!("cargo:rustc-cfg=wz_open_measured");
     }
     // Whether the objects of the target are ELF's, which alone have the section the build states
     // its plan in (`src/config_plan/record.rs`); nothing reads the record of any other target's.

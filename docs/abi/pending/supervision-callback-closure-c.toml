@@ -1,0 +1,14 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_supervision_set_hook` is retired and `wz_capi_c_supervision_set_callback` takes its place, with
+`(call, drop, context)`; the owner approved this change on 2026-12-31. The callback's type is
+`wz_capi_c_supervision_callback_fn`, and takes its context last, `(checkpoint, context)`. `drop` may be NULL, and runs once with the context, after the last call has
+returned: when another callback takes the place of this one or it is cleared, and before the door returns
+for a NULL `call`. The door waits for no call, and a callback may replace or clear itself from inside its
+call. A program that names the old door does not compile.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
+adds = ["wz_capi_c_supervision_set_callback"]
+retires = ["wz_capi_c_supervision_set_hook"]

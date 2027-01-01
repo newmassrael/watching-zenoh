@@ -323,16 +323,17 @@ impl LinkWaits for PosixWaits {
     }
 
     // An eventfd where the host has one, else a pipe: made once for a session, and closed when
-    // the session lets go of it, after every holder of its waker.
+    // the session lets go of it, after every holder of its waker. Refused where the host gave no
+    // descriptor for it, as a process out of them is.
     type Wake = FdWake;
 
-    fn wake(&self) -> Result<Option<FdWake>, wz_session_core::link::HeapRefused> {
-        Ok(FdWake::open())
+    fn wake(&self) -> Result<Option<FdWake>, wz_runtime_coop::session_drive::WakeRefused> {
+        FdWake::made()
     }
 
     // One of its own: a poll that finds a wake ready makes it quiet for every other.
-    fn bell(&self) -> Result<Option<FdWake>, wz_session_core::link::HeapRefused> {
-        Ok(FdWake::open())
+    fn bell(&self) -> Result<Option<FdWake>, wz_runtime_coop::session_drive::WakeRefused> {
+        FdWake::made()
     }
 
     // The kernel's own set where it registers a socket once (`ready`); elsewhere none, and the
@@ -381,42 +382,54 @@ pub struct FdWake {
 }
 
 impl FdWake {
-    /// An eventfd (Linux, Android): one descriptor both read and written, which never blocks.
+    /// An eventfd (Linux, Android): one descriptor both read and written, which never blocks. The
+    /// `errno` of the call where the host made none.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn open() -> Option<Self> {
+    fn open() -> Result<Self, c_int> {
         // SAFETY: value arguments; the call makes a descriptor or fails.
         let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         Self::of_event(fd)
     }
 
-    /// The wake of the eventfd `fd`, or none where the call that made it failed (`fd` below
-    /// zero). A wake is made only of a descriptor that was made: one made of a failure and let go of
-    /// would close a descriptor no one owns, and leave `errno` naming that close and not the failure.
+    /// The wake of the eventfd `fd`, or the `errno` of the call that made it where that failed (`fd`
+    /// below zero). A wake is made only of a descriptor that was made: one made of a failure and let
+    /// go of would close a descriptor no one owns, and leave `errno` naming that close and not the
+    /// failure.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn of_event(fd: c_int) -> Option<Self> {
+    fn of_event(fd: c_int) -> Result<Self, c_int> {
         if fd < 0 {
-            None
+            Err(errno())
         } else {
-            Some(Self { read: fd, write: fd })
+            Ok(Self { read: fd, write: fd })
         }
     }
 
-    /// A pipe, both ends non-blocking and closed on exec, where the host has no eventfd.
+    /// A pipe, both ends non-blocking and closed on exec, where the host has no eventfd. The `errno`
+    /// of the call that failed where the host made none.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    fn open() -> Option<Self> {
+    fn open() -> Result<Self, c_int> {
         let mut ends = [0 as c_int; 2];
         // SAFETY: a live array of two descriptors, which the call writes.
         if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-            return None;
+            return Err(errno());
         }
         let [read, write] = ends;
         let wake = Self { read, write };
         for fd in ends {
             if set_nonblocking(fd, true).is_err() || set_close_on_exec(fd).is_err() {
-                return None;
+                // Read before `wake` closes the ends, which writes it anew.
+                return Err(errno());
             }
         }
-        Some(wake)
+        Ok(wake)
+    }
+
+    /// [`Self::open`] as the session asks for it, its refusal by the host's code.
+    fn made() -> Result<Option<Self>, wz_runtime_coop::session_drive::WakeRefused> {
+        let made = Self::open().map_err(|errno| wz_runtime_coop::session_drive::WakeRefused::NoWait {
+            code: u32::from_ne_bytes(errno.to_ne_bytes()),
+        });
+        made.map(Some)
     }
 }
 
@@ -1800,15 +1813,15 @@ mod tests {
     // A session's wake is a seam of the heap profile alone: a build that unifies the slot profile
     // in has no wake to make.
     wz_runtime_coop::with_heap_link_seams! {
-        /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names
-        /// what the failed call set. Turned red by a wake made of the failure and let go of, whose
+        /// A wake whose eventfd was not made is refused by what `errno` said, and closes nothing:
+        /// `errno` still names what the failed call set. Turned red by a wake made of the failure and let go of, whose
         /// close of a descriptor below zero sets `EBADF`.
         #[cfg(target_os = "linux")]
         #[test]
         fn a_wake_whose_eventfd_failed_closes_nothing() {
             // SAFETY: the calling thread's own `errno`, written once here.
             unsafe { *libc::__errno_location() = libc::EMFILE };
-            assert!(FdWake::of_event(-1).is_none());
+            assert_eq!(FdWake::of_event(-1).err(), Some(libc::EMFILE));
             assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
             let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
             assert!(made.read >= 0 && made.read == made.write);

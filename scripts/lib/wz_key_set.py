@@ -30,7 +30,7 @@ adding an entity renumbers none that sort before it.
   open question of the design note);
 * a wildcard entity that no concrete key of the set meets: it could never select anything, and a
   closed image refuses what is outside the set, so declaring it is a mistake the build reports;
-* a set past what `u16` numbers, in keys, entities or bytes of text.
+* a set past what `u32` numbers, in keys, entities or bytes of text.
 
 ## The selection is what the glob matcher says
 
@@ -80,8 +80,8 @@ CONCRETE_ONLY = {
 }
 # `keyexpr_match::MAX_KEYEXPR_CHUNKS`: a key deeper than this is no-match on the fixed backing.
 MAX_CHUNKS = 32
-# What a `u16` numbers: keys, entities and bytes of text.
-U16 = 0xFFFF
+# What a `u32` numbers: keys, entities and bytes of text.
+U32 = 0xFFFFFFFF
 
 # The corpus: every key of one to DEPTH chunks over these chunks. A literal, a verbatim chunk, the
 # three wildcards (`*`, `**`, a trailing and a leading `$*`) and a second literal to tell a literal
@@ -175,13 +175,13 @@ def validate(entities: object, limit: int) -> list[str]:
                 "select anything and a closed image refuses every key outside the set"
             )
     distinct = {key for _, key in seen}
-    if len(distinct) > U16:
-        problems.append(f"{len(distinct)} keys: a table numbers at most {U16}")
-    if len(seen) > U16:
-        problems.append(f"{len(seen)} entities: a table numbers at most {U16}")
+    if len(distinct) > U32:
+        problems.append(f"{len(distinct)} keys: a table numbers at most {U32}")
+    if len(seen) > U32:
+        problems.append(f"{len(seen)} entities: a table numbers at most {U32}")
     text_bytes = sum(len(key.encode("utf-8")) for key in distinct)
-    if text_bytes > U16:
-        problems.append(f"{text_bytes} bytes of key text: a table addresses at most {U16}")
+    if text_bytes > U32:
+        problems.append(f"{text_bytes} bytes of key text: a table addresses at most {U32}")
     return problems
 
 
@@ -359,9 +359,9 @@ def table_lines(
         out.append("    );")
     else:
         out.append('    const KEY_TEXT: &str = "";')
-    out += ["", skip, f"    const KEY_ENDS: [u16; {len(table['ends'])}] = ["]
+    out += ["", skip, f"    const KEY_ENDS: [u32; {len(table['ends'])}] = ["]
     out += packed([str(n) for n in table["ends"]], "        ")
-    out += ["    ];", "", skip, f"    const OFFSETS: [u16; {len(table['offsets'])}] = ["]
+    out += ["    ];", "", skip, f"    const OFFSETS: [u32; {len(table['offsets'])}] = ["]
     out += packed([str(n) for n in table["offsets"]], "        ")
     out += ["    ];", "", skip, f"    const MEMBERS: [EntityId; {len(table['members'])}] = ["]
     out += packed([f"EntityId::new({n})" for n in table["members"]], "        ")

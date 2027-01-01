@@ -849,29 +849,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// of the token this took last, past which the next is looked for first.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
-    pub fn take_unheard(&mut self, news: &mut TokenNews, mut after: Option<u64>) -> bool {
+    pub fn take_unheard(&mut self, news: &mut TokenNews, after: Option<u64>) -> bool {
         let (table, lent) = self.lent_parts();
-        let (keys, link) = lent.parts();
-        while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
-            table.0.least_unheard(keys, TOKEN, ids)
-        }) {
-            after = Some(id);
-            let Some(row) = table.0.unbind(keys, TOKEN, id) else {
-                break;
-            };
-            if (news.toward(super::remote::Audience::EVERY)).write(
-                LivelinessSampleKind::Delete,
-                row.keyexpr.as_ref(),
-                crate::bounded::KeyBacking::held(&row.keyexpr),
-                id,
-                false,
-                link,
-            ) {
-                return true;
-            }
-        }
-        table.0.answered(TOKEN);
-        false
+        table.take_gone(lent, news, true, after)
     }
 
     /// Have the peer's token `id`, where the table holds it on `key` and it stands, taken back: the
@@ -2983,8 +2963,26 @@ impl<P: Storage> RemoteTokens<P> {
         lent: crate::table_view::SetLent<'_, P::Keys>,
         news: &mut TokenNews,
     ) -> bool {
+        self.take_gone(lent, news, false, None)
+    }
+
+    /// The next token gone with no word of its end, past the id `after` first, its row unbound and its
+    /// `Delete` written into `news`: of those the peer did not say again in its answer where
+    /// `unheard`, and of all a lost link's else. `false` once none is left, and the rows miss none.
+    #[cfg(feature = "storage-profile")]
+    fn take_gone(
+        &mut self,
+        lent: crate::table_view::SetLent<'_, P::Keys>,
+        news: &mut TokenNews,
+        unheard: bool,
+        mut after: Option<u64>,
+    ) -> bool {
         let (keys, link) = lent.parts();
-        while let Some((id, _)) = (self.tokens(keys)).least(0..=u64::MAX, |_| true) {
+        while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
+            let gone = (self.tokens(keys)).least(ids, |row| !unheard || row.said.unheard(TOKEN));
+            gone.map(|(id, _)| id)
+        }) {
+            after = Some(id);
             let Some(row) = self.0.unbind(keys, TOKEN, id) else {
                 break;
             };
@@ -3001,6 +2999,12 @@ impl<P: Storage> RemoteTokens<P> {
             ) {
                 return true;
             }
+        }
+        #[cfg(feature = "codec-declare")]
+        if unheard {
+            // One missed since the ask is missed still.
+            let _ = self.0.answered(TOKEN);
+            return false;
         }
         self.0.found_all(TOKEN);
         false

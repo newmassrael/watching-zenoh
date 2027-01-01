@@ -39,8 +39,8 @@ first, then closes; every step is made, and the answer is the first step that fa
 failed undeclare still closes the session, so the program learns of the failure only after it can
 no longer act on it.
 
-**The mechanism.** Two members appended to `zext_close_options_t` (SIZED STRUCTS: a program
-compiled before them states neither and keeps today's behaviour):
+**The mechanism.** Two members of `zext_close_options_t`, whose zeros are `z_close`'s
+behaviour:
 
 - `on_failure`: `ZEXT_CLOSE_CONTINUE` (0, today's) or `ZEXT_CLOSE_KEEP_OPEN`. With
   `KEEP_OPEN`, the first undeclare that fails stops the close: the entities undone before it are
@@ -147,8 +147,8 @@ z_result_t zext_scout_in(z_moved_config_t *config, z_moved_closure_hello_t *call
                          const z_scout_options_t *options, void *storage, size_t len);
 ```
 
-`zext_scout_in` is `z_scout` with the window's buffer laid in `storage` (16-byte
-aligned, at least what `zext_scout_storage_size` answers for that config's limits): when it
+`zext_scout_in` is `z_scout` with the window's buffer laid in `storage` (at any
+address, at least what `zext_scout_storage_size` answers for that config's limits): when it
 returns, nothing of the scout is held and the storage is the program's again. `z_scout` keeps its
 signature and lends the same window storage from its own frame, for the call alone
 (`crates/wz-capi-pico/src/scout.rs` @ `struct WindowFrame(`), a frame the stack-bound rows then
@@ -183,11 +183,11 @@ channels are bounded the same way (`crates/wz-capi-port/include/zext/memory.h` @
 arrived on is already readable (`zext_sample_get_link_peer`), so a callback can hand each sample
 to the channel of its link; what is missing is the bound in bytes.
 
-**The mechanism.** One member appended to `zext_channel_options_t`: `max_bytes`, the payload
+**The mechanism.** One member of `zext_channel_options_t`: `max_bytes`, the payload
 bytes the channel holds at once (0, the default, is no bound in bytes). A sample, query or reply
 whose payload would take the held bytes past it is handled as `full` says (refused, or the oldest
 dropped until it fits); a single element larger than `max_bytes` is refused and counted. Two
-members appended to `zext_channel_counts_t`: `held_bytes` and `most_held_bytes`. A program
+members of `zext_channel_counts_t`: `held_bytes` and `most_held_bytes`. A program
 that wants a worker per link makes a channel per link, each with its own bound, and routes in its
 callback by `zext_sample_get_link_peer`; the session's read task never waits for a worker
 (the fifo refuses rather than blocks, `docs/design/zext-channels-in-program-memory.md`, 1).
@@ -303,7 +303,7 @@ declared after the open misses what its peer sent while the program was declarin
 but only the kinds that array names (subscribers, queryables, publishers, tokens): a link events
 listener, a liveliness subscriber or a matching listener cannot be armed before the links open.
 
-**The mechanism.** One member appended to `zext_open_options_t`: `start`,
+**The mechanism.** One member of `zext_open_options_t`: `start`,
 `ZEXT_OPEN_START_NOW` (0, today's) or `ZEXT_OPEN_START_LATER`. With `LATER`, `zext_open` makes
 the session, takes its memory and declares its array, and opens no link and no socket: the
 session is prepared. Every declare function works on a prepared session as on an open one,

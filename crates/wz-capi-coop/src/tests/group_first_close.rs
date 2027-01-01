@@ -35,8 +35,9 @@ const REJOIN_MS: usize = 100;
 const RING: u64 = 0x0fff_ffff;
 
 /// What a zenoh 1.10.2 node keeps of the one address the frames of these tests come from, by the rules
-/// of its `io/zenoh-transport/src/multicast/rx.rs`: `new_peer`, `handle_join_from_peer`, `del_peer`
-/// and `verify_sn`.
+/// it reads each message of a datagram by (`io/zenoh-transport/src/multicast/rx.rs` @
+/// `pub(super) fn read_messages(`): a JOIN makes its member or is checked against it, a Close ends it,
+/// and a frame is taken by its number.
 #[derive(Default)]
 struct ZenohNode {
     /// Whether it reads nothing of a datagram behind a Close, as a wz node of the release before does,

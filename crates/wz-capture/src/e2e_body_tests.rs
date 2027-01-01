@@ -23,7 +23,7 @@ use crate::e2e_body::{scan, Scan};
 use crate::e2e_json::{open_document, wrap_document};
 use crate::payload::formats::{FormatMap, PayloadFormat, Protobuf};
 use crate::proto_encode::{encode_message, EncodeError};
-use crate::proto_schema::{declarations_from_proto, ProtoFile};
+use crate::proto_schema::{declared_alone, ProtoFile};
 
 // ---------------------------------------------------------------- profiles
 
@@ -232,8 +232,8 @@ fn a_frame_around_a_described_body_carries_the_public_crc64_check_value() {
 
 /// What the schemaless reader and the declared names make of `bytes`.
 fn read_back(schema: &str, root: &str, bytes: &[u8]) -> Vec<(String, String, String)> {
-    let declared = declarations_from_proto("demo/t", root, &proto_files(&[("m.proto", schema)]), 0)
-        .expect("declares");
+    let declared =
+        declared_alone("demo/t", root, &proto_files(&[("m.proto", schema)]), 0).expect("declares");
     let mut map = FormatMap::new();
     map.declare_all(&declared.text).expect("installs");
     Protobuf
@@ -262,7 +262,7 @@ fn a_wrapped_body_opens_with_sound_verdicts_and_reads_back_as_the_values() {
     );
     let frame = frame_of(&wrapped);
 
-    let opened = open_document(AROUND_BODY, &frame);
+    let opened = open_document(AROUND_BODY, None, None, &frame);
     assert!(opened.contains("\"crc_ok\":true"), "{opened}");
     assert!(opened.contains("\"length_matches_frame\":true"), "{opened}");
     let offset = number_after(&opened, "payload_offset");

@@ -59,6 +59,10 @@ what it declared alive again as the member is heard (row 2).
    is declared, and so does a get. A subscriber that wants none asks nothing. No ask of tokens is held
    by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.
    A member that ends no answer to a subscriber's ask in its time is asked by rule 3.
+   A get is asked once more, by the same id, where a member that owes it its answer is met anew, at
+   another address or in another life (row 3): that member drops what it is sent until it hears a JOIN,
+   so the ask goes behind the JOIN its own is answered with. A member that ended its answer before owes
+   none, and nothing of a second one is handed. A slow member has nothing asked again.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
    node of this crate reads that ask, so the end of an answer to it is always whole. Each token of the
    answer names the ask, as the answer to rule 3 does, so its loss is no change that rule 10 counts: one

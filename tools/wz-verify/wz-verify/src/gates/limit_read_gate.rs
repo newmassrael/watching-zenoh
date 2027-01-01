@@ -173,18 +173,18 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-session-core/src/link_restriction.rs",
-        "LISTENER_BASE",
-        "a constant that lays out the 64 link slots: the listeners' slots begin past one slot for each of the build's connect rows",
+        "_",
+        "the check that a build whose sets name links holds no more connect rows, ports or groups than each kind has link slots, which stops the build as it compiles",
     ),
     Site::new(
-        "crates/wz-session-core/src/link_restriction.rs",
-        "GROUP_BASE",
-        "a constant that lays out the 64 link slots: the groups' slots begin past the build's connect and listen rows",
+        "crates/wz-session-core/src/endpoint_tries.rs",
+        "HELD",
+        "a constant that sizes the record of a session's endpoints (EndpointTries), a row for each the build holds, storage laid out once for the build",
     ),
     Site::new(
-        "crates/wz-session-core/src/link_restriction.rs",
-        "GROUP_END",
-        "a constant that lays out the 64 link slots: the groups' slots end past one slot for each of the build's session groups",
+        "crates/wz-capi-pico/src/session_groups.rs",
+        "GROUP_ROWS",
+        "how many group rows a layer of a config holds, written before any session of it has limits; the open judges the count against the session's",
     ),
     Site::new(
         "crates/wz-capi-coop/src/engine/parked.rs",

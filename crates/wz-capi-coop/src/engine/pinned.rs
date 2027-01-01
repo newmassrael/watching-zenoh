@@ -377,23 +377,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// them too: they are taken whether it is open or closed. A row that hears a link a token on
     /// the key is still said over is told nothing of it (`still_said`).
     #[cfg(feature = "liveliness")]
+    #[inline(always)]
     pub(super) fn hand_lost_tokens(&self) {
-        let mut news = TokenNews::default();
-        loop {
-            let mut held = LiveCore::of(self.lock());
-            let_go_news(&held, &mut news);
-            let core = &mut held.0;
-            let Some(at) =
-                core.departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
-            else {
-                // Every token handed: the places departed faces kept for theirs go.
-                #[cfg(feature = "listen")]
-                core.let_go_retracted();
-                return;
-            };
-            self.hand_unsaid_token(held, &news, at);
-        }
+        self.hand_gone_tokens(None);
     }
 
     /// Hand the liveliness subscribers the tokens of the face at `at` nothing its peer said tells of, as
@@ -1128,7 +1114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .joins()
             .find(|group| group.at() == at && !group.has_ended());
         let owes = |row: usize, zid: &SessionZid| {
-            taken.owes_member(at, group?.tag_at(row)?, zid.as_slice())
+            taken.owes_member(at, group?.tag_at(row)?, zid.as_slice_apart())
         };
         let mut unclear = false;
         for (row, member) in group.iter().flat_map(|group| group.members()) {

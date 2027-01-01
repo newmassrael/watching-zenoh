@@ -851,11 +851,14 @@ impl KeySpace {
         Some(LongKey::of_text(ArenaBytes::of(self.store, at)))
     }
 
-    /// Give back `key`, one the arena made ([`LongKey`]).
+    /// Give back `key`, one the arena made ([`LongKey`]). `false` for a key of another arena, whose
+    /// lock this one's holder does not hold: its block stays taken there, as that of a key dropped.
     #[cold]
-    pub(crate) fn give_back(&self, key: LongKey) {
+    pub(crate) fn give_back(&self, key: LongKey) -> bool {
         let LongKey(block) = key;
-        assert!(block.is_of(self), "a key given back to another arena");
+        if !block.is_of(self) {
+            return false;
+        }
         let (store, at) = (self.store(), block.at);
         // A joined key is bytes, held by this alone; a text is a row's key held once more.
         let joined =
@@ -865,6 +868,7 @@ impl KeySpace {
         if joined {
             store.joined_went(before.wrapping_sub(store.used.get()));
         }
+        true
     }
 
     /// Whether the arena holds one more key of the longest it is sure to keep, a peer's among them, in
@@ -1235,9 +1239,10 @@ impl<'a> KeysLocked<'a> {
         KeyMaker::key(&LentKeys::from(*self.keys), text)
     }
 
-    /// Give back `key`, which this arena made.
+    /// Give back `key`, which this arena made; one of another arena stays taken there.
     pub fn give_back(&self, key: LongKey) {
-        self.keys.give_back(key);
+        let ours = self.keys.give_back(key);
+        debug_assert!(ours, "a key given back to another arena");
     }
 }
 
@@ -1576,7 +1581,8 @@ impl KeyMaker<KeyRef> for LentKeys {
 
     fn give_back(&self, key: LongKey) {
         if let Some(keys) = &self.0 {
-            keys.give_back(key);
+            let ours = keys.give_back(key);
+            debug_assert!(ours, "a key given back to another arena");
         }
     }
 
@@ -2350,7 +2356,7 @@ mod tests {
             let long = keys.joined(&base, &rest).expect("there is room");
             assert_eq!(long.as_str(), whole);
             assert!(keys.kept(&whole).is_none(), "{bytes}: a row shares it");
-            keys.give_back(long);
+            assert!(keys.give_back(long), "{bytes}: its own key is refused");
             assert_eq!(keys.counts().used, 0, "{bytes}");
             let key = keys.key(&whole).expect("there is room");
             let used = keys.counts().used;
@@ -2359,7 +2365,7 @@ mod tests {
             drop(key);
             assert_eq!(held.as_str(), whole);
             assert!(keys.counts().used > whole.len(), "{bytes}");
-            keys.give_back(held);
+            assert!(keys.give_back(held));
             assert_eq!(keys.counts().used, 0, "{bytes}");
         }
         let keys = keys_of(super::far::NEAR_KEY_BYTES + 60_000);
@@ -2419,7 +2425,7 @@ mod tests {
                     "{len} of {bytes}: {took} bytes of the session's own"
                 );
                 drop((own, ours));
-                joined.into_iter().for_each(|key| keys.give_back(key));
+                assert!(joined.into_iter().all(|key| keys.give_back(key)));
             }
         }
     }
@@ -2536,7 +2542,7 @@ mod tests {
             })
             .collect();
         let took = first.len();
-        first.into_iter().for_each(|key| keys.give_back(key));
+        assert!(first.into_iter().all(|key| keys.give_back(key)));
         drop(declared);
         assert_eq!(keys.counts().used, 0);
         let again = stand();
@@ -2553,7 +2559,23 @@ mod tests {
             // SAFETY: each is what `apart` handed out, given back once.
             unsafe { keys.give_apart(at) };
         }
-        again.into_iter().for_each(|key| keys.give_back(key));
+        assert!(again.into_iter().all(|key| keys.give_back(key)));
+        assert_eq!(keys.counts().used, 0);
+    }
+
+    /// A key given to an arena that did not make it is refused: neither arena counts a byte less, and
+    /// the other's text still stands. Turned red by a give-back that ends the process there, or that
+    /// takes the block for its own.
+    #[test]
+    fn a_long_key_of_another_arena_is_refused_and_stays_taken_in_its_own() {
+        let (keys, other) = (keys_of(4096), keys_of(4096));
+        let own = keys.joined("demo", "/own").expect("there is room");
+        let long = other.joined("demo", "/other").expect("there is room");
+        let used = (keys.counts().used, other.counts().used);
+        assert!(!keys.give_back(long));
+        assert_eq!((keys.counts().used, other.counts().used), used);
+        assert_eq!(own.as_str(), "demo/own");
+        assert!(keys.give_back(own), "CONTROL: its own key is taken back");
         assert_eq!(keys.counts().used, 0);
     }
 
@@ -2571,7 +2593,7 @@ mod tests {
         }
         assert!(place.put(Some(key)));
         assert_eq!(place.text(), Some("demo/x"));
-        keys.give_back(place.take().expect("the key put in it"));
+        assert!(keys.give_back(place.take().expect("the key put in it")));
         assert!(place.text().is_none() && place.take().is_none());
         assert_eq!(keys.counts().used, 0);
     }

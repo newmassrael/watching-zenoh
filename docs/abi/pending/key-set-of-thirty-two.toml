@@ -1,0 +1,11 @@
+summary = '''
+`ends`, `offsets` and `members` of `zext_key_set_t` are `const uint32_t *` in place of `const uint16_t *`,
+and `zext_key_set_entity_t` is 8 bytes in place of 4: `kind`, a `reserved` byte, a `link_set` of `uint16_t`
+and a `key` of `uint32_t`; the owner approved this change on 2026-12-31. A set held at most 65,535 bytes of key
+text, keys, entities and members, and holds 4,294,967,295 of each. A `reserved` that is not zero is
+`ZEXT_ERR_UNSUPPORTED`. A config still numbers at most 255 sets of links. A program lays its arrays out
+anew and is built again.
+'''
+change = "break"
+reason = '''the text of about 650 keys of 100 bytes filled the sixteen bits that said where each ends, and a row that stays its size has no later library to widen it.'''
+approved_by = "the owner, 2026-12-31"

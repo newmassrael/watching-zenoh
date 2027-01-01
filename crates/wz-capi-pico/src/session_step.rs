@@ -21,7 +21,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_READ_TASK_RUNS, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{session_handle, z_loaned_session_t};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use core::hint::cold_path;
 use wz_capi_port::StepRefused;
 
@@ -68,10 +68,7 @@ pub struct zext_session_step_report_t {
     pub writes_not_sent: u32,
     /// How many of the session's links are up after the step: an application-driven open is done
     /// once this is above 0.
-    pub faces_up: u16,
-    /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
-    /// appends lies past every byte this build's `struct_size` covers.
-    pub reserved: u16,
+    pub faces_up: u32,
 }
 
 impl Default for zext_session_step_report_t {
@@ -83,15 +80,12 @@ impl Default for zext_session_step_report_t {
             sends_not_made: 0,
             writes_not_sent: 0,
             faces_up: 0,
-            reserved: 0,
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_step_report_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_step_report_t);
 
 /// Step `session` once on the calling thread, waiting for input at most `timeout_ms`
 /// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as
@@ -106,7 +100,7 @@ unsafe impl SizedOut for zext_session_step_report_t {
 /// 0 with nothing to do on a session the library drives, which does nothing and answers `Z_OK`;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
 /// own; `Z_ERR_NULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short
-/// of the struct, the session not stepped then. `report` is written only with `Z_OK`. A session
+/// of the base, the session not stepped then. `report` is written only with `Z_OK`. A session
 /// has one reader at a time: a step made while another thread's read or step reads it, or from
 /// inside a callback, reads nothing and answers `Z_OK` at once, its report written. Under the
 /// `concurrent-reads` policy a step with a `timeout_ms` waits for the other to finish instead.
@@ -202,7 +196,7 @@ fn step_reported(
                 next_due_ms: done.next_due_ms,
                 sends_not_made: done.sends_not_made,
                 writes_not_sent: done.writes_not_sent,
-                faces_up: done.faces_up,
+                faces_up: done.faces_up.into(),
                 ..Default::default()
             });
             Z_OK
@@ -260,7 +254,7 @@ mod tests {
         );
     }
 
-    /// A report a byte short of its struct is refused untouched, before the session is read.
+    /// A report a byte short of its base is refused untouched, before the session is read.
     /// Turned red by a door that reads the session, or writes the report, before its size.
     #[test]
     fn a_report_short_of_its_struct_is_refused_untouched() {
@@ -291,10 +285,9 @@ mod tests {
             word + 8
         );
         assert_eq!(offset_of!(zext_session_step_report_t, faces_up), word + 12);
-        assert_eq!(offset_of!(zext_session_step_report_t, reserved), word + 14);
         assert_eq!(size_of::<zext_session_step_report_t>(), word + 16);
         assert_eq!(
-            <zext_session_step_report_t as SizedOut>::BASE,
+            crate::struct_bases::zext_session_step_report_t,
             size_of::<zext_session_step_report_t>()
         );
     }

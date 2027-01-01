@@ -41,7 +41,7 @@ use crate::transport_build_tests::{corpus_descriptions, ONE_RECORD_PAYLOAD};
 use crate::transport_layout::{
     layout, layout_under, Encoding, Kind, LayoutError, RelativeTo, Row, COVERED_MESSAGES,
 };
-use crate::transport_layout_json::{layout_document, layout_document_under, ring_max_of};
+use crate::transport_layout_json::{layout_document, ring_max_of};
 
 // ---------------------------------------------------------------- helpers
 
@@ -104,29 +104,29 @@ pub(crate) fn documents_for_the_carries_gate() -> Vec<String> {
     for (_, json, ring) in corpus_descriptions() {
         for framing in Framing::ALL {
             let b = build(&json, framing).expect("the corpus builds");
-            docs.push(layout_document(&b.unit, framing, ring));
+            docs.push(layout_document(&b.unit, framing, ring, None));
         }
     }
-    docs.push(layout_document(&[0x03], Framing::Datagram, None));
+    docs.push(layout_document(&[0x03], Framing::Datagram, None, None));
     // Under a profile: a Frame whose Put carries a protected frame, so the
     // frame's rows and their two words are in the population, and a profile
     // refused at a byte and at a pointer, for the two place keys.
     let protected = frame_of_a_put(KEY, &protected_frame(7, b"hello"));
     for framing in Framing::ALL {
         let unit = framed(&protected, framing);
-        docs.push(layout_document_under(&unit, framing, None, PROFILE));
+        docs.push(layout_document(&unit, framing, None, Some(PROFILE)));
     }
-    docs.push(layout_document_under(
+    docs.push(layout_document(
         &protected,
         Framing::Datagram,
         None,
-        "{",
+        Some("{"),
     ));
-    docs.push(layout_document_under(
+    docs.push(layout_document(
         &protected,
         Framing::Datagram,
         None,
-        r#"{"name":"p"}"#,
+        Some(r#"{"name":"p"}"#),
     ));
     docs
 }
@@ -162,7 +162,7 @@ fn the_layout_of_every_built_unit_is_the_builds_own_layout() {
         for framing in Framing::ALL {
             let built_doc = build_document(&json, framing);
             let unit = unhex(&member(&built_doc, "unit"));
-            let read = layout_document(&unit, framing, ring);
+            let read = layout_document(&unit, framing, ring, None);
             assert!(read.contains("\"ok\":true"), "{label}: {read}");
             assert_eq!(
                 layout_member(&read),
@@ -272,7 +272,7 @@ fn every_vle_width_from_one_to_nine_reads_back_to_the_builds_row() {
                 for framing in Framing::ALL {
                     let b = build(&json, framing).unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     let built_doc = build_document(&json, framing);
-                    let read = layout_document(&b.unit, framing, None);
+                    let read = layout_document(&b.unit, framing, None, None);
                     assert_eq!(layout_member(&read), layout_member(&built_doc), "{what}");
                     let row = b
                         .layout
@@ -313,14 +313,14 @@ fn a_named_ring_reaches_the_sequence_rows_as_the_build_doors_does() {
             for framing in Framing::ALL {
                 let built_doc = build_document(&json, framing);
                 let unit = unhex(&member(&built_doc, "unit"));
-                let read = layout_document(&unit, framing, Some(ring));
+                let read = layout_document(&unit, framing, Some(ring), None);
                 assert_eq!(layout_member(&read), layout_member(&built_doc), "{json}");
                 assert!(
                     read.contains(&format!("\"ring_max\":{}", cell(ring))),
                     "{word}: {read}"
                 );
                 // Without the ring the same bytes carry null, and nothing else moves.
-                let unnamed = layout_document(&unit, framing, None);
+                let unnamed = layout_document(&unit, framing, None, None);
                 assert_eq!(
                     layout_member(&unnamed),
                     layout_member(&read)
@@ -363,7 +363,7 @@ fn a_sequence_number_beyond_the_named_ring_is_reported_not_refused() {
         Framing::Datagram,
     )
     .expect("builds with no ring named");
-    let read = layout_document(&b.unit, Framing::Datagram, ring_max_of("8bit"));
+    let read = layout_document(&b.unit, Framing::Datagram, ring_max_of("8bit"), None);
     assert!(read.contains("\"ok\":true"), "{read}");
     assert!(
         read.contains(r#""value":300,"min":128,"max":16383,"bit_mask":null,"carrier":null,"stored":null,"measures":null,"ring_max":127,"ring_max_width":1"#),
@@ -666,6 +666,7 @@ fn the_headers_worked_example_is_what_the_door_writes() {
         &[0x04, 0x00, 0x25, 0x05, 0xDE, 0xAD],
         Framing::TcpStream,
         None,
+        None,
     );
     assert!(
         doc.starts_with(concat!(
@@ -708,7 +709,7 @@ fn a_unit_cut_at_every_byte_is_refused_or_reported_never_a_panic() {
         for framing in Framing::ALL {
             let b = build(&json, framing).expect("builds");
             for cut in 0..b.unit.len() {
-                let doc = layout_document(&b.unit[..cut], framing, None);
+                let doc = layout_document(&b.unit[..cut], framing, None, None);
                 cuts += 1;
                 let datagram_payload_cut = framing == Framing::Datagram
                     && tail_kind
@@ -753,7 +754,7 @@ fn bytes_after_the_message_are_refused_unless_the_message_has_a_tail() {
         for extra in [1usize, 2, 7] {
             let mut unit = b.unit.clone();
             unit.extend(core::iter::repeat_n(0xEE, extra));
-            let doc = layout_document(&unit, Framing::Datagram, None);
+            let doc = layout_document(&unit, Framing::Datagram, None, None);
             if tail_kind {
                 assert!(doc.contains("\"ok\":true"), "{label}: {doc}");
                 let rows = layout(&unit, Framing::Datagram, None).expect("rows");
@@ -777,7 +778,7 @@ fn bytes_after_the_message_are_refused_unless_the_message_has_a_tail() {
         let s = build(&json, Framing::TcpStream).expect("builds");
         let mut unit = s.unit.clone();
         unit.push(0xEE);
-        let doc = layout_document(&unit, Framing::TcpStream, None);
+        let doc = layout_document(&unit, Framing::TcpStream, None, None);
         assert_refusal(&doc, &label);
         assert!(
             reason(&doc).contains(&format!(
@@ -799,7 +800,7 @@ fn a_stream_prefix_must_announce_what_follows_it() {
         let mut ok = vec![4u8];
         ok.resize(width, 0);
         ok.extend_from_slice(&body);
-        let doc = layout_document(&ok, framing, None);
+        let doc = layout_document(&ok, framing, None, None);
         assert!(doc.contains("\"ok\":true"), "{doc}");
         assert!(doc.contains(&format!("\"prefix_bytes\":{width},\"body_bytes\":4")));
         assert!(doc.contains(&format!(
@@ -808,7 +809,7 @@ fn a_stream_prefix_must_announce_what_follows_it() {
         for announced in [0u8, 3, 5, 255] {
             let mut lie = ok.clone();
             lie[0] = announced;
-            let doc = layout_document(&lie, framing, None);
+            let doc = layout_document(&lie, framing, None, None);
             assert_refusal(&doc, "a prefix that lies");
             assert!(
                 reason(&doc).contains(&format!("announces {announced} bytes and 4 follow it")),
@@ -817,18 +818,24 @@ fn a_stream_prefix_must_announce_what_follows_it() {
         }
         // Too short to hold the prefix at all, including the empty unit.
         for len in 0..width {
-            let doc = layout_document(&ok[..len], framing, None);
+            let doc = layout_document(&ok[..len], framing, None, None);
             assert_refusal(&doc, "no room for the prefix");
             assert!(reason(&doc).contains("has no room"), "{doc}");
         }
         // A prefix that announces nothing, and nothing behind it, is a message
         // that is not there.
         let empty = vec![0u8; width];
-        assert_refusal(&layout_document(&empty, framing, None), "an empty body");
+        assert_refusal(
+            &layout_document(&empty, framing, None, None),
+            "an empty body",
+        );
     }
     // The same message as a datagram, for the caller whose capture is cut.
-    assert!(layout_document(&body, Framing::Datagram, None).contains("\"ok\":true"));
-    assert_refusal(&layout_document(&[], Framing::Datagram, None), "no bytes");
+    assert!(layout_document(&body, Framing::Datagram, None, None).contains("\"ok\":true"));
+    assert_refusal(
+        &layout_document(&[], Framing::Datagram, None, None),
+        "no bytes",
+    );
 }
 
 /// Every message id: the six the report covers read, and every other id (Join,
@@ -854,7 +861,7 @@ fn a_message_id_the_report_does_not_cover_is_refused_by_number() {
             // Oam included, in every flag combination used here) reads to its end.
             let mut bytes = vec![mid | flags];
             bytes.extend(core::iter::repeat_n(0u8, 48));
-            let doc = layout_document(&bytes, Framing::Datagram, None);
+            let doc = layout_document(&bytes, Framing::Datagram, None, None);
             if covered.contains(&mid) {
                 // The body is arbitrary, so the message may or may not read;
                 // what must hold is that it is never refused as uncovered.
@@ -910,7 +917,7 @@ fn the_covered_messages_are_the_ones_the_table_has_a_scope_for() {
 #[test]
 fn a_padded_vle_is_refused_by_field() {
     // sn 5 written in two bytes: 0x85 0x00.
-    let doc = layout_document(&[0x25, 0x85, 0x00, 0xDE], Framing::Datagram, None);
+    let doc = layout_document(&[0x25, 0x85, 0x00, 0xDE], Framing::Datagram, None, None);
     assert_refusal(&doc, "a padded sn");
     let why = reason(&doc);
     assert!(
@@ -923,7 +930,7 @@ fn a_padded_vle_is_refused_by_field() {
 /// name does not leak as the whole reason.
 #[test]
 fn a_message_that_ends_inside_a_field_says_so() {
-    let doc = layout_document(&[0x01, 0x05, 0x31, 0xB0], Framing::Datagram, None);
+    let doc = layout_document(&[0x01, 0x05, 0x31, 0xB0], Framing::Datagram, None, None);
     assert_refusal(&doc, "a short init");
     assert!(
         reason(&doc).contains("end inside a field of the message"),
@@ -1054,7 +1061,7 @@ fn garbage_and_mutated_units_never_panic() {
                 let body = (unit.len() - prefix) as u32;
                 unit[..prefix].copy_from_slice(&body.to_le_bytes()[..prefix]);
             }
-            let doc = layout_document(&unit, framing, Some(rng.next()));
+            let doc = layout_document(&unit, framing, Some(rng.next()), None);
             inputs += 1;
             if check_answer_with_ring(&unit, framing, &doc) {
                 reported += 1;
@@ -1084,7 +1091,7 @@ fn garbage_and_mutated_units_never_panic() {
                         unit[at] = rng.next() as u8;
                     }
                 }
-                let doc = layout_document(&unit, framing, None);
+                let doc = layout_document(&unit, framing, None, None);
                 inputs += 1;
                 if check_answer(&unit, framing, &doc) {
                     reported += 1;
@@ -1105,7 +1112,7 @@ fn garbage_and_mutated_units_never_panic() {
 /// except in the two ring cells, which `check_answer` does not read.
 fn check_answer_with_ring(unit: &[u8], framing: Framing, doc: &str) -> bool {
     let reported = check_answer(unit, framing, doc);
-    let unnamed = layout_document(unit, framing, None);
+    let unnamed = layout_document(unit, framing, None, None);
     assert_eq!(is_refusal(doc), is_refusal(&unnamed), "{unit:02x?}");
     reported
 }
@@ -1223,7 +1230,7 @@ fn the_layout_documents_vocabularies_are_the_build_documents() {
         }
     };
     assert_eq!(
-        first_row(&layout_document(&b.unit, Framing::TcpStream, None)),
+        first_row(&layout_document(&b.unit, Framing::TcpStream, None, None)),
         first_row(&build_document(
             r#"{"message":"frame","reliable":true,"sn":5,"payload":"dead"}"#,
             Framing::TcpStream
@@ -1234,8 +1241,8 @@ fn the_layout_documents_vocabularies_are_the_build_documents() {
 #[test]
 fn the_document_uses_exactly_the_keys_the_registry_pins() {
     let mut docs = documents_for_the_carries_gate();
-    docs.push(layout_document(&[], Framing::TcpStream, None));
-    docs.push(layout_document(&[0x1F, 0], Framing::Datagram, None));
+    docs.push(layout_document(&[], Framing::TcpStream, None, None));
+    docs.push(layout_document(&[0x1F, 0], Framing::Datagram, None, None));
     let mut keys: Vec<&str> = Vec::new();
     for doc in &docs {
         keys.extend(key_set(doc));
@@ -1259,7 +1266,7 @@ fn a_cell_past_two_to_the_fifty_third_is_a_string() {
         Framing::Datagram,
     )
     .expect("builds");
-    let doc = layout_document(&b.unit, Framing::Datagram, ring_max_of("64bit"));
+    let doc = layout_document(&b.unit, Framing::Datagram, ring_max_of("64bit"), None);
     assert!(
         doc.contains(
             r#""width":9,"relative_to":"body","encoding":"vle","value":"18446744073709551615","min":"72057594037927936","max":"18446744073709551615""#
@@ -1628,8 +1635,8 @@ fn the_document_under_a_profile_adds_the_frame_rows_and_refuses_a_bad_profile() 
     let body = frame_of_a_put(KEY, &protected_frame(7, b"hello"));
     for framing in Framing::ALL {
         let unit = framed(&body, framing);
-        let plain = layout_document(&unit, framing, None);
-        let under = layout_document_under(&unit, framing, None, PROFILE);
+        let plain = layout_document(&unit, framing, None, None);
+        let under = layout_document(&unit, framing, None, Some(PROFILE));
         let plain_rows = &plain[..plain.len() - 2];
         assert!(under.starts_with(plain_rows), "{under}");
         assert!(
@@ -1642,14 +1649,14 @@ fn the_document_under_a_profile_adds_the_frame_rows_and_refuses_a_bad_profile() 
         assert!(under.contains(r#""covered_by":"carried[0].e2e.crc"}"#));
     }
 
-    let not_json = layout_document_under(&body, Framing::Datagram, None, "{");
+    let not_json = layout_document(&body, Framing::Datagram, None, Some("{"));
     assert!(
         not_json.starts_with(
             r#"{"document":{"name":"transport_layout","revision":2},"ok":false,"profile_offset":1,"#
         ),
         "{not_json}"
     );
-    let not_a_profile = layout_document_under(&body, Framing::Datagram, None, r#"{"name":"p"}"#);
+    let not_a_profile = layout_document(&body, Framing::Datagram, None, Some(r#"{"name":"p"}"#));
     assert!(
         not_a_profile.starts_with(
             r#"{"document":{"name":"transport_layout","revision":2},"ok":false,"profile_path":"#

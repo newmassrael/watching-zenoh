@@ -109,8 +109,8 @@ a program is promised. What it says beyond the table of section 2:
    to hand either to would be a worker or memory of the library's. A program that never commits is never called back: `drop(context)` does not
    run, and the storage and the session's block stay taken. Nothing waits, and no freed byte is
    written; the cost is that memory, for good, one block for each session with such a loan.
-   What this cannot answer is a program that frees its `zext_transport_storage_t` before
-   `drop(context)` ran, which WHERE IT LIES forbids already.
+   What this cannot answer is a program that frees what it gave `zext_transport_new_in` before
+   `drop(context)` ran, which STORAGE OF THE PROGRAM'S (`zext.h`) forbids already.
 3. **Threads.** Loan, commit and the session's take each run under the table's lock. The bytes the
    stack wrote are seen by the reader through commit's release of it and the reader's take; the
    reader's last read of a place is seen by the stack through the reader's release and the next

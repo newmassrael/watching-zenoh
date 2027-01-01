@@ -287,7 +287,11 @@ pub(in crate::engine) fn reserve_session<
     texts.admit(plan.transport().endpoint_rows(), judged)?;
     // The room of the looks of a session that looks its node up, judged the same way.
     #[cfg(feature = "lookup-walk")]
-    crate::look_up::admit(config.look_ask(), plan.lookup_room_bytes())?;
+    crate::look_up::admit(
+        config.look_ask(),
+        // Read as data: a build whose plan gives the looks a room every look fits would judge none.
+        core::hint::black_box(plan.lookup_room_bytes()),
+    )?;
     // The blocks of the faces' table, judged the same way: this engine's place and the face's read
     // slot for each set.
     #[cfg(wz_face_spans)]
@@ -436,10 +440,10 @@ pub(in crate::engine) fn reserve_session<
     // cause the session work: a get asked from another thread wakes its wait through the ledger, and
     // a clock the program moves wakes it by its word.
     #[cfg(feature = "threads")]
-    let wake = rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?;
+    let wake = rooms.waits().wake()?;
     #[cfg(all(feature = "time-base", not(feature = "threads")))]
     let wake = match clock_told {
-        true => rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?,
+        true => rooms.waits().wake()?,
         false => None,
     };
     // The cell the ports wake it through, a count of the heap's.

@@ -62,7 +62,7 @@ called_while_held!(FrameEnds);
 
 /// A walk's ender of a test: it notes how each get it marks stood.
 #[derive(Default)]
-struct Ender {
+pub(super) struct Ender {
     marks: Vec<GetFate>,
     /// What the answer of each was short of, in the order of the marks.
     short: Vec<ShortOf>,
@@ -101,7 +101,7 @@ fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
 
 /// A standing query asked for the owner `owner` names, its row filled as an engine fills one
 /// (`GetSlot::fill`), its callback `owner` too.
-fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
+pub(super) fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
     tables
         .reserve_get(&PendingGetAsk {
             kind: GetKind::Query,
@@ -5912,7 +5912,7 @@ fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
                 named,
                 GetKind::Query,
                 ASKED_AT,
-                None,
+                (None, 0),
                 &reply,
                 &mut taken,
             ) {
@@ -6607,7 +6607,7 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
     };
     let admit_of = |tables: &mut LatchedTables, face, taken: &mut Taken| {
         let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
-        tables.admit_reply_placed(get, GetKind::Query, face, None, &reply, taken)
+        tables.admit_reply_placed(get, GetKind::Query, face, (None, 0), &reply, taken)
     };
     for (kind, at) in [
         (GetKind::Snapshot, ASKED_AT),
@@ -6717,7 +6717,7 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
 #[cfg(feature = "reply-loss-marks")]
 #[test]
 fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
-    use crate::reply_sink::{ReplyKind, ReplyRef};
+    use crate::reply_sink::{LostBefore, ReplyKind, ReplyRef};
     if !MAY_TELL_CUT {
         return;
     }
@@ -6730,6 +6730,7 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     };
     let get = tables.begin_get(ask, latched(1)).unwrap().handle;
     assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let none = LostBefore::Nothing;
     let admit = |tables: &mut LatchedTables| {
         let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
         tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply)
@@ -6740,20 +6741,24 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     };
     let running = passed(&mut tables);
     // SAFETY: the tables are not moved while a call runs, here and below.
-    assert!(!unsafe { running.row() }.after_loss(), "CONTROL: none lost");
-    tables.miss_replies(ASKED_AT, None, 0);
+    assert_eq!(unsafe { running.row() }.after_loss(), none, "CONTROL");
+    tables.miss_replies(ASKED_AT, None, 0, true);
     for _ in 0..2 {
         assert!(matches!(admit(&mut tables), ReplyAdmitted::Held));
     }
     // SAFETY: as above.
-    assert!(!unsafe { running.row() }.after_loss(), "it came before");
+    assert_eq!(
+        unsafe { running.row() }.after_loss(),
+        none,
+        "it came before"
+    );
     // SAFETY: as above.
     let _ = unsafe { running.finish() };
     let mut said = Vec::new();
     while let Some(waited) = tables.take_waiting() {
         // SAFETY: as above, and the rows lent are read no more past their giving back.
         unsafe {
-            assert!(!waited.call.row().after_loss());
+            assert_eq!(waited.call.row().after_loss(), none);
             waited
                 .held
                 .each(|reply| said.push(reply.record(0).after_loss));
@@ -6761,9 +6766,10 @@ fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
             waited.held.give_back();
         }
     }
-    assert_eq!(said, [true, false], "the one after the loss alone");
-    tables.miss_replies(ASKED_AT, None, 0);
-    for after in [true, false] {
+    let any = LostBefore::OfAny;
+    assert_eq!(said, [any, none], "the one after the loss alone");
+    tables.miss_replies(ASKED_AT, None, 0, true);
+    for after in [any, none] {
         let call = passed(&mut tables);
         // SAFETY: as above.
         unsafe {
@@ -7060,29 +7066,6 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
         assert_eq!(ender.short, [short], "{goes:?}");
         assert_eq!(tables.unasked_links().links(), [LAST], "{goes:?}");
     }
-}
-
-/// A get is taken where its taker lent the place, and nothing is written there where none is left to
-/// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
-#[cfg(feature = "storage-profile")]
-#[test]
-fn a_get_is_taken_at_the_place_its_taker_lent() {
-    let mut tables = keys_open(of_build::<Calls>());
-    let get = begin_owned(&mut tables, 7);
-    let mut ender = Ender::default();
-    let (mut cursor, mut place) = (0, MaybeUninit::uninit());
-    let lent = NonNull::from(&mut place).cast();
-    let into = ValuePlace::new(&mut place);
-    let mut taken = (tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into))
-        .expect("the one that stands");
-    assert_eq!((taken.lies_at(), taken.handle), (lent, get));
-    assert_eq!(taken.end, GetFate::Closed);
-    assert!(!taken.more, "no other stands");
-    assert!(taken.callback.take().is_some(), "no call of it runs");
-    drop(taken);
-    let into = ValuePlace::new(&mut place);
-    let none = tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into);
-    assert!(none.is_none(), "taken once");
 }
 
 /// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
@@ -7493,6 +7476,109 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
     }
 }
 
+/// What one member of a group lost is told with that one's next reply, of its node alone, and with no
+/// other's. From the first reply on that is of another node than the member that sends it, or where the
+/// one that lost stands at another address too, it is told with the next of anyone's, and what was lost
+/// before that first one again. One no reply came after is told at the get's end as one that may have been
+/// the last. Turned red by a loss of one member told with another's reply (`GetRow::lose_reply`), by one
+/// kept apart though a member answers for others (`GetRow::passes_loss`), or by an end that forgets it
+/// (`GetRow::joins_losses`).
+#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+#[test]
+fn what_one_member_lost_is_told_with_its_next_reply_alone() {
+    use crate::reply_sink::{LostBefore, ReplyKind, ReplyRef};
+    use LostBefore::{Nothing, OfAny, OfResponder};
+    if !MAY_TELL_CUT {
+        return;
+    }
+    const LOSES: u64 = 1;
+    const OTHER: u64 = 2;
+    let begin = |tables: &mut LatchedTables| {
+        let ask = PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        };
+        let get = tables.begin_get(ask, latched(1)).unwrap().handle;
+        assert!(tables.owe_members(get, ASKED_AT, 2, [LOSES, OTHER].into_iter()));
+        get
+    };
+    // What the member `from` answers with of the node `of`, and what is told before it.
+    let answer = |tables: &mut LatchedTables, get, from: u64, of: Option<u8>| {
+        let (member, of) = ([from as u8], of.map(|of| [of]));
+        let mut reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+        reply.timestamp =
+            (of.as_ref()).map(|zid| crate::reply_stage::TimestampParts { time: 1, zid });
+        let from = (Some(&member[..]), from);
+        match tables.admit_reply_from(get, GetKind::Query, ASKED_AT, from, &reply) {
+            // SAFETY: the tables are not moved while the call runs.
+            ReplyAdmitted::Passed(Some(call)) => unsafe {
+                let after = call.row().after_loss();
+                let _ = call.finish();
+                after
+            },
+            _ => panic!("handed at once"),
+        }
+    };
+    let mut tables = keys_open(latched_tables());
+    let get = begin(&mut tables);
+    assert_eq!(answer(&mut tables, get, OTHER, Some(2)), Nothing, "CONTROL");
+    tables.miss_replies(ASKED_AT, None, LOSES, true);
+    assert_eq!(
+        answer(&mut tables, get, OTHER, Some(2)),
+        Nothing,
+        "another's"
+    );
+    assert_eq!(answer(&mut tables, get, LOSES, Some(1)), OfResponder);
+    assert_eq!(
+        answer(&mut tables, get, LOSES, Some(1)),
+        Nothing,
+        "told once"
+    );
+    // One that says nothing of whose it is names no node the loss is of.
+    tables.miss_replies(ASKED_AT, None, LOSES, true);
+    assert_eq!(answer(&mut tables, get, LOSES, None), OfAny);
+    tables.miss_replies(ASKED_AT, None, LOSES, false);
+    assert_eq!(
+        answer(&mut tables, get, OTHER, Some(2)),
+        OfAny,
+        "it stands twice"
+    );
+    assert_eq!(
+        answer(&mut tables, get, OTHER, Some(9)),
+        OfAny,
+        "told again"
+    );
+    assert_eq!(
+        answer(&mut tables, get, OTHER, Some(9)),
+        Nothing,
+        "and once"
+    );
+    tables.miss_replies(ASKED_AT, None, LOSES, true);
+    assert_eq!(
+        answer(&mut tables, get, OTHER, Some(2)),
+        OfAny,
+        "of any node's"
+    );
+
+    for (followed, ends) in [(true, ShortOf::HOLED_EARLIER), (false, ShortOf::HOLED)] {
+        let mut tables = keys_open(latched_tables());
+        let get = begin(&mut tables);
+        tables.miss_replies(ASKED_AT, None, LOSES, true);
+        if followed {
+            assert_eq!(answer(&mut tables, get, LOSES, Some(1)), OfResponder);
+        }
+        assert_eq!(answer(&mut tables, get, OTHER, Some(2)), Nothing);
+        assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+        assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Over));
+        let claim = tables.take_ended_gets().expect("the get ended");
+        let mut ender = Ender::default();
+        let _ = tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+        assert_eq!(ender.short, [ends], "followed {followed}");
+    }
+}
+
 /// Every standing get a face owes an answer is told at its end that a reply was lost where the face
 /// lost messages nobody knows the kind of; a get it was not asked, or whose answer it ended already,
 /// is not. Turned red by a loss that marks the first get it finds alone, or one the face owes nothing
@@ -7522,10 +7608,10 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
         (begin(2, ASKED_AT + 1), ASKED_AT + 1),
         (begin(3, ASKED_AT), ASKED_AT),
     ];
-    tables.miss_replies(ASKED_AT, None, 0);
+    tables.miss_replies(ASKED_AT, None, 0, true);
     let told = gets.map(|(get, at)| {
         assert_eq!(tables.answer_leg(get, at), Some(LegEnded::Over));
-        tables.miss_replies(at, None, 0);
+        tables.miss_replies(at, None, 0, true);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
             .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
@@ -7571,7 +7657,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
         tables.end_member(get, ASKED_AT, ENDS);
         assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
         let after = begin(&mut tables, 2, &[ENDS, OWES, COMES]);
-        tables.miss_replies(ASKED_AT, None, loses);
+        tables.miss_replies(ASKED_AT, None, loses, true);
         let cut = [get, after].map(|get| {
             let row = tables.kept_pending_get(get).expect("the get stands");
             row.over() == GetFate::Holed
@@ -7720,6 +7806,48 @@ fn a_member_that_leaves_ends_what_it_owed_every_get() {
                 );
                 assert_eq!(fate(&tables), GetFate::Answered, "whole");
             }
+        }
+    }
+}
+
+/// A liveliness get goes on owed by a node that began again, or may have, as one met at another address
+/// does, and is asked of its group once more; a query is owed nothing by one that began again, but
+/// where it may have gone on, as it would be answered twice. The member that said its end before says
+/// nothing new from there on, and one that owes says all of it. The CONTROL is the get before the member
+/// comes again: not asked again, and no token of it one said already. Turned red by a query asked again,
+/// or by a snapshot that lets go of a member that began again (`SessionTables::member_began_anew`).
+#[cfg(all(feature = "session-multicast", feature = "liveliness-get"))]
+#[test]
+fn a_snapshot_is_asked_once_more_of_a_member_that_came_again() {
+    const OVER: u64 = 1;
+    const OWES: u64 = 2;
+    /// How the member that owes comes again.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Comes {
+        Anew,
+        MayGoOn,
+    }
+    for comes in [Comes::Anew, Comes::MayGoOn] {
+        for kind in [GetKind::Query, GetKind::Snapshot] {
+            let mut tables = keys_open(latched_tables());
+            let get = asked_of_members(&mut tables, kind, ASKED_AT, &[OVER, OWES]);
+            assert!(tables.end_member(get, ASKED_AT, OVER));
+            assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+            let asked = |tables: &LatchedTables| {
+                let again = tables.next_asked_again(ASKED_AT, &mut 0);
+                again.map(|row| row.interest())
+            };
+            assert_eq!(asked(&tables), None, "CONTROL: it came no second time");
+            assert!(!tables.said_already(get, ASKED_AT, OVER), "CONTROL");
+            let snapshot = kind == GetKind::Snapshot;
+            let asks = tables.member_began_anew(ASKED_AT, OWES, comes == Comes::MayGoOn);
+            assert_eq!(asks, snapshot, "{comes:?} {kind:?}");
+            assert_eq!(asked(&tables), tables.snapshot_interest(get), "{comes:?}");
+            assert_eq!(asked(&tables).is_some(), snapshot, "{comes:?} {kind:?}");
+            assert_eq!(tables.said_already(get, ASKED_AT, OVER), snapshot);
+            assert!(!tables.said_already(get, ASKED_AT, OWES), "it owes");
+            let owes = tables.end_member(get, ASKED_AT, OWES);
+            assert_eq!(owes, snapshot || comes != Comes::Anew, "{comes:?} {kind:?}");
         }
     }
 }
@@ -8294,7 +8422,11 @@ const ASKED_AT: usize = 0;
 /// `tables` under a gate that takes every key: what the admission tests read a Response through, so
 /// a build whose key set is closed admits their keys all the same.
 #[cfg(feature = "storage-profile")]
-fn keys_open<F: RowCallbacks, P: Storage, T: core::borrow::BorrowMut<SessionTables<F, P>>>(
+pub(super) fn keys_open<
+    F: RowCallbacks,
+    P: Storage,
+    T: core::borrow::BorrowMut<SessionTables<F, P>>,
+>(
     mut tables: T,
 ) -> T {
     tables.borrow_mut().set_key_gate(KeyGate::open());
@@ -19931,7 +20063,7 @@ fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
     let other: &[u8] = &[0xb0];
     let admitted = |tables: &mut SessionTables<Calls, Built>, member: Option<&[u8]>| {
         matches!(
-            tables.admit_reply_from(get, GetKind::Query, ASKED_AT, member, &reply),
+            tables.admit_reply_from(get, GetKind::Query, ASKED_AT, (member, 0), &reply),
             ReplyAdmitted::Passed(_)
         )
     };

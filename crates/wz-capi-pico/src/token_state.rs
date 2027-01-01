@@ -12,7 +12,7 @@
 use crate::entity_handle::{entity_of, EntityHandle};
 pub use crate::link_slots::zext_link_set_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
 /// a phase: a program reads one it does not know as not `ZEXT_TOKEN_ACTIVE`.
@@ -36,49 +36,42 @@ pub struct zext_liveliness_token_state_t {
     pub struct_size: usize,
     /// Zero; `struct_size` takes 8 bytes on every target (none where a word is 8 bytes).
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// One of the `ZEXT_TOKEN_*` phases.
-    pub phase: zext_token_phase_t,
-    /// Zero.
-    pub reserved: [u8; 7],
     /// The links whose peer holds the token.
     pub told: zext_link_set_t,
+    /// One of the `ZEXT_TOKEN_*` phases.
+    pub phase: zext_token_phase_t,
     /// Whether a link no slot names holds it.
     pub told_unnamed: bool,
     /// Why a link that owes the token has not taken it: `Z_ERR_TRANSPORT_TX_FAILED` while the
     /// link's replay waits to send again a turn the link refused; `Z_OK` for nothing.
     pub last_error: ZResult,
     /// Zero.
-    pub reserved_tail: [u8; 6],
+    pub reserved: [u8; 5],
 }
 
 // Every member at one offset on every target, and no byte the C struct leaves to padding.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_liveliness_token_state_t, reserved_size) == size_of::<usize>());
-    assert!(offset_of!(zext_liveliness_token_state_t, phase) == 8);
-    assert!(offset_of!(zext_liveliness_token_state_t, reserved) == 9);
-    assert!(offset_of!(zext_liveliness_token_state_t, told) == 16);
-    assert!(offset_of!(zext_liveliness_token_state_t, told_unnamed) == 24);
-    assert!(offset_of!(zext_liveliness_token_state_t, last_error) == 25);
-    assert!(offset_of!(zext_liveliness_token_state_t, reserved_tail) == 26);
-    assert!(size_of::<zext_liveliness_token_state_t>() == 32);
+    assert!(offset_of!(zext_liveliness_token_state_t, told) == 8);
+    assert!(offset_of!(zext_liveliness_token_state_t, phase) == 16);
+    assert!(offset_of!(zext_liveliness_token_state_t, told_unnamed) == 17);
+    assert!(offset_of!(zext_liveliness_token_state_t, last_error) == 18);
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved) == 19);
+    assert!(size_of::<zext_liveliness_token_state_t>() == 24);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_liveliness_token_state_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_liveliness_token_state_t);
 
 /// A state of nothing told, its reserved bytes zero, which a door's answer is built on.
 const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {
     struct_size: 0,
     reserved_size: [0; 8 - core::mem::size_of::<usize>()],
     phase: ZEXT_TOKEN_PENDING,
-    reserved: [0; 7],
+    reserved: [0; 5],
     told: zext_link_set_t { slots: 0 },
     told_unnamed: false,
     last_error: Z_OK,
-    reserved_tail: [0; 6],
 };
 
 /// The struct a door writes of the engine's answer: the phase the program branches on read off
@@ -169,7 +162,7 @@ unsafe fn token_state(
 /// this reads through, and a session's close holds its lock until its links are gone.
 ///
 /// `Z_OK` and the state; `Z_ERR_NULL` for a NULL `out` or token; `Z_EINVAL` for a
-/// `struct_size` short of the struct; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no such
+/// `struct_size` short of the base; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no such
 /// record. A refusal writes nothing.
 ///
 /// # Safety
@@ -226,7 +219,7 @@ mod tests {
         assert_eq!(token_state_of(held).told.slots, 1 << 2);
     }
 
-    /// The token state door refuses a struct short of the struct `Z_EINVAL` and one of no token
+    /// The token state door refuses a struct short of the base `Z_EINVAL` and one of no token
     /// `Z_ERR_NULL`, writing nothing. Turned red by a door that reads the token first.
     #[test]
     fn the_token_state_door_refuses_a_short_struct_or_no_token() {

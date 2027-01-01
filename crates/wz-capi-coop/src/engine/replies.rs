@@ -113,6 +113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let admitted = found.admit(
             #[cfg(wz_group_senders)]
             sender,
+            record.sender(),
             reply,
             #[cfg(wz_leaves_answers)]
             taken,
@@ -258,6 +259,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_own_snapshot)]
         if own_answered(&held.0, (interest_id, get), keyexpr) {
             return;
+        }
+        // A member asked for its tokens beside one that came again says them a second time.
+        #[cfg(feature = "group")]
+        {
+            let sender = wz_session_core::wire_id::entity_sender(said.token_id);
+            if sender != 0 && tables(&held.0.app).said_already(get, face.at(), sender) {
+                return;
+            }
         }
         let reply = token_reply(u64::from(interest_id), keyexpr);
         #[cfg(feature = "link-peer")]

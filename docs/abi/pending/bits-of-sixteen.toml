@@ -1,0 +1,12 @@
+summary = '''
+The bits of a verdict's `failed` and `has` (`zext_e2e_failed_t`, `zext_e2e_has_t`), of a catalog
+entry's `has` (`zext_message_has_t`) and of a transfer event's `has` (`zext_transfer_has_t`) are
+`uint16_t` in place of `uint8_t`, so that a bit past the eighth has a place. Each struct keeps its
+size: the second byte comes from its reserved bytes, and members beside it move:
+`zext_e2e_verdict_t`'s `timeout` to 9, `failed` to 10, `has` to 12, `unslotted` to 14;
+`zext_message_entry_t`'s `supervision_awaited` after `senders`; `zext_transfer_endpoint_event_t`'s
+`answer` to 83, `has` to 84, `asks` to 86. The bits keep their numbers. A program is built again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

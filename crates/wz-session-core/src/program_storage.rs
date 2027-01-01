@@ -11,6 +11,7 @@
 //! the bytes it is (zenoh-pico's `z_move` and `z_take`) moves the address alone, and the value
 //! stays where the program put it.
 
+use core::alloc::Layout;
 use core::ffi::c_void;
 use core::mem::{align_of, size_of, ManuallyDrop};
 use core::ops::Deref;
@@ -38,6 +39,27 @@ unsafe impl<T: Send + Sync> Send for StorageHold<T> {}
 unsafe impl<T: Send + Sync> Sync for StorageHold<T> {}
 
 impl<T> StorageHold<T> {
+    /// What the value and the count of its holds take of a storage.
+    pub const LAYOUT: Layout = Layout::new::<Counted<T>>();
+
+    /// `value`, written at `at`, and its first hold.
+    ///
+    /// # Safety
+    ///
+    /// `at` starts writable memory of [`Self::LAYOUT`], which stays where it is and is used for
+    /// nothing else until the drop of the last hold returns.
+    pub unsafe fn place_at(at: NonNull<u8>, value: T) -> Self {
+        let at = at.cast::<Counted<T>>();
+        // SAFETY: the caller's contract.
+        unsafe {
+            at.write(Counted {
+                holds: AtomicUsize::new(1),
+                value,
+            });
+        }
+        Self { at }
+    }
+
     /// `value`, written into `storage` at its first address aligned for it, and its first hold. A
     /// storage type too small to hold it there, however loosely the target aligns the storage, does
     /// not build: a C struct of `uint64_t` is aligned to 4 bytes on some 32-bit targets.
@@ -55,21 +77,10 @@ impl<T> StorageHold<T> {
             );
         }
         let bytes = storage.cast::<u8>();
-        let at = bytes
-            .wrapping_add(bytes.align_offset(align_of::<Counted<T>>()))
-            .cast::<Counted<T>>();
-        // SAFETY: the caller's contract, and the assertion above: the storage holds a `Counted<T>`
-        // from the first address aligned for one.
-        unsafe {
-            at.write(Counted {
-                holds: AtomicUsize::new(1),
-                value,
-            });
-        }
-        Self {
-            // SAFETY: a storage written to is not null.
-            at: unsafe { NonNull::new_unchecked(at) },
-        }
+        let at = bytes.wrapping_add(bytes.align_offset(align_of::<Counted<T>>()));
+        // SAFETY: the caller's contract, and the assertion above: the storage, which is not null,
+        // holds a `Counted<T>` from the first address aligned for one.
+        unsafe { Self::place_at(NonNull::new_unchecked(at), value) }
     }
 
     /// The hold as one word, which a door's handle keeps in place of the hold until

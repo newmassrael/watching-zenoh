@@ -22,6 +22,8 @@ use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
 use wz_session_core::bounded::Storage;
 use wz_session_core::callbacks::GetCallback;
+#[cfg(feature = "advanced")]
+use wz_session_core::reply_sink::LostBefore;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::row_callback::{RowCall, RowCallback};
 use wz_session_core::session_tables::RowCallbacks;
@@ -98,7 +100,7 @@ impl<R> RowCallback for GetSink<R> {
 /// callback is dropped only once the last call ended.
 fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
     #[cfg(feature = "advanced")]
-    if row.after_loss() {
+    if row.after_loss() != LostBefore::Nothing {
         return hand_after_loss::<Abi>(row, reply);
     }
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), reply);
@@ -111,7 +113,7 @@ fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
 // The reply is copied in this frame: a copy its caller made would lie under every reply's callback.
 fn hand_after_loss<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
     let mut reply = *reply;
-    reply.after_loss = true;
+    reply.after_loss = row.after_loss();
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), &reply);
 }
 

@@ -42,7 +42,7 @@ use crate::refusal_slot::{clear_refusal, refuse_document, refuse_told};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 #[cfg(any(
     feature = "e2e-sender",
@@ -65,7 +65,7 @@ pub const ZEXT_MESSAGE_PUBLISHES: zext_message_direction_t = 1;
 pub const ZEXT_MESSAGE_SUBSCRIBES: zext_message_direction_t = 2;
 
 /// The bits of `has`: what a message's entry states.
-pub type zext_message_has_t = u8;
+pub type zext_message_has_t = u16;
 pub const ZEXT_MESSAGE_HAS_PERIOD: zext_message_has_t = 1;
 pub const ZEXT_MESSAGE_HAS_PROTECTION: zext_message_has_t = 2;
 pub const ZEXT_MESSAGE_HAS_SENDERS: zext_message_has_t = 4;
@@ -110,31 +110,32 @@ pub struct zext_message_entry_t {
     pub period_ms: u32,
     /// How many of its last frames a publisher keeps; 0 for no replay.
     pub replay_depth: u32,
+    /// How many senders a receiver binds its slots to; 0 for one stream.
+    pub senders: u32,
     /// How many periods a stream may miss; 0 when its reception is not supervised.
     pub supervision_factor: u16,
     /// The `ZEXT_MESSAGE_HAS_*` bits.
     pub has: zext_message_has_t,
     /// Whether a supervised stream can be lost before its first reception.
     pub supervision_awaited: bool,
-    /// How many senders a receiver binds its slots to; 0 for one stream.
-    pub senders: u32,
-    pub reserved: u32,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_message_entry_t, key_expr) == W);
-    assert!(offset_of!(zext_message_entry_t, id) == 2 * W);
-    assert!(offset_of!(zext_message_entry_t, period_ms) == 2 * W + 4);
-    assert!(offset_of!(zext_message_entry_t, replay_depth) == 2 * W + 8);
-    assert!(offset_of!(zext_message_entry_t, supervision_factor) == 2 * W + 12);
-    assert!(offset_of!(zext_message_entry_t, has) == 2 * W + 14);
-    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 2 * W + 15);
-    assert!(offset_of!(zext_message_entry_t, senders) == 2 * W + 16);
-    assert!(offset_of!(zext_message_entry_t, reserved) == 2 * W + 20);
-    assert!(size_of::<zext_message_entry_t>() == 2 * W + 24);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_message_entry_t, key_expr) == WORD);
+    assert!(offset_of!(zext_message_entry_t, id) == 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, period_ms) == 4 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, replay_depth) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, senders) == 12 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, supervision_factor) == 16 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, has) == 18 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 20 + 2 * WORD);
+    assert!(offset_of!(zext_message_entry_t, reserved) == 21 + 2 * WORD);
+    assert!(size_of::<zext_message_entry_t>() == 24 + 2 * WORD);
 };
 
 impl Default for zext_message_entry_t {
@@ -148,17 +149,15 @@ impl Default for zext_message_entry_t {
             replay_depth: 0,
             supervision_factor: 0,
             has: 0,
-            supervision_awaited: false,
             senders: 0,
-            reserved: 0,
+            supervision_awaited: false,
+            reserved: [0; 3],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_message_entry_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_message_entry_t);
 
 /// What a catalog handle holds: the catalog, and each message's key as a C string.
 struct Held {
@@ -373,7 +372,7 @@ pub unsafe extern "C" fn zext_message_catalog_find_node(
 /// The entry of message `index`, written to `out`, which is zeroed on every error but a short one.
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_ERR_NULL` for a
-/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety

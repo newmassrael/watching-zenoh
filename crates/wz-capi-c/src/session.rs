@@ -87,7 +87,7 @@ pub use engine::info_locators;
 #[cfg(feature = "config-verdict")]
 pub(crate) use engine::link_schemes;
 /// The engine a plan is read for and what its session applies itself, which the configuration
-/// doors answer by (`crate::config_surface::wz_capi_c_config_disposition`).
+/// doors answer by (`crate::config_surface::wz_capi_c_config_get_disposition`).
 #[cfg(feature = "config-surface")]
 pub(crate) use engine::{Build, SESSION_REACH};
 // The open with a client storage of its own, which `shm`'s `z_open_with_custom_shm_clients` is.
@@ -259,7 +259,7 @@ fn stated_endpoints(cfg: &ConfigState) -> StatedEndpoints {
 /// `config` must be null or a valid loaned config; `out_requirement` must be valid and writable.
 #[cfg(feature = "config-verdict")]
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_device_requires(
+pub unsafe extern "C" fn wz_capi_c_config_get_device_requires(
     config: *const crate::abi::z_loaned_config_t,
     out_requirement: *mut crate::abi::z_owned_string_t,
 ) -> ZResult {
@@ -301,7 +301,7 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
 }
 
 /// The plan an open of `cfg` runs: the one reading of a config that [`open_session`] opens and
-/// `wz_capi_c_config_device_requires` describes (`config-verdict`), so the two cannot read a
+/// `wz_capi_c_config_get_device_requires` describes (`config-verdict`), so the two cannot read a
 /// document differently.
 ///
 /// The upstream implementation this ABI stands in for: a session it opens starts from that
@@ -910,7 +910,7 @@ mod device_requires_tests {
         // SAFETY: the fixture builds the config through the C insert path.
         let (rc, text) = unsafe {
             ask(
-                wz_capi_c_config_device_requires,
+                wz_capi_c_config_get_device_requires,
                 &[
                     ("mode", "\"client\""),
                     ("connect/endpoints", "[\"tcp/192.0.2.1:7447\"]"),
@@ -927,7 +927,7 @@ mod device_requires_tests {
     fn a_null_out_slot_is_refused_before_the_config_is_read() {
         // SAFETY: both pointers are null, which the door refuses before reading either.
         let rc =
-            unsafe { wz_capi_c_config_device_requires(std::ptr::null(), std::ptr::null_mut()) };
+            unsafe { wz_capi_c_config_get_device_requires(std::ptr::null(), std::ptr::null_mut()) };
         assert_eq!(rc, Z_ENULL);
     }
 }

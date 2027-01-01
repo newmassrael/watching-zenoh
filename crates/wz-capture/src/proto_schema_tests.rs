@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use crate::payload::formats::{FormatMap, PayloadFormat, Protobuf};
 use crate::proto_schema::{
-    declarations_from_proto, ProtoDiagnostic, ProtoFile, MAX_DECLARATIONS, MAX_PATH_DEPTH,
+    declared_alone, ProtoDiagnostic, ProtoFile, MAX_DECLARATIONS, MAX_PATH_DEPTH,
 };
 
 /// The key pattern most tests declare under.
@@ -27,7 +27,7 @@ fn declare(root: &str, files: &[(&str, &str)]) -> Result<String, ProtoDiagnostic
             text: text.as_bytes(),
         })
         .collect();
-    declarations_from_proto(KEY, root, &files, 0).map(|d| d.text)
+    declared_alone(KEY, root, &files, 0).map(|d| d.text)
 }
 
 fn one(root: &str, text: &str) -> Result<String, ProtoDiagnostic> {
@@ -879,7 +879,7 @@ fn the_files_given_must_have_distinct_names() {
             text: b"",
         },
     ];
-    let d = declarations_from_proto(KEY, "M", &files, 0).expect_err("refused");
+    let d = declared_alone(KEY, "M", &files, 0).expect_err("refused");
     assert!(d.reason.contains("two files are named `a.proto`"), "{d}");
     assert_eq!(d.file, None);
 }
@@ -891,12 +891,12 @@ fn the_root_file_must_be_one_of_the_files_given() {
         text: b"message M {}",
     }];
     // The first index past the end is the one a `>` for a `>=` would let in.
-    let d = declarations_from_proto(KEY, "M", &files, 1).expect_err("refused");
+    let d = declared_alone(KEY, "M", &files, 1).expect_err("refused");
     assert!(d.reason.contains("root file index 1"), "{d}");
     assert_eq!(d.file, None);
-    let d = declarations_from_proto(KEY, "M", &[], 0).expect_err("refused");
+    let d = declared_alone(KEY, "M", &[], 0).expect_err("refused");
     assert!(d.reason.contains("0 file(s)"), "{d}");
-    declarations_from_proto(KEY, "M", &files, 0).expect("the control: index 0 is fine");
+    declared_alone(KEY, "M", &files, 0).expect("the control: index 0 is fine");
 }
 
 // ---- refusals that name a reason --------------------------------------------
@@ -1476,7 +1476,7 @@ fn with_key(
     key: &str,
     text: &str,
 ) -> Result<crate::proto_schema::ProtoDeclarations, ProtoDiagnostic> {
-    declarations_from_proto(
+    declared_alone(
         key,
         "M",
         &[ProtoFile {
@@ -1606,7 +1606,7 @@ fn bytes_that_are_not_utf8_are_blamed_where_they_stop_and_only_when_read() {
         name: "a.proto",
         text: broken,
     }];
-    let d = declarations_from_proto(KEY, "M", &files, 0).expect_err("refused");
+    let d = declared_alone(KEY, "M", &files, 0).expect_err("refused");
     assert_eq!(
         (d.file.as_deref(), d.line, d.column),
         (Some("a.proto"), Some(2), Some(13))
@@ -1624,7 +1624,7 @@ fn bytes_that_are_not_utf8_are_blamed_where_they_stop_and_only_when_read() {
             text: broken,
         },
     ];
-    declarations_from_proto(KEY, "M", &files, 0).expect("an unread file is not judged");
+    declared_alone(KEY, "M", &files, 0).expect("an unread file is not judged");
 
     // And an imported one is read, and blamed under its own name.
     let files = [
@@ -1637,7 +1637,7 @@ fn bytes_that_are_not_utf8_are_blamed_where_they_stop_and_only_when_read() {
             text: broken,
         },
     ];
-    let d = declarations_from_proto(KEY, "M", &files, 0).expect_err("refused");
+    let d = declared_alone(KEY, "M", &files, 0).expect_err("refused");
     assert_eq!((d.file.as_deref(), d.line), (Some("b.proto"), Some(2)));
 }
 

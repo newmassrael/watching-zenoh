@@ -1092,6 +1092,121 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
     }
 }
 
+/// How a node that owes a liveliness get its answer is met after it: at the address it stood at or at
+/// another, its JOIN read once the get was asked, or lying unread as it is, as in a session read by its
+/// program's own steps.
+#[cfg(feature = "liveliness-get")]
+#[derive(Clone, Copy, Debug)]
+struct Reopens {
+    at: &'static str,
+    unread: bool,
+}
+
+/// A node that opens its transport anew, as zenoh-pico's does at a message it cannot read
+/// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`), drops
+/// what it is sent until it hears a JOIN: a liveliness get asked meanwhile is asked it once more behind
+/// the JOIN its own is answered with, by the one Interest, and ends with its tokens. The member that
+/// answered the first ask answers the second too, and is handed and counted once. The CONTROL is a
+/// member that is slow alone: the get is asked once however many JOINs leave, and stands. Turned red by a
+/// get asked once (`direct::ask_tokens_again`), by one asked behind each JOIN
+/// (`RowCells::note_joined`), or by a token of a member that owes no more handed
+/// (`SessionTables::said_already`).
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_join() {
+    use super::snapshot::{ask, keys};
+    const OTHER: u8 = 13;
+    const OTHER_AT: &str = "udp/198.51.100.7:40003";
+    let scenes = [NEW_AT, OLD_AT].map(|at| [false, true].map(|unread| Reopens { at, unread }));
+    let scenes = scenes.concat().into_iter().map(Some);
+    for scene in scenes.chain([None]) {
+        let mut world = Hears::opens_deaf(PICO_LEASE_MS);
+        world.passes(1_500);
+        let hears = |world: &Hears, at, datagram: &[u8]| {
+            hand_in_from(&world.network, 1, at, datagram);
+            world.turns.turn_of(3, 0);
+        };
+        for (id, at, key) in [(NODE, OLD_AT, OLD), (OTHER, OTHER_AT, NEW)] {
+            hears(&world, at, &join_of(id, PICO_LEASE_MS, 0));
+            hears(&world, at, &token(0, (1, key), None));
+        }
+        world.passes(100);
+        let anew = join(PICO_LEASE_MS, 0);
+        if let Some(Reopens { at, unread: true }) = scene {
+            hand_in_from(&world.network, 1, at, &anew);
+        }
+        let (issued, leg) = ask(&world.session, WATCHED, 0, None);
+        assert_eq!(issued, Ok(1), "{scene:?}: one leg, the group's");
+        // Each ask the get made, and how many JOINs left ahead of it since the get.
+        let asks = |world: &Hears| {
+            let (mut joins, mut asks) = (0, Vec::new());
+            for (_, datagram) in &world.network.datagrams.lock().unwrap()[world.read..] {
+                walk_datagram(datagram, |message| match message {
+                    None => joins += 1,
+                    Some(NetworkMessage::Interest(interest)) => {
+                        let of_group =
+                            wz_session_core::multicast_dispatch::group_asker(interest.interest_id);
+                        if of_group.is_none() {
+                            asks.push((interest.interest_id, joins));
+                        }
+                    }
+                    Some(_) => {}
+                });
+            }
+            asks
+        };
+        let first = asks(&world);
+        assert_eq!(
+            first.len(),
+            1,
+            "{scene:?}: CONTROL: asked once as it is issued"
+        );
+        let id = first[0].0;
+        let answers = |world: &Hears, at, sn, key| {
+            hears(world, at, &token(sn, (1, key), Some(id)));
+            hears(world, at, &ends(sn + 1, id));
+        };
+        answers(&world, OTHER_AT, 1, NEW);
+        assert_eq!(
+            keys(&leg),
+            [NEW],
+            "{scene:?}: CONTROL: the member that heard"
+        );
+        if let Some(Reopens { at, unread: false }) = scene {
+            hears(&world, at, &anew);
+        }
+        world.passes_heard(GONE_MS);
+        let asked = asks(&world);
+        assert!(!leg.lock().ended, "{scene:?}: owed by the node");
+        let Some(Reopens { at, .. }) = scene else {
+            world.passes_heard(3 * JOIN_MS);
+            assert_eq!(asks(&world), first, "a slow member has none asked again");
+            assert!(!leg.lock().ended, "and the get stands");
+            SessionDrive::close(&*world.session);
+            continue;
+        };
+        assert_eq!(asked.len(), 2, "{scene:?}: asked once more: {asked:?}");
+        assert_eq!(asked[1].0, id, "{scene:?}: by the one Interest");
+        assert!(
+            asked[1].1 > asked[0].1,
+            "{scene:?}: behind a JOIN: {asked:?}"
+        );
+        answers(&world, OTHER_AT, 3, NEW);
+        assert_eq!(
+            keys(&leg),
+            [NEW],
+            "{scene:?}: what it said twice is handed once"
+        );
+        assert!(!leg.lock().ended, "{scene:?}: and counted once");
+        answers(&world, at, 0, OLD);
+        assert_eq!(keys(&leg), [NEW, OLD], "{scene:?}");
+        assert!(leg.lock().ended, "{scene:?}: each said its end");
+        world.passes_heard(3 * JOIN_MS);
+        assert_eq!(asks(&world), asked, "{scene:?}: asked no more");
+        SessionDrive::close(&*world.session);
+    }
+}
+
 /// A node a session met first of all, which said something by then that was not heard, came behind the
 /// session where that stood in its group for a lease: a node that stood before it says a JOIN within one
 /// or is let go of. So it is asked for its tokens, and what it said as it came is told to a subscriber

@@ -133,14 +133,14 @@ mod tests {
         let clock = RunClock::over(Arc::new(Leaping::default()));
         assert_eq!(clock.reading(), Duration::ZERO);
         assert_eq!(clock.begun(), None);
-        assert_eq!(clock.elapsed(), Duration::ZERO);
+        assert_eq!(clock.now(), 0);
         assert_eq!(
             clock.begin(),
             Duration::from_secs(1),
             "read by none of them"
         );
         assert_eq!(clock.begin(), Duration::from_secs(1), "it begins once");
-        assert_eq!(clock.elapsed(), Duration::from_secs(1));
+        assert_eq!(clock.now(), 1_000_000);
         assert_eq!(clock.begun(), Some(Duration::from_secs(2)));
         assert_eq!(clock.now(), 3_000_000);
     }

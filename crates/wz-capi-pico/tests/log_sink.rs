@@ -2821,8 +2821,9 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
                     1,
                     recipients.as_ptr(),
                     recipients.len(),
+                    core::ptr::null(),
                     std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
                 ),
                 Z_OK
             );
@@ -2930,7 +2931,7 @@ fn a_put_or_a_get_that_reaches_no_node_is_told_and_seldom() {
         let mut report: zext_link_report_t = std::mem::zeroed();
         report.struct_size = std::mem::size_of::<zext_link_report_t>();
         let stated = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..zext_get_options_t::default()
         };
         assert_eq!(

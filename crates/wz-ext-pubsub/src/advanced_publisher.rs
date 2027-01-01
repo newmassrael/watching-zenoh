@@ -1299,7 +1299,8 @@ pub fn heartbeat_due(
 /// why the gate costs this function no correctness, only the ability to ask.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 pub fn heartbeat_publish_options(sporadic: bool) -> PublishOptions<'static> {
-    let opts = PublishOptions::put();
+    let mut opts = PublishOptions::put();
+    opts.restates = true;
     #[cfg(feature = "pubsub-qos")]
     if sporadic {
         return opts.with_congestion_control(CongestionControl::Block);

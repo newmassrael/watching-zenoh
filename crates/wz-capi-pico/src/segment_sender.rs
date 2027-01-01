@@ -54,7 +54,7 @@ use crate::pubsub::{
 };
 use crate::refusal_slot::{clear_refusal, refuse_document, tell_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
 pub type zext_segment_rollover_t = u8;
@@ -124,12 +124,10 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_segment_result_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_segment_result_t);
 
 /// The program's result struct, or none when it passed null: `Z_EINVAL` for one whose
-/// `struct_size` is short of the struct.
+/// `struct_size` is short of the base.
 ///
 /// # Safety
 /// `result` is null or a struct of `struct_size` writable bytes.
@@ -162,9 +160,7 @@ impl Default for zext_segment_put_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and a null timestamp is the absent one.
-unsafe impl crate::sized_in::SizedIn for zext_segment_put_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_segment_put_options_t);
 
 /// What [`zext_segment_sender_split`] hands each piece to, with the caller's context last, as a
 /// visitor takes it. A return other than `Z_OK` stops the split, which returns it. The piece is
@@ -404,7 +400,7 @@ unsafe fn split_reporting(
 /// piece a peer missed that another took, `result.sent` being every piece
 /// (`crate::piece_put`); `Z_ERR_NULL` for a null
 /// sender or publisher, the gravestone, or a null message with a length. A `result` whose
-/// `struct_size` is short of the struct is refused with `Z_EINVAL` before anything is sent, with
+/// `struct_size` is short of the base is refused with `Z_EINVAL` before anything is sent, with
 /// nothing written to it and `refusal` left the gravestone.
 ///
 /// # Safety
@@ -489,7 +485,7 @@ pub unsafe extern "C" fn zext_segment_sender_put(
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, after `result.sent` pieces, when there was no room to join the
 /// next piece where payloads are kept (the transfer number is used);
 /// `Z_ERR_NULL` for a null sender or `emit`, the gravestone, or a null message with a length. A
-/// `result` whose `struct_size` is short of the struct is refused with `Z_EINVAL` before any piece,
+/// `result` whose `struct_size` is short of the base is refused with `Z_EINVAL` before any piece,
 /// with nothing written to it and `refusal` left the gravestone.
 ///
 /// # Safety
@@ -703,7 +699,7 @@ mod tests {
     }
     use super::*;
 
-    /// Both doors refuse, untouched, a result a byte short of its struct, before the sender is
+    /// Both doors refuse, untouched, a result a byte short of its base, before the sender is
     /// read. Turned red by a write before the size is read.
     #[test]
     fn a_result_short_of_its_struct_is_refused_untouched() {

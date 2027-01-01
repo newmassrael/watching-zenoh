@@ -793,11 +793,11 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
 /// A face of any form whose peer announced no dictionary is read by it until the peer declares
 /// another key under an id of it: from there on its undeclared ids name no key, but for those of the
 /// router's own space. Over a link that may lose a declaration it is read so for what the peer
-/// declares alone, and only under `shared`, by which the deployment vouches for it, as the face is told
-/// of no loss. It is sent every key whole throughout. The CONTROLs are the dictionary's own key
+/// declares alone, and only under `shared`, by which the deployment vouches for it. It is sent every
+/// key whole throughout. The CONTROLs are the dictionary's own key
 /// declared under its id, a key declared under an id outside it, and a peer that announced the same
-/// dictionary. Turned red by a face that does not weigh its peer's declarations
-/// (`FaceKeyForm::hear_key_declared`), or by one that reads by the dictionary past them
+/// dictionary. Turned red by a face that does not tell its link of its peer's declarations
+/// (`FaceRuntime::hear_key_declared`), or by one that reads by the dictionary past them
 /// (`FaceRuntime::key_table_reading`).
 #[test]
 fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
@@ -847,6 +847,115 @@ fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
         let names = announced.is_some() && form == shared;
         assert_eq!(face.key_form.names_by_ids(), names, "{what}");
         assert_eq!(face.key_table_reading().dictionary(), read, "{what}");
+    }
+}
+
+/// A message of a silent peer's that its link lost ends what is read on that silence, whether the face's
+/// own link lost it or one joined to it, and leaves the peer read where a number it declared no key by
+/// showed before that it holds the dictionary. The CONTROLs are the same with nothing lost, a number
+/// outside the dictionary, and one the peer declared a key by, which show nothing. Turned red by a router
+/// that takes no loss (`FaceRead::event`), that looks the joined link up as a face of its own
+/// (`OnTables::take_loss`), that hears no number or one that was declared (`OnTables::hear_number`), or
+/// that lets a loss undo what was shown (`FaceKeyForm::take`).
+#[test]
+fn a_loss_ends_what_is_read_of_a_silent_peer_unless_a_number_showed_first() {
+    const OWN: FaceId = FaceId(0);
+    const JOINED: FaceId = FaceId(7);
+    let (every, vouched, ours) = (
+        DictionaryRead::Every,
+        DictionaryRead::Vouched,
+        DictionaryRead::Ours,
+    );
+    for (declared, number, lost_on, read) in [
+        (None, None, None, vouched),
+        (None, None, Some(OWN), ours),
+        (None, None, Some(JOINED), ours),
+        (None, Some(41), None, every),
+        (None, Some(41), Some(OWN), every),
+        (None, Some(41), Some(JOINED), every),
+        (None, Some(7), Some(OWN), ours),
+        (Some((41, "lab/rig/alpha")), Some(41), Some(OWN), ours),
+    ] {
+        let what = format!("declared {declared:?}, named {number:?}, lost on {lost_on:?}");
+        let silent = || {
+            let (peer, _) = client_over(RecordingLinkDriver::of_kind(LinkKind::Tcp), 0xAA);
+            peer.install_link_keys(LinkKeys::new(Some(dictionary()), KeyWireForm::Declared, 8));
+            peer.admit_peer_dictionary(None);
+            peer
+        };
+        let (peer, joined) = (silent(), silent());
+        let fwd = router_of(&[&peer]);
+        fwd.register_joined(JOINED, OWN, &joined);
+        if let Some((id, key)) = declared {
+            let declaration = wz_session_core::lent_control::LentDeclaration::Keyexpr {
+                mapping_id: core::num::NonZero::new(id).expect("a keyexpr id"),
+                suffix: key,
+            };
+            let written = declaration
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back();
+            bring(&fwd, OWN, declare(written));
+        }
+        if let Some(number) = number {
+            bring(&fwd, OWN, push(build_push_aliased(number, None, b"shows")));
+        }
+        if let Some(lost_on) = lost_on {
+            let reading = joined.key_table_reading().with_dictionary(ours);
+            let mut host = |_: IterationEvent<'_, '_>| {};
+            fwd.read_unit(lost_on, &mut host, &mut |hand| {
+                hand.event(IterationEvent::KeyTable(reading));
+            });
+        }
+        let on = fwd.on_tables();
+        let face = &on.tables.faces.held(OWN).runtime;
+        assert_eq!(face.key_table_reading().dictionary(), read, "{what}");
+    }
+}
+
+/// What settled how a peer is read stands against what comes behind it from another link of the face: a
+/// loss takes nothing back of what a number showed, nor a number of what a loss or a declaration ended.
+/// A declaration against the dictionary alone ends what a number showed. Turned red by a face that takes
+/// each answer as it comes (`FaceKeyForm::take`), or a declaration as a number (`FaceKeyForm::take_against`).
+#[test]
+fn what_settled_a_face_stands_against_an_answer_that_comes_late() {
+    use super::face_key_form::FaceKeyForm;
+    use wz_session_core::driver_loop::KeyTableReading;
+    type Take = fn(&FaceKeyForm);
+    let number: Take =
+        |form| form.take(KeyTableReading::UNAGREED.with_dictionary(DictionaryRead::Every));
+    let loss: Take =
+        |form| form.take_loss(KeyTableReading::UNAGREED.with_dictionary(DictionaryRead::Ours));
+    let against: Take =
+        |form| form.take_against(KeyTableReading::UNAGREED.with_dictionary(DictionaryRead::Ours));
+    for (what, takes, read) in [
+        (
+            "a loss behind a number",
+            [number, loss],
+            DictionaryRead::Every,
+        ),
+        (
+            "a number behind a loss",
+            [loss, number],
+            DictionaryRead::Ours,
+        ),
+        (
+            "a number behind a declaration",
+            [against, number],
+            DictionaryRead::Ours,
+        ),
+        (
+            "a declaration behind a number",
+            [number, against],
+            DictionaryRead::Ours,
+        ),
+    ] {
+        let (peer, _) = client_over(RecordingLinkDriver::of_kind(LinkKind::Tcp), 0xAA);
+        peer.install_link_keys(LinkKeys::new(Some(dictionary()), KeyWireForm::Declared, 8));
+        peer.admit_peer_dictionary(None);
+        let form = FaceKeyForm::of(Some(peer.link_keys()), false);
+        assert_eq!(form.read(), DictionaryRead::Vouched, "CONTROL: {what}");
+        takes.iter().for_each(|take| take(&form));
+        assert_eq!(form.read(), read, "{what}");
     }
 }
 
