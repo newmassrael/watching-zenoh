@@ -1096,7 +1096,15 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * (zext_link_settings_t) is counted as it is refused. Two replies of a query
  * that state the same, byte for byte, are one here: where one was refused and
  * the other went, none is counted, and the answer is told whole, as it holds
- * all that was said. A link that comes back is a new link and starts at 0, and
+ * all that was said. A datagram the host has no room to take now (ENOBUFS, or a
+ * full send buffer) is not lost for that on a host, on Zephyr or in a library
+ * with groups: the call that sends it offers it again, for as long as its
+ * message may wait for room, and what it carries is sent and counted nowhere, or
+ * given up when that wait ends and counted once, as above. A group's link under
+ * the policy multicast-send-hold, and a datagram link over the program's
+ * transport (zext/transport.h), keep it past the call and offer it before what
+ * is sent after it. Without any of these it is counted as it is refused. A link
+ * that comes back is a new link and starts at 0, and
  * messages_lost_every_life goes on across the links one dial brought up; a
  * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
