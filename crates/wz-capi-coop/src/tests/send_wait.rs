@@ -514,16 +514,50 @@ mod searches {
             sim.withhold_room(STAND_IN_AT);
             put(&engine);
             sim.waits_sleep();
-            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
             let began = now_ns();
             scope(|threads| {
-                // Over before the room comes. The wait sleeps on the thread the world is on.
+                threads.spawn(|| {
+                    // A step that waits sleeps on no thread but the world's, so this one does not.
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        SessionDrive::step_once(&*engine, 0)?;
+                        // The wait ends with the session.
+                        SessionDrive::close(&*engine);
+                        Ok(())
+                    });
+                    assert_eq!(waited, Some(0));
+                });
+                let _ = SessionDrive::step_once(&*engine, 5);
+            });
+            assert!(now_ns() - began < MINUTE_NS, "asleep past the other step");
+        });
+    }
+
+    /// A wait beside two steps that lead and follow each other ends as the one that wrote what it waits for
+    /// gave its face back, though the other sits in the reader's seat by then and sleeps: the link has room
+    /// from the first, and no time passes until the wait is over. Turned red by a face given back to a
+    /// reader in the seat with no wait rung (`Session::lead_read`).
+    #[cfg(wz_leaders)]
+    #[test]
+    fn a_wait_ends_as_a_step_gives_its_face_back_to_one_in_the_seat() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            sim.give_room(STAND_IN_AT);
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| {
+                    // The steps of the two others serve it.
+                    let waited = engine.send_wait(u32::MAX, &|_| Err(StepRefused::ReadUnderWay));
+                    assert_eq!(waited, Some(0));
+                    assert_eq!(now_ns(), began, "asleep with nothing left to write");
+                });
                 threads.spawn(|| {
                     let _ = SessionDrive::step_once(&*engine, 0);
                 });
-                assert_eq!(waited(&engine, u32::MAX), Some(0));
+                let _ = SessionDrive::step_once(&*engine, 5);
             });
-            assert!(now_ns() - began < MINUTE_NS, "asleep past the other step");
             SessionDrive::close(&*engine);
         });
     }
