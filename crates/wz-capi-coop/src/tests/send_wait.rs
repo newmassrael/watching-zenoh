@@ -43,21 +43,30 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
     opened_as(sim, WhatAmI::Peer)
 }
 
-/// [`opened`], the session a `whatami`.
+/// [`opened`], the session a `whatami`. Its reads lead and follow each other where the build has them do.
 fn opened_as(sim: &Sim, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let engine = sim.open_ip(
-        sim.config()
-            .with(|config| CoopConfig {
-                whatami,
-                tx_queue: TxQueueConf {
-                    sizes: [1; wz_session_core::qos::Priority::NUM],
-                    ..config.tx_queue
-                },
-                ..config
-            })
-            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
-    );
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            whatami,
+            tx_queue: TxQueueConf {
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    #[cfg(not(wz_leaders))]
+    let engine = sim.open_ip(config);
+    #[cfg(wz_leaders)]
+    let engine = {
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        sim.open_ip_under(config, policy)
+    };
     sim.rest(&engine);
     // A wait that finds nothing passes the time it was made for, as a host's does.
     sim.spend_idle_waits();
