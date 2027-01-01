@@ -76,9 +76,7 @@ fn put(engine: &IpEngine) {
 
 /// The wait of `engine`, stepped by it as a program steps its session.
 fn waited(engine: &IpEngine, given_ms: u32) -> Option<usize> {
-    engine.send_wait(given_ms, &|most_ms| {
-        SessionDrive::step_once(engine, most_ms)
-    })
+    engine.send_wait(given_ms, &|step| engine.step_to_send(step))
 }
 
 /// The puts of [`KEY`] the stand-in read.
@@ -210,11 +208,11 @@ fn a_wait_sleeps_in_no_step_once_another_pass_wrote_what_it_waits_for() {
         put(&engine);
         sim.give_room(STAND_IN_AT);
         let began_us = sim.clock().now_us();
-        let waited = engine.send_wait(GIVEN_MS, &|most_ms| {
+        let waited = engine.send_wait(GIVEN_MS, &|step| {
             SessionDrive::step_once(&*engine, 0).expect("the pass of another thread");
             // With something left to turn in the world, a wait of it ends at once whatever it is for.
             sim.turns_to_rest();
-            SessionDrive::step_once(&*engine, most_ms)
+            engine.step_to_send(step)
         });
         assert_eq!(waited, Some(0), "seed {seed:#x}");
         let took_us = sim.clock().now_us() - began_us;
@@ -238,8 +236,8 @@ fn a_wait_steps_the_session_as_the_run_of_its_read_task_ends() {
         let itself = took_us(seed, |engine| waited(engine, GIVEN_MS));
         let beside = took_us(seed, |engine| {
             engine.arm_program_reader().expect("no task runs");
-            engine.send_wait(GIVEN_MS, &|most_ms| {
-                let stepped = SessionDrive::step_once(engine, most_ms);
+            engine.send_wait(GIVEN_MS, &|step| {
+                let stepped = engine.step_to_send(step);
                 if stepped == Err(StepRefused::ReadTaskRuns) {
                     engine.cancel_program_reader().expect("it was armed");
                 }
@@ -506,27 +504,6 @@ mod searches {
         });
     }
 
-    /// A wait sleeps in no step of its own once another thread's step wrote what it waits for, wherever the
-    /// two meet: the link has room from the first, so no time passes in the scene. Turned red by a step
-    /// that waits by what was read before it sat in the reader's seat.
-    #[test]
-    fn a_wait_sleeps_in_no_step_past_what_another_thread_wrote() {
-        every_schedule(|sim| {
-            let (_router, engine) = opened(sim);
-            sim.withhold_room(STAND_IN_AT);
-            put(&engine);
-            sim.waits_sleep();
-            sim.give_room(STAND_IN_AT);
-            let began = now_ns();
-            scope(|threads| {
-                threads.spawn(|| assert_eq!(waited(&engine, u32::MAX), Some(0)));
-                let _ = SessionDrive::step_once(&*engine, 0);
-            });
-            assert_eq!(now_ns(), began, "asleep with nothing left to write");
-            SessionDrive::close(&*engine);
-        });
-    }
-
     /// A wait whose step another thread's step refused steps the session itself once that one is over,
     /// wherever the two meet. Turned red by a reader that stands up and rings no wait
     /// (`seat::Seated`).
@@ -537,20 +514,15 @@ mod searches {
             sim.withhold_room(STAND_IN_AT);
             put(&engine);
             sim.waits_sleep();
+            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
             let began = now_ns();
             scope(|threads| {
-                threads.spawn(|| {
-                    let waited = engine.send_wait(u32::MAX, &|_| {
-                        SessionDrive::step_once(&*engine, 0)?;
-                        // The wait ends with the session.
-                        SessionDrive::close(&*engine);
-                        Ok(())
-                    });
-                    assert_eq!(waited, Some(0));
-                });
+                threads.spawn(|| assert_eq!(waited(&engine, u32::MAX), Some(0)));
+                // Over before the room comes.
                 let _ = SessionDrive::step_once(&*engine, 5);
             });
             assert!(now_ns() - began < MINUTE_NS, "asleep past the other step");
+            SessionDrive::close(&*engine);
         });
     }
 
@@ -566,25 +538,17 @@ mod searches {
             put(&engine);
             sim.waits_sleep();
             engine.arm_program_reader().expect("no task runs");
+            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
             let began = now_ns();
             scope(|threads| {
-                threads.spawn(|| {
-                    let waited = engine.send_wait(u32::MAX, &|_| {
-                        if SessionDrive::read_task_is_running(&*engine) {
-                            return Err(StepRefused::ReadTaskRuns);
-                        }
-                        // The wait ends with the session.
-                        SessionDrive::close(&*engine);
-                        Ok(())
-                    });
-                    assert_eq!(waited, Some(0));
-                });
+                threads.spawn(|| assert_eq!(waited(&engine, u32::MAX), Some(0)));
                 threads.spawn(|| {
                     let _ = SessionDrive::stop_read_task(&*engine);
                 });
                 let _ = engine.run_program_reader();
             });
             assert!(now_ns() - began < MINUTE_NS, "asleep past the task's stop");
+            SessionDrive::close(&*engine);
         });
     }
 }

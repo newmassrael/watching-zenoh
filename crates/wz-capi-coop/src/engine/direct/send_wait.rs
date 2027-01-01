@@ -35,6 +35,14 @@ type Handed = WriteMark;
 #[cfg(not(wz_runtime_link_owes))]
 type Handed = core::convert::Infallible;
 
+/// The step a wait for what was sent asks its caller to have made ([`Session::step_to_send`]).
+pub struct SendStep<'a> {
+    /// The most it waits, in microseconds.
+    most_us: u64,
+    /// Whether what it waits for still stands, asked in the reader's seat.
+    still: &'a dyn Fn() -> bool,
+}
+
 /// What a look at a link or a group finds of what it was handed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holds {
@@ -80,16 +88,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for a session closed before the call. A link or a group that ends meanwhile holds nothing any
     /// more, nor does any once the session closes: what they had not written is counted lost.
     ///
-    /// `step` steps the session once, waiting for as many milliseconds as it is told at most, as its
-    /// program does, and answers what the step did (`SessionDrive::step_once`): one refused is none, the
-    /// session's read task or another thread's step serving it.
+    /// `step` has the session stepped as its program steps it, on the thread that may, by
+    /// [`Self::step_to_send`], and answers what came of it: a step refused is none, the session's read task
+    /// or another thread's step serving it.
     ///
     /// With `given_ms` 0, and from inside a call of the session's into the program, whose thread is
     /// the one that would write or hear the rest, each is looked at once and nothing is waited for.
     pub fn send_wait(
         &self,
         given_ms: u32,
-        step: &dyn Fn(u32) -> Result<(), StepRefused>,
+        step: &dyn Fn(&SendStep<'_>) -> Result<(), StepRefused>,
     ) -> Option<usize> {
         // The frames below hold the place the call is made from, which no look may take.
         if self.is_in_program_call() {
@@ -143,7 +151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.until_more_may_be_written(
                 face,
-                holds,
+                (holds, handed),
                 step,
                 #[cfg(wz_behind_waiters)]
                 (&watched, seen),
@@ -161,8 +169,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn until_more_may_be_written(
         &self,
         face: &DirectFace<L, C, Abi>,
-        holds: Holds,
-        step: &dyn Fn(u32) -> Result<(), StepRefused>,
+        (holds, handed): (Holds, Option<Handed>),
+        step: &dyn Fn(&SendStep<'_>) -> Result<(), StepRefused>,
         #[cfg(wz_behind_waiters)] (watched, seen): (&PassesWatched<'_, L::Waits>, u32),
         left_us: u64,
         wait: &mut Between,
@@ -178,12 +186,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let waits = !window && self.steps_wait();
         let alone = core::mem::take(&mut wait.stepped);
         if !alone {
-            let most_ms = if waits {
-                wz_runtime_coop::session_drive::wait_ms(left_us)
-            } else {
-                0
+            // By the mark of the look before it, which the caller's next look goes by too.
+            let still = || {
+                let mut mark = handed;
+                self.look_at_sent(face, &mut mark) == Holds::Unsent
             };
-            if step(most_ms).is_ok() {
+            let asks = SendStep {
+                most_us: if waits { left_us } else { 0 },
+                still: &still,
+            };
+            if step(&asks).is_ok() {
                 if waits {
                     wait.clock.rested(left_us, true);
                 }
@@ -220,6 +232,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let look_us = LOOK_US.min(left_us);
         super::super::sleep_idle(look_us);
         wait.clock.rested(look_us, false);
+    }
+
+    /// Make the step a wait for what was sent asks for (`Self::send_wait`): a pass in the reader's seat where
+    /// that is free, which waits only while what it waits for still stands as looked at there. Another
+    /// thread's pass may have written it since the wait's own look, and tells nobody it did once this one
+    /// sits. Nor is the seat waited for: the wait sleeps behind a reader in it.
+    pub fn step_to_send(&self, step: &SendStep<'_>) -> Result<(), StepRefused> {
+        if step.most_us == 0 {
+            return self.step_once(0);
+        }
+        self.step_beside_no_task(|| self.read_while(step.most_us, step.still))
     }
 
     /// Whether a step of the program's that is told to wait does: not in a session its program drives, or

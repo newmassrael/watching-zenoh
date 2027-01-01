@@ -36020,6 +36020,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: &mut direct::StepRead,
         by: Option<NonZeroUsize>,
     ) -> Result<(), StepRefused> {
+        self.step_beside_no_task(|| self.read_what_is_there(most_us, at, by))
+    }
+
+    /// A step of the program's, its reading `read`, where no read task runs.
+    #[inline(always)]
+    fn step_beside_no_task(
+        &self,
+        read: impl FnOnce() -> Result<direct::Took, StepRefused>,
+    ) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
@@ -36033,11 +36042,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A build of threads knows a step by the read task that does not run
         // (`Session::steps_for_program`).
         #[cfg(all(not(feature = "threads"), wz_replies_wait))]
-        let read = self
-            .deliveries
-            .stepping(|| self.read_what_is_there(most_us, at, by));
+        let read = self.deliveries.stepping(read);
         #[cfg(not(all(not(feature = "threads"), wz_replies_wait)))]
-        let read = self.read_what_is_there(most_us, at, by);
+        let read = read();
         read.map(|_| ())
     }
 

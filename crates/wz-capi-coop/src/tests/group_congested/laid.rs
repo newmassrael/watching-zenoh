@@ -698,11 +698,7 @@ fn a_close_ends_within_its_time_wherever_a_put_on_its_group_stands() {
 fn a_wait_for_what_was_sent_waits_for_a_put_laid_for_the_group() {
     drawn_schedules(|sim| {
         let member = filling_member_of(sim, |_| {}, |_| {});
-        let waited = |given_ms| {
-            member.send_wait(given_ms, &|most_ms| {
-                SessionDrive::step_once(&*member, most_ms)
-            })
-        };
+        let waited = |given_ms| member.send_wait(given_ms, &|step| member.step_to_send(step));
         assert_eq!(waited(0), Some(0), "CONTROL");
         laid_beside_a_holder(sim, &member, &[1]);
         assert_eq!(waited(0), Some(1), "laid");

@@ -12,9 +12,7 @@ const GIVEN_MS: u32 = 500;
 
 /// The wait of `member`, stepped by it as a program steps its session.
 fn waited(member: &MemberEngine, given_ms: u32) -> Option<usize> {
-    member.send_wait(given_ms, &|most_ms| {
-        SessionDrive::step_once(member, most_ms)
-    })
+    member.send_wait(given_ms, &|step| member.step_to_send(step))
 }
 
 /// A token declared while the group's socket has no room is waited for until the group is told it, in
