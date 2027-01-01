@@ -33370,6 +33370,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Close the program's batch window ahead of the session's end, within `left_us`, what is left of
     /// the close's time: what it holds was answered as sent, and waits for its links' room as a stop's
     /// does, while the read task still makes that room. What is left of the time then.
+    // Out of line: what a step of the windows notes would lie under all the close does after it.
+    #[inline(never)]
     fn end_batching(&self, left_us: u64) -> u64 {
         if !self.batching.load(Ordering::SeqCst) {
             return left_us;

@@ -3005,7 +3005,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let Some(record) = claim.as_ref() else {
                 return Some(Took::Lost);
             };
-            let carried = record.carried();
             let outcome = crate::link::BoxedLinkDriver::ring_offer(
                 driver,
                 record,
@@ -3015,8 +3014,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 hand.parks,
                 hand.keeps,
             )?;
-            // The link's now: nothing is given back by it.
-            *claim = None;
+            // The link's now: nothing is given back by it. What it carried is read here and not kept
+            // across the offer, under which this frame lies.
+            let carried = claim
+                .take()
+                .map_or(crate::link::Carried::NONE, |record| record.carried());
             (outcome, carried)
         };
         #[cfg(not(wz_ring_offers))]

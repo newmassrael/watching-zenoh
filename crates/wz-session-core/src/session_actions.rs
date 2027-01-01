@@ -3225,6 +3225,25 @@ enum Ahead {
     Control,
 }
 
+/// What a message sends ahead of itself and whose wait that is ([`SessionLinkActions::drain_ahead`]),
+/// in one word so that the call is made of registers.
+#[derive(Debug, Clone, Copy)]
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "transport-qos",
+    wz_data_send
+))]
+struct AheadOf {
+    ahead: Option<Ahead>,
+    /// The message is express, and passes none of the more urgent conduits' batches.
+    express: bool,
+    /// The conduit it leaves on.
+    priority: Priority,
+    droppable: bool,
+    /// A message of the Control conduit, which a session of one conduit sends on that one.
+    control: bool,
+}
+
 /// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
 /// fail: the message left, or (only on `DispatchStage::PROBE`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
@@ -13657,10 +13676,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `io/zenoh-transport/src/common/pipeline.rs` @ `if !self.batching || $msg.is_express() {`).
         // On one conduit there is nothing to drain: the frame's order is the staging order, so a
         // build without `transport-qos` compiles neither half of the barrier.
+        // The message's one deadline, made by the first of its parts that waits.
+        let mut made = None;
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
-        let ahead_us = self.sent_ahead(stage, message, &route, priority, droppable);
+        let passes = self.sent_ahead(stage, message, &route, priority, droppable, &mut made);
         #[cfg(not(all(feature = "transport-batching", feature = "transport-qos")))]
-        let ahead_us = Some(0);
+        let passes = true;
         // The same barrier on the link's side. Handing the staged data over is not leaving the
         // link first: a link that serves its priorities in strict order sends a Control frame
         // ahead of data queued earlier, and the undeclaration this message may be reached the
@@ -13673,13 +13694,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             });
         }
-        let pushed = match ahead_us {
-            Some(ahead_us) => {
-                self.push_message(stage, message, &route, priority, droppable, ahead_us)
-            }
-            None => {
-                crate::transport_tx::Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
-            }
+        let pushed = if passes {
+            self.push_message(stage, message, &route, priority, droppable, &mut made)
+        } else {
+            crate::transport_tx::Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
         };
         // A batch of a less urgent conduit's window that stands before an express message in the
         // link's ring leaves too. What this sends is of other senders' windows: a loss of it is
@@ -13720,7 +13738,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write `message`, sent at `stage`, on `priority`'s conduit, `droppable` for want of room or
     /// not, and hand over the batch it fills: its room, its number and its frame are the transmit
-    /// state's, under the conduit's lock. `ahead_us` of its wait went to what leaves ahead of it.
+    /// state's, under the conduit's lock. `made` is its deadline where what leaves ahead of it made and
+    /// spent from it.
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn push_message(
@@ -13730,7 +13749,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         route: &crate::transport_tx::TxRoute<'_, R>,
         priority: Priority,
         droppable: bool,
-        ahead_us: u64,
+        made: &mut Option<PushDeadline>,
     ) -> crate::transport_tx::Pushed {
         let conduit = message.outbound.conduit;
         // transport-lowlatency — the lean send path (zenoh
@@ -13800,11 +13819,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // that joins the frame open for it, or opens one of a link that answers its room at once,
         // waits for nothing, and its sender reads no lease.
         let control = conduit.priority == Priority::Control;
-        let make = move || {
-            let mut deadline = self.deadline_at(stage, droppable, control);
-            deadline.spend(ahead_us);
-            deadline
-        };
+        let make = move || self.deadline_at(stage, droppable, control);
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -13846,7 +13861,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
-        let mut made = None;
         route.push(
             take,
             crate::transport_tx::PushOn {
@@ -13863,7 +13877,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 lean,
             },
             message.outbound.size,
-            &mut crate::tx_deadline::LateDeadline::new(droppable, make, &mut made),
+            &mut crate::tx_deadline::LateDeadline::new(droppable, make, made),
             message.body,
         )
     }
@@ -14261,9 +14275,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         drained
     }
 
-    /// Send what the conduits hold open ahead of `message`, sent at `stage` on `priority`: how long
-    /// that waited of the message's own wait, or `None` where some of it found no room and stays,
-    /// which the message then does not pass.
+    /// Send what the conduits hold open ahead of `message`, sent at `stage` on `priority`, out of the
+    /// message's own deadline (`made`): `false` where some of it found no room and stays, which the
+    /// message then does not pass.
     ///
     /// Ahead of a control message goes what the link's window holds of every other conduit, ahead of
     /// any other the control messages left open, and ahead of an express one what the more urgent
@@ -14282,7 +14296,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         route: &crate::transport_tx::TxRoute<'_, R>,
         priority: Priority,
         droppable: bool,
-    ) -> Option<u64> {
+        made: &mut Option<PushDeadline>,
+    ) -> bool {
         let ahead = if priority == Priority::Control {
             self.tx.conduits.is_auto().then_some(Ahead::Data)
         } else {
@@ -14293,9 +14308,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         let express = message.outbound.qos.is_express() && self.tx.conduits.may_hold_open();
         if ahead.is_none() && !express {
-            return Some(0);
+            return true;
         }
-        self.drain_ahead(stage, route, priority, droppable, ahead, express)
+        let of = AheadOf {
+            ahead,
+            express,
+            priority,
+            droppable,
+            control: message.outbound.conduit.priority == Priority::Control,
+        };
+        self.drain_ahead(stage, route, of, made)
     }
 
     /// The drains of [`Self::sent_ahead`], which spend one wait between them.
@@ -14311,11 +14333,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         stage: DispatchStage,
         route: &crate::transport_tx::TxRoute<'_, R>,
-        priority: Priority,
-        droppable: bool,
-        ahead: Option<Ahead>,
-        express: bool,
-    ) -> Option<u64> {
+        of: AheadOf,
+        made: &mut Option<PushDeadline>,
+    ) -> bool {
         // A conduit's lock is held across its sender's wait for room, so a send that may not wait
         // does not wait for it either: a control message or one behind it goes ahead only when it
         // can drain every conduit it follows now, and is told there is no room otherwise.
@@ -14323,26 +14343,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let locks = !stage.probes();
         #[cfg(not(feature = "alloc"))]
         let locks = true;
-        let deadline = self.deadline_at(stage, droppable, priority == Priority::Control);
-        let mut wait = BatchWait::of_push(&deadline, route.links_wait());
+        let deadline = made.insert(self.deadline_at(stage, of.droppable, of.control));
+        let mut wait = BatchWait::of_push(deadline, route.links_wait());
         let control = crate::transport_tx::TxConduits::<R>::conduit_index(Priority::Control);
-        if let Some(ahead) = ahead {
+        if let Some(ahead) = of.ahead {
             let of_control = matches!(ahead, Ahead::Control);
             let drained =
                 route.drain_conduits(&|idx| (idx == control) == of_control, locks, &mut wait);
             self.settle_drained(drained.sent.loses());
             if !drained.every || drained.sent.keeps() {
-                return None;
+                return false;
             }
         }
-        if express {
-            let drained = route.drain_ahead_of_express(priority, locks, &mut wait);
+        if of.express {
+            let drained = route.drain_ahead_of_express(of.priority, locks, &mut wait);
             self.settle_drained(drained.sent.loses());
             if drained.sent.keeps() {
-                return None;
+                return false;
             }
         }
-        Some(wait.spent_us())
+        deadline.spend(wait.spent_us());
+        true
     }
 
     /// [`Self::flush_open_batch`] for the link's writer, which must never WAIT for a conduit's

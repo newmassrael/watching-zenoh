@@ -5981,13 +5981,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         keeps: bool,
     ) -> Option<LinkSendOutcome> {
         if let Some(peer) = self.datagram() {
-            return self.hand_datagram_frame(
+            let sent = self.hand_datagram_frame(
                 peer,
                 slot,
                 start..start.wrapping_add(len),
                 carried,
                 keeps,
             );
+            return (!keeps || sent != datagram::NO_ROOM).then_some(sent);
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         Some(self.hand_over(slot, at, reliability, priority, last, carried))

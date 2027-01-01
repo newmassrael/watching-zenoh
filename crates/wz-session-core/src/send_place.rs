@@ -318,6 +318,11 @@ impl BatchUntil {
             gives_up: true,
         }
     }
+
+    /// Whether a batch that finds no room stays open past the offer made of it.
+    const fn keeps(self) -> bool {
+        !self.gives_up || self.wait_us != 0
+    }
 }
 
 /// What a send of the batch made of it.
@@ -2199,66 +2204,86 @@ impl PlaceState {
     fn send_batch<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
-        until: &mut BatchUntil,
+        mut until: Option<&mut BatchUntil>,
         own: u32,
     ) -> Batched {
         if self.len == 0 || self.held() {
             return Batched::Done;
         }
-        let ahead = own == 0 || self.holds_beside(own);
-        // One offer in the loop: a lender whose offer finds the socket full only where the batch is
-        // kept (a link's) has the offer inlined here, and the wait compiled out with it.
-        let offered = loop {
-            let may_keep = ahead && (!until.gives_up || until.wait_us != 0);
-            #[cfg(wz_place_keeps)]
-            let keeps = may_keep || self.keeps_refused;
-            #[cfg(not(wz_place_keeps))]
-            let keeps = may_keep;
+        // Across the offer this frame keeps the four it was handed: what is read off them is read
+        // again past it, since every word kept lies under every send of the library.
+        loop {
+            let ahead = self.holds_ahead(own);
+            let wait = until.as_deref().copied().unwrap_or(BatchUntil::now());
             // The message alone in its batch asked for the room of it, and waits as that let it.
             if ahead {
-                let _ = io.wire.let_wait(until.wait_us);
+                let _ = io.wire.let_wait(wait.wait_us);
             }
+            let keeps = ahead && wait.keeps();
+            #[cfg(wz_place_keeps)]
+            let keeps = keeps || self.keeps_refused;
             let offered = self.offer_batch(io, keeps);
-            if ahead {
-                if let Some(left_us) = io.wire.let_wait(0) {
-                    until.wait_us = left_us;
-                }
+            // A build that counts no loss settles a frame that went out in as few steps.
+            if cfg!(wz_place_loss)
+                && offered == PlaceOffer::Sent
+                && self.holds == Holds::Frame
+                && !self.holds_ahead(own)
+            {
+                self.frame_sent(io);
+                return Batched::Done;
             }
-            if offered != PlaceOffer::Full {
-                break offered;
+            if let Some(sent) = self.answered(io, until.as_deref_mut(), offered, own) {
+                return sent;
             }
+        }
+    }
+
+    /// What a send of the batch made of it, whose wire answered `offered`; `None` to offer it once
+    /// more, its room waited for or the last of `until` spent in the offer.
+    // Out of line where a frame that went out is settled apart: what the rest are settled and waited for
+    // by lies in no frame a batch is offered from.
+    #[cfg_attr(wz_place_loss, inline(never))]
+    fn answered<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        until: Option<&mut BatchUntil>,
+        offered: PlaceOffer,
+        own: u32,
+    ) -> Option<Batched> {
+        let mut now = BatchUntil::now();
+        let until = until.unwrap_or(&mut now);
+        let ahead = self.holds_ahead(own);
+        let may_keep = ahead && until.keeps();
+        if ahead {
+            if let Some(left_us) = io.wire.let_wait(0) {
+                until.wait_us = left_us;
+            }
+        }
+        if offered == PlaceOffer::Full {
             #[cfg(wz_place_keeps)]
             if self.keeps_refused {
                 self.held = true;
-                return Batched::Done;
+                return Some(Batched::Done);
             }
             let ended = L::OFFERS_FULL && io.wire.ended();
-            if !L::OFFERS_FULL || until.wait_us == 0 || ended {
-                if may_keep && !until.gives_up {
-                    return Batched::Kept;
-                }
-                if may_keep && !ended {
-                    // Its wait went by in the offer: offered once more, it is given up there.
-                    until.wait_us = 0;
-                    continue;
-                }
-                break offered;
+            if L::OFFERS_FULL && until.wait_us != 0 && !ended {
+                until.wait_us = waited_for_room(io.wire, until.wait_us);
+                return None;
             }
-            until.wait_us = waited_for_room(io.wire, until.wait_us);
-        };
-        // A build that counts no loss settles a frame that went out in as few steps.
-        if cfg!(wz_place_loss) && offered == PlaceOffer::Sent && self.holds == Holds::Frame {
-            self.frame_sent(io);
-            return Batched::Done;
+            if may_keep && !until.gives_up {
+                return Some(Batched::Kept);
+            }
+            if may_keep && !ended {
+                // Its wait went by in the offer: offered once more, it is given up there.
+                until.wait_us = 0;
+                return None;
+            }
         }
-        self.done_with(io, offered, own)
+        Some(self.done_with(io, offered, own))
     }
 
     /// A batch its wire answered `offered`, `own` of its messages those of the push that sent it, is
     /// done with, given up for want of room or not.
-    // Out of line where a frame that went out is settled apart: what the rest are settled by lies in
-    // no frame a batch is offered from.
-    #[cfg_attr(wz_place_loss, inline(never))]
     fn done_with<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
@@ -2274,6 +2299,13 @@ impl PlaceState {
         } else {
             Batched::Done
         }
+    }
+
+    /// Whether the batch a push sends, `own` of its messages that push's, holds one that was answered as
+    /// sent before it. A flush sends none of its own.
+    #[inline(always)]
+    fn holds_ahead(&self, own: u32) -> bool {
+        own == 0 || self.holds_beside(own)
     }
 
     /// Whether the batch holds a message beside `own` of a push that sends it.
@@ -2324,7 +2356,7 @@ impl PlaceState {
         io: &mut IoOf<'_, L, W, S>,
         until: &mut BatchUntil,
     ) -> Batched {
-        let sent = self.send_batch(io, until, 0);
+        let sent = self.send_batch(io, Some(until), 0);
         self.lose_given_up(io, sent == Batched::GivenUp);
         sent
     }
@@ -2674,7 +2706,7 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
     ) -> Batched {
-        self.send_batch(io, &mut BatchUntil::now(), self.messages)
+        self.send_batch(io, None, self.messages)
     }
 
     /// [`Self::send_batch`] by a push of `deadline`, whose own message is of the batch or behind it,
@@ -2707,7 +2739,7 @@ impl PlaceState {
         }
         #[cfg(not(any(wz_link_parks, test)))]
         let _ = parks;
-        let sent = self.send_batch(io, &mut until, own);
+        let sent = self.send_batch(io, Some(&mut until), own);
         deadline.spend(may_us.saturating_sub(until.wait_us));
         sent
     }
@@ -3282,7 +3314,7 @@ impl PlaceState {
         let sent = if L::OFFERS_FULL || self.holds_beside(own) {
             self.send_within(io, deadline.made(), own, false)
         } else {
-            self.send_batch(io, &mut BatchUntil::now(), own)
+            self.send_batch(io, None, own)
         };
         #[cfg(feature = "transport-batching")]
         if sent == Batched::Kept {
@@ -3584,7 +3616,7 @@ impl PlaceState {
                 wait_us,
                 gives_up: true,
             };
-            let given_up = !self.send_batch(io, &mut until, 1).is_done();
+            let given_up = !self.send_batch(io, Some(&mut until), 1).is_done();
             // Kept from there for a sender that comes back, as one with no room before it is written.
             #[cfg(feature = "tx-kept-chain")]
             if given_up && KEEPS && !span.first && deadline.keeps_chain() {
@@ -3903,7 +3935,7 @@ impl PlaceState {
         self.sn = sn;
         #[cfg(any(not(wz_ring_place), test))]
         io.lend.began();
-        let _ = self.send_batch(io, &mut BatchUntil::now(), 0);
+        let _ = self.send_batch(io, None, 0);
     }
 
     /// A build that cuts no chain, or has no buffer to cut one from, refuses a message past the
