@@ -3044,8 +3044,9 @@ mod replying_dispatch_tests {
             true
         }
 
-        fn end_burst(&self, opened: bool) {
+        fn end_burst(&self, opened: bool) -> bool {
             self.0.borrow_mut().push(format!("end {opened}"));
+            false
         }
     }
 
