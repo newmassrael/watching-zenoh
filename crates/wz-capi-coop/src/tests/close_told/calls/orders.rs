@@ -809,6 +809,75 @@ fn a_close_tells_of_no_silence_by_waiting_for_a_thread_in_a_send() {
     assert!(late.is_empty(), "{late:?}");
 }
 
+/// The scene of [`a_close_that_refuses_what_is_owed_ends_within_its_time_wherever_a_put_stands`].
+#[derive(Clone, Copy)]
+struct ClosedIfSettled {
+    at: usize,
+}
+
+impl Act for ClosedIfSettled {
+    /// How long the close and its report took, in the microseconds of their clock, and whether the
+    /// session closed, where the put stood.
+    type Out = Option<(u64, bool)>;
+
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, _over: Over) -> Self::Out {
+        use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+
+        let Scene { engine, names, .. } = scene;
+        engine.release_query(names.query);
+        sim.rest(&engine);
+        assert!(engine.is_settled(), "CONTROL: nothing owed");
+        let options = PublishOptions::put()
+            .with_locality(Locality::Any)
+            .with_congestion_control(CongestionControl::Block);
+        scope(|threads| {
+            let stands = threads.spawn(|| {
+                stand_back_after(self.at, 2_000 * CLOSE_US);
+                let _ = engine.publish_on_wire_all(KEY, &WireKey::literal(), STANDS, &options);
+                stood_back()
+            });
+            // Until the put stands or is done.
+            Parker::new().park_timeout_ns(1);
+            let began = now_ns();
+            let closed = engine.close_if_settled().is_ok();
+            #[cfg(feature = "link-facts")]
+            let report = engine.close_report();
+            let took_us = (now_ns() - began) / 1_000;
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                report == crate::CloseReport::Stands,
+                !closed,
+                "told of the close made"
+            );
+            stands.join().then_some((took_us, closed))
+        })
+    }
+}
+
+/// A close that refuses what the session owes its program, and the report after it, end within the one
+/// time of a close wherever a thread stands still inside a put of the session: closed where nothing is
+/// owed, and refused, the session left open, where that thread keeps it from being read. CONTROL: some
+/// put stood with the session in its hands and some without. Turned red by a take of the session ahead
+/// of the close that reads no time, and by one of the report's.
+#[test]
+fn a_close_that_refuses_what_is_owed_ends_within_its_time_wherever_a_put_stands() {
+    for &over in FORMS {
+        let (mut late, mut closes) = (Vec::new(), [0; 2]);
+        for at in 0.. {
+            let act = ClosedIfSettled { at };
+            let Some((took_us, closed)) = in_one_order(move |sim| on_scene(sim, over, act)) else {
+                break;
+            };
+            closes[usize::from(closed)] += 1;
+            if took_us > CLOSE_US {
+                late.push((at, took_us, closed));
+            }
+        }
+        assert!(late.is_empty(), "{over:?}: {late:?}");
+        assert!(closes[0] > 0 && closes[1] > 0, "CONTROL: {closes:?}");
+    }
+}
+
 /// [`a_close_ends_within_its_time_wherever_a_put_stands`] where the peer ends the stream before the close
 /// began, and while it waits for the thread that stands. CONTROL: the read found the end of some before
 /// the close. Turned red by a put that goes with the link its read lost and is answered as sent.

@@ -502,6 +502,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link whose stack failed takes no more, which the count of what it took says.
             let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
         }
+        #[cfg(not(any(feature = "app-transport", wz_runtime_link_owes)))]
+        let _ = by;
     }
 
     /// Rest between two looks until what waits for room has it, `most_us` at most: each link that is owed
@@ -1026,17 +1028,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where there is anything to say. The same at each call once it is over.
     #[cfg(feature = "link-facts")]
     pub fn close_report(&self) -> CloseReport {
-        // The thread a close was left to may hold the session for as long as it is stopped: what it
-        // has not finished is not over, and nothing waits for it.
         #[cfg(wz_close_hands_on)]
-        if self.is_closing()
-            && (!self.standing.ended() || self.seat.is_left(crate::engine::seat::LEFT_ROWS))
         {
-            return match self.try_lock() {
-                Some(mut held) => Self::report_of(&mut held.0),
-                None => CloseReport::Pending,
+            // No close came to release it, whoever holds it.
+            if !self.standing.begun() {
+                return CloseReport::Stands;
+            }
+            // The thread a close was left to may hold the session for as long as it is stopped: what it
+            // has not finished is not over, and nothing waits for it. One that holds the session of a
+            // close that ended does nothing of it, and is waited for no longer than one that runs takes.
+            let over = self.standing.ended() && !self.seat.is_left(crate::engine::seat::LEFT_ROWS);
+            let held = if over {
+                self.lock_within(READER_LOOK_US * 1_000)
+            } else {
+                self.try_lock()
             };
+            held.map_or(CloseReport::Pending, |mut held| {
+                Self::report_of(&mut held.0)
+            })
         }
+        #[cfg(not(wz_close_hands_on))]
         Self::report_of(&mut self.lock_called().0)
     }
 

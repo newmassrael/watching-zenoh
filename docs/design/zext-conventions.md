@@ -554,7 +554,7 @@ property of the library itself is the library's:
 `zext_library_get_version_info`, `zext_library_get_conformance_digest`. A
 name without `get` or `set` says what the door does:
 `zext_instance_keyer_index` judges a sample and keeps its value,
-`zext_open_table_to_text` writes the same table another way, and a predicate
+`zext_tablegen_to_text` writes the same table another way, and a predicate
 asks (`zext_locality_allows_remote`, `zext_capability_present`).
 
 **Rationale.** Getters and setters had three forms (`zext_X_Y`,

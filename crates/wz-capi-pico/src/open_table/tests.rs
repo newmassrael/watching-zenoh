@@ -491,11 +491,9 @@ fn a_table_that_waits_for_a_transport_is_refused_without_one() {
 mod made {
     use super::*;
     use crate::config::ConfigState;
-    use crate::open_table::door::{
-        zext_open_table_from_config, zext_open_table_to_text, ZEXT_OPEN_TABLE_ASKS_VALUES,
-        ZEXT_OPEN_TABLE_BOUND,
-    };
+    use crate::open_table::door::{ZEXT_OPEN_TABLE_ASKS_VALUES, ZEXT_OPEN_TABLE_BOUND};
     use crate::open_table::frame::{Out, Part};
+    use crate::open_table::tool;
     use crate::open_table::write::{table_of, write_config};
     use crate::result::Z_OK;
 
@@ -998,63 +996,54 @@ mod made {
         assert_eq!(with(Z_CONFIG_SESSION_ZID_KEY, "${device:id}"), None);
     }
 
-    /// The door writes a slice of the table's bytes with the flag it is handed, and none for what it
+    /// The maker answers with the table's bytes and the flag it is handed, and with none for what it
     /// refuses. Turned red by a flag of the config's own taken from the program, or one this library
     /// does not name answered as one it does.
     #[test]
     fn the_maker_answers_with_the_bytes_or_with_none() {
         let mut config = Config::new();
-        let mut slice = crate::abi::z_owned_slice_t::null_value();
         let at = config.loaned();
-        // SAFETY: a live slice that owns nothing, or null, and a live config, or null.
+        // SAFETY: a live config, or null.
         unsafe {
-            let none = core::ptr::null_mut();
-            assert_eq!(zext_open_table_from_config(none, at, 0), Z_ERR_NULL);
             for (config, flags, code) in [
                 (core::ptr::null(), 0, Z_ERR_NULL),
                 (at.cast_const(), ZEXT_OPEN_TABLE_ASKS_VALUES, Z_EINVAL),
                 (at.cast_const(), 1 << 31, ZEXT_ERR_UNSUPPORTED),
             ] {
-                assert_eq!(zext_open_table_from_config(&mut slice, config, flags), code);
-                assert!(!crate::bytes::z_internal_slice_check(&slice));
+                assert_eq!(tool::table_of_config(config, flags), Err(code));
             }
-            assert_eq!(
-                zext_open_table_from_config(&mut slice, at, ZEXT_OPEN_TABLE_BOUND),
-                Z_OK
-            );
-            let loan = crate::bytes::z_slice_loan(&slice);
-            let made = core::slice::from_raw_parts(
-                crate::bytes::z_slice_data(loan),
-                crate::bytes::z_slice_len(loan),
-            );
+            let made = tool::table_of_config(at, ZEXT_OPEN_TABLE_BOUND).expect("a table");
             assert_eq!(made, bytes_of(&table_as(FORMAT, OWN_DIGEST, BOUND, &[])));
-            crate::bytes::z_slice_drop(crate::bytes::z_slice_move(&mut slice));
         }
     }
 
-    /// The text the door writes of the `len` bytes at `at`, or its code, the string then null.
-    fn told_at(at: *const u8, len: usize) -> Result<String, ZResult> {
-        let mut text = crate::abi::z_owned_string_t::null_value();
-        // SAFETY: a live string that owns nothing, and as many bytes as each caller lends.
-        unsafe {
-            let code = zext_open_table_to_text(&mut text, at.cast(), len);
-            if code != Z_OK {
-                assert!(!crate::bytes::z_internal_string_check(&text));
-                return Err(code);
-            }
-            let loan = crate::bytes::z_string_loan(&text);
-            let told = core::slice::from_raw_parts(
-                crate::bytes::z_string_data(loan).cast::<u8>(),
-                crate::bytes::z_string_len(loan),
+    /// A document is stated and made a table of as the config it states is, and a document that is
+    /// none, or that states a secret, makes none. Turned red by a document taken over a config of its
+    /// own defaults, or one refused answered as the empty table.
+    #[test]
+    fn a_document_makes_the_table_of_the_config_it_states() {
+        let made = tool::table_of_document(c"{ mode: \"client\" }", 0).expect("a table");
+        let config = of(r#"{ mode: "client" }"#);
+        assert_eq!(
+            made,
+            bytes_of(&table_from(config.state()).expect("a table"))
+        );
+        for refused in [c"{ mode:", c"[1]"] {
+            assert_eq!(
+                tool::table_of_document(refused, 0),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{refused:?}"
             );
-            let told = core::str::from_utf8(told).expect("a text").to_owned();
-            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
-            Ok(told)
         }
+    }
+
+    /// The text of the bytes at `at`, or the code they are refused with.
+    fn told_at(bytes: &[u8]) -> Result<String, ZResult> {
+        tool::text_of(bytes)
     }
 
     fn told(table: &[u32]) -> Result<String, ZResult> {
-        told_at(table.as_ptr().cast(), core::mem::size_of_val(table))
+        told_at(&bytes_of(table))
     }
 
     /// The text of a table has a line for each thing it states, by the names the layout gives its
@@ -1181,20 +1170,16 @@ mod made {
         }
     }
 
-    /// The door of the text takes a table at any address and refuses what is none, the string null.
-    /// Turned red by a table read where it lies, or by a text of the whole parts before a broken one.
+    /// The text takes a table at any address and refuses what is none. Turned red by a table read
+    /// where it lies, or by a text of the whole parts before a broken one.
     #[test]
-    fn the_door_of_the_text_takes_any_address_and_refuses_what_is_no_table() {
+    fn the_text_takes_any_address_and_refuses_what_is_no_table() {
         let whole = bytes_of(&format_2::TABLE);
         let shifted = [&[0u8], whole.as_slice()].concat();
-        assert_eq!(
-            told_at(shifted[1..].as_ptr(), whole.len()),
-            told(&format_2::TABLE)
-        );
-        assert_eq!(told_at(core::ptr::null(), 0), Err(Z_ERR_NULL));
-        assert_eq!(told_at(whole.as_ptr(), usize::MAX), Err(NO_TABLE));
+        assert_eq!(told_at(&shifted[1..]), told(&format_2::TABLE));
+        assert_eq!(told_at(&[]), Err(NO_TABLE));
         for short in [0, 4, whole.len() - 4, whole.len() - 1] {
-            assert_eq!(told_at(whole.as_ptr(), short), Err(NO_TABLE), "{short}");
+            assert_eq!(told_at(&whole[..short]), Err(NO_TABLE), "{short}");
         }
         let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
         assert_eq!(told(&later), Err(ZEXT_ERR_UNSUPPORTED));
@@ -1202,11 +1187,6 @@ mod made {
         let broken = joined(&[word(0x41), word(40)]);
         let broken = table(&[part(4, &[key(Z_CONFIG_MODE_KEY, "client"), broken])]);
         assert_eq!(told(&broken), Err(NO_TABLE));
-        // SAFETY: a null string is refused before anything is read.
-        let code = unsafe {
-            zext_open_table_to_text(core::ptr::null_mut(), whole.as_ptr().cast(), whole.len())
-        };
-        assert_eq!(code, Z_ERR_NULL);
     }
 
     /// Each allocation of the text refused alone is answered as a heap with no room. Turned red by a
@@ -1214,16 +1194,10 @@ mod made {
     #[test]
     fn a_full_heap_is_answered_in_the_text() {
         let told = crate::test_heap::each_refused(|given| {
-            let mut text = crate::abi::z_owned_string_t::null_value();
-            let table = &format_2::TABLE;
-            // SAFETY: a live string that owns nothing, and the bytes of a table.
-            let answer = crate::test_heap::refused_at(given, || unsafe {
-                let len = core::mem::size_of_val(table);
-                zext_open_table_to_text(&mut text, table.as_ptr().cast(), len)
-            });
-            // SAFETY: a string the door wrote, or a null one.
-            unsafe { crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text)) };
-            answer
+            let table = bytes_of(&format_2::TABLE);
+            let (told, reached) =
+                crate::test_heap::refused_at(given, || tool::text_of(&table).map(drop));
+            (told.err().unwrap_or(Z_OK), reached)
         });
         assert!(told > 0, "the text is the heap's: {told}");
     }
