@@ -7402,6 +7402,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         came
     }
 
+    /// [`crate::session_drive::SessionDatagramLink::held_part`]. A WebSocket's message may be masked, in
+    /// frames of its own, until its front reads it whole.
+    #[cfg(feature = "hears-parts")]
+    pub(crate) fn held_part(&self) -> Option<HeldUnit> {
+        if !self.framing().length_prefixed() {
+            return None;
+        }
+        let mut reading = self.rx.reading.try_borrow_mut().ok()?;
+        let (bytes, _) = reading.buf.bytes_watched()?;
+        let body = self.rx.spent.get().saturating_add(self.headroom());
+        let part = bytes.get(body..self.rx.held.get())?;
+        // SAFETY: the part lies in the link's own receive buffer, which a receive alone writes, and
+        // the session reads it before its next (`SessionDatagramLink::held_part`).
+        Some(unsafe { HeldUnit::at(part, 0) })
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn may_hold_unread(&self) -> bool {
         let starved = self.starved();
@@ -11638,6 +11654,37 @@ mod tests {
         assert!(!link.part_came(), "read with the batch before it");
         queue(&link, &wire[7..]);
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+    }
+
+    /// A link lends the part of a batch it holds without the length ahead of it, at its buffer's front or
+    /// behind the batch before it, and under the lean transport's length of four bytes; of a length not
+    /// whole, none. Turned red by a part lent with its length, or from the front of a batch handed.
+    #[cfg(feature = "hears-parts")]
+    #[test]
+    fn a_link_lends_the_part_of_a_batch_it_holds() {
+        // SAFETY: the link stands, and receives nothing before the bytes are copied.
+        let part =
+            |link: &StreamFlow| (link.held_part()).map(|part| unsafe { part.bytes() }.to_vec());
+        let link = link();
+        let wire = [batch(b"one"), batch(b"two")].concat();
+        for (piece, held) in [(&wire[..1], None), (&wire[1..4], Some(&b"on"[..]))] {
+            queue(&link, piece);
+            assert_eq!(received(&link), None);
+            assert_eq!(part(&link).as_deref(), held);
+        }
+        queue(&link, &wire[4..8]);
+        assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
+        assert_eq!(received(&link), None);
+        assert_eq!(part(&link).as_deref(), Some(&b"t"[..]), "behind another");
+        queue(&link, &wire[8..]);
+        assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
+        #[cfg(feature = "transport-lowlatency")]
+        {
+            link.lean_framing();
+            queue(&link, &lean_batch(b"lean")[..6]);
+            assert_eq!(received(&link), None);
+            assert_eq!(part(&link).as_deref(), Some(&b"le"[..]));
+        }
     }
 
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
