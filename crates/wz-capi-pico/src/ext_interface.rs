@@ -1025,6 +1025,35 @@ pub extern "C" fn zext_interface_short_storage(need: usize, len: usize) -> ZResu
     crate::ffi::short_storage(need, len)
 }
 
+/// Write the `len` bytes at `text` to the library's log as a warning, as the library writes one of its
+/// own: the sink of `zext_log_set_callback` is handed it where the level of the log reaches warnings.
+///
+/// A library of the additional features built apart from the core links a log of its own, which no
+/// program gives a sink: what it has to say goes here. `Z_OK`, whether or not the level reaches it;
+/// `Z_ERR_NULL` for no `text`, and `Z_EINVAL` for bytes that are not UTF-8, which write nothing.
+///
+/// # Safety
+/// `text` is null or readable for `len` bytes.
+#[cfg(all(feature = "log-sink", feature = "transfer-endpoint"))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_warn(
+    text: *const core::ffi::c_char,
+    len: usize,
+) -> ZResult {
+    guarded(|| {
+        if text.is_null() {
+            return Z_ERR_NULL;
+        }
+        // SAFETY: the caller's.
+        let bytes = unsafe { core::slice::from_raw_parts(text.cast::<u8>(), len) };
+        let Ok(text) = core::str::from_utf8(bytes) else {
+            return Z_EINVAL;
+        };
+        wz_session_core::diag_warn!("{text}");
+        Z_OK
+    })
+}
+
 /// A struct that stands for a link over a session of the simulated world.
 #[cfg(all(
     test,

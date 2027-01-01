@@ -20,8 +20,9 @@
  * zext_interface_after_answer,
  * zext_interface_tell_subscriber_first and
  * zext_interface_cancellation_token_new the replay cache, the
- * zext_interface_time_base_* functions the time base, and
- * zext_interface_call the record of why a call failed.
+ * zext_interface_time_base_* functions the time base,
+ * zext_interface_warn the log handed to a program's sink and a transfer
+ * endpoint, and zext_interface_call the record of why a call failed.
  *
  * Each struct but zext_after_answer_t and zext_after_answer_link_t, whose
  * sizes are fixed for good, is
@@ -312,6 +313,20 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_short_storage(size_t need,
                                                            size_t len);
 #endif
 
+/* Write the len bytes at text, UTF-8, to the log of this library as a warning,
+ * as the library writes one of its own: the sink of zext_log_set_callback is
+ * handed it where the level of the log reaches warnings. A library built apart
+ * from this one has no log a program gives a sink.
+ *
+ * Z_OK, whether or not the level reaches it; ZEXT_ERR_NULL for a NULL text and
+ * Z_EINVAL for bytes that are not UTF-8, which write nothing. In a build with
+ * ZEXT_FEATURE_LOG_SINK and ZEXT_FEATURE_TRANSFER_ENDPOINT. Since revision
+ * @abi-revision(apart-endpoint-warns-in-the-log). */
+#if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1 && \
+    defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_warn(const char *text, size_t len);
+#endif
+
 /* The major version, as the name of a function that answers it: a library of
  * the additional features built apart from this one calls it, so the system's
  * loader does not load that library over a library of another major version,
@@ -579,6 +594,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_call_t)(
     z_result_t (ZEXT_CALL *body)(void *context), void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_short_storage_t)(size_t need,
                                                                    size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_warn_t)(const char *text,
+                                                          size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,

@@ -128,6 +128,9 @@ state, allocator and runtime.
    the program's pools state for itself, and cancels it as it goes, inside
    `zext_interface_run_in_callback`, so it waits for no callback of theirs. The body is the door's
    own, compiled into either library over the same C functions.
+7. **The log is the core's.** A program gives the core alone a sink for its log
+   (`zext_log_set_callback`, with `log-sink`), and a library built apart links a log of its own that
+   nobody reads: what a door has to warn of it hands to the core (`zext_interface_warn`).
 
 ## 4. How the two forms are held to one behaviour
 

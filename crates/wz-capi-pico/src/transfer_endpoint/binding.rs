@@ -34,15 +34,14 @@ use wz_app_frame::transfer_message::{Class, To};
 use wz_heap::kept::Shared as Counted;
 use wz_heap::{heap_box, heap_rows, push_heap_bytes, zeroed_bytes};
 use wz_host_sync::ThreadsMutex;
-use wz_session_core::diag::Doublings;
 use wz_session_core::try_sentence;
 
 use super::codes::{ZResult, INVALID, NO_MEMORY, NULL, OK, UNSUPPORTED};
 use super::port::{
-    catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
-    z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
-    z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
-    PutLinks, TimeBaseLoan, HEARS_OTHERS_ALONE, POLICY_OFF,
+    catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, warn,
+    watch_closed, z_closure_sample, z_loaned_sample_t, z_loaned_session_t,
+    z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t,
+    Clock, ClosedWatch, PutLinks, TimeBaseLoan, ToldOnce, HEARS_OTHERS_ALONE, POLICY_OFF,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
@@ -190,14 +189,19 @@ impl Shared {
         let mut first = false;
         self.with_state(|state, _| {
             let bound = state.bound.as_mut();
-            first = bound.is_some_and(|bound| bound.passed_over.count() == Some(1));
+            first = bound.is_some_and(|bound| bound.passed_over.is_first());
         });
-        if first {
-            wz_session_core::diag_warn!(
-                "transfer: a sample of {} came over a multicast group, and an endpoint bound to a \
-                 session receives none of a group: its senders are to reach it over a unicast link",
-                self.key(at)
-            );
+        if !first {
+            return;
+        }
+        // A heap with no room for the sentence has none for the log's record either.
+        if let Ok(text) = try_sentence![
+            "transfer: a sample of ",
+            self.key(at),
+            " came over a multicast group, and an endpoint bound to a session receives none of a \
+             group: its senders are to reach it over a unicast link"
+        ] {
+            warn(&text);
         }
     }
 
@@ -236,8 +240,8 @@ pub(super) struct Bound {
     subscribers: Vec<z_owned_subscriber_t>,
     /// The watch of the session's transports, which stops as it is let go of.
     closed: Option<ClosedWatch>,
-    /// The samples that came over a group, of which the log is told the first.
-    passed_over: Doublings,
+    /// Of the samples that came over a group, the log is told the first.
+    passed_over: ToldOnce,
 }
 
 // SAFETY: the owned declarations are handles the session's doors undo from any thread.
@@ -296,7 +300,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
     let channel = &*context.cast_const().cast::<Channel>();
     let _ = catch(|| {
         let Some(peer) = link_peer(sample) else {
-            if Doublings::TELLS && HEARS_OTHERS_ALONE {
+            if ToldOnce::TELLS && HEARS_OTHERS_ALONE {
                 channel.shared.passed_over(channel.at);
             }
             return;
@@ -490,7 +494,7 @@ pub(super) unsafe fn bind(
             shared: shared.clone(),
             subscribers,
             closed: None,
-            passed_over: Doublings::new(),
+            passed_over: ToldOnce::new(),
         };
         for (at, key) in shared.keys.iter().enumerate() {
             let Ok(context) = heap_box(|| Channel {

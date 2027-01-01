@@ -362,6 +362,11 @@ pub mod ext_interface {
                 body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
                 context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
+            #[cfg(all(feature = "log-sink", feature = "transfer-endpoint"))]
+            pub fn zext_interface_warn(
+                text: *const core::ffi::c_char,
+                len: usize,
+            ) -> crate::result::ZResult;
             #[cfg(feature = "call-cause")]
             pub fn zext_interface_call(
                 role: zext_interface_call_role_t,

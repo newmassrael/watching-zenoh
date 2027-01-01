@@ -58,8 +58,10 @@ default = ["multi-thread", "query"]
 # interface functions a core has (`query`: `zext_interface_session_facts`), the event log the
 # instance keys report to (`event-ring`), the threads a supervisor may run on (`multi-thread`),
 # the record of why a call failed, which the doors have the core count their calls in
-# (`call-cause`: the interface's `zext_interface_call`), and the time base a supervisor and a replay subscriber may read (`time-base`: the interface's
-# `zext_interface_time_base_*`). Each is the wz-capi-pico feature of that name, and the two
+# (`call-cause`: the interface's `zext_interface_call`), the log handed to the program's sink, which a
+# transfer endpoint has the core write its warning to (`log-sink`: the interface's
+# `zext_interface_warn`), and the time base a supervisor and a replay subscriber may read (`time-base`:
+# the interface's `zext_interface_time_base_*`). Each is the wz-capi-pico feature of that name, and the two
 # libraries are built from one feature list (scripts/pico-additional-forms.sh,
 # scripts/lib/pico_windows_package.py).
 unstable-api = []
@@ -69,6 +71,7 @@ query = []
 event-ring = []
 multi-thread = []
 call-cause = []
+log-sink = []
 time-base = []
 # The core's doors a transfer endpoint's binding to a session calls, imported by the view
 # (`src/core_view.rs`): `zext_put`'s destination and the reports of the put and of each of its
@@ -123,6 +126,7 @@ replay-cache = [
 
 # Why wz has a feature upstream does not, one line a feature.
 [package.metadata.wz.basis]
+log-sink = "use: A program whose library is built in two reads in its log why an endpoint receives nothing of a multicast group, as one whose library is one does."
 call-cause = "use: A program whose library is built in two learns why a call failed as one whose library is one does, whichever of the two exports the function it called."
 publication-fallback = "use: A node that sends a large message in pieces learns of each piece whether its link was full or gone, so a receiver that pauses its reads is not given up."
 face-send-places = "use: A node sends pieces to several peers on several links, and each link says apart what became of its piece."
