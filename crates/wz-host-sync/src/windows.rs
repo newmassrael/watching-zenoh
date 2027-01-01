@@ -113,8 +113,9 @@ fn wake_timed(word: &AtomicU32) {
     }
 }
 
-/// A due time of zero: the absolute time 1601-01-01, long past, so the timer is signalled as it is
-/// set, whatever its resolution.
+/// A due time of zero: the absolute time 1601-01-01, long past, so the system signals the timer as
+/// soon as it looks at its timers, which may be after the call that set it returned: one of high
+/// resolution is not signalled yet there.
 const DUE_NOW: i64 = 0;
 
 /// What a thread sleeps on for a time of its own: a timer of high resolution, which ends the sleep
@@ -458,8 +459,9 @@ impl Drop for Lent {
 /// What a thread sleeps on beside handles of its caller's own: the timer its timed waits sleep on
 /// ([`Waiter`]), which ends the sleep at an instant within about half a millisecond, and which any
 /// thread may make due ([`Self::ring`]). It is a semaphore of its owner's alone (Dijkstra's private
-/// semaphore): a ring no sleep took yet ends the next one. Lent for as long as this lives, so its
-/// thread makes no timed wait meanwhile.
+/// semaphore): a ring no sleep took yet ends the next one. The system may tell a ring a moment after
+/// the call that made it, so a look with no wait may come before it. Lent for as long as this lives,
+/// so its thread makes no timed wait meanwhile.
 pub struct Alarm(Lent);
 
 impl Alarm {
@@ -970,25 +972,39 @@ mod tests {
         });
     }
 
-    /// An alarm set to an instant far off is due at once when it is rung, once, and one set anew is
-    /// rung no more. CONTROL: it is not due before the ring. Turned red by a ring that a wait must be
-    /// under way for, or by a set that leaves a ring made before.
+    /// An alarm set to an instant far off is due once it is rung, once, and one set anew is rung no
+    /// more: looked at after a ring made later, of another alarm, was told. CONTROL: it is not due
+    /// before the ring. Turned red by a ring that a wait must be under way for (as a hang), or by a
+    /// set that leaves a ring made before.
     #[test]
     fn a_rung_alarm_is_due_once_and_setting_it_clears_the_ring() {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        let alarm = super::Alarm::of_this_thread();
-        // SAFETY: the alarm's timer, never closed while it is lent.
-        let due = || unsafe { WaitForSingleObject(alarm.handle(), 0) } == WAIT_OBJECT_0;
+        use wz_host_test_support::stall::until;
+        let (alarm, later) = (
+            super::Alarm::of_this_thread(),
+            super::Alarm::of_this_thread(),
+        );
+        let due = |alarm: &super::Alarm| {
+            // SAFETY: the alarm's timer, never closed while it is lent.
+            unsafe { WaitForSingleObject(alarm.handle(), 0) == WAIT_OBJECT_0 }
+        };
+        let later_ring_told = || {
+            later.ring();
+            until("a ring made later", || due(&later));
+        };
         let hour = crate::monotonic_ns() + 3_600_000_000_000;
         assert!(alarm.arm(hour), "the timer is set");
-        assert!(!due(), "CONTROL: an hour is left");
+        later_ring_told();
+        assert!(!due(&alarm), "CONTROL: an hour is left");
         alarm.ring();
-        assert!(due(), "rung");
-        assert!(!due(), "a wait took the ring");
+        until("the ring", || due(&alarm));
+        later_ring_told();
+        assert!(!due(&alarm), "a wait took the ring");
         alarm.ring();
         assert!(alarm.arm(hour), "set anew");
-        assert!(!due(), "the ring before is cleared");
+        later_ring_told();
+        assert!(!due(&alarm), "the ring before is cleared");
     }
 
     /// An entry is the name's when its name matches without regard to ASCII case and an `=`

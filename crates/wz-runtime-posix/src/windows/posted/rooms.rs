@@ -618,6 +618,7 @@ mod tests {
     use super::super::tests::{bound_datagram_socket, held_datagram_socket, port_keeping};
     use super::super::{home_of, Posted, Shared};
     use super::*;
+    use wz_host_test_support::stall::until;
 
     /// A bound for a wait whose test says what ends it.
     const HOUR_US: u64 = 3_600_000_000;
@@ -626,6 +627,22 @@ mod tests {
     fn due(alarm: &Alarm) -> bool {
         // SAFETY: the alarm's timer, live while it is lent, and a wait of no time.
         unsafe { WaitForSingleObject(alarm.handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    /// Wait until `alarm` was rung, for `what`, which takes the ring: the system tells one a moment
+    /// after the call that made it.
+    #[track_caller]
+    fn rung(alarm: &Alarm, what: &str) {
+        until(what, || due(alarm));
+    }
+
+    /// Whether nobody rang `alarm`: looked at once a ring of another, made now, was told.
+    #[track_caller]
+    fn quiet(alarm: &Alarm) -> bool {
+        let later = Alarm::of_this_thread();
+        later.ring();
+        rung(&later, "a ring made later");
+        !due(alarm)
     }
 
     /// A wait for room on `socket`, or for the bell.
@@ -655,13 +672,13 @@ mod tests {
         let first = Sleeper::new(Some(&one), &asked);
         let named = port.name(&first, &asked);
         assert_eq!(named.given, 1, "CONTROL: the socket is given the event");
-        assert!(event.is_set(), "CONTROL: it has room");
-        assert!(!due(&one), "CONTROL: nobody rang");
+        until("the signal of its room", || event.is_set());
+        assert!(quiet(&one), "CONTROL: nobody rang");
         let second = Sleeper::new(Some(&other), &asked);
         let beside = port.name(&second, &asked);
-        assert!(due(&one), "the signal it slept on was cleared");
-        assert!(!due(&other), "the one that cleared looks after");
-        assert!(event.is_set(), "given anew, signalled anew");
+        rung(&one, "the ring of whoever cleared the signal it slept on");
+        assert!(quiet(&other), "the one that cleared looks after");
+        until("the signal of the event given anew", || event.is_set());
         drop(named);
         drop(beside);
         assert!(port.rooms.names.lock().first.is_null(), "both gone");
@@ -732,7 +749,7 @@ mod tests {
         let seen = port.with_state(|state| state.rooms);
         port.ring_rooms();
         port.ring_rooms();
-        assert!(due(&alarm), "the send looks again");
+        rung(&alarm, "the ring that has the send look again");
         port.wait_for(HOUR_US, |state| state.rooms != seen);
         // What a second packet would add.
         port.wait_for(0, |_| false);
@@ -792,7 +809,7 @@ mod tests {
         let sleeper = Sleeper::new(Some(&alarm), &asked);
         let named = held.name(&sleeper, &asked);
         assert!(posted.end(), "nothing stands");
-        assert!(due(&alarm), "the end rang it");
+        rung(&alarm, "the ring of the socket's end");
         assert_eq!(Shared::holders(&port.0), 2, "the socket's given back");
         assert!(home_of(socket).is_none(), "found by its value no more");
         close(socket);
@@ -816,12 +833,12 @@ mod tests {
         let mut asked = asking(Some(socket), false);
         let sleeper = Sleeper::new(Some(&alarm), &asked);
         let named = port.name(&sleeper, &asked);
-        assert!(!due(&alarm), "CONTROL: nobody rang");
+        assert!(quiet(&alarm), "CONTROL: nobody rang");
         assert!(
             set.hold(WaitOn::Socket(socket), 5, false),
             "the set holds it"
         );
-        assert!(due(&alarm), "the move rang it");
+        rung(&alarm, "the ring of the move");
         drop(named);
         let ports = asked.ports(&port);
         assert_eq!(

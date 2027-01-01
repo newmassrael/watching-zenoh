@@ -1079,6 +1079,7 @@ mod tests {
 
     wz_runtime_coop::with_heap_link_seams! {
         use std::io::Read as _;
+        use wz_host_test_support::stall::until;
         use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
         /// A bound for a wait whose test says what ends it.
@@ -1108,6 +1109,24 @@ mod tests {
             }
         }
 
+        /// Write the pattern to `near`, of which it took `sent` bytes, until its stacks take no more and
+        /// `none` answers that no wait is told of room: how many it took in all. The stacks go on
+        /// moving bytes from the near one to the far one for a while after a write found no room, so
+        /// one look may find some again; the far end reads nothing, so they come to an end.
+        #[track_caller]
+        fn filled(
+            near: &WindowsTcpSocket,
+            chunk: &[u8],
+            mut sent: usize,
+            mut none: impl FnMut() -> bool,
+        ) -> usize {
+            until("a full stream, of whose room no wait is told", || {
+                sent = fill(near, chunk, sent);
+                none()
+            });
+            sent
+        }
+
         /// Read `count` bytes off `far`, of which `read` were read before: whether each is the
         /// pattern's.
         fn drained(far: &mut TcpStream, read: usize, count: usize) -> bool {
@@ -1131,9 +1150,9 @@ mod tests {
             let on = WaitOn::Socket(near.socket);
             waits.attach(on);
             let room = |within_us| waits.wait_ready(&mut [LinkWait::room(on)], within_us);
-            let (mut sent, mut read) = (fill(&near, &chunk, 0), 0);
-            assert_eq!(room(0), 0, "CONTROL: a look finds no room");
-            assert_eq!(room(1), 0, "CONTROL: nor does a wait");
+            // CONTROL: neither a look nor a wait finds room.
+            let mut sent = filled(&near, &chunk, 0, || room(0) == 0 && room(1) == 0);
+            let mut read = 0;
             let before = super::super::completion::dequeues();
             for _ in 0..4 {
                 assert!(drained(&mut far, read, sent - read), "every byte, in order");
@@ -1170,15 +1189,15 @@ mod tests {
                 let found = waits.wait_ready(&mut both, within_us);
                 (found, both.first() == Some(&LinkWait::room(on)))
             };
-            let sent = fill(&near, &chunk, 0);
-            assert_eq!(wait(1).0, 0, "CONTROL: neither input nor room");
+            // CONTROL: neither input nor room.
+            let sent = filled(&near, &chunk, 0, || wait(1).0 == 0);
             assert!(drained(&mut far, 0, sent), "every byte, in order");
             assert_eq!(wait(HOUR_US), (1, true), "the room alone");
         }
 
         /// A peer that ends its half of the stream makes no room on it: a wait for room goes on until
-        /// the peer reads. CONTROL: a wait that asks for the peer's end is told of it. Turned red by a
-        /// wait that takes the end of the peer's half for room, whose write takes nothing.
+        /// the peer reads. CONTROL: a wait that asks for the peer's end is told of it. Turned red, as a
+        /// hang, by a wait that takes the end of the peer's half for room, whose write takes nothing.
         #[test]
         fn a_peers_end_is_no_room() {
             let chunk = pattern();
@@ -1186,15 +1205,15 @@ mod tests {
             let waits = super::super::WindowsWaits::holding(8);
             let on = WaitOn::Socket(near.socket);
             waits.attach(on);
-            let sent = fill(&near, &chunk, 0);
             far.shutdown(std::net::Shutdown::Write).expect("its half ended");
-            assert_eq!(
-                near.wait_to_write(HOUR_US, false).0,
-                WriteWake::PeerLeft,
-                "CONTROL: the end came"
-            );
+            // CONTROL: the end comes to a wait that asks for it, room having been used up first.
+            let mut before = 0;
+            until("the peer's end", || {
+                before = fill(&near, &chunk, before);
+                near.wait_to_write(HOUR_US, false).0 == WriteWake::PeerLeft
+            });
             let room = |within_us| waits.wait_ready(&mut [LinkWait::room(on)], within_us);
-            assert_eq!(room(1), 0, "it is no room");
+            let sent = filled(&near, &chunk, before, || room(1) == 0);
             assert!(drained(&mut far, 0, sent), "every byte, in order");
             assert_eq!(room(HOUR_US), 1, "read, so there is room");
         }
@@ -1239,11 +1258,10 @@ mod tests {
                 .expect("this host moves sockets between ports");
             assert!(set.hold(on, KEY, true), "the set holds it");
             assert_eq!(near.try_read(&mut [0u8; 16]), Ok(None), "nothing came");
-            let mut sent = fill(&near, &chunk, 0);
             let mut keys = [0usize; 4];
             let room = |within_us| waits.wait_ready(&mut [LinkWait::room(on)], within_us);
-            assert_eq!(set.wait(&mut keys, 0), 0, "CONTROL: the owner is told of none");
-            assert_eq!(room(1), 0, "CONTROL: nor is a send");
+            // CONTROL: neither the owner nor a send is told.
+            let mut sent = filled(&near, &chunk, 0, || set.wait(&mut keys, 0) == 0 && room(1) == 0);
             assert!(drained(&mut far, 0, sent), "every byte, in order");
             assert_eq!(set.wait(&mut keys, HOUR_MS), 1, "the owner is told");
             assert_eq!(keys.first(), Some(&KEY));
