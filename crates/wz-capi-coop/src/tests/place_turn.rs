@@ -503,7 +503,9 @@ mod searches {
             [(false, false), (false, true), (true, false), (true, true)]
         {
             let mut came_to = [0; 2];
-            for points in 0.. {
+            // The close comes as the put begins to wait for the place, or once its wait is over.
+            let (mut after_ns, mut points) = (1, 0);
+            loop {
                 let (stood, sent) = in_one_order(move |sim| {
                     let world = Linked::up(sim, 1, HeldPublishDrop::HeldFaces, Some(WAIT_US));
                     let listener: &IpEngine = &world.listener;
@@ -519,8 +521,7 @@ mod searches {
                                 }
                                 (put(listener, CongestionControl::Drop), stood_back())
                             });
-                            // Until the put sleeps for the place, stands still or is done.
-                            Parker::new().park_timeout_ns(1);
+                            Parker::new().park_timeout_ns(after_ns);
                             let closed = threads.spawn(|| {
                                 if close_stands {
                                     stand_back_after(points, STILL_NS);
@@ -535,8 +536,9 @@ mod searches {
                         let ((own, stood), closed) = (own.join(), closed.join());
                         (own, if close_stands { closed } else { stood })
                     });
-                    let case =
-                        format!("library {by_the_library}, {close_stands} {points}: {own:?}");
+                    let case = format!(
+                        "library {by_the_library}, {close_stands} {points} {after_ns}: {own:?}"
+                    );
                     let lost = listener.messages_lost_on_the_books();
                     let heard = world.heard(sim)[0];
                     assert_eq!(heard, usize::from(own.is_ok()), "{case}: {lost} lost");
@@ -547,10 +549,14 @@ mod searches {
                     }
                     (stood, heard != 0)
                 });
-                if !stood {
-                    break;
-                }
                 came_to[usize::from(sent)] += 1;
+                points += 1;
+                if !stood {
+                    if after_ns > 1 {
+                        break;
+                    }
+                    (after_ns, points) = ((WAIT_US + 1) * 1_000, 0);
+                }
             }
             let case = format!("library {by_the_library}, the close stands: {close_stands}");
             assert!(

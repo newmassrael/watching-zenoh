@@ -241,14 +241,15 @@ enum Stands {
 
 /// A droppable put, or a delete, of a member the library drives or its program does, beside the close
 /// of the session, while this thread keeps the group's place past the put's wait: the thread that
-/// `stands` stands still for a second after `points` of the points it passes. Whether it did, and
+/// `stands` stands still for a second after `points` of the points it passes, and the close comes
+/// `after_ns` behind the put. Whether it did, and
 /// whether the put was sent: the group then heard it ahead of the Close and none is counted lost, and any
 /// other is told the close.
 fn beside_a_close(
     deletes: bool,
     by_the_library: bool,
     stands: Stands,
-    points: usize,
+    (points, after_ns): (usize, u64),
 ) -> (bool, bool) {
     use super::super::sim::in_one_order;
     use wz_host_sync::model::{stand_back_after, stood_back};
@@ -256,7 +257,8 @@ fn beside_a_close(
     use wz_session_core::wire_const::T_MID_CLOSE;
     const STILL_NS: u64 = 1_000_000_000;
     in_one_order(move |sim| {
-        let case = format!("deletes {deletes}, library {by_the_library}, {stands:?} {points}");
+        let case =
+            format!("deletes {deletes}, library {by_the_library}, {stands:?} {points} {after_ns}");
         let member = filling_member_of(sim, |_| {}, |_| {});
         if by_the_library {
             member.driven_by_the_library();
@@ -275,8 +277,7 @@ fn beside_a_close(
                     };
                     (own, stood_back())
                 });
-                // Until the put sleeps for the place, stands still or is done.
-                Parker::new().park_timeout_ns(1);
+                Parker::new().park_timeout_ns(after_ns);
                 let closed = threads.spawn(|| {
                     if stands == Stands::Close {
                         stand_back_after(points, STILL_NS);
@@ -324,12 +325,16 @@ fn a_put_kept_out_of_the_groups_place_beside_a_close_leaves_before_it_or_is_told
         for by_the_library in [false, true] {
             for stands in [Stands::Put, Stands::Close] {
                 let mut came_to = [0; 2];
-                for points in 0.. {
-                    let (stood, sent) = beside_a_close(deletes, by_the_library, stands, points);
-                    if !stood {
-                        break;
+                // The close comes as the put begins to wait for the place, or once its wait is over.
+                for after_ns in [1, (DROP_WAIT + 1) * 1_000] {
+                    for points in 0.. {
+                        let at = (points, after_ns);
+                        let (stood, sent) = beside_a_close(deletes, by_the_library, stands, at);
+                        came_to[usize::from(sent)] += 1;
+                        if !stood {
+                            break;
+                        }
                     }
-                    came_to[usize::from(sent)] += 1;
                 }
                 let case = format!("deletes {deletes}, library {by_the_library}, {stands:?}");
                 assert!(
