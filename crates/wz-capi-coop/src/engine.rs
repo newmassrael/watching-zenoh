@@ -27954,7 +27954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 {
                     issue.answers_itself = query.is_none()
                         && core.engine.config.liveliness_to_self.is_some()
-                        && reach.takes_own(self.zid.as_slice_apart());
+                        && reach.takes_own(self.zid.as_slice());
                 }
                 #[cfg(wz_own_snapshot)]
                 let owes_own = issue.answers_itself && !tables(&core.app).tokens().is_empty();
@@ -33229,7 +33229,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let names =
-            |zid: SessionZid| wz_session_core::peer_target::names_node(node, zid.as_slice_apart());
+            |zid: SessionZid| wz_session_core::peer_target::names_node(node, zid.as_slice());
         let linked = core
             .0
             .faces
