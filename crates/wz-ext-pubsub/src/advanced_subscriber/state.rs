@@ -838,6 +838,16 @@ impl Attempt {
         Self(self.0 - Self::STEP)
     }
 
+    /// Until when the need is not over, its answer having said a word at `now_ms` that brought nothing
+    /// new: for twice the silence it is waited on by since ([`Self::before`]), so that what is asked at the
+    /// end of that one has a silence too, and no longer than a get waits. So the silences of a cache that
+    /// gives its values further apart than `silence_ms` grow past that before the need is over
+    /// (RFC 6298, section 5.5), and it is heard to its end.
+    fn speaks_until(self, now_ms: u64, silence_ms: u32, patience_ms: u32) -> u64 {
+        let wait = u64::from(silence_ms) << self.step();
+        now_ms.saturating_add(wait.min(u64::from(patience_ms)))
+    }
+
     /// Nothing of the need is out, or what is asked now is asked for more than the gets before it.
     fn rest(&mut self) {
         self.0 &= Self::NEED;
@@ -4366,11 +4376,14 @@ impl State {
         // heard for as long as it speaks and has nothing wait a get's time anew
         // ([`Self::brought_new`]).
         #[cfg(feature = "engine-host")]
-        let speaks_until = now_ms.saturating_add(u64::from(self.patience_ms.min(silence_ms)));
+        let patience_ms = self.patience_ms;
+        #[cfg(feature = "engine-host")]
+        let speaks_until = |of: Attempt| of.speaks_until(now_ms, silence_ms, patience_ms);
         #[cfg(feature = "engine-host")]
         if !live && self.marks.has(Self::WATCHED) {
             if self.patience_ms != 0 {
-                self.every_by.0 = no_sooner(speaks_until, self.every_by.0);
+                let until = speaks_until(self.every_attempt);
+                self.every_by.0 = no_sooner(until, self.every_by.0);
             }
             let heard = self.every_attempt.before();
             self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
@@ -4398,8 +4411,6 @@ impl State {
             Some((source, key)) => (self.begins_past(source, *key, own), (0, false)),
             None => (false, (0, false)),
         };
-        #[cfg(feature = "engine-host")]
-        let patience_ms = self.patience_ms;
         #[cfg(feature = "engine-host")]
         let patient = patience_ms != 0;
         let (sources, mut out) = self.parts();
@@ -4492,7 +4503,7 @@ impl State {
             state.owed_by = if silence_ms == 0 {
                 waits_until as u32
             } else {
-                no_sooner(speaks_until, state.owed_by)
+                no_sooner(speaks_until(state.attempt), state.owed_by)
             };
         }
         #[cfg(feature = "engine-host")]
@@ -6052,7 +6063,7 @@ impl State {
             return;
         }
         let by = self.heard_by as u32;
-        let comes_by = now_ms.saturating_add(u64::from(silence_ms));
+        let comes_by = |of: Attempt| of.speaks_until(now_ms, silence_ms, patience_ms);
         let mut waited = false;
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             waited = state.waited(source);
@@ -6065,7 +6076,7 @@ impl State {
             }
             // A hole just seen is waited for by `by` too.
             if waited {
-                state.owed_by = no_sooner(comes_by, state.owed_by);
+                state.owed_by = no_sooner(comes_by(state.attempt), state.owed_by);
             } else if state.pending_queries != 0 {
                 state.owed_by = by;
             }
@@ -6076,7 +6087,7 @@ impl State {
         }
         if self.marks.has(Self::WATCHED) {
             self.every_by.0 = if waited {
-                no_sooner(comes_by, self.every_by.0)
+                no_sooner(comes_by(self.every_attempt), self.every_by.0)
             } else {
                 by
             };
