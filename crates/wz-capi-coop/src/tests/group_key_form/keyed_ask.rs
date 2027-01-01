@@ -134,8 +134,9 @@ impl Node<'_> {
 /// Each time a session asks its group for the subscribers and queryables that stand, for a member that
 /// never answers and for one met anew too, a node that hears that datagram and nothing before it takes the
 /// ask and knows its key, so it answers; and no ask is for them on every key, at which a node that holds a
-/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. Where the session reads
-/// none of a member's numbers, the keys it numbers are asked for ahead of them in the same datagram. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
+/// list of keys declares what it holds to the whole group by numbers a zenoh-pico does not know. Where the session
+/// holds a list and missed what may be a key of the member's, the keys it numbers are asked for ahead of
+/// them in the same datagram. Turned red by an ask for them on no key or by its text (`GroupFace::ask_returned`), by one
 /// whose key was declared in a datagram before (`KeyedAsk::write_wire`), or by one that leaves without the
 /// JOIN ahead of it (`GroupTx::behind_a_join`), the first alone or any after it.
 #[test]
@@ -186,9 +187,7 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
                 "{} of {asks}, {case}: {wrong:#?}",
                 wrong.len()
             );
-            // A group whose form vouches that its nodes share the list has each number read.
-            let unread = listed && names == GroupKeyForm::Whole;
-            assert_eq!(numbered != 0, unread, "{case}");
+            assert_eq!(numbered != 0, listed, "{case}");
             close(&[&session]);
         }
     });
