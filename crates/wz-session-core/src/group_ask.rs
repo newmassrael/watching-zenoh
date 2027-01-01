@@ -227,11 +227,13 @@ mod written {
                 return Rides::Alone;
             };
             let AsksBeside { keys, rest, again } = beside;
-            match keys.is_some() as u8 + rest.is_some() as u8 + again.is_some() as u8 {
-                0 => Rides::Three,
-                1 => Rides::Four,
-                2 => Rides::Five,
-                _ => Rides::Six,
+            match (keys, rest, again) {
+                (None, None, None) => Rides::Three,
+                (Some(_), Some(_), Some(_)) => Rides::Six,
+                (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_)) => {
+                    Rides::Four
+                }
+                _ => Rides::Five,
             }
         }
     }
