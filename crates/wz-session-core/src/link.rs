@@ -1935,17 +1935,19 @@ pub trait BoxedLinkDriver {
 
     /// The frames this link answered sent and its wire never took, dropped as the link ended or gave
     /// up on its wire, and what they carried, since this was last asked: asked of a link that
-    /// writes nothing more, it drops what it holds unwritten first. The default is a link that
+    /// writes nothing more, it drops what it holds unwritten first. So does one its session has
+    /// `given_up`, which is given no further step to write it in. The default is a link that
     /// answers a frame sent once its wire took it, or that keeps no count.
     #[cfg(feature = "link-loss-count")]
-    fn take_unwritten(&self) -> LostFrames {
+    fn take_unwritten(&self, given_up: bool) -> LostFrames {
+        let _ = given_up;
         LostFrames::NONE
     }
 
-    /// What the link's stream took and the peer's host had not acknowledged as the link's close came
-    /// to its limit with a peer that lived and had not ended its stream, since this was last asked:
-    /// none, too, where the peer's host has every byte. The default is a link whose close waits for no
-    /// peer.
+    /// What the link's stream took and the peer's host had not acknowledged as the link closed, at the
+    /// limit of its close or behind a peer that ended the stream or fell silent first, since this was last
+    /// asked: none, too, where the peer's host has every byte. The default is a link whose close waits for
+    /// no peer.
     #[cfg(feature = "link-loss-count")]
     fn take_unacknowledged(&self) -> Unacknowledged {
         Unacknowledged::NONE
@@ -2420,7 +2422,7 @@ pub struct NeverLeft {
     pub messages: u64,
     /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
     pub bytes: u64,
-    /// What did leave, of the links whose close gave up on a peer that lived
+    /// What did leave, of the links that closed before their peers' hosts acknowledged it
     /// ([`BoxedLinkDriver::take_unacknowledged`]).
     pub unacknowledged: Unacknowledged,
 }
@@ -2435,8 +2437,9 @@ impl NeverLeft {
     }
 }
 
-/// What the streams of closed links took for peers that lived at the close's limit, and those peers'
-/// hosts had not acknowledged then. An acknowledgement is the host's: what its program read of it only
+/// What the streams of closed links took and their peers' hosts had not acknowledged as each link closed:
+/// at the close's limit, where the peer lived then, or as the peer ended the stream or fell silent first,
+/// which is told of where the stack counts it. An acknowledgement is the host's: what its program read of it only
 /// the end of its stream tells, and what it did not acknowledge may reach it yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Unacknowledged {
@@ -2469,17 +2472,18 @@ pub struct CloseLeft {
     pub never_left: u64,
     /// Which of the two they are, by the word for them.
     pub of: &'static str,
-    /// Their bytes.
+    /// Their bytes, those that were counted: none of a declaration no one could write.
     pub bytes: u64,
+    /// Whether they stayed behind in the close of their session, whatever ended its wait for them, and not
+    /// at the end of a link under a session that stands.
+    pub session_closed: bool,
     /// What did leave.
     pub unacknowledged: Unacknowledged,
-    /// The close's limit, in microseconds, which the peer's host did not acknowledge it within.
-    pub limit_us: u64,
 }
 
 impl CloseLeft {
-    /// Whether there is nothing to say: all that was sent left, and each peer that lived at the limit
-    /// has it in its host.
+    /// Whether there is nothing to say: all that was sent left, and no peer's host is known to lack any of
+    /// it.
     pub fn is_none(&self) -> bool {
         self.never_left == 0 && self.unacknowledged == Unacknowledged::NONE
     }
@@ -2491,15 +2495,23 @@ impl core::fmt::Display for CloseLeft {
             never_left,
             of,
             bytes,
+            session_closed,
             unacknowledged,
-            limit_us,
         } = *self;
-        let limit_ms = limit_us / 1_000;
         if never_left != 0 {
+            write!(f, "{never_left} {of}")?;
+            // No message is of no byte, so none counted says that none could be.
+            if bytes != 0 {
+                write!(f, " of {bytes} bytes")?;
+            }
             write!(
                 f,
-                "{never_left} {of} of {bytes} bytes, taken to be sent, never left: \
-                 their link ended first"
+                ", taken to be sent, never left: {} ended first",
+                if session_closed {
+                    "the close of their session"
+                } else {
+                    "their link"
+                }
             )?;
         }
         if unacknowledged == Unacknowledged::NONE {
@@ -2511,15 +2523,14 @@ impl core::fmt::Display for CloseLeft {
         if unacknowledged.bytes != 0 {
             write!(
                 f,
-                "{} bytes the stream took were not acknowledged by the peer's host within \
-                 {limit_ms} ms: whether they reach it is not known; ",
+                "{} bytes the stream took were not acknowledged by the peer's host before the link \
+                 closed: whether they reach it is not known; ",
                 unacknowledged.bytes
             )?;
         }
         if unacknowledged.untold {
-            write!(
-                f,
-                "nothing tells what the peer's host has acknowledged within {limit_ms} ms; "
+            f.write_str(
+                "nothing tells what the peer's host had acknowledged before the link closed; ",
             )?;
         }
         f.write_str("what it did acknowledge, its program may not have read")
@@ -4672,14 +4683,14 @@ mod tests {
             never_left,
             of: "messages",
             bytes: 40,
+            session_closed: false,
             unacknowledged: Unacknowledged { bytes, untold },
-            limit_us: 10_000_000,
         };
         assert!(left(0, 0, false).is_none());
         let never = "2 messages of 40 bytes, taken to be sent, never left: their link ended first";
-        let held = "7 bytes the stream took were not acknowledged by the peer's host within \
-                    10000 ms: whether they reach it is not known";
-        let untold = "nothing tells what the peer's host has acknowledged within 10000 ms";
+        let held = "7 bytes the stream took were not acknowledged by the peer's host before the \
+                    link closed: whether they reach it is not known";
+        let untold = "nothing tells what the peer's host had acknowledged before the link closed";
         let read = "what it did acknowledge, its program may not have read";
         for (left, parts) in [
             (left(2, 0, false), &[never][..]),
@@ -4690,6 +4701,38 @@ mod tests {
         ] {
             assert!(!left.is_none(), "{left:?}");
             assert_eq!(alloc::format!("{left}"), parts.join("; "));
+        }
+    }
+
+    /// What stayed behind in its session's close is not said to have lost its link, and messages whose
+    /// bytes nothing counted are not said to have none. Turned red by a line that names one reason for
+    /// both ends, or that says a number no one counted.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_line_of_a_close_names_its_own_reason_and_no_byte_it_did_not_count() {
+        let left = |bytes, session_closed| CloseLeft {
+            never_left: 1,
+            of: "messages",
+            bytes,
+            session_closed,
+            unacknowledged: Unacknowledged::NONE,
+        };
+        for (left, line) in [
+            (
+                left(7, true),
+                "1 messages of 7 bytes, taken to be sent, never left: \
+                 the close of their session ended first",
+            ),
+            (
+                left(0, true),
+                "1 messages, taken to be sent, never left: the close of their session ended first",
+            ),
+            (
+                left(7, false),
+                "1 messages of 7 bytes, taken to be sent, never left: their link ended first",
+            ),
+        ] {
+            assert_eq!(alloc::format!("{left}"), line);
         }
     }
 
