@@ -133,6 +133,9 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
         .get(index)
 }
 
+// The reader's own words, whose numbers are the ABI's: the constants below name them for C.
+use wz_open_plan::zenoh_config::ConfigKeyDisposition as Disposition;
+
 /// What a key asked by name is to this build: one of the four `WZ_CAPI_C_CONFIG_*` answers.
 #[allow(non_camel_case_types)]
 pub type wz_capi_c_config_disposition_t = u8;
@@ -143,18 +146,20 @@ pub type wz_capi_c_config_disposition_t = u8;
 /// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
 /// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
 /// breaking one.
-pub const WZ_CAPI_C_CONFIG_HONOURED: wz_capi_c_config_disposition_t = 0;
+pub const WZ_CAPI_C_CONFIG_HONOURED: wz_capi_c_config_disposition_t = Disposition::Honoured as _;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
 /// SAYS SO ON PURPOSE.
-pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: wz_capi_c_config_disposition_t = 1;
+pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: wz_capi_c_config_disposition_t =
+    Disposition::DeclaredUnhonoured as _;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
 /// key — a misspelling, or surface upstream grew after this build was cut.
-pub const WZ_CAPI_C_CONFIG_UNKNOWN: wz_capi_c_config_disposition_t = 2;
+pub const WZ_CAPI_C_CONFIG_UNKNOWN: wz_capi_c_config_disposition_t = Disposition::Unknown as _;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
 /// its reader belongs to, and THIS library was built without it: a configuration that states an
 /// instruction there does not open, and one that states upstream's default opens and applies
 /// nothing.
-pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: wz_capi_c_config_disposition_t = 3;
+pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: wz_capi_c_config_disposition_t =
+    Disposition::NotInBuild as _;
 
 /// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
 ///
@@ -211,7 +216,6 @@ pub unsafe extern "C" fn wz_capi_c_config_get_disposition(
     out: *mut wz_capi_c_config_disposition_t,
 ) -> crate::result::ZResult {
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
-    use wz_open_plan::zenoh_config::ConfigKeyDisposition as D;
 
     crate::ffi::guarded(|| {
         if out.is_null() {
@@ -229,17 +233,12 @@ pub unsafe extern "C" fn wz_capi_c_config_get_disposition(
         // Answered for this library's sessions: a key only a session applies by what the session
         // reaches, and a key the reader honours by whether the engine the sessions run on acts on
         // it (`crate::session::Build`, `crate::session::SESSION_REACH`).
-        let answer = match wz_open_plan::open_plan::config_key_disposition_of::<crate::session::Build>(
+        let answer = wz_open_plan::open_plan::config_key_disposition_of::<crate::session::Build>(
             path,
             crate::session::SESSION_REACH,
-        ) {
-            D::Honoured => WZ_CAPI_C_CONFIG_HONOURED,
-            D::DeclaredUnhonoured => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
-            D::Unknown => WZ_CAPI_C_CONFIG_UNKNOWN,
-            D::NotInBuild => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
-        };
+        );
         // SAFETY: checked non-null above.
-        unsafe { *out = answer };
+        unsafe { *out = answer as wz_capi_c_config_disposition_t };
         Z_OK
     })
 }

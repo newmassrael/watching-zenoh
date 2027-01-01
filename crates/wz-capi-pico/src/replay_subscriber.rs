@@ -74,8 +74,8 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
 use wz_app_frame::replay_pieces::{Joined, PieceJoiner};
-use wz_session_core::bounded::heap_box;
-use wz_session_core::kept::Shared as Counted;
+use wz_heap::kept::Shared as Counted;
+use wz_heap::{heap_box, write_fields};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_subscriber::{
@@ -83,7 +83,7 @@ use wz_session_core::replay_subscriber::{
     ReplyFate,
 };
 use wz_session_core::session_zid::ZID_MAX;
-use wz_session_core::{try_sentence, write_fields};
+use wz_session_core::try_sentence;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
 use crate::cancellation::{
@@ -1164,9 +1164,12 @@ enum Heard<'a> {
 /// # Safety
 /// The key of a `ZEXT_DECLARATION_DECLARED` is null or `keyexpr_len` readable bytes.
 unsafe fn heard<'a>(event: &'a zext_declaration_event_t, replay_key: &[u8]) -> Heard<'a> {
-    let zid = event
-        .zid
-        .get(..usize::from(event.zid_len).min(ZID_MAX))
+    // A reply names its publisher with the id's trailing zero bytes cut.
+    let id = &event.node.id;
+    let zid = id
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .and_then(|last| id.get(..=last))
         .unwrap_or_default();
     match event.kind {
         ZEXT_DECLARATION_DECLARED => {
@@ -1807,6 +1810,7 @@ pub unsafe extern "C" fn zext_internal_replay_subscriber_check(
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "config-policy",
     feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
@@ -1909,12 +1913,11 @@ mod tests {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind,
             entity: ZEXT_ENTITY_QUERYABLE,
-            zid_len: 2,
-            reserved: [0; 4],
+            reserved: [0; 5],
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),
-            zid: [7; ZID_MAX],
+            node: crate::zid::z_id_t::from_wire(&[7, 7]),
             phase: 0,
         };
         let declared = event(ZEXT_DECLARATION_DECLARED, 3, Some(key));

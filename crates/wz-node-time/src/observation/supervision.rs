@@ -66,8 +66,6 @@ pub const STATE_ARMED: u8 = 1;
 pub const STATE_EXPIRING: u8 = 2;
 /// A checkpoint whose callback has run.
 pub const STATE_EXPIRED: u8 = 3;
-/// What [`state`] answers for a checkpoint there is none of.
-pub const STATE_NO_SUCH_CHECKPOINT: u8 = 255;
 
 struct Doors {
     supervisor: BuildSupervisor,
@@ -212,20 +210,20 @@ pub fn check(around: impl Fn(&mut dyn FnMut())) {
     }
 }
 
-/// Whether the node is healthy: at least one checkpoint is supervised and every supervised one is
-/// armed. A node that feeds a hardware watchdog feeds it when this is so.
-pub fn healthy() -> bool {
-    locked().supervisor.is_healthy()
+/// Whether the node is healthy: every supervised checkpoint is armed. `None` with no checkpoint
+/// supervised. A node that feeds a hardware watchdog feeds it when this is so.
+pub fn healthy() -> Option<bool> {
+    locked().supervisor.health()
 }
 
 /// The state of `checkpoint`: [`STATE_DISARMED`], [`STATE_ARMED`], [`STATE_EXPIRING`] or
-/// [`STATE_EXPIRED`], or [`STATE_NO_SUCH_CHECKPOINT`].
-pub fn state(checkpoint: u8) -> u8 {
+/// [`STATE_EXPIRED`]; [`Refusal::Invalid`] for a checkpoint the process does not watch.
+pub fn state(checkpoint: u8) -> Result<u8, Refusal> {
     match locked().supervisor.state(usize::from(checkpoint)) {
-        Some(SupervisionState::Disarmed) => STATE_DISARMED,
-        Some(SupervisionState::Armed) => STATE_ARMED,
-        Some(SupervisionState::Expiring) => STATE_EXPIRING,
-        Some(SupervisionState::Expired) => STATE_EXPIRED,
-        None => STATE_NO_SUCH_CHECKPOINT,
+        Some(SupervisionState::Disarmed) => Ok(STATE_DISARMED),
+        Some(SupervisionState::Armed) => Ok(STATE_ARMED),
+        Some(SupervisionState::Expiring) => Ok(STATE_EXPIRING),
+        Some(SupervisionState::Expired) => Ok(STATE_EXPIRED),
+        None => Err(Refusal::Invalid),
     }
 }

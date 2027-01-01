@@ -3869,8 +3869,9 @@ impl Doors {
     #[cfg(feature = "resource-snapshot")]
     unsafe fn resource_snapshot(&mut self) {
         use wz_capi_pico::snapshot::{zext_snapshot_poll, zext_snapshot_read};
-        assert!(
-            zext_snapshot_poll(z_session_loan(self.pair.dialler())) >= 0,
+        assert_eq!(
+            zext_snapshot_poll(z_session_loan(self.pair.dialler()), std::ptr::null_mut()),
+            Z_OK,
             "a snapshot is polled"
         );
         let mut length = 0usize;
@@ -4533,7 +4534,9 @@ unsafe fn supervision() {
     );
     assert_eq!(zext_supervision_feed(0), Z_OK);
     assert_eq!(zext_supervision_check(), Z_OK);
-    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_ARMED);
+    let mut state = 0;
+    assert_eq!(zext_supervision_get_state(0, &mut state), Z_OK);
+    assert_eq!(state, ZEXT_SUPERVISION_ARMED);
     assert_eq!(zext_supervision_stop(0), Z_OK, "a checkpoint is disarmed");
 }
 
@@ -4541,7 +4544,7 @@ unsafe fn supervision() {
 #[cfg(feature = "encoding-parts")]
 unsafe fn encoding_parts() {
     use wz_capi_pico::encoding_parts::{
-        zext_encoding_get_parts, zext_encoding_name, zext_encoding_parts_t,
+        zext_encoding_get_name, zext_encoding_get_parts, zext_encoding_parts_t,
     };
     let mut encoding: z_owned_encoding_t = std::mem::zeroed();
     assert_eq!(z_encoding_from_str(&mut encoding, ENCODED.as_ptr()), Z_OK);
@@ -4553,7 +4556,7 @@ unsafe fn encoding_parts() {
     );
     assert!(parts.schema_len > 0, "the encoding's schema is read");
     assert_eq!(
-        zext_encoding_name(wz_capi_pico::z_encoding_loan(&encoding)),
+        zext_encoding_get_name(wz_capi_pico::z_encoding_loan(&encoding)),
         parts.mime,
         "the name is the text the parts name"
     );
@@ -7858,10 +7861,9 @@ const LISTENERS_SLOT: u8 = wz_session_core::link_restriction::NODE_SLOTS.start;
 ))]
 static PEER_SLOTS: [wz_capi_pico::peer_slots::zext_peer_slot_row_t; 1] =
     [wz_capi_pico::peer_slots::zext_peer_slot_row_t {
-        zid: [0x11; 16],
-        zid_len: 16,
+        node: [0x11; 16],
         slot: LISTENERS_SLOT,
-        reserved: [0; 6],
+        reserved: [0; 7],
     }];
 
 /// What the sessions of `Stage::PeerSlots` are opened with: the pair's time base, the listener an

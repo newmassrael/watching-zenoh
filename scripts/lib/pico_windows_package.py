@@ -3527,8 +3527,8 @@ def release_notes(template: str, facts: dict) -> str:
            "its rust-toolchain.toml pins"]
           if facts["toolchain"].get("made_for") == MADE_FOR_JUDGING else []),
         built,
-        f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_conformance_digest()` answers)" if answers
-                                                        else " (the build has no `zext_conformance_digest()`)"),
+        f"- Conformance digest: `{statement['digest']}`" + (" (what `zext_library_get_conformance_digest()` answers)" if answers
+                                                        else " (the build has no `zext_library_get_conformance_digest()`)"),
         f"- Standard library: `{files[0]}` links no language's: it runs over the system's own calls, the "
         "process heap is its allocator, and a fault it cannot recover from ends the process",
         f"- Capabilities ({len(on)}): " + ", ".join(f"`{c}`" for c in on),
@@ -11336,7 +11336,7 @@ def selftest() -> int:
             expect(f"{bad_manifest} is refused", True)
     expect("a profile's notes name its profile, and a build without the digest's door says it has none",
            "- Profile: `host-peer-ext-admin`" in notes and "configs/" not in notes
-           and "(the build has no `zext_conformance_digest()`)" in notes and "- Preset:" not in notes)
+           and "(the build has no `zext_library_get_conformance_digest()`)" in notes and "- Preset:" not in notes)
     preset_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "toolchain": {"rustc": "rustc 1.0.0"},
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
@@ -11346,7 +11346,7 @@ def selftest() -> int:
            "- Preset: `zenoh-pico`, the library's default build for the preset," in preset_notes
            and "configs/" not in preset_notes
            and "- Profile:" not in preset_notes
-           and "(what `zext_conformance_digest()` answers)" in preset_notes)
+           and "(what `zext_library_get_conformance_digest()` answers)" in preset_notes)
     # A build of fewer capabilities than the host profiles' (a pinning repository's own profile) is
     # said to carry what its statement states and nothing else: not end-to-end protection it lacks,
     # not the name of a profile it was not built from, and not a group batch its config cannot state.

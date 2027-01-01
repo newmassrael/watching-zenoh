@@ -211,7 +211,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
-    let notify = unsafe { zext_stream_supervisor_get_notify(this) };
+    let mut notify = 99;
+    // SAFETY: `this` is a live loaned supervisor; `notify` is writable.
+    let rc = unsafe { zext_stream_supervisor_get_notify(this, &mut notify) };
+    assert_eq!(rc, Z_OK, "stream_supervisor_get_notify");
     assert!(
         notify == ZEXT_STREAM_NOTIFY_STATUS_ONLY || notify == ZEXT_STREAM_NOTIFY_LAST_VALUE,
         "stream_supervisor_notify: {notify} is no notification the header names"
@@ -295,8 +298,16 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
             8 => {
-                let _ = unsafe { zext_stream_supervisor_get_node_errors(this) };
-                let phase = unsafe { zext_stream_supervisor_get_phase(this) };
+                let (mut errors, mut phase, mut still) = (0u8, 99, 99);
+                // SAFETY: `this` is a live loaned supervisor; the outs are writable.
+                let codes = unsafe {
+                    [
+                        zext_stream_supervisor_get_node_errors(this, &mut errors),
+                        zext_stream_supervisor_get_phase(this, &mut phase),
+                        zext_stream_supervisor_get_notify(this, &mut still),
+                    ]
+                };
+                assert_eq!(codes, [Z_OK; 3], "the reads of a live supervisor");
                 assert!(
                     matches!(
                         phase,
@@ -308,8 +319,7 @@ fuzz_target!(|data: &[u8]| {
                     "stream_supervisor_phase: {phase} is no phase the header names"
                 );
                 assert_eq!(
-                    unsafe { zext_stream_supervisor_get_notify(this) },
-                    notify,
+                    still, notify,
                     "stream_supervisor_notify: the notification changed after the making"
                 );
             }
@@ -328,9 +338,10 @@ fuzz_target!(|data: &[u8]| {
             "stream_supervisor_drop left a supervisor held"
         );
         let gone = zext_stream_supervisor_loan(&owned);
+        let mut phase = 99;
         assert_eq!(
-            zext_stream_supervisor_get_phase(gone),
-            ZEXT_STREAM_NO_SUPERVISOR
+            (zext_stream_supervisor_get_phase(gone, &mut phase), phase),
+            (Z_ERR_NULL, 0)
         );
         assert_eq!(
             zext_stream_supervisor_poll(gone, core::ptr::null_mut()),
@@ -438,9 +449,12 @@ fn poll(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, called: boo
     let Some(last) = losses.last() else {
         return;
     };
+    let mut node_errors = 0u8;
+    // SAFETY: `this` is a live loaned supervisor; `node_errors` is writable.
+    let rc = unsafe { zext_stream_supervisor_get_node_errors(this, &mut node_errors) };
     assert_eq!(
-        unsafe { zext_stream_supervisor_get_node_errors(this) },
-        last.node_errors,
+        (rc, node_errors),
+        (Z_OK, last.node_errors),
         "the node's error count after the poll is not the one its last loss carried"
     );
     for loss in &losses {

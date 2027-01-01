@@ -555,6 +555,11 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.ends_alone()
     }
 
+    #[cfg(feature = "reply-loss-marks")]
+    fn hears_parts(&mut self) -> bool {
+        self.0.hears_parts()
+    }
+
     fn takes_units(&mut self, begun: bool) {
         self.0.takes_units(begun);
     }
@@ -2260,6 +2265,27 @@ mod tests {
         around.takes_units(true);
         around.takes_units(false);
         assert_eq!(runs.takes, [Some(true), Some(false)]);
+    }
+
+    /// Whether parts are heard is what the hand a wrapping read passes on says, and one that says
+    /// nothing hears none. Turned red by an `Around` that does not pass `hears_parts` on.
+    #[cfg(feature = "reply-loss-marks")]
+    #[test]
+    fn a_walk_through_another_hand_hears_parts_as_that_hand_says() {
+        struct Hears;
+
+        impl EventSink for Hears {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn hears_parts(&mut self) -> bool {
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        assert!(Around(&mut Hears).hears_parts());
+        assert!(!Around(&mut |_: IterationEvent<'_, '_>| {}).hears_parts());
     }
 
     /// A receive whose every datagram is one record lent, a declaration, handed through the walk's

@@ -512,7 +512,7 @@ fn the_census_reads_both_libraries_rather_than_nothing() {
 
 /// The door every build of the library exports (rule V4 of
 /// `docs/design/zext-conventions.md`).
-const ALWAYS_EXPORTED_DOOR: &str = "zext_version_info";
+const ALWAYS_EXPORTED_DOOR: &str = "zext_library_get_version_info";
 
 /// Doors of capabilities the default build leaves off (`capability-query`,
 /// `advanced`, `session-step`): the controls of the declared set, each a name

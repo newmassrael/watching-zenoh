@@ -7,7 +7,7 @@
 //! The receiver's door writes it, as do the instance keys', the replay subscriber's and the
 //! transfer receiver's, and the core writes the one a session's judge gave a received sample
 //! (`zext_sample_get_e2e_verdict`). It holds no state of the core, so both libraries compile this
-//! file for themselves (`scripts/lib/layer_direction_gate.py`'s `BOUNDARY_TOOLKIT`).
+//! file for themselves, and the layer-direction gate grades it as it grades a door.
 
 use wz_app_frame::e2e_receiver::{Status, Unslotted, Verdict};
 

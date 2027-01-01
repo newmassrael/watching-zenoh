@@ -8078,7 +8078,7 @@
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30 segment-sender" = ""
 
-# A history cache's answer to a peer that stops reading, over the simulated world
+# What an advanced publisher's cache answers and its subscriber hears, over the simulated world
 # (`cache_answer_world::`): on a session of one thread, whose own steps alone bring the room, and
 # which dials the link it lost again (`reconnect-pace`).
 "wz-capi-pico:cache_answer_world:::3019149d" = "wz-capi-pico|lane|cache_answer_world::|"
@@ -8495,6 +8495,15 @@
 # in its place: the transfer endpoint's.
 "wz-capi-pico:e2e::handle_word:::6b804ccc" = "wz-capi-pico|hook|e2e::handle_word::|"
 "wz-capi-pico:e2e::handle_word:::6b804ccc transfer-endpoint" = ""
+
+# The doors of the additional features on a full heap: those of the end-to-end protection, of a message's
+# schema and payload, of a catalog and what it states, and of an instance's key, in one form.
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2" = "wz-capi-pico|hook|e2e::heap_refusal_tests::|"
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 e2e-receiver" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 e2e-sender" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 instance-key" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 message-catalog" = ""
+"wz-capi-pico:e2e::heap_refusal_tests:::072bcba2 message-payload" = ""
 
 # The end-to-end receiver's door (`e2e-receiver`).
 "wz-capi-pico:e2e_receiver::tests:::0a0584b7" = "wz-capi-pico|hook|e2e_receiver::tests::|"
@@ -9548,15 +9557,9 @@
 "wz-capi-pico:handlers::tests::the_last_strong_release:e3927ecf" = "wz-capi-pico|hook|handlers::tests::the_last_strong_release|"
 "wz-capi-pico:handlers::tests::the_last_strong_release:e3927ecf model" = ""
 
-# The doors of the additional features on a full heap: those of the end-to-end protection, of a message's
-# schema and payload, of a catalog and what it states, and of an instance's key, in one form.
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab" = "wz-capi-pico|hook|heap_refusal_tests::additional::|"
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab e2e-receiver" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab e2e-sender" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab e2e-supervision" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab instance-key" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab message-catalog" = ""
-"wz-capi-pico:heap_refusal_tests::additional:::d6e7e0ab message-payload" = ""
+# The supervisor's making on a full heap.
+"wz-capi-pico:heap_refusal_tests::a_full_heap_is_answered_by_the_supervisors_door:922450bd" = "wz-capi-pico|hook|heap_refusal_tests::a_full_heap_is_answered_by_the_supervisors_door|"
+"wz-capi-pico:heap_refusal_tests::a_full_heap_is_answered_by_the_supervisors_door:922450bd e2e-supervision" = ""
 
 # The `link_history` member of an advanced subscriber's options and the `link_history_ms` member of
 # an advanced publisher's (`link-history-gate`): the doors' reading of them and their refusals.
@@ -10233,6 +10236,43 @@
 "wz-capi-pico:redial_world:::ae16934b reconnect-pace" = ""
 "wz-capi-pico:redial_world:::ae16934b session-step" = ""
 "wz-capi-pico:redial_world:::ae16934b time-base" = ""
+
+# The answers of the library's caches to peers that stop reading, over the simulated world: on a
+# session of one thread, whose own steps alone bring the room.
+"wz-capi-pico:replay_publisher::answer_world:::3019149d" = "wz-capi-pico|lane|replay_publisher::answer_world::|"
+"wz-capi-pico:replay_publisher::answer_world:::3019149d -default" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d advanced" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d app-transport" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d config-drive" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d config-limits" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d config-policy" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d connectivity" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d link-tcp" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d link-udp" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d os-host" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d peer" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d query" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d queryable" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d reconnect-pace" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d replay-cache" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d session-step" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d single-thread" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d time-base" = ""
+"wz-capi-pico:replay_publisher::answer_world:::3019149d unstable-api" = ""
+
+# The same on a session of threads, whose program steps it.
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11" = "wz-capi-pico|hook|replay_publisher::answer_world::|"
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 advanced" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 app-transport" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 config-drive" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 config-limits" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 config-policy" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 connectivity" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 local-queryable" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 local-subscriber" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 replay-cache" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 session-step" = ""
+"wz-capi-pico:replay_publisher::answer_world:::9acc0f11 time-base" = ""
 
 # The queries a replay cache has no place for, and what a link's own run is left to put for every
 # link: a session of the simulated world whose places and locks the test takes by hand.
@@ -11808,6 +11848,15 @@
 "wz-runtime-coop:session_drive::wake_budget_tests:::4111efa4 session-unicast-accept" = ""
 "wz-runtime-coop:session_drive::wake_budget_tests:::4111efa4 session-unicast-open" = ""
 "wz-runtime-coop:session_drive::wake_budget_tests:::4111efa4 wz-session-core/call-cause" = ""
+
+# A take that finds a part of an answer, told to a sink that hears parts (`hears-parts`).
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78" = "wz-runtime-coop|hook|session_drive::wake_budget_tests::flooded::a_part_of_|"
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78 alloc" = ""
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78 codec-keep-alive" = ""
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78 hears-parts" = ""
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78 held-sessions" = ""
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78 session-unicast-open" = ""
+"wz-runtime-coop:session_drive::wake_budget_tests::flooded::a_part_of_:1e0e3d78 transport-keepalive" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d" = "wz-runtime-coop|hook|socket_place::tests::|"
 "wz-runtime-coop:socket_place::tests:::2356639d link-socket-place" = ""
 "wz-runtime-coop:socket_place::tests:::2356639d quic" = ""
@@ -11921,6 +11970,12 @@
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast-open" = ""
+
+# What a stream link lends of a batch that is not whole (`hears-parts`).
+"wz-runtime-coop:stream_link::tests::a_link_lends_the_part_of_:446e97fc" = "wz-runtime-coop|hook|stream_link::tests::a_link_lends_the_part_of_|"
+"wz-runtime-coop:stream_link::tests::a_link_lends_the_part_of_:446e97fc alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_link_lends_the_part_of_:446e97fc hears-parts" = ""
+"wz-runtime-coop:stream_link::tests::a_link_lends_the_part_of_:446e97fc transport-lowlatency" = ""
 
 # How long a stream took nothing of what its link owes it (`reader-never-waits`): the look of a
 # session that bounds it.
@@ -12953,6 +13008,13 @@
 "wz-session-core:close_confirm:::b6ea731e session-unicast-accept" = ""
 "wz-session-core:close_confirm:::b6ea731e storage-profile" = ""
 
+# What is read of a part of a batch that may be sent compressed (`wz_hears_parts`).
+"wz-session-core:compression::tests::a_part_reads_:bc2cab2e" = "wz-session-core|hook|compression::tests::a_part_reads_|"
+"wz-session-core:compression::tests::a_part_reads_:bc2cab2e reply-loss-marks" = ""
+"wz-session-core:compression::tests::a_part_reads_:bc2cab2e rx-in-place" = ""
+"wz-session-core:compression::tests::a_part_reads_:bc2cab2e session-unicast" = ""
+"wz-session-core:compression::tests::a_part_reads_:bc2cab2e transport-compression" = ""
+
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.
 "wz-session-core:connect_endpoints:::14392e7c" = "wz-session-core|hook|connect_endpoints::|"
@@ -13136,6 +13198,12 @@
 # and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
 "wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
 "wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
+
+# Whether a walk through another's hand hears parts (`reply-loss-marks`).
+"wz-session-core:face_read::walk::tests::a_walk_through_another_hand_hears_:bc2cab2e" = "wz-session-core|hook|face_read::walk::tests::a_walk_through_another_hand_hears_|"
+"wz-session-core:face_read::walk::tests::a_walk_through_another_hand_hears_:bc2cab2e reply-loss-marks" = ""
+"wz-session-core:face_read::walk::tests::a_walk_through_another_hand_hears_:bc2cab2e rx-in-place" = ""
+"wz-session-core:face_read::walk::tests::a_walk_through_another_hand_hears_:bc2cab2e session-unicast" = ""
 
 # Why the endpoint a face's life tried came to no link, kept with the answer of the try before it where
 # it was answered nothing (`call-cause`).
@@ -14211,6 +14279,20 @@
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 tx-lend-only" = ""
+
+# The answer a part of a unit is of, by its records or its fragments (`wz_hears_parts`).
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e" = "wz-session-core|hook|session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_|"
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e codec-declare" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e codec-response" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e reassembly" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e reply-loss-marks" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e rx-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment::a_part_of_a_unit_:bc2cab2e tx-lend-only" = ""
 "wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4" = "wz-session-core|hook|session_actions::bundle_tests::drain_at_close::|"
 "wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 codec-init-body" = ""
 "wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 codec-push" = ""
@@ -15042,6 +15124,10 @@
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a codec-response-final" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a model" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
+
+# The gets that parts are heard for (`reply-loss-marks`).
+"wz-session-core:session_tables::tests::parts_are_heard_:bc2cab2e" = "wz-session-core|hook|session_tables::tests::parts_are_heard_|"
+"wz-session-core:session_tables::tests::parts_are_heard_:bc2cab2e reply-loss-marks" = ""
 
 # The places of a row's told set in a build of many faces whose groups lie beside its links
 # (`told-group-faces` with `peer-row-pools` and a role that takes faces), which counts the groups'
