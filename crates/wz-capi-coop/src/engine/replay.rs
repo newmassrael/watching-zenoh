@@ -623,19 +623,17 @@ pub(super) struct Replay {
     /// When the replay last told the peer a declaration, or began, in milliseconds on the
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
     last_progress_ms: u64,
-    /// Whether the peer is owed the `DeclareFinal` of the initial interest once it has been told
-    /// everything: set when the link comes up, taken by the write that leaves nothing owed, and
-    /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
+    /// The push whose `DeclareFinal`, the initial interest's, the peer is owed once it has been told
+    /// everything, by the interest id the envelope of each of its declarations carries: settled
+    /// once as the link came up (`Replays::start_link_replay`), taken by the write that leaves
+    /// nothing owed, and gone with the link. A replay begun again over the same link (a
+    /// redeclaration) keeps it.
     #[cfg(wz_initial_final)]
-    initial_final: bool,
+    initial_final: Option<PushId>,
     /// What is left to the answers of the interval that ends at `next_turn_ms`, the last turn of the
     /// replay or an answer before them having told the rest. Read with no replay under way alone.
     #[cfg(any(feature = "interest-answer", wz_replies_paced))]
     answers: AnswerTurn,
-    /// The interest id the envelope of each declaration of the push carries while the link owes
-    /// that `DeclareFinal`, settled once as the link came up (`Replays::start_link_replay`).
-    #[cfg(wz_initial_final)]
-    push_id: PushId,
     /// Whether the last turn's send was refused and the replay waits to try it again: what holds
     /// back the declarations still owed over this link (`Self::held_back`).
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
@@ -742,11 +740,9 @@ impl Default for Replay {
             next_turn_ms: None,
             last_progress_ms: 0,
             #[cfg(wz_initial_final)]
-            initial_final: false,
+            initial_final: None,
             #[cfg(any(feature = "interest-answer", wz_replies_paced))]
             answers: AnswerTurn::TO_COME,
-            #[cfg(wz_initial_final)]
-            push_id: PushId::NONE,
             #[cfg(all(feature = "link-sets", feature = "liveliness"))]
             held_back: false,
             excluded: core::cell::Cell::new(false),
@@ -848,16 +844,14 @@ impl Replay {
     /// push carries.
     #[cfg(wz_initial_final)]
     fn owe_initial_final(&mut self, owed: bool, push_id: PushId) {
-        self.initial_final = owed;
-        self.push_id = push_id;
+        self.initial_final = owed.then_some(push_id);
     }
 
     /// The end of the transfer, taken once by the write that leaves nothing owed
-    /// ([`Replays::tell_owed`]): whether the link owes the `DeclareFinal` of the initial interest
-    /// ([`send_change`]).
+    /// ([`Replays::tell_owed`]): the push whose `DeclareFinal` the link owes ([`send_change`]).
     #[cfg(wz_initial_final)]
-    fn take_end(&mut self) -> bool {
-        core::mem::take(&mut self.initial_final)
+    fn take_end(&mut self) -> Option<PushId> {
+        self.initial_final.take()
     }
 
     /// Whether the link is owed the end of its transfer (`Self::take_end`) still.
@@ -865,7 +859,7 @@ impl Replay {
     fn owes_end(&self) -> bool {
         #[cfg(wz_initial_final)]
         {
-            self.initial_final
+            self.initial_final.is_some()
         }
         #[cfg(not(wz_initial_final))]
         {
@@ -883,10 +877,10 @@ impl Replay {
         (!tells).then_some(self.last_progress_ms)
     }
 
-    /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
+    /// The `end` taken ([`Self::take_end`]) was not sent: it is owed again.
     #[cfg(all(not(wz_told_at_once), wz_initial_final))]
-    fn owe_end_again(&mut self) {
-        self.initial_final = true;
+    fn owe_end_again(&mut self, end: PushId) {
+        self.initial_final = Some(end);
     }
 
     /// The time a write of what the face is owed is paced at: `now_ms`, or the session's clock
@@ -946,7 +940,7 @@ impl Replay {
     fn end_waits_a_turn(&self, told: usize, pacing: Option<ReplayPacing>) -> bool {
         ReplayPacing::FINAL_IN_BURST_REACHABLE
             && self.under_way
-            && self.initial_final
+            && self.initial_final.is_some()
             && pacing.is_some_and(|pace| !pace.final_fits(told))
     }
 
@@ -1084,8 +1078,8 @@ impl Replay {
     /// for a declaration told as it is made.
     pub(super) fn push_id(&self) -> PushId {
         #[cfg(wz_initial_final)]
-        if self.under_way && self.initial_final {
-            return self.push_id;
+        if let Some(push_id) = self.initial_final.filter(|_| self.under_way) {
+            return push_id;
         }
         PushId::NONE
     }
@@ -3066,7 +3060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut again = false;
         let progress_ms = face.replay.last_progress_ms;
         #[cfg(wz_initial_final)]
-        let mut sent_end = false;
+        let mut sent_end = None;
         match ended {
             _ if sends_ended => {}
             // The last declaration's turn spent the burst the end takes room in: the next sends it.
@@ -3083,11 +3077,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     face.replay.leaves_answers(left, now_ms, pacing);
                 }
                 #[cfg(wz_initial_final)]
-                if face.replay.take_end() {
-                    sent_end = reach.send(&wire, None, None, push_id, false, &mut sends_ended)
-                        == Wrote::Took;
-                    if !sent_end {
-                        face.replay.owe_end_again();
+                if let Some(end) = face.replay.take_end() {
+                    if reach.send(&wire, None, None, push_id, false, &mut sends_ended)
+                        == Wrote::Took
+                    {
+                        sent_end = Some(end);
+                    } else {
+                        face.replay.owe_end_again(end);
                     }
                 }
             }
@@ -3119,8 +3115,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if frame_alone {
             again = true;
             #[cfg(wz_initial_final)]
-            if sent_end {
-                face.replay.owe_end_again();
+            if let Some(end) = sent_end {
+                face.replay.owe_end_again(end);
             }
         }
         if again {
@@ -3141,8 +3137,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if paced_lost && out.end == TurnEnd::Kept {
                 let _ = turned.untell(tables, at, told_face);
                 #[cfg(wz_initial_final)]
-                if sent_end {
-                    face.replay.owe_end_again();
+                if let Some(end) = sent_end {
+                    face.replay.owe_end_again(end);
                 }
             }
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -6500,7 +6496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut live.0;
         for at in 0..core.faces.places() {
             if let Some(face) = core.faces.face_mut(at) {
-                face.replay.owe_end_again();
+                face.replay.owe_end_again(PushId::NONE);
                 super::tables_mut(&mut core.app).owe_face(at);
             }
         }
@@ -8429,26 +8425,27 @@ mod tests {
         let mut replay = Replay::default();
         replay.owe_initial_final(false, PushId::NONE);
         replay.start(0);
-        assert!(!replay.take_end(), "CONTROL: none was owed");
+        assert_eq!(replay.take_end(), None, "CONTROL: none was owed");
         replay.owe_initial_final(true, PushId::NONE);
         replay.start(0);
         #[cfg(not(wz_told_at_once))]
         assert!(replay.owes_end(), "a replay begun anew keeps it");
-        assert!(replay.take_end(), "a replay begun anew keeps it");
-        assert!(!replay.take_end(), "and only once");
+        let end = replay.take_end();
+        assert_eq!(end, Some(PushId::NONE), "a replay begun anew keeps it");
+        assert_eq!(replay.take_end(), None, "and only once");
         // A build that keeps what each face was told keeps an end not sent too.
         #[cfg(not(wz_told_at_once))]
         {
             assert!(!replay.owes_end());
-            replay.owe_end_again();
-            assert!(replay.take_end(), "one not sent is owed again");
+            replay.owe_end_again(PushId::NONE);
+            assert_eq!(replay.take_end(), end, "one not sent is owed again");
         }
         replay.owe_initial_final(true, PushId::NONE);
         assert_eq!(replay.refused(false, 0, None), TurnEnd::EndsLink);
-        assert!(!replay.take_end(), "given up with the link");
+        assert_eq!(replay.take_end(), None, "given up with the link");
         replay.owe_initial_final(true, PushId::NONE);
         replay.discard();
-        assert!(!replay.take_end(), "gone with the link");
+        assert_eq!(replay.take_end(), None, "gone with the link");
     }
 
     /// The push's interest id is the one settled as the link came up, while the replay is under
@@ -8468,12 +8465,24 @@ mod tests {
             Some(INITIAL_INTEREST_ID),
             "CONTROL: the push under way"
         );
-        assert!(replay.take_end());
+        let end = replay.take_end();
+        assert_eq!(end, Some(pushed), "the Final of the push");
         assert_eq!(replay.push_id().get(), None, "once the Final is taken");
+        // A build that tells a lost end again tells what goes before it in the push's envelope.
+        #[cfg(not(wz_told_at_once))]
+        {
+            replay.owe_end_again(pushed);
+            assert_eq!(replay.push_id(), pushed, "a Final owed again");
+        }
         let mut unowed = Replay::default();
         unowed.owe_initial_final(false, pushed);
         unowed.start(0);
         assert_eq!(unowed.push_id().get(), None, "a link owing no Final");
+        assert_eq!(
+            core::mem::size_of::<Option<PushId>>(),
+            core::mem::size_of::<PushId>(),
+            "that none is owed takes no byte of the row's"
+        );
     }
 
     /// The push's id is the one the envelope rule settles for the push to the peer hat's face,
