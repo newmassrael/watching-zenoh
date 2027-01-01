@@ -28,8 +28,10 @@ use wz_session_core::wire_id::EntityId;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
+#[cfg(feature = "interest-answer")]
+use super::group_wire::says_behind_a_join;
 use super::group_wire::{
-    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, says_behind_a_join, walk_datagram,
+    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
 };
 use super::sim::{each_seed, Sim, OPENING_MS};
 use super::{rejoined_after, CatchAll};
