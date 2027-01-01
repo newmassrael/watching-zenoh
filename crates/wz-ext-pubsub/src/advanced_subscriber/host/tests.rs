@@ -5994,6 +5994,220 @@ fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() 
     assert_eq!(script.get_count(), 2, "nothing more");
 }
 
+/// What comes of a publisher that nothing names its values by, in
+/// [`what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard`].
+enum Unnamed {
+    /// The value live, through the router.
+    Live(u8),
+    /// The publisher's token, which asks its cache.
+    Token,
+    /// The token of a publisher of the session whose time the values bear, which asks that one's.
+    TokenOfTheTime,
+    /// The cache's answer to the get asked last, whole: these values, each so many times.
+    Answer(core::ops::RangeInclusive<u8>, usize),
+}
+
+/// What a publisher kept that nothing names it by, its values stamped by another session and come through
+/// a router, is counted once each where it is older than the first that session's values were heard from:
+/// whenever that came, and however often an answer brings it. One past that is not, as nothing tells
+/// whether it was heard: a cache that brings again what came live has lost nothing. Turned red by one let
+/// go of and counted by none, by a count of each answer's, or by a count of what was heard.
+#[test]
+fn what_nothing_names_its_publisher_by_is_counted_where_it_was_never_heard() {
+    use Unnamed::{Answer, Live, Token, TokenOfTheTime};
+    let by = NamedBy::AnothersTime;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let scenes: [(&str, &[Unnamed], &[u8], u64); 13] = [
+        ("ahead", &[Live(4), Token, Answer(1..=3, 1)], &[4], 3),
+        ("behind", &[Token, Live(4), Answer(1..=3, 1)], &[4], 3),
+        ("twice each", &[Live(4), Token, Answer(1..=3, 2)], &[4], 3),
+        (
+            "live goes on",
+            &[Live(4), Live(5), Token, Live(6), Answer(1..=6, 1), Live(7)],
+            &[4, 5, 6, 7],
+            3,
+        ),
+        (
+            "asked again",
+            &[
+                Live(4),
+                Token,
+                Answer(1..=3, 1),
+                Live(5),
+                Token,
+                Answer(1..=5, 1),
+            ],
+            &[4, 5],
+            3,
+        ),
+        (
+            "one older comes later",
+            &[Live(4), Token, Answer(2..=3, 1), Token, Answer(1..=4, 1)],
+            &[4],
+            3,
+        ),
+        (
+            "another's come later",
+            &[
+                Live(7),
+                Token,
+                Answer(1..=3, 1),
+                Token,
+                Answer(4..=6, 1),
+                Token,
+                Answer(1..=6, 1),
+            ],
+            &[7],
+            6,
+        ),
+        (
+            "what came between two comes later",
+            &[
+                Live(7),
+                Token,
+                Answer(1..=3, 1),
+                Token,
+                Answer(5..=6, 1),
+                Token,
+                Answer(4..=6, 1),
+            ],
+            &[7],
+            6,
+        ),
+        (
+            "waits for its own after",
+            &[
+                Live(4),
+                Token,
+                Answer(1..=3, 1),
+                TokenOfTheTime,
+                Live(9),
+                Answer(1..=8, 1),
+                Token,
+                Answer(1..=9, 1),
+            ],
+            &[4, 5, 6, 7, 8, 9],
+            3,
+        ),
+        (
+            "its own brings older",
+            &[
+                Live(4),
+                Token,
+                Answer(2..=3, 1),
+                TokenOfTheTime,
+                Live(6),
+                Answer(1..=5, 1),
+            ],
+            &[4, 5, 6],
+            3,
+        ),
+        (
+            "both gets out",
+            &[Live(4), Token, Token, Answer(1..=3, 1)],
+            &[4],
+            3,
+        ),
+        (
+            "all heard live",
+            &[Live(1), Live(2), Live(3), Token, Answer(1..=3, 1)],
+            &[1, 2, 3],
+            0,
+        ),
+        (
+            "some never came",
+            &[Live(1), Live(4), Token, Answer(1..=4, 1)],
+            &[1, 4],
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, comes, heard, lost) in scenes {
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.answer_leg(0, 0);
+            for come in comes {
+                match come {
+                    Live(v) => {
+                        let sample = by.live(*v);
+                        let record = sample.record();
+                        let over = SessionZid::new(&[ROUTER]).ok();
+                        script.callback(0)(&record.stating_link_peer(over));
+                    }
+                    Token | TokenOfTheTime => {
+                        let asked = script.get_count();
+                        let token = match come {
+                            Token => by.token(),
+                            _ => format!("demo/data/@adv/pub/{}/uhlc/_", hex_of(0x05)),
+                        };
+                        token_told(script, LivelinessSampleKind::Put, &token);
+                        assert!(
+                            script.get_count() > asked,
+                            "CONTROL: {name}: its cache is asked"
+                        );
+                    }
+                    Answer(values, times) => {
+                        let get = script.get_count() - 1;
+                        for v in values.clone() {
+                            for _ in 0..*times {
+                                script.reply(get, 0, &by.kept(v));
+                            }
+                        }
+                        script.answer_leg(get, 0);
+                    }
+                }
+            }
+            let (told, counted) = (delivered.lock().unwrap(), losses.load(Ordering::SeqCst));
+            if *told != heard || counted != lost {
+                wrong.push(format!("{name}: {told:?}, {counted} lost"));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What is noted of late values gives its room to samples that wait: from there on the earliest late one
+/// stands for all, so one that came is counted no more, nor is one between it and the first heard. Turned
+/// red by notes that stay while samples are let go of for want of their room, or by a count begun anew once
+/// they went.
+#[test]
+fn the_notes_of_late_values_give_their_room_to_samples() {
+    let by = NamedBy::AnothersTime;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    for full in [false, true] {
+        counting_in(16 * 1024, &options, |script, _delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            script.answer_leg(0, 0);
+            let over_router = |sample: &Sample| {
+                let over = SessionZid::new(&[ROUTER]).ok();
+                script.callback(0)(&sample.record().stating_link_peer(over));
+            };
+            over_router(&by.live(9));
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            script.reply(1, 0, &by.kept(2));
+            script.answer_leg(1, 0);
+            assert_eq!(losses.load(Ordering::SeqCst), 1, "CONTROL: it came late");
+            token_told(script, LivelinessSampleKind::Put, &by.token());
+            let get = script.get_count() - 1;
+            for v in 1..=if full { 30 } else { 1 } {
+                let mut waits = stamped_live(v);
+                waits.payload = RxBytes::from(vec![v; 2000]);
+                over_router(&waits);
+            }
+            let before = losses.load(Ordering::SeqCst);
+            let late = |v: u8| {
+                script.reply(get, 0, &by.kept(v));
+                losses.load(Ordering::SeqCst) - before
+            };
+            assert_eq!(late(2), 0, "full {full}: counted before");
+            assert_eq!(late(5), u64::from(!full), "full {full}");
+            assert_eq!(late(1), 1 + u64::from(!full), "full {full}: older than all");
+        });
+    }
+}
+
 /// The values of a node that forwards what others stamped and never says that it told all go on at once,
 /// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
 #[test]
