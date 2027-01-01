@@ -210,6 +210,63 @@ Bodies for which I found no partner, so new by this check: tell_planes 2,773, th
 
 Searched for a second body beside them: the closed key set and a link's key ids (two things: a build-time set, and a link's numbers), and by name for copies of one function (note 1's 2,678). Not compared body by body: everything else in this section. Rows that own these places: ONE-query (query_rows.rs, replies.rs, thin_call.rs), ONE-interest and ONE-decl-body (registry.rs, replay.rs, liveliness_subscriber.rs), ONE-put, ONE-link.
 
+### 4.1 Which commits the growth came with
+
+An estimate, not a measurement: nothing was built commit by commit. Each file's growth above was
+shared among the commits between 92d19565c3 and e5d8832c679 in proportion to the code lines each one
+is blamed for (comments, blanks and test modules left out). Blame credits the last commit to touch a
+line, so a refactor that moved a fix's code takes its share. A subject that begins `fix` is counted
+as a defect repair and names its defect.
+
+Of the 85,462 B (MT), 55,424 lie in files whose added lines can carry them. 14,057 lie in engine.rs,
+session_tables.rs, session_actions.rs and thin_call.rs, where 3 to 96 lines were added: that growth
+is copies and inlining of code written elsewhere, and no commit is named for it. The rest is padding
+and files under 2,100 B, not read.
+
+| file (MT B) | growth | defect repairs | other |
+|---|---:|---:|---:|
+| engine/direct.rs | 20,545 | 15,666 | 4,879 |
+| query_rows.rs | 3,748 | 3,748 | 0 |
+| registry.rs | 3,623 | 1,636 | 1,987 |
+| direct/beats.rs | 3,259 | 3,243 | 16 |
+| replies.rs | 3,121 | 1,743 | 1,378 |
+| replay.rs | 2,969 | 1,266 | 1,703 |
+| shared_key_ids.rs | 2,943 | 1,646 | 1,297 |
+| key_catalogue.rs | 2,867 | 582 | 2,285 |
+| liveliness_subscriber.rs | 2,772 | 1,967 | 805 |
+| direct/left.rs | 2,676 | 2,615 | 61 |
+| config_policy/table.rs | 2,480 | 26 | 2,454 |
+| link_settings.rs (both crates) | 2,345 | 672 | 1,673 |
+| send_wait.rs (C layer) | 2,076 | 232 | 1,844 |
+| **sum** | **55,424** | **35,042 (63 %)** | **20,382** |
+
+Other than repairs: features 10,200, refactorings 9,233, tests and chores 949. 354 repair commits share
+the 35,042; the largest shares:
+
+| B | commit | defect, as its subject says it |
+|---:|---|---|
+| 3,042 | a04b56c313 | Say how 48 queries end in one row of those owed |
+| 2,597 | 56c8bd1412 | Give freed room to the link that waited longest |
+| 2,543 | a92d0f1974 | Owe a full link the heartbeat it had no room for |
+| 1,878 | 6a10ff8ae5 | Hand a peer's key of any length whole |
+| 949 | 3221b51f56 | Hand a link's messages in the order they were sent |
+| 903 | 8cf0e07157 | Read a list's numbers whatever form names our keys |
+| 819 | d5ffd3d2a1 | Ask the closed set of what a peer declares |
+| 706 | b9aa071082 | Keep refused replies in an engine's table alone |
+| 592 | 2c82136416 | Read who says a known token's key from its row |
+| 545 | bb933e95f4 | Give a link's settings the width each value has |
+| 492 | 628bba7613 | Have a wait for room hold the links it names |
+| 468 | 8da0a2b8ef | Lay a droppable put whose place another holds |
+| 437 | cc9eae44c0 | Take a number missing on any link for a loss |
+| 422 | bd4c924ee8 | Count a heartbeat told by its send, not by the look |
+| 418 | 3dc039876d | Ask again for a key whose number the link lost |
+| 400 | 6f7d5e1368 | End a step whose callback keeps the transmit hold |
+| 400 | e0140b8572 | Remember a member as the session's own link goes |
+
+The largest shares that are not repairs: the table of constant bytes a session opens from (2,357), how
+far what was sent got (1,707), the closed key set in thirty-two bits (1,596), each member of a link's
+statement numbered (1,039).
+
 ## 5. ABI (major 2 is open)
 
 - **Changes it: R1 only** (and only if it is decided). zext_open_table_from_config and zext_open_table_to_text leave the exports, capability 202 "open-table-tool" reads off, the header loses two declarations. 0.2.0 never had them, so no released program breaks; it must happen before 0.3.0 is released, or they are a promise.
