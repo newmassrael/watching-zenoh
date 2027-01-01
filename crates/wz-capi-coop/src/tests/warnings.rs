@@ -86,11 +86,11 @@ pub(super) fn take_of_links() -> Vec<String> {
 /// never left as the session closed, or as the link ended where one `ended`, each of `least` bytes or
 /// more.
 #[cfg(all(
+    feature = "app-transport",
     feature = "link-facts",
-    feature = "model",
     feature = "listen",
-    feature = "push",
-    feature = "threads"
+    feature = "model",
+    feature = "push"
 ))]
 pub(super) fn never_left(least: usize, ended: bool) -> usize {
     left(least, ended).0
@@ -99,11 +99,11 @@ pub(super) fn never_left(least: usize, ended: bool) -> usize {
 /// [`never_left`], and the bytes the same warnings say a stream took and its peer's host did not
 /// acknowledge.
 #[cfg(all(
+    feature = "app-transport",
     feature = "link-facts",
-    feature = "model",
     feature = "listen",
-    feature = "push",
-    feature = "threads"
+    feature = "model",
+    feature = "push"
 ))]
 pub(super) fn left(least: usize, ended: bool) -> (usize, usize) {
     let said = take_of_links();
