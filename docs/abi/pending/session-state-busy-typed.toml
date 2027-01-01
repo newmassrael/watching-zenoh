@@ -1,0 +1,8 @@
+summary = '''
+`zext_session_state_t`'s `busy` is a `bool`, which its two values always were, in place of a `uint8_t`,
+and `zext_session_get_state` is Stable. The struct is laid out as it was, and a built program runs as
+before. A C program compiles as before.
+'''
+change = "break"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a member of two values has the type of two values, in the revision whose shape is to stand: the owner's delegate approved this change on 2026-12-31.'''
+approved_by = "the owner's delegate, 2026-12-31"
