@@ -189,7 +189,13 @@ fn puts_held_for_the_drive_thread_are_said_with_their_link() {
     feature = "model",
     wz_close_hands_on,
     wz_face_places,
-    wz_place_waits
+    wz_place_waits,
+    // What `Session::holding_the_send_place_of` is built in.
+    any(
+        all(feature = "query", feature = "queryable"),
+        all(wz_joins_apart, feature = "connectivity"),
+        all(feature = "told-link-facts", feature = "session-extqos")
+    )
 ))]
 #[test]
 fn puts_of_a_link_lost_under_a_held_place_as_its_session_closes_are_said() {
