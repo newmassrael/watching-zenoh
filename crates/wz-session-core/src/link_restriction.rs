@@ -1028,21 +1028,19 @@ impl<const N: usize> LinkNames<N> {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PeerSlotRow {
-    /// The node's zid, its first `zid_len` bytes.
-    pub zid: [u8; crate::peer_target::MAX_PEER_ID_BYTES],
-    /// How many bytes of `zid` name the node: 1 to 16.
-    pub zid_len: u8,
+    /// The node's zid, zero past its last byte.
+    pub node: [u8; crate::peer_target::MAX_PEER_ID_BYTES],
     /// The slot the node's faces are given, one of [`NODE_SLOTS`].
     pub slot: u8,
     /// Zero.
-    pub reserved: [u8; 6],
+    pub reserved: [u8; 7],
 }
 
 /// Why a table of peers is refused.
 #[cfg(feature = "link-sets")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerSlotError {
-    /// A row's zid has no byte, more than 16, or only zero bytes, which no node's zid is.
+    /// A row's zid has only zero bytes, which no node's zid is.
     Zid,
     /// A row's slot is none of [`NODE_SLOTS`]: past the slots, or one that numbers a link of a
     /// session's own, by which a set would name two kinds of link.
@@ -1055,12 +1053,9 @@ pub enum PeerSlotError {
 
 #[cfg(feature = "link-sets")]
 impl PeerSlotRow {
-    /// The node the row names: the zid's bytes, `None` for a length out of 1 to 16 or only zero
-    /// bytes.
+    /// The node the row names: the zid's bytes, `None` for zero bytes alone.
     pub fn node(&self) -> Option<&[u8]> {
-        self.zid
-            .get(..usize::from(self.zid_len))
-            .filter(|zid| !zid.is_empty() && zid.iter().any(|byte| *byte != 0))
+        Some(&self.node[..]).filter(|zid| zid.iter().any(|byte| *byte != 0))
     }
 
     /// The row's slot, or why the row is refused on its own: a zid that is none, a slot none
@@ -1722,15 +1717,14 @@ mod tests {
     #[cfg(feature = "link-sets")]
     fn row(zid: &[u8], slot: u8) -> PeerSlotRow {
         let mut row = PeerSlotRow {
-            zid_len: u8::try_from(zid.len()).expect("a test's zid"),
             slot,
             ..PeerSlotRow::default()
         };
-        row.zid[..zid.len()].copy_from_slice(zid);
+        row.node[..zid.len()].copy_from_slice(zid);
         row
     }
 
-    /// A row is refused on its own for a zid of no byte, past 16 bytes or all zero, a slot of none
+    /// A row is refused on its own for a zid all zero, a slot of none
     /// of the nodes' and a reserved byte set; a good row reads its slot. Turned red by a check that
     /// misses any one of them.
     #[cfg(feature = "link-sets")]
@@ -1741,10 +1735,10 @@ mod tests {
             Ok(LinkSlot::node(5).unwrap())
         );
         assert_eq!(row(&[], 37).judged(), Err(PeerSlotError::Zid));
-        assert_eq!(row(&[0, 0], 37).judged(), Err(PeerSlotError::Zid));
-        let mut long = row(&[1; 16], 37);
-        long.zid_len = 17;
-        assert_eq!(long.judged(), Err(PeerSlotError::Zid));
+        assert!(row(&[1; 16], 37).judged().is_ok(), "a zid of every byte");
+        let mut last = row(&[], 37);
+        last.node[15] = 1;
+        assert!(last.judged().is_ok(), "a zid whose last byte alone is set");
         for past in (0..NODE_SLOTS.start).chain([LINK_SLOTS, u8::MAX]) {
             assert_eq!(
                 row(&[1], past).judged(),
@@ -1755,7 +1749,7 @@ mod tests {
             assert!(row(&[1], slot).judged().is_ok(), "slot {slot}");
         }
         let mut reserved = row(&[1], 37);
-        reserved.reserved[5] = 1;
+        reserved.reserved[6] = 1;
         assert_eq!(reserved.judged(), Err(PeerSlotError::Reserved));
     }
 

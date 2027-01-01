@@ -219,6 +219,7 @@ impl<L: Stacks> Member<L> {
         if thread.is_some() {
             engine.driven_by_program();
         }
+        sim.opening_passes(|| SessionDrive::step_once(&*engine, 0).expect("the session steps"));
         Self {
             sim,
             stack,

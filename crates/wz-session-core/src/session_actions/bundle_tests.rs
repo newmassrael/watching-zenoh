@@ -1558,6 +1558,45 @@ fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
     }
 }
 
+/// A message sent as told goes as any other while its link stands, and is answered as sent and counted
+/// as never left once the link's sends ended, once, with its bytes, as one sent nowhere is; the next
+/// plain one is refused again and lost alone. Inside sends that go nowhere the rest of them still do.
+/// Turned red by a told send that counts a standing link's (`LinkTx::sends_told`), or that puts back
+/// another word than the one it found there.
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[test]
+fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
+    let (actions, link) = bundle();
+    actions.enter_established();
+    let tx = &actions.link.tx;
+    let put = || actions.send_push_literal("a/b", b"x", true).is_ok();
+    let counted = || {
+        let left = tx.take_never_left();
+        (left.messages, left.bytes, tx.messages_lost_this_life())
+    };
+
+    assert!(tx.sends_told(put), "the link stands");
+    assert_eq!(link.written.load(Ordering::SeqCst), 1);
+    assert_eq!(counted(), (0, 0, 0));
+
+    tx.sends_nowhere(|| assert!(put(), "CONTROL: nowhere"));
+    let (messages, bytes, lost) = counted();
+    assert_eq!((messages, lost), (1, 1), "CONTROL: nowhere");
+    assert_ne!(bytes, 0, "CONTROL: nowhere");
+
+    assert!(tx.sends_told(put), "the link is gone");
+    assert_eq!(counted(), (1, bytes, 2));
+    assert!(!put(), "refused its sender");
+    assert_eq!(counted(), (0, 0, 3));
+
+    tx.sends_nowhere(|| {
+        assert!(tx.sends_told(put), "told inside");
+        assert!(put(), "after the told one");
+    });
+    assert_eq!(counted(), (2, 2 * bytes, 5));
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "none reached it");
+}
+
 /// A link that dropped a write because its writer is gone is closed to the session's data sends, as
 /// every later write would be dropped alike, and one that dropped it for any other cause stays
 /// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
@@ -7989,6 +8028,162 @@ mod chain_cut_without_a_stop_fragment {
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");
         assert!(paths.iter().all(|path| *path == DatagramPath::RouterHeld));
+    }
+
+    /// What a receive with its fragments in `router` tells of `part`, the front of the unit behind the
+    /// units `before`, in a session that last heard its peer at `heard`: nothing, or that a part came,
+    /// and what it answers.
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "codec-declare",
+        feature = "codec-response",
+        wz_hears_parts
+    ))]
+    fn told_of_part<Router: crate::unicast_rx::RxReassembly>(
+        sender: &SessionLinkActions<PlainRuntime, StillClock>,
+        router: Router,
+        before: &[Vec<u8>],
+        part: &[u8],
+        heard: Option<u64>,
+    ) -> Option<Option<crate::network_message::Answered>> {
+        use crate::driver_loop::IterationEvent;
+        let (peer, mut engine) = open_peer(sender);
+        let mut rx = crate::unicast_rx::UnicastRx::new(router);
+        for unit in before {
+            let unit = crate::drive::LentDatagram::bytes(unit);
+            let kernel = peer.kernel_peer();
+            rx.dispatch_datagram(
+                unit,
+                &*peer,
+                kernel,
+                &mut engine,
+                0,
+                &mut |_: IterationEvent<'_, '_>| {},
+            );
+        }
+        peer.link.fact_last_inbound_at(|slot| *slot = heard);
+        let mut told = None;
+        rx.hear_part(part, &*peer, &mut |event: IterationEvent<'_, '_>| {
+            told = match event {
+                IterationEvent::AnswerComes(answered) => Some(Some(answered)),
+                IterationEvent::PartComes => Some(None),
+                _ => told,
+            };
+        });
+        told
+    }
+
+    /// A part of a unit tells the answer it is of, once what it answers came: a record of a `Frame`, the
+    /// first of them or one behind a put or in a second `Frame`, and the first fragment or a later one of
+    /// a chain, wherever its fragments rejoin. A put tells that it comes and answers nothing, a fragment of
+    /// one whose value reads as an answer among them, and so does a length with nothing behind it yet; a
+    /// link's own message tells nothing, and a part that comes in the millisecond its peer was heard in is
+    /// not read. Turned red by a part read for its first record alone, by a
+    /// fragment read without what is staged before it, or by one that any bytes come for.
+    #[cfg(all(
+        feature = "reassembly",
+        feature = "codec-declare",
+        feature = "codec-response",
+        wz_hears_parts
+    ))]
+    #[test]
+    fn a_part_of_a_unit_tells_the_answer_it_is_of() {
+        use crate::chain_staging::OwnStaging;
+        use crate::face_rejoin::FaceRejoin;
+        use crate::network_message::Answered;
+        use crate::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+        use crate::unicast_rx::{ChosenStage, RouterLend};
+        use wz_codecs::wire_const::{
+            FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_RESPONSE, T_MID_FRAGMENT, T_MID_KEEP_ALIVE,
+        };
+
+        const CAP: usize = 1 << 13;
+        /// A `Frame`'s header and its number, ahead of its records.
+        const HEAD: usize = 2;
+
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let reply = |len: usize| {
+            let key = crate::wire_key::WireKey::literal("home/chain").expect("a key");
+            let value = alloc::vec![0x5a; len];
+            crate::response_build::ResponseReplyBuilder::new(9, key, &value)
+                .build()
+                .expect("a reply")
+        };
+        let long = chain_len(&actions);
+        // A put's value that reads as an answer's head.
+        let value = N_MID_RESPONSE | 0x20;
+        let key = || crate::named_key::NamedKey::literal("home/chain").expect("a key");
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        actions.send_response(reply(1));
+        actions.send_response(reply(long));
+        let replied = link.sent.lock().expect("the sends").len();
+        let put_long = actions.send_plain_put_qos(key(), &alloc::vec![value; long], None, send);
+        assert_eq!(put_long, Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends").clone();
+        assert!(
+            replied > 3 && sent.len() > replied + 1,
+            "CONTROL: each long message is of two fragments or more"
+        );
+        assert!(
+            (sent[2..].iter()).all(|unit| unit[0] & 0x1F == T_MID_FRAGMENT),
+            "CONTROL: and of nothing else"
+        );
+        let half = |at: usize| &sent[at][..sent[at].len() / 2];
+
+        let told = |before: &[Vec<u8>], part: &[u8], heard: Option<u64>| {
+            let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the buffers");
+            let face = FaceRejoin::<2, CAP, OwnStaging<2, CAP>>::new(OwnStaging::over(&cells, 2));
+            let own = ChosenStage::<(), _>::Own(face);
+            let own = told_of_part(&actions, own, before, part, heard);
+            let config = ReassemblyConfig::new(2, 500);
+            let mut router: ReassemblyDispatcher<2, CAP> = ReassemblyDispatcher::new(config);
+            let lend = RouterLend::new();
+            let lent = ChosenStage::<_, ()>::Router(lend.clone());
+            let shared = lend.lend_for(&mut router, || {
+                told_of_part(&actions, lent, before, part, heard)
+            });
+            assert_eq!(own, shared, "wherever the fragments rejoin");
+            own
+        };
+        let (the_put, the_reply) = (&sent[0][..], &sent[1][..]);
+        let answers = Some(Some(Answered::Request(9)));
+        let other = Some(None);
+        let cut = the_reply.len() - 1;
+        assert_eq!(told(&[], &the_reply[..cut], None), answers, "a reply");
+        assert_eq!(told(&[], &the_reply[..HEAD + 2], None), answers, "its id");
+        assert_eq!(told(&[], &the_reply[..HEAD + 1], None), other, "not yet");
+        let behind = [the_put, &the_reply[HEAD..cut]].concat();
+        assert_eq!(told(&[], &behind, None), answers, "behind a put");
+        let apart = [the_put, &the_reply[..cut]].concat();
+        assert_eq!(told(&[], &apart, None), answers, "in a second frame");
+        let token = [&the_put[..HEAD], &[N_MID_DECLARE | FLAG_N_DECLARE_I, 7]].concat();
+        let tokens = Some(Some(Answered::Interest(7)));
+        assert_eq!(told(&[], &token, None), tokens, "a token asked for");
+        assert_eq!(told(&sent[..2], half(2), None), answers, "a first fragment");
+        assert_eq!(told(&sent[..3], half(3), None), answers, "the next one");
+
+        let others = [
+            (&sent[..0], &the_put[..the_put.len() - 1], "a put"),
+            (&sent[..0], the_put, "a put, whole"),
+            (&sent[..replied], half(replied), "a put's first fragment"),
+            (&sent[..=replied], half(replied + 1), "and the next one"),
+            (&sent[..0], &[][..], "its length alone"),
+        ];
+        for (before, part, of) in others {
+            assert_eq!(told(before, part, None), other, "{of}");
+        }
+        assert_eq!(told(&[], &[T_MID_KEEP_ALIVE], None), None, "a keep-alive");
+        assert_eq!(
+            told(&[], &the_reply[..cut], Some(0)),
+            None,
+            "heard in this millisecond already"
+        );
     }
 }
 
@@ -19399,7 +19594,7 @@ mod room_ask {
     #[cfg(wz_send_hold)]
     #[test]
     fn a_hold_of_the_sends_and_a_close_ordered_keep_apart() {
-        let actions = session_expiring(&RoomLink::new(true), true);
+        let actions = session(&RoomLink::new(true));
         let says = || {
             let (held, closed) = (actions.sends_held(), actions.congestion_close_ordered());
             assert_eq!(

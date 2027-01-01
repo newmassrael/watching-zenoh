@@ -722,6 +722,44 @@ fn state_bytes(session: &z_owned_session_t) -> usize {
     row.total_bytes
 }
 
+/// The bytes of `session`'s body: its state and the rows laid behind it up to the end of its first
+/// link's, which the open and that link write.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-memory",
+    not(feature = "gossip")
+))]
+fn body_bytes(session: &z_owned_session_t) -> usize {
+    let (_, rows) = stated(session);
+    let links = rows
+        .iter()
+        .position(|(part, ..)| part == "link rows")
+        .expect("the library states the links' rows");
+    let before: usize = rows[..links].iter().map(|(.., row)| row.total_bytes).sum();
+    before + rows[links].2.entry_bytes
+}
+
+/// Whether the queue of `session`'s first program link is a page long or longer, so that no row laid
+/// past it lies on the page of its front.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-memory",
+    not(feature = "gossip")
+))]
+fn queue_parts_its_page(session: &z_owned_session_t) -> bool {
+    let (_, rows) = stated(session);
+    rows.iter()
+        .any(|(part, _, row)| part == "first program link queue" && row.total_bytes >= PAGE)
+}
+
 /// Print each part of what `session` reserves, as the library states it.
 #[cfg(all(target_os = "linux", feature = "link-tcp", feature = "session-memory"))]
 fn print_rows(session: &z_owned_session_t) {
@@ -1293,6 +1331,8 @@ impl Joined {
                 apart: pages_apart(&present, state),
                 ahead: pages_ahead(&present, state),
                 all: present.iter().filter(|held| **held).count(),
+                body: body_bytes(&opened.session).div_ceil(PAGE),
+                queue_parts: queue_parts_its_page(&opened.session),
             }
         })
     }
@@ -1327,16 +1367,23 @@ struct HeldPages {
     /// Those of the body before a part of it nothing wrote ([`pages_ahead`]).
     ahead: usize,
     all: usize,
+    /// The pages the body spans as the library states its rows ([`body_bytes`]).
+    body: usize,
+    /// Whether the rows past the first program link's queue lie off the page of its front
+    /// ([`queue_parts_its_page`]).
+    queue_parts: bool,
 }
 
-/// The most pages the blocks of two joined sessions hold, `[listener, dialler]`, each apart from the
-/// session's own body and in all, so rows that move from the body's last page to one of their own, or
-/// back, do not pass for a page won or lost. Counted once the two are
+/// The most pages the blocks of two joined sessions hold apart from each session's own body,
+/// `[listener, dialler]`, once the two are
 /// open and at rest, and once each has done the first of what it does while it runs. A page is held
 /// whole for one byte written, so a row an open or a first call writes apart from the others is one
-/// more here. A step that brings two of them onto one page lowers its number. The body's own pages are
-/// the size the build's features give it: the count in all is of the widest build of a leg that runs
-/// this. The process's pools
+/// more here. A step that brings two of them onto one page lowers its number. In all, a block holds
+/// these and the pages its body spans, which is the size the build's features and limits give it and
+/// is read of the library ([`HeldPages::body`]): so rows that move from the body's last page to one of
+/// their own, or back, do not pass for a page won or lost. The dialler answers a query, whose row lies
+/// past the first program link's queue: on the page of the queue's front, or, past a queue as long as
+/// a page, on one more ([`HeldPages::queue_parts`]). The process's pools
 /// are not counted: this harness states their share by the host's threads. Not judged in a build with
 /// gossip, whose tables of nodes and faces an open writes whole, nor in one that does not answer
 /// what a session holds (`session-memory`): where its state ends is read of nothing else, and a
@@ -1350,8 +1397,7 @@ struct HeldPages {
     feature = "session-memory",
     not(feature = "gossip")
 ))]
-const MOST_PAGES: [(&str, [[usize; 2]; 2]); 2] =
-    [("joined", [[2, 8], [2, 6]]), ("running", [[4, 10], [3, 7]])];
+const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [2, 2]), ("running", [4, 3])];
 
 /// The most pages a session's body holds before a part of it nothing wrote ([`pages_ahead`]): what
 /// an open writes there fits one, unless a part as long as the build's limits make it, which the
@@ -1367,7 +1413,7 @@ const MOST_PAGES: [(&str, [[usize; 2]; 2]); 2] =
 ))]
 const MOST_PAGES_AHEAD: usize = 1;
 
-/// Two joined sessions hold no more pages than counted ([`MOST_PAGES`]), once open and once
+/// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
 /// put twice (the second as the first prepared it) and asked once: what was written is read off
 /// the process's page map, so neither the time a step took nor where a block lies is judged.
@@ -1474,13 +1520,15 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     joined.report("running");
     held.push(joined.held());
     joined.close();
-    for ((point, most), held) in MOST_PAGES.iter().zip(&held) {
+    for ((point, most), held) in MOST_PAGES_APART.iter().zip(&held) {
+        let answered = *point == "running" && held[1].queue_parts;
+        let most = [most[0], most[1] + usize::from(answered)];
         assert!(
             held.iter()
                 .zip(most)
-                .all(|(held, [apart, all])| held.apart <= *apart && held.all <= *all),
+                .all(|(held, apart)| held.apart <= apart && held.all <= held.body + apart),
             "{point}: [listener, dialler] hold {held:?} pages, at most {most:?} apart from the body \
-             and in all"
+             and as many more in all than it spans"
         );
         assert!(
             held.iter().all(|held| held.ahead <= MOST_PAGES_AHEAD),
@@ -1518,7 +1566,7 @@ const MOST_RUNS_DIALLING: usize = 3;
 
 /// A dialling session at rest holds no more pages than counted ([`MOST_PAGES_DIALLING`]), whatever
 /// bounds the build gives its tables. A build that reports what a session holds has the fields of its
-/// features in the body, whose pages are their size's (`MOST_PAGES`): there the pages apart from
+/// features in the body, whose pages are their size's (`HeldPages::body`): there the pages apart from
 /// the body and ahead of it are counted, and the runs they all lie in. Turned red by a part of the
 /// state as long as those bounds that lies among the fields an open writes and moves the link's
 /// buffers behind them onto a page of their own, as the sets of the rows told do inside the tables
@@ -1562,7 +1610,7 @@ fn a_dialling_session_at_rest_holds_no_more_pages_than_counted() {
     }
     #[cfg(feature = "session-memory")]
     {
-        let (_, [_, [most_apart, _]]) = MOST_PAGES[0];
+        let (_, [_, most_apart]) = MOST_PAGES_APART[0];
         let apart = pages_apart(&held, state);
         assert!(
             apart <= most_apart,

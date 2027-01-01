@@ -27,9 +27,8 @@ use wz_app_frame::transfer_endpoint::{
 };
 use wz_app_frame::transfer_message::{AbortReason, Class, OfferResult, To};
 use wz_app_frame::transfer_protocol::TransferProtocol;
+use wz_heap::{heap_rows, zeroed_bytes};
 use wz_host_sync::ThreadsMutexGuard;
-use wz_session_core::bounded::heap_rows;
-use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::try_sentence;
 
 use super::codes::{

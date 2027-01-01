@@ -8,7 +8,7 @@
 //! Every item reaches the core through `zext_interface_*` and the time base's C doors alone and
 //! holds no state of the core, so both libraries compile this file for themselves: the core, for
 //! the stream supervisor it runs, and the doors' library, for the doors that keep a clock or ask
-//! the runtime's rows (`scripts/lib/layer_direction_gate.py`'s `BOUNDARY_TOOLKIT`).
+//! the runtime's rows. The layer-direction gate grades it as it grades a door.
 
 /// The rows the process's runtime lends each machine a door makes, as the core reports them
 /// (`zext_interface_runtime_facts`), for the door that makes one: from then on the process's

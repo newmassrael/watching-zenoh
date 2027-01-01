@@ -70,8 +70,8 @@ struct LateParts {
     /// no lock of the session's.
     receive: SharedRows,
     places: LateBlock,
-    /// How far the places' stores of unsent replies are committed, by the account beside them, which any
-    /// thread that lays a put commits more of.
+    /// How far the places' stores of unsent replies are committed, which any thread that lays a put
+    /// commits more of: a count of its own, in no account beside it, as the receive buffers' is.
     #[cfg(wz_replies_by_link)]
     replies: SharedRows,
     /// How far the ABI's tables of places and the caches' memory are committed, by the account
@@ -859,11 +859,24 @@ impl<S: ZeroEmpty> ImageState<S> {
     #[cfg(all(feature = "memory-rows", wz_rows_late))]
     pub(crate) fn waiting(&self) -> usize {
         self.parts().map_or(0, |parts| {
-            [&parts.rows, &parts.pools, &parts.places]
+            // Every field is named, so a part that keeps a count of its own is not left out.
+            let LateParts {
+                rows,
+                pools,
+                column: _,
+                apart: _,
+                receive,
+                places,
+                #[cfg(wz_replies_by_link)]
+                replies,
+                placed: _,
+            } = parts;
+            let own = receive.waiting();
+            #[cfg(wz_replies_by_link)]
+            let own = own.saturating_add(replies.waiting());
+            [rows, pools, places]
                 .into_iter()
-                .fold(parts.receive.waiting(), |sum, part| {
-                    part.waiting().saturating_add(sum)
-                })
+                .fold(own, |sum, part| part.waiting().saturating_add(sum))
         })
     }
 
@@ -1192,10 +1205,7 @@ mod tests {
             let of_publishers = if publishers { 26..30 } else { 0..0 };
             let of_cache = if cached { 31..60 } else { 0..0 };
             let tables = of_subscribers.len() + of_publishers.len();
-            assert_eq!(
-                parts.places.waiting(),
-                (of_stores.len() + tables + of_cache.len()) * PAGE
-            );
+            assert_eq!(parts.places.waiting(), (tables + of_cache.len()) * PAGE);
             let of_places = of_subscribers.chain(of_publishers).chain(of_cache);
             assert!(waiting.into_iter().eq(of_apart
                 .chain(of_slots)

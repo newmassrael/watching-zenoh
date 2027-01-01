@@ -562,7 +562,7 @@ pub(crate) use registry::NODES_READ;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use registry::TOKEN_ROWS_READ;
+pub(crate) use registry::{KEYS_SOUGHT, TOKEN_ROWS_READ};
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -1546,6 +1546,20 @@ pub enum StartRefused {
     Closed,
     /// Its links were refused as the open would have refused them; the session is closed.
     Links(OpenError),
+}
+
+/// What the session's close left, as [`Session::close_report`] reads it.
+#[cfg(feature = "link-facts")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReport {
+    /// No close let go of what the session holds.
+    Stands,
+    /// A close did, and a link of the session is let go of later: the close was made where its peers
+    /// are read on without it.
+    Pending,
+    /// The last link is gone, and this is what never left and what its peers' hosts did not
+    /// acknowledge, as the log was told.
+    Over(wz_session_core::link::NeverLeft),
 }
 
 /// Where a session is in its life, as a program reads it ([`Session::phase`]): what it was opened
@@ -3427,7 +3441,7 @@ fn session_zid(
     }
 }
 
-/// Whether the session's entities are numbered from a place its opening draws
+/// Where the session's entities are numbered from, a place its opening draws
 /// (`wz_session_core::wire_id::RequestNames::entities_from`), so that no id of theirs is another's.
 ///
 /// Where its zid is not one the opening drew, the config's own or one derived of the node's address, a
@@ -3439,8 +3453,18 @@ fn session_zid(
 /// Where the session joins a group too: a zenoh-pico member keeps what every member declared in one
 /// table, by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
 /// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+///
+/// The place is drawn of `entropy`, and is the `zid`'s alone where the source gives nothing. `None` for
+/// any other session, which counts from 1. Out of line, as [`session_zid`] is.
 #[cfg(any(feature = "group", feature = "advanced"))]
-fn counts_apart(asks: &OpenAsks, policy: &SessionPolicy, endpoints: &OpenEndpoints<'_>) -> bool {
+#[inline(never)]
+fn entities_from(
+    asks: &OpenAsks,
+    policy: &SessionPolicy,
+    endpoints: &OpenEndpoints<'_>,
+    zid: &SessionZid,
+    entropy: &mut dyn EntropySource,
+) -> Option<wz_session_core::wire_id::EntityId> {
     let drew = matches!(
         policy.zid_derivation(),
         wz_session_core::policy::ZidDerivation::Random
@@ -3449,7 +3473,10 @@ fn counts_apart(asks: &OpenAsks, policy: &SessionPolicy, endpoints: &OpenEndpoin
     let joins = !endpoints.groups.is_empty();
     #[cfg(not(feature = "group"))]
     let (joins, _) = (false, endpoints);
-    asks.zid.is_some() || !drew || joins
+    (asks.zid.is_some() || !drew || joins).then(|| {
+        let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
+        wz_session_core::wire_id::RequestNames::entities_from(zid.as_slice(), drawn)
+    })
 }
 
 /// The bound of the node clock `asks` states for the session of `config`, whose zid is `zid`,
@@ -10749,6 +10776,14 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
+    /// Whether the log was told what the close left, which the links' record of it keeps from then
+    /// on (`EngineState::left_by_the_close`).
+    #[cfg(feature = "link-facts")]
+    left_said: bool,
+    /// Whether the close counted what the links that stand past it were not told of the declarations
+    /// (`Session::count_untold_links`), whose rows it lets go of from then on with no peer told.
+    #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+    untold_counted: bool,
     /// Whether a walk that lets a closed session's rows go sleeps on the session's wake, or was
     /// woken off it and has not told the others yet: they wait on `Session::changed` meanwhile
     /// (`Session::wait_for_a_holder`).
@@ -18678,9 +18713,15 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// never sent, and what of the rest the host of a peer that lived had not acknowledged as a close
     /// gave up on it, since it was last said (`CloseLeft`): nothing where there is neither. The one line a
     /// close says of it, and each link that ends under a session that stands. The record is kept, not
-    /// handed on.
+    /// handed on. Answers what it said.
     #[cfg(feature = "link-facts")]
-    fn say_never_left(&mut self);
+    fn say_never_left(&mut self) -> wz_session_core::link::NeverLeft;
+
+    /// What the close of the session left, its last link gone: said in the log the first time this is
+    /// asked ([`Self::say_never_left`]), and kept for a report of the close
+    /// (`Session::close_report`).
+    #[cfg(feature = "link-facts")]
+    fn left_by_the_close(&mut self) -> wz_session_core::link::NeverLeft;
 
     /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
     /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
@@ -18954,15 +18995,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "link-facts")]
+    fn left_by_the_close(&mut self) -> wz_session_core::link::NeverLeft {
+        if core::mem::replace(&mut self.engine.left_said, true) {
+            return self.engine.transport.links.never_left();
+        }
+        let left = self.say_never_left();
+        self.engine.transport.links.retire_never_left(left);
+        left
+    }
+
+    #[cfg(feature = "link-facts")]
     #[cold]
     #[inline(never)]
-    fn say_never_left(&mut self) {
+    fn say_never_left(&mut self) -> wz_session_core::link::NeverLeft {
         #[cfg_attr(not(feature = "group"), allow(unused_mut))]
         let mut left = self.engine.transport.links.take_never_left();
         #[cfg(feature = "group")]
         for group in groups_of(&self.faces).joins() {
             left.add(group.take_never_left());
         }
+        let said = left;
         let left = wz_session_core::link::CloseLeft {
             never_left: left.messages,
             of: "messages",
@@ -18976,6 +19028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !left.is_none() {
             wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
         }
+        said
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
@@ -20605,13 +20658,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(asks, policy, endpoints, &mut entropy)?;
-        // Where the session counts its entities from, one that counts apart (`counts_apart`). A source
-        // that gives nothing leaves the place the zid's alone. Any other counts from 1.
         #[cfg(any(feature = "group", feature = "advanced"))]
-        let entities_from = counts_apart(asks, policy, endpoints).then(|| {
-            let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
-            wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice(), drawn)
-        });
+        let entities_from = entities_from(asks, policy, endpoints, &wire, &mut entropy);
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.
@@ -21261,6 +21309,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             left_empty(addr_of_mut!((*at).engine.released));
+            #[cfg(feature = "link-facts")]
+            left_empty(addr_of_mut!((*at).engine.left_said));
+            #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+            left_empty(addr_of_mut!((*at).engine.untold_counted));
             #[cfg(all(wz_leaders, wz_close_waits_place))]
             left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
@@ -21441,6 +21493,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
+                        #[cfg(feature = "link-facts")]
+                            left_said: _,
+                        #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+                            untold_counted: _,
                         #[cfg(all(wz_leaders, wz_close_waits_place))]
                             walk_led: _,
                         links_so_far: _,
@@ -27691,6 +27747,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // the rows'.
     #[inline(never)]
     fn let_go_of_rows(&self, joins: bool) {
+        #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+        self.count_untold_links();
         #[cfg(feature = "ticker")]
         self.let_go_of_jobs();
         loop {

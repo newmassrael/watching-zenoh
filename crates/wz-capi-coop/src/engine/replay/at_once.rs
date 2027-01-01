@@ -402,7 +402,7 @@ pub(super) fn transfer<
             replay.finish();
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
-            if replay.take_end() {
+            if replay.take_end().is_some() {
                 let _ = send(core, at, legs, None, push_id);
             }
         }

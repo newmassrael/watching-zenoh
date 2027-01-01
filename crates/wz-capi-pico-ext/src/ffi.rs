@@ -11,4 +11,7 @@ mod boundary;
 pub(crate) use crate::core_view::told::{aside, guarded, short_storage, step};
 #[cfg(not(feature = "call-cause"))]
 pub(crate) use boundary::{aside, guarded, short_storage, step};
+// Named by the doors that read one value, which a build may have none of.
+#[allow(unused_imports)]
+pub(crate) use boundary::value_into;
 pub(crate) use boundary::{catch, guard_val, size_into, SendPtr};

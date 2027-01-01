@@ -373,6 +373,8 @@ fn a_run_that_always_has_more_to_put_lets_its_link_be_read() {
                 let made = MOST_PUTS as usize;
                 assert_eq!((program.runs(), program.came_back()), (1, 1));
                 assert_eq!(program.told.borrow().len(), made + 1);
+                let last = program.told.borrow().last().copied();
+                assert_eq!(last, Some(Err(FanoutError::NotBegun)), "no link was asked");
                 let second = asked_beside(sim, engine, &world.kept);
                 assert!(program.comes.get() > 0, "CONTROL");
                 engine.release_query(second);
@@ -527,7 +529,7 @@ fn a_refused_node_stands_for_nothing_and_the_close_runs_what_stands() {
         assert_eq!(program.ends.borrow()[..], [(true, true)]);
         assert!(program.waits.borrow().is_empty());
         let told = program.told.borrow();
-        assert!(matches!(told[..], [Err(told)] if told != FanoutError::ComesBack));
+        assert!(matches!(told[..], [told] if told.is_err() && !is_back(&told)));
     });
 }
 

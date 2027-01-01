@@ -200,7 +200,18 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// Over the link's actions, which the caller holds lent.
     #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
+    /// To no link: each message is answered as taken and counted here, its session closing while another
+    /// holds the link's place ([`Replays::count_owed`]).
+    #[cfg(feature = "link-facts")]
+    Counts(&'a core::cell::Cell<u32>, KeysOnUse),
 }
+
+/// Whether a link may tell a key expression only at its first use, as its session's forms and policy
+/// say: what a count of what a link is owed goes by, which reads no link ([`Reach::Counts`]). Of a
+/// session whose links differ in it no link's key expressions are counted.
+#[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+#[derive(Clone, Copy)]
+pub(super) struct KeysOnUse(bool);
 
 /// What the rows an operation declares are told a face over ([`Replays::tell_made`]): the link's
 /// actions, lent, where the build writes plans, and otherwise as the operation's hold reaches it.
@@ -243,6 +254,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         owed: bool,
         ended: &mut bool,
     ) -> Wrote {
+        #[cfg(feature = "link-facts")]
+        if let Self::Counts(counted, on_use) = self {
+            if change.is_some_and(|change| tells_nothing(change, || on_use.0)) {
+                return Wrote::Untold;
+            }
+            let messages = if key.is_some() { 2 } else { 1 };
+            counted.set(counted.get().saturating_add(messages));
+            return Wrote::Took;
+        }
         let ask = self.ask();
         self.on_link(wire, |actions| {
             send_over(actions, change, key, push_id, (ask, owed), ended)
@@ -273,6 +293,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             Self::Held { tx, .. } => super::with_link(wire, *tx, send),
             #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(actions) => Some(send(actions)),
+            #[cfg(feature = "link-facts")]
+            Self::Counts(..) => None,
         }
     }
 
@@ -287,6 +309,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         ended: &mut bool,
         say: &SayAhead<'_, C, L>,
     ) -> Wrote {
+        #[cfg(feature = "link-facts")]
+        if let Self::Counts(counted, _) = self {
+            counted.set(counted.get().saturating_add(1));
+            return Wrote::Took;
+        }
         let ask = self.ask();
         self.on_link(wire, |actions| {
             actions.hold_sends(false);
@@ -314,6 +341,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             }
             #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(_) => true,
+            #[cfg(feature = "link-facts")]
+            Self::Counts(..) => false,
         };
         keeps_place && self.on_link(wire, |actions| actions.begin_burst()) == Some(true)
     }
@@ -623,19 +652,17 @@ pub(super) struct Replay {
     /// When the replay last told the peer a declaration, or began, in milliseconds on the
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
     last_progress_ms: u64,
-    /// Whether the peer is owed the `DeclareFinal` of the initial interest once it has been told
-    /// everything: set when the link comes up, taken by the write that leaves nothing owed, and
-    /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
+    /// The push whose `DeclareFinal`, the initial interest's, the peer is owed once it has been told
+    /// everything, by the interest id the envelope of each of its declarations carries: settled
+    /// once as the link came up (`Replays::start_link_replay`), taken by the write that leaves
+    /// nothing owed, and gone with the link. A replay begun again over the same link (a
+    /// redeclaration) keeps it.
     #[cfg(wz_initial_final)]
-    initial_final: bool,
+    initial_final: Option<PushId>,
     /// What is left to the answers of the interval that ends at `next_turn_ms`, the last turn of the
     /// replay or an answer before them having told the rest. Read with no replay under way alone.
     #[cfg(any(feature = "interest-answer", wz_replies_paced))]
     answers: AnswerTurn,
-    /// The interest id the envelope of each declaration of the push carries while the link owes
-    /// that `DeclareFinal`, settled once as the link came up (`Replays::start_link_replay`).
-    #[cfg(wz_initial_final)]
-    push_id: PushId,
     /// Whether the last turn's send was refused and the replay waits to try it again: what holds
     /// back the declarations still owed over this link (`Self::held_back`).
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
@@ -742,11 +769,9 @@ impl Default for Replay {
             next_turn_ms: None,
             last_progress_ms: 0,
             #[cfg(wz_initial_final)]
-            initial_final: false,
+            initial_final: None,
             #[cfg(any(feature = "interest-answer", wz_replies_paced))]
             answers: AnswerTurn::TO_COME,
-            #[cfg(wz_initial_final)]
-            push_id: PushId::NONE,
             #[cfg(all(feature = "link-sets", feature = "liveliness"))]
             held_back: false,
             excluded: core::cell::Cell::new(false),
@@ -848,16 +873,14 @@ impl Replay {
     /// push carries.
     #[cfg(wz_initial_final)]
     fn owe_initial_final(&mut self, owed: bool, push_id: PushId) {
-        self.initial_final = owed;
-        self.push_id = push_id;
+        self.initial_final = owed.then_some(push_id);
     }
 
     /// The end of the transfer, taken once by the write that leaves nothing owed
-    /// ([`Replays::tell_owed`]): whether the link owes the `DeclareFinal` of the initial interest
-    /// ([`send_change`]).
+    /// ([`Replays::tell_owed`]): the push whose `DeclareFinal` the link owes ([`send_change`]).
     #[cfg(wz_initial_final)]
-    fn take_end(&mut self) -> bool {
-        core::mem::take(&mut self.initial_final)
+    fn take_end(&mut self) -> Option<PushId> {
+        self.initial_final.take()
     }
 
     /// Whether the link is owed the end of its transfer (`Self::take_end`) still.
@@ -865,7 +888,7 @@ impl Replay {
     fn owes_end(&self) -> bool {
         #[cfg(wz_initial_final)]
         {
-            self.initial_final
+            self.initial_final.is_some()
         }
         #[cfg(not(wz_initial_final))]
         {
@@ -883,10 +906,10 @@ impl Replay {
         (!tells).then_some(self.last_progress_ms)
     }
 
-    /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
+    /// The `end` taken ([`Self::take_end`]) was not sent: it is owed again.
     #[cfg(all(not(wz_told_at_once), wz_initial_final))]
-    fn owe_end_again(&mut self) {
-        self.initial_final = true;
+    fn owe_end_again(&mut self, end: PushId) {
+        self.initial_final = Some(end);
     }
 
     /// The time a write of what the face is owed is paced at: `now_ms`, or the session's clock
@@ -946,7 +969,7 @@ impl Replay {
     fn end_waits_a_turn(&self, told: usize, pacing: Option<ReplayPacing>) -> bool {
         ReplayPacing::FINAL_IN_BURST_REACHABLE
             && self.under_way
-            && self.initial_final
+            && self.initial_final.is_some()
             && pacing.is_some_and(|pace| !pace.final_fits(told))
     }
 
@@ -1084,8 +1107,8 @@ impl Replay {
     /// for a declaration told as it is made.
     pub(super) fn push_id(&self) -> PushId {
         #[cfg(wz_initial_final)]
-        if self.under_way && self.initial_final {
-            return self.push_id;
+        if let Some(push_id) = self.initial_final.filter(|_| self.under_way) {
+            return push_id;
         }
         PushId::NONE
     }
@@ -1519,6 +1542,17 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// whether its stream refused one before.
     #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
     fn send_owed_nowhere(&mut self, at: usize, actions: &super::LinkHandle<C, SinkOf<L>>);
+
+    /// How many messages the face at `at` is owed of the declarations, each held as told from then on:
+    /// what [`Self::send_owed_nowhere`] counts on the link, for one whose place another holds.
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn count_owed(&mut self, at: usize) -> u32;
+
+    /// Have the face at `at` owed again all it was not told of the declarations, whatever its replay's
+    /// pace and whether its stream refused one before: whether there is such a face for the session to
+    /// tell.
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn owes_again(&mut self, at: usize) -> bool;
 
     /// What [`Self::walk_owed`] left settled, in the same hold of the session: the end of the
     /// transfer sent behind the last change, the frame the changes wait in let go, a refusal
@@ -2729,19 +2763,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn send_owed_nowhere(&mut self, at: usize, actions: &super::LinkHandle<C, SinkOf<L>>) {
-        // The router tells the faces' peers for the session, so the session owes them nothing.
-        #[cfg(feature = "router")]
-        if !self.engine.tells_faces() {
+        if !self.owes_again(at) {
             return;
         }
-        let Some(face) = self.faces.face(at) else {
-            return;
-        };
-        if face.facts.standing().is_none() {
-            return;
-        }
-        face.replay.counts_again();
-        super::tables_mut(&mut self.app).owe_face(at);
         let tx = &actions.link.tx;
         loop {
             let counted = tx.messages_lost_this_life();
@@ -2751,6 +2775,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
+    }
+
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    #[cold]
+    #[inline(never)]
+    fn count_owed(&mut self, at: usize) -> u32 {
+        if !self.owes_again(at) {
+            return 0;
+        }
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        let on_use = self.engine.transport.key_forms.declares_on_use();
+        #[cfg(not(feature = "keyexpr-declare-on-use"))]
+        let on_use = false;
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        let on_use =
+            on_use || super::key_interests_kept(&self.engine.policy, &self.engine.limits).is_some();
+        let counted = core::cell::Cell::new(0);
+        loop {
+            let before = counted.get();
+            let _ = self.walk_owed(
+                at,
+                Some(u64::MAX),
+                &Reach::Counts(&counted, KeysOnUse(on_use)),
+                None,
+            );
+            if counted.get() == before {
+                return before;
+            }
+        }
+    }
+
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn owes_again(&mut self, at: usize) -> bool {
+        // The router tells the faces' peers for the session, so the session owes them nothing.
+        #[cfg(feature = "router")]
+        if !self.engine.tells_faces() {
+            return false;
+        }
+        let Some(face) = self.faces.face(at) else {
+            return false;
+        };
+        if face.facts.standing().is_none() {
+            return false;
+        }
+        face.replay.counts_again();
+        super::tables_mut(&mut self.app).owe_face(at);
+        true
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -3066,7 +3137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut again = false;
         let progress_ms = face.replay.last_progress_ms;
         #[cfg(wz_initial_final)]
-        let mut sent_end = false;
+        let mut sent_end = None;
         match ended {
             _ if sends_ended => {}
             // The last declaration's turn spent the burst the end takes room in: the next sends it.
@@ -3083,11 +3154,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     face.replay.leaves_answers(left, now_ms, pacing);
                 }
                 #[cfg(wz_initial_final)]
-                if face.replay.take_end() {
-                    sent_end = reach.send(&wire, None, None, push_id, false, &mut sends_ended)
-                        == Wrote::Took;
-                    if !sent_end {
-                        face.replay.owe_end_again();
+                if let Some(end) = face.replay.take_end() {
+                    if reach.send(&wire, None, None, push_id, false, &mut sends_ended)
+                        == Wrote::Took
+                    {
+                        sent_end = Some(end);
+                    } else {
+                        face.replay.owe_end_again(end);
                     }
                 }
             }
@@ -3119,8 +3192,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if frame_alone {
             again = true;
             #[cfg(wz_initial_final)]
-            if sent_end {
-                face.replay.owe_end_again();
+            if let Some(end) = sent_end {
+                face.replay.owe_end_again(end);
             }
         }
         if again {
@@ -3141,8 +3214,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if paced_lost && out.end == TurnEnd::Kept {
                 let _ = turned.untell(tables, at, told_face);
                 #[cfg(wz_initial_final)]
-                if sent_end {
-                    face.replay.owe_end_again();
+                if let Some(end) = sent_end {
+                    face.replay.owe_end_again(end);
                 }
             }
             #[cfg(feature = "declaration-refusal-excludes")]
@@ -3511,19 +3584,17 @@ fn ask_gateway<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.send_interest_liveliness_get(id, 0, key).is_ok()
 }
 
-/// Whether the link of `actions` is told nothing of `change`, which it holds as told all the same: a
-/// key expression's declaration under `on-use`, told only before the first message that names a key
-/// by it (`key_on_link`), and what is the groups' alone ([`Delta::tells_links`]).
+/// Whether a link that declares a key expression as `on_use` answers is told nothing of `change`, which
+/// it holds as told all the same: a key expression's declaration under `on-use`, told only before the
+/// first message that names a key by it (`key_on_link`), and what is the groups' alone
+/// ([`Delta::tells_links`]).
 #[inline(always)]
-fn tells_nothing<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    change: &Delta<'_>,
-    actions: &LinkActions<C, D>,
-) -> bool {
+fn tells_nothing(change: &Delta<'_>, on_use: impl FnOnce() -> bool) -> bool {
     #[cfg(feature = "keyexpr-declare-on-use")]
-    let nothing = matches!(change, Delta::Keyexpr(..)) && actions.declares_on_use();
+    let nothing = matches!(change, Delta::Keyexpr(..)) && on_use();
     #[cfg(not(feature = "keyexpr-declare-on-use"))]
     let nothing = {
-        let _ = (change, actions);
+        let _ = (change, on_use);
         false
     };
     #[cfg(feature = "group")]
@@ -3732,7 +3803,11 @@ fn send_told<C: ClockSource + 'static, D: ?Sized + DynSink>(
     ended: &mut bool,
     actions: &LinkActions<C, D>,
 ) -> Wrote {
-    if change.is_some_and(|change| tells_nothing(change, actions)) {
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    let on_use = || actions.declares_on_use();
+    #[cfg(not(feature = "keyexpr-declare-on-use"))]
+    let on_use = || false;
+    if change.is_some_and(|change| tells_nothing(change, on_use)) {
         // Where no replay is paced nothing reads the two apart.
         return match ReplayPacing::REACHABLE {
             true => Wrote::Untold,
@@ -6511,7 +6586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut live.0;
         for at in 0..core.faces.places() {
             if let Some(face) = core.faces.face_mut(at) {
-                face.replay.owe_end_again();
+                face.replay.owe_end_again(PushId::NONE);
                 super::tables_mut(&mut core.app).owe_face(at);
             }
         }
@@ -8440,26 +8515,27 @@ mod tests {
         let mut replay = Replay::default();
         replay.owe_initial_final(false, PushId::NONE);
         replay.start(0);
-        assert!(!replay.take_end(), "CONTROL: none was owed");
+        assert_eq!(replay.take_end(), None, "CONTROL: none was owed");
         replay.owe_initial_final(true, PushId::NONE);
         replay.start(0);
         #[cfg(not(wz_told_at_once))]
         assert!(replay.owes_end(), "a replay begun anew keeps it");
-        assert!(replay.take_end(), "a replay begun anew keeps it");
-        assert!(!replay.take_end(), "and only once");
+        let end = replay.take_end();
+        assert_eq!(end, Some(PushId::NONE), "a replay begun anew keeps it");
+        assert_eq!(replay.take_end(), None, "and only once");
         // A build that keeps what each face was told keeps an end not sent too.
         #[cfg(not(wz_told_at_once))]
         {
             assert!(!replay.owes_end());
-            replay.owe_end_again();
-            assert!(replay.take_end(), "one not sent is owed again");
+            replay.owe_end_again(PushId::NONE);
+            assert_eq!(replay.take_end(), end, "one not sent is owed again");
         }
         replay.owe_initial_final(true, PushId::NONE);
         assert_eq!(replay.refused(false, 0, None), TurnEnd::EndsLink);
-        assert!(!replay.take_end(), "given up with the link");
+        assert_eq!(replay.take_end(), None, "given up with the link");
         replay.owe_initial_final(true, PushId::NONE);
         replay.discard();
-        assert!(!replay.take_end(), "gone with the link");
+        assert_eq!(replay.take_end(), None, "gone with the link");
     }
 
     /// The push's interest id is the one settled as the link came up, while the replay is under
@@ -8479,12 +8555,24 @@ mod tests {
             Some(INITIAL_INTEREST_ID),
             "CONTROL: the push under way"
         );
-        assert!(replay.take_end());
+        let end = replay.take_end();
+        assert_eq!(end, Some(pushed), "the Final of the push");
         assert_eq!(replay.push_id().get(), None, "once the Final is taken");
+        // A build that tells a lost end again tells what goes before it in the push's envelope.
+        #[cfg(not(wz_told_at_once))]
+        {
+            replay.owe_end_again(pushed);
+            assert_eq!(replay.push_id(), pushed, "a Final owed again");
+        }
         let mut unowed = Replay::default();
         unowed.owe_initial_final(false, pushed);
         unowed.start(0);
         assert_eq!(unowed.push_id().get(), None, "a link owing no Final");
+        assert_eq!(
+            core::mem::size_of::<Option<PushId>>(),
+            core::mem::size_of::<PushId>(),
+            "that none is owed takes no byte of the row's"
+        );
     }
 
     /// The push's id is the one the envelope rule settles for the push to the peer hat's face,

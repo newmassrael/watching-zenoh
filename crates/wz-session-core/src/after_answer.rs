@@ -91,6 +91,10 @@ pub const LEFT: u32 = 64;
 /// it writes it meanwhile, and its program may have it stand for another query by then.
 pub const AGAIN: u32 = 128;
 
+/// The number of a struct that waits for nothing: the call that names it exchanges what a kept query
+/// holds for its keeper. No node is made with it, and [`AnswerWaits`] is not asked.
+pub const LINE: u32 = 512;
+
 /// Set by the library in the number of a node that is kept past the queries the table holds
 /// ([`AnswerWaits::keep_past`]), and cleared as its run for that is taken.
 const PAST: u32 = 256;

@@ -4698,24 +4698,28 @@ fn inside_a_honoured_value(path: &str) -> bool {
 /// public surface just could not express it, so every caller outside this
 /// module had to merge the two back together — which is the loss the consumer
 /// refused to take on their own side and then found here.
+///
+/// The numbers are what the C library answers (`wz_capi_c_config_disposition_t`): one that changes
+/// breaks its ABI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ConfigKeyDisposition {
     /// Writing this key changes what this build does.
-    Honoured,
+    Honoured = 0,
     /// This build reads a document containing this key and applies nothing from
     /// it — and says so ON PURPOSE. Either [`UNHONOURED_UPSTREAM_CONFIG_KEYS`]
     /// names it, or it is one of the plugin leaves
     /// `plugins_leaf_disposition` declares.
-    DeclaredUnhonoured,
+    DeclaredUnhonoured = 1,
     /// Neither list claims this key and no rule reaches it. This build has NO
     /// STATEMENT about it — which is not the same as a statement that it is
     /// ignored, and the difference is the one this enum exists for.
-    Unknown,
+    Unknown = 2,
     /// wz honours this key in a build with the capability its reader is compiled under
     /// ([`CAPABILITY_HONOURED_KEYS`]), and THIS build was made without it: a document that
     /// states an instruction here is refused by the key's name, and one that states upstream's
     /// default is read and nothing applied.
-    NotInBuild,
+    NotInBuild = 3,
 }
 
 /// R2797 — [`honours_config_key`] widened from a

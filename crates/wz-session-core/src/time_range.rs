@@ -174,19 +174,23 @@ pub fn core_float(text: &str) -> Result<f64, FloatError> {
 }
 
 /// The significant digits that decide how a decimal rounds to an `f64`: a halfway point between
-/// two `f64`s has at most 767, so a literal's first 768 and whether any digit past them is nonzero
-/// round as the whole literal does. Core's reader keeps the same digits (`DecimalSeq::MAX_DIGITS`
-/// of its `dec2flt`).
-pub const DECIMAL_DIGITS: usize = 768;
+/// two `f64`s has at most 767, so a literal's first 767 and whether any digit past them is nonzero
+/// round as the whole literal does.
+pub const DECIMAL_DIGITS: usize = 767;
+
+/// The most significant digits a platform's C reader is handed: [`DECIMAL_DIGITS`] and one that
+/// says whether a nonzero one follows them. Windows' `strtod` keeps as many and passes over the
+/// rest, a nonzero one among them.
+const READER_DIGITS: usize = DECIMAL_DIGITS + 1;
 
 /// The largest power of ten [`decimal_digits`] writes: past it every `f64` is an infinity or a
 /// zero.
 const DECIMAL_EXPONENT: i64 = 99_999;
 
-/// The bytes a literal is handed to a platform's C reader in: a sign, [`DECIMAL_DIGITS`] digits
-/// and a sticky one, an `e`, the exponent's sign and its five digits, and the terminating NUL. A
-/// literal shorter than this is copied whole ([`decimal_text`]).
-pub const DECIMAL_TEXT: usize = 1 + DECIMAL_DIGITS + 1 + 1 + 1 + 5 + 1;
+/// The bytes a literal is handed to a platform's C reader in: a sign, its digits, [`DECIMAL_DIGITS`]
+/// and a sticky one at the most, an `e`, the exponent's sign and its five digits, and the terminating
+/// NUL.
+pub const DECIMAL_TEXT: usize = 1 + READER_DIGITS + 1 + 1 + 5 + 1;
 
 /// What [`decimal_text`] or [`decimal_digits`] made of a literal.
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -201,8 +205,8 @@ pub enum Decimal {
 /// reader (`strtod`) as zenoh-pico hands it: a copy of the literal's own bytes in `out`,
 /// NUL-terminated, so the reader reads the literal and nothing past it, and rounds it as it
 /// rounds every literal (`vendor/zenoh-pico/src/utils/time_range.c` @
-/// `double value = strtod(bound->start, &err);`). A literal too long for `out` is written as
-/// [`decimal_digits`] writes it, which rounds as the literal does.
+/// `double value = strtod(bound->start, &err);`). A literal that may have more digits than such a
+/// reader keeps is written as [`decimal_digits`] writes it, which rounds as the literal does.
 ///
 /// The copy keeps the literal's radix character, which a C library reads in the locale the
 /// program set: a reader that stops before the end of the copy is reading another radix, and the
@@ -210,16 +214,16 @@ pub enum Decimal {
 pub fn decimal_text(text: &str, out: &mut [u8; DECIMAL_TEXT]) -> Result<Decimal, FloatError> {
     let decimal = decimal_digits(text, out)?;
     let bytes = text.as_bytes();
-    match decimal {
-        Decimal::Written(_) => match out.get_mut(..=bytes.len()).and_then(<[u8]>::split_last_mut) {
-            Some((nul, copy)) => {
-                copy.copy_from_slice(bytes);
-                *nul = 0;
-                Ok(Decimal::Written(bytes.len()))
-            }
-            None => Ok(decimal),
-        },
-        Decimal::Read(_) => Ok(decimal),
+    if matches!(decimal, Decimal::Read(_)) || bytes.len() > READER_DIGITS {
+        return Ok(decimal);
+    }
+    match out.get_mut(..=bytes.len()).and_then(<[u8]>::split_last_mut) {
+        Some((nul, copy)) => {
+            copy.copy_from_slice(bytes);
+            *nul = 0;
+            Ok(Decimal::Written(bytes.len()))
+        }
+        None => Ok(decimal),
     }
 }
 
@@ -938,13 +942,15 @@ mod tests {
         );
     }
 
+    /// `1 + 2^-53`, halfway between 1 and the next `f64` up.
+    const HALF: &str = "1.00000000000000011102230246251565404236316680908203125";
+
     /// Literals within an ulp's breadth of a halfway point between two `f64`s, and the halfway
-    /// point itself, with more significant digits than a short reading keeps: `1 + 2^-53` lies
-    /// halfway between 1 and the next `f64` up and rounds to 1 (to even), a digit less rounds to 1
-    /// and a digit more to the next. Past [`DECIMAL_TEXT`] bytes, so read as [`decimal_digits`]
-    /// writes them: the halfway point followed by zeros, and by zeros and a last 1.
+    /// point itself, with more significant digits than a short reading keeps: [`HALF`] rounds to 1
+    /// (to even), a digit less rounds to 1 and a digit more to the next. Past [`DECIMAL_TEXT`] bytes,
+    /// so read as [`decimal_digits`] writes them: the halfway point followed by zeros, and by zeros
+    /// and a last 1.
     fn halfway_literals() -> [std::string::String; 5] {
-        const HALF: &str = "1.00000000000000011102230246251565404236316680908203125";
         let zeros = "0".repeat(DECIMAL_TEXT);
         [
             HALF.into(),
@@ -988,7 +994,7 @@ mod tests {
                 panic!("{text:?} is written");
             };
             let written = core::str::from_utf8(&out[..len]).expect("ASCII");
-            if text.len() < DECIMAL_TEXT {
+            if text.len() <= READER_DIGITS {
                 assert_eq!(written, text, "a literal that fits is its own bytes");
             } else {
                 assert!(!written.contains('.'), "a long one is written as digits");
@@ -1006,6 +1012,33 @@ mod tests {
             decimal_text("-inf", &mut out),
             Ok(Decimal::Read(f64::NEG_INFINITY))
         );
+    }
+
+    /// No form handed to a platform's reader has more digits than Windows' keeps, whatever the
+    /// literal's length, and each rounds as its literal does: the halfway point with zeros after it and
+    /// a last 1, at each length about the most a reader is handed. Turned red by a sticky digit past
+    /// the digits such a reader keeps, and by a literal of more digits copied whole.
+    #[test]
+    fn no_form_handed_to_a_reader_has_more_digits_than_it_keeps() {
+        // The point is the one byte of the literal that is no digit.
+        let zeros_of = |digits: usize| "0".repeat(digits + 1 - HALF.len() - 1);
+        for digits in READER_DIGITS - 2..DECIMAL_TEXT + 2 {
+            let text = std::format!("{HALF}{}1", zeros_of(digits));
+            assert_eq!(text.len(), digits + 1, "CONTROL: the digits and the point");
+            let mut out = [0u8; DECIMAL_TEXT];
+            let Ok(Decimal::Written(len)) = decimal_text(&text, &mut out) else {
+                panic!("{digits} digits are written");
+            };
+            let written = core::str::from_utf8(&out[..len]).expect("ASCII");
+            let handed = written.bytes().take_while(|byte| *byte != b'e');
+            let handed = handed.filter(u8::is_ascii_digit).count();
+            assert!(handed <= READER_DIGITS, "{digits}: {handed} handed over");
+            assert_eq!(
+                written.parse::<f64>().ok().map(f64::to_bits),
+                Some(1.0_f64.to_bits() + 1),
+                "{digits}: rounded away from the halfway point"
+            );
+        }
     }
 
     /// What [`decimal_digits`] writes reads, with a correctly rounding reader, to the value

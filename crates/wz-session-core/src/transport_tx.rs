@@ -895,7 +895,7 @@ pub struct LinkTx<R: SessionRuntime> {
     #[cfg(feature = "link-loss-count")]
     never_left: [R::Word; 2],
     /// Whether what is sent on this half is counted as never left and goes nowhere
-    /// ([`Self::sends_nowhere`]).
+    /// ([`Self::sends_nowhere`]), or would be, was the link gone ([`Self::sends_told`]).
     #[cfg(feature = "link-loss-count")]
     nowhere: R::Flag,
 }
@@ -1337,14 +1337,16 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// Count `messages`, what a batch given up on this link lost. What a batch open as its link
-    /// ended held was answered as sent, and is told as never left ([`Self::count_never_left`]).
+    /// ended held was answered as sent, and is told as never left ([`Self::count_never_left`]), the one
+    /// whose send gave it up among it where its sender was told it went before ([`Self::sends_told`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
     pub(crate) fn count_lost_batch(&self, messages: crate::send_place::LostMessages) {
-        let answered = messages.all.saturating_sub(messages.own);
+        let own = if self.goes_nowhere() { 0 } else { messages.own };
+        let answered = messages.all.saturating_sub(own);
         if self.transport_available.is_open() || answered == 0 {
             self.count_lost_messages(u64::from(messages.all));
         } else {
-            self.count_lost_messages(u64::from(messages.own));
+            self.count_lost_messages(u64::from(own));
             self.count_never_left(answered, messages.bytes as u64);
         }
         #[cfg(feature = "link-loss-detail")]
@@ -1432,8 +1434,24 @@ impl<R: SessionRuntime> LinkTx<R> {
         FlagCell::store(&self.nowhere, false, Relaxed);
     }
 
-    /// Whether a message sent now goes nowhere ([`Self::sends_nowhere`]): asked of a half whose send
-    /// gate is closed.
+    /// Run `send`, of a message its session held for this half's link and told its maker went: sent as
+    /// any is while the link stands, and otherwise answered as sent and counted as never left
+    /// ([`Self::count_never_left`]), as the end of the link counts those it finds held. The caller holds
+    /// the link's send place, so no other thread sends in it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn sends_told<T>(&self, send: impl FnOnce() -> T) -> T {
+        use crate::runtime_cell::FlagCell;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        let before = FlagCell::load(&self.nowhere, Relaxed);
+        FlagCell::store(&self.nowhere, true, Relaxed);
+        let sent = send();
+        FlagCell::store(&self.nowhere, before, Relaxed);
+        sent
+    }
+
+    /// Whether a message its link cannot take now goes nowhere ([`Self::sends_nowhere`],
+    /// [`Self::sends_told`]), rather than being refused its sender.
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
     pub(crate) fn goes_nowhere(&self) -> bool {
         use crate::runtime_cell::FlagCell;
@@ -3548,7 +3566,7 @@ impl Outbound {
     /// publications carry none (`pubsub-qos`), and one left in a window its sender asked it past would be
     /// answered as sent with nothing to send it.
     pub fn publication(
-        send: crate::publish_options::SendAs,
+        send: crate::send_as::SendAs,
         qos: crate::sample::QosLevel,
         size: SizeHint,
     ) -> Self {
@@ -3705,7 +3723,7 @@ impl<'a> OutboundMessage<'a> {
 
     /// A publication, sent as `send` says and by its own QoS ([`Outbound::publication`]).
     pub fn publication(
-        send: crate::publish_options::SendAs,
+        send: crate::send_as::SendAs,
         qos: crate::sample::QosLevel,
         size: SizeHint,
         class: crate::stats::NetworkStatsClass,
@@ -4351,7 +4369,7 @@ pub struct BatchTx {
 /// runtime's own lock of a conduit is made over where no session numbers it.
 impl Default for BatchTx {
     fn default() -> Self {
-        Self::numbered_from(0)
+        Self::numbered_from(0, cfg!(wz_link_keeps))
     }
 }
 
@@ -4359,7 +4377,10 @@ impl BatchTx {
     /// A conduit with nothing staged, whose first frame on either channel is numbered
     /// `initial_sn`. Its frames are cut by what each sender states (`SendPlace::frame_by`): the
     /// conduit is the place's own, mapped by the sender, and the link compresses what it is handed.
-    fn numbered_from(initial_sn: u64) -> Self {
+    /// Whether it `keeps` a batch its link has no room to begin.
+    fn numbered_from(initial_sn: u64, keeps: bool) -> Self {
+        #[cfg(not(wz_data_send))]
+        let _ = keeps;
         Self {
             #[cfg(wz_data_send)]
             place: crate::send_place::SendPlace::numbered(
@@ -4371,11 +4392,7 @@ impl BatchTx {
                     qos: true,
                     compresses: false,
                 },
-                // A batch its link has no room to begin is kept and offered again: a link
-                // answers so while it writes the rest of an earlier frame, which is no room a
-                // wait under the conduit's lock would make. A build whose links keep none waits
-                // for the link's room before it writes.
-                cfg!(wz_link_keeps),
+                keeps,
             ),
             #[cfg(not(wz_data_send))]
             sn: crate::sn::ConduitSn::new(crate::sn::from_wire(initial_sn), crate::sn::Sn::MAX),
@@ -4983,7 +5000,12 @@ type HeldConduit<R> = <R as wz_runtime_core::Runtime>::Mutex<BatchTx>;
 
 /// An empty conduit whose channels' first frames are numbered `initial_sn`.
 fn new_conduit<R: SessionRuntime>(initial_sn: u64) -> HeldConduit<R> {
-    R::new_mutex_held_across_waits(BatchTx::numbered_from(initial_sn))
+    // A batch its link has no room to begin is kept and offered again: a link answers so while it
+    // writes the rest of an earlier frame, which is no room a wait under the conduit's lock would make.
+    // A build whose links keep none, and a session whose every send ends in its call, waits for the
+    // link's room before it writes or as it does.
+    let keeps = cfg!(wz_link_keeps) && !R::SENDS_END_IN_CALL;
+    R::new_mutex_held_across_waits(BatchTx::numbered_from(initial_sn, keeps))
 }
 
 /// Run `f` on the batch of `conduit`, waiting for its holder.
@@ -6436,8 +6458,8 @@ mod group_conduit_tests {
 #[cfg(all(test, feature = "transport-stats", feature = "codec-push"))]
 mod outbound_message_tests {
     use super::{size_hint, Conduit, Outbound, OutboundMessage, Priority};
-    use crate::publish_options::SendAs;
     use crate::sample::QosLevel;
+    use crate::send_as::SendAs;
     use crate::stats::{MessageLabel, NetworkStatsClass};
 
     /// The one constructor of a message keeps what the message is before its body and its class,

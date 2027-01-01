@@ -79,13 +79,25 @@ const ABOVE_CORE: [(&str, &str); 5] = [
     ("wz-app-schema", "wz_app_schema"),
 ];
 
-/// The crates below the core (rule 9) and the workspace members each may depend on.
-const BELOW_CORE: [(&str, &[&str]); 2] = [
+/// The crates below the core (rule 9) and the workspace members each may depend on. None of them can
+/// name the core, so none holds state of it: an extension door links any of them for itself
+/// ([`below_core`]), where a member a row allows and that has no row of its own is the core's.
+const BELOW_CORE: [(&str, &[&str]); 3] = [
     ("wz-platform", &["wz-host-sync"]),
-    // The one body of every global heap block: built on the allocator trait alone, and on the
-    // model checker's atomics where its tests search a shared free list's orders (`model`).
-    ("wz-heap", &["wz-host-sync", "wz-runtime-core"]),
+    // The one body of every global heap block: built on the allocator trait, on the ownership
+    // kernel whose counts its shared values are kept by, and on the model checker's atomics where its
+    // tests search a shared free list's orders (`model`).
+    ("wz-heap", &["wz-host-sync", "wz-own", "wz-runtime-core"]),
+    // The ownership kernel: built on no member.
+    ("wz-own", &[]),
 ];
+
+/// Whether `ident` is the library of a crate of [`BELOW_CORE`].
+fn below_core(ident: &str) -> bool {
+    BELOW_CORE
+        .iter()
+        .any(|(name, _)| name.replace('-', "_") == ident)
+}
 
 /// The members a crate below the core may use in its tests alone: the host's test fixtures, and
 /// what ends a test process where a thread that is no test's panics. They name no member of the
@@ -133,59 +145,6 @@ const EXTENSION_DOORS: [&str; 13] = [
 /// The versioned C interface the core exports for the doors.
 const EXTENSION_INTERFACE: &str = "ext_interface";
 
-/// Helpers of a core module that hold no state of the core: a panic guard, a call of an export as a
-/// step of another call or aside from it, and a pointer marked `Send`, which every library of the
-/// ABI compiles for itself (`ffi/boundary.rs`), the writer of a struct the program sized (`sized`, with its test of a short struct), the
-/// reader of one (`sized_in`, with its test of the size rule), the one writer of an options
-/// struct's defaults with the row a door hands it, the macro that names a row's field and the one
-/// that lays a row's bytes when the library is compiled (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
-/// whose file also gives a row the program's size), the runtime's rows and the program's time base
-/// held as a clock, each read through the interface (`door_reads`), the slot a door writes the reason
-/// of its refusal in through the core's own string doors (`refusal_slot`), the directory of the
-/// doors' headers, which their tests read (`zext_headers`), a judge's verdict as C
-/// reads it with its writer (`e2e_verdict`), memory a program lends with what hands it back
-/// (`lent`), the puts of a message cut into pieces, each through the C door of the program's own
-/// publisher (`piece_put`), and the word a kept query lends its one owner to line it up by, which
-/// nothing of the core reads while it is lent (`query_line`).
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 12] = [
-    (
-        "ffi",
-        &["catch", "guarded", "step", "aside", "guard_val", "SendPtr"],
-    ),
-    (
-        "sized",
-        &["Out", "SizedOut", "a_short_struct_is_refused_untouched"],
-    ),
-    ("sized_in", &["SizedIn", "read_in", "the_size_rule_holds"]),
-    (
-        "option_defaults",
-        &["Defaults", "defaults", "preset", "write_defaults"],
-    ),
-    (
-        "sized_options",
-        &["the_default_writes_no_further_than_its_size"],
-    ),
-    ("door_reads", &["Clock", "TimeBaseLoan", "runtime_facts"]),
-    (
-        "refusal_slot",
-        &["clear_refusal", "tell_refusal", "write_refusal"],
-    ),
-    ("zext_headers", &["include"]),
-    ("lent", &["Lent", "Unfit", "GiveBack"]),
-    ("piece_put", &["PiecePuts"]),
-    ("query_line", &["next_in_line"]),
-    (
-        "e2e_verdict",
-        &[
-            "to_c",
-            "zext_e2e_verdict_t",
-            "ZEXT_E2E_FIRST",
-            "ZEXT_E2E_INTEGRITY",
-        ],
-    ),
-];
-const TOOLKIT_MODULES: [&str; 1] = ["prelude"];
-
 /// The owned-value rule of the pico ABI, named beside the C names of `crate::abi` one item at a
 /// time (declared there or in a module it re-exports whole, [`reexported_modules`]): the facts of an owned type (`TypeFacts`, which `impl_type_facts` writes), the one body
 /// every owned type's drop runs (`obj_drop`) and a door's row in the test build's registry of
@@ -200,12 +159,9 @@ const OWNED_VALUE_RULE: (&str, [&str; 4]) = (
 
 const LIBRARY_CRATES: [&str; 2] = ["wz_app_frame", "wz_host_sync"];
 const SESSION_CORE_IDENT: &str = "wz_session_core";
-const SESSION_CORE_LIBRARY: [&str; 12] = [
-    // The numbers of what runs after an answer, which the doors' own library links as constants.
-    "after_answer",
-    // The log every library writes to: the macro of a warning and the count that spaces it.
-    "diag",
-    "diag_warn",
+/// The modules of the session core that hold no state, which a door links for itself. A macro one of
+/// them exports is named at the crate's root and is the module's ([`exported_macros`]).
+const SESSION_CORE_LIBRARY: [&str; 9] = [
     "keyexpr_canon",
     "limit_binding",
     "policy",
@@ -214,8 +170,7 @@ const SESSION_CORE_LIBRARY: [&str; 12] = [
     "replay_subscriber",
     "session_zid",
     "stream_supervisor",
-    // The macro that builds a sentence of its pieces (`text_out`), exported at the crate's root.
-    "sentence",
+    "text_out",
 ];
 const EXTENSION_LIMITS: [&str; 6] = [
     "E2E_SENDER_SLOTS",
@@ -270,6 +225,12 @@ static FIELD_READ: LazyLock<Re> = LazyLock::new(|| {
 static STRUCT_HEAD: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         &format!(r"\b(?:struct|union)\s+({IDENT})\b[^;{{(]*\{{"),
+        pyre::NONE,
+    )
+});
+static EXPORTED_MACRO: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        &format!(r"#\[\s*macro_export\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*macro_rules!\s*({IDENT})"),
         pyre::NONE,
     )
 });
@@ -1290,10 +1251,28 @@ impl RuleModule {
     }
 }
 
-/// Why a path into another crate of the stack is refused, or none.
-fn judge_external(segs: &[String]) -> Option<&'static str> {
+/// The macros the library modules of the session core export at its root, by name: of the core whose
+/// source is `core_src`, each module's file and the files under its directory read.
+fn exported_macros(tree: &Tree, core_src: &Place) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    for file in tree.rust_files(core_src) {
+        let below = tree.below(core_src, file);
+        let module = match below.split_once('/') {
+            Some((dir, _)) => dir,
+            None => below.trim_end_matches(".rs"),
+        };
+        if SESSION_CORE_LIBRARY.contains(&module) {
+            out.extend(EXPORTED_MACRO.findall(&code(file)?));
+        }
+    }
+    Ok(out)
+}
+
+/// Why a path into another crate of the stack is refused, or none; `macros` the macros of the
+/// session core's library modules.
+fn judge_external(segs: &[String], macros: &BTreeSet<String>) -> Option<&'static str> {
     let root = segs[0].as_str();
-    if LIBRARY_CRATES.contains(&root) {
+    if LIBRARY_CRATES.contains(&root) || below_core(root) {
         return None;
     }
     if root != SESSION_CORE_IDENT {
@@ -1316,7 +1295,8 @@ fn judge_external(segs: &[String]) -> Option<&'static str> {
         }
         return None;
     }
-    if !SESSION_CORE_LIBRARY.contains(&module) {
+    let a_macro = segs.len() == 2 && macros.contains(module);
+    if !a_macro && !SESSION_CORE_LIBRARY.contains(&module) {
         return Some(
             "a module of the session core that is not one of the library modules a door links",
         );
@@ -1341,8 +1321,11 @@ struct Ext<'a> {
     tree: &'a Tree<'a>,
     src: &'a Place,
     mods: BTreeMap<String, bool>,
+    held: &'a Held,
     doors: &'a BTreeSet<String>,
     deps: &'a BTreeSet<String>,
+    /// The macros of the session core's library modules.
+    macros: BTreeSet<String>,
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
     findings: Vec<String>,
     graded: usize,
@@ -1466,17 +1449,16 @@ impl Ext<'_> {
             return refused("the crate root itself".to_string());
         }
         let (module, rest) = (segs[1].as_str(), &segs[2..]);
-        if self.doors.contains(module) || TOOLKIT_MODULES.contains(&module) {
+        if self.doors.contains(module) || self.held.whole.contains(module) {
             return Ok((None, None));
         }
-        if let Some((_, helpers)) = BOUNDARY_TOOLKIT.iter().find(|(m, _)| *m == module) {
-            if glob || rest.is_empty() || !helpers.contains(&rest[0].as_str()) || rest.len() > 1 {
-                let mut sorted = helpers.to_vec();
-                sorted.sort_unstable();
+        if let Some(helpers) = self.held.helpers.get(module) {
+            if glob || rest.is_empty() || !helpers.contains(&rest[0]) || rest.len() > 1 {
+                let named: Vec<&str> = helpers.iter().map(String::as_str).collect();
                 return refused(format!(
-                    "which is not one of the boundary helpers of `crate::{module}` ({}), which \
-                     hold no state of the core",
-                    sorted.join(", ")
+                    "which is not one of the boundary helpers the doors' library gives its own \
+                     `crate::{module}` ({})",
+                    named.join(", ")
                 ));
             }
             return Ok((None, None));
@@ -1567,7 +1549,10 @@ impl Ext<'_> {
         let (why, item) = if root == "crate" {
             self.judge_crate(&segs, glob)?
         } else {
-            (judge_external(&segs).map(str::to_string), None)
+            (
+                judge_external(&segs, &self.macros).map(str::to_string),
+                None,
+            )
         };
         let why = match why {
             None if root == "crate" && names_owned_rule(&segs) => {
@@ -1584,6 +1569,146 @@ impl Ext<'_> {
         }
         Ok(item)
     }
+}
+
+/// What the library of the doors compiles of the core for itself, as its own crate root says: a door
+/// names it freely, for the two libraries hold one each, and each file of it is graded as a door is,
+/// so none of it reaches state of the core. No list of names: a module is here because that library
+/// compiles it, and one that reads the core past the ABI and the interface is a finding in its file.
+#[derive(Default)]
+struct Held {
+    /// The modules both libraries compile whole, each from one file.
+    whole: BTreeSet<String>,
+    /// The modules the doors' library writes the root of (`ffi`), with the names it gives them from
+    /// a file of the core it compiles there or from its view of the core's C functions.
+    helpers: BTreeMap<String, BTreeSet<String>>,
+    /// The files of both, by their paths in the tree.
+    files: BTreeSet<String>,
+}
+
+/// The module of the doors' library that states the core's C surface.
+const VIEW_MODULE: &str = "core_view";
+
+/// The modules a build without tests declares at the top of `file`: each name with the file its
+/// `#[path]` names, if it has one.
+fn linked_modules(file: &SourceFile) -> Result<Vec<(String, Option<String>)>, String> {
+    let beside = parent(file.path());
+    Ok(file
+        .syntax()
+        .map_err(|e| e.to_string())?
+        .mod_decls()
+        .iter()
+        .filter(|decl| !decl.test_only && decl.chain.is_empty())
+        .map(|decl| {
+            let path = decl.path.as_deref();
+            (
+                decl.name.clone(),
+                path.map(|path| normpath(&join(beside, path))),
+            )
+        })
+        .collect())
+}
+
+/// The file the core compiles as its root's module `module`: a module of its own, or one of another
+/// crate its root names (`use wz_capi_port::lent;`).
+fn core_module<'t>(
+    tree: &'t Tree,
+    src: &Place,
+    uses: &[(Vec<String>, Option<String>)],
+    module: &str,
+) -> Option<&'t SourceFile> {
+    module_file(tree, src, module).or_else(|| {
+        uses.iter().find_map(|(segs, alias)| match segs.as_slice() {
+            [root, name] if name == module && alias.as_deref() == Some(module) => {
+                let krate = src.parent().parent().join(&root.replace('_', "-"));
+                module_file(tree, &krate.join("src"), module)
+            }
+            _ => None,
+        })
+    })
+}
+
+/// The leaves of every `use` of `code`.
+fn all_uses(code: &str) -> Leaves {
+    let statements = USE_STMT.finditer(code);
+    statements
+        .iter()
+        .flat_map(|stmt| use_leaves(stmt.g(1)))
+        .collect()
+}
+
+/// What the doors' library compiles of the core for itself, read from its crate root. A module of the
+/// owned-value rule is left to that rule (`OWNED_VALUE_RULE`), which reads what it reaches; one the
+/// core makes of another file than this library does is judged as the core's.
+fn held_for_itself(
+    tree: &Tree,
+    src: &Place,
+    doors: &BTreeSet<String>,
+    findings: &mut Vec<String>,
+) -> Result<Held, String> {
+    let ext_src = src.parent().parent().join(EXT_CRATE).join("src");
+    let Some(root) = tree.file(&ext_src.join("lib.rs")) else {
+        return Err(format!(
+            "{}: no crate root of the doors' library, so nothing says what it compiles for itself",
+            ext_src.shown
+        ));
+    };
+    let core_uses = match tree.file(&src.join("lib.rs")) {
+        Some(file) => all_uses(&linked(file, &code(file)?)?),
+        None => Vec::new(),
+    };
+    let rule = match module_file(tree, src, OWNED_VALUE_RULE.0) {
+        Some(file) => reexported_modules(&code(file)?),
+        None => Vec::new(),
+    };
+    let mut held = Held::default();
+    let missing = |module: &str, path: &str| {
+        format!(
+            "{EXT_CRATE}/src compiles `{module}` from {path}, which the tree has no file of: a \
+             module that moved is moved there too"
+        )
+    };
+    for (module, path) in linked_modules(root)? {
+        if doors.contains(&module) || rule.contains(&module) || module == VIEW_MODULE {
+            continue;
+        }
+        if let Some(path) = path {
+            if tree.corpus.file(&path).is_none() {
+                findings.push(missing(&module, &path));
+            } else if core_module(tree, src, &core_uses, &module).is_some_and(|f| f.path() == path)
+            {
+                held.whole.insert(module);
+                held.files.insert(path);
+            }
+            continue;
+        }
+        let Some(file) = module_file(tree, &ext_src, &module) else {
+            continue;
+        };
+        let inner = linked_modules(file)?;
+        for (name, path) in &inner {
+            match path {
+                Some(path) if tree.corpus.file(path).is_some() => {
+                    held.files.insert(path.clone());
+                }
+                Some(path) => findings.push(missing(name, path)),
+                None => {}
+            }
+        }
+        let given = |segs: &[String]| match segs {
+            [from, _] => inner
+                .iter()
+                .any(|(name, path)| name == from && path.is_some()),
+            [root, view, ..] => root == "crate" && view == VIEW_MODULE,
+            _ => false,
+        };
+        let names = all_uses(&linked(file, &code(file)?)?)
+            .into_iter()
+            .filter(|(segs, _)| given(segs))
+            .filter_map(|(_, alias)| alias);
+        held.helpers.entry(module).or_default().extend(names);
+    }
+    Ok(held)
 }
 
 /// The findings of rules 4 to 8 over the pico crate's `src`, and a census.
@@ -1656,7 +1781,7 @@ fn grade_extension(
             view.shown
         ));
     }
-    let held = Re::new(
+    let no_size_named = Re::new(
         &format!(
             r"(?<![\w:])(?:(?:crate|super)\s*::\s*{IDENT}\s*::\s*)?({})\b",
             no_size.iter().cloned().collect::<Vec<_>>().join("|")
@@ -1699,13 +1824,20 @@ fn grade_extension(
         }
     }
 
-    let mut codes: Vec<(&str, String, String)> = Vec::new();
-    for (door, file) in present.iter().chain(&parts) {
+    let held = held_for_itself(tree, src, doors, &mut findings)?;
+    let mut codes: Vec<(String, String)> = Vec::new();
+    for file in present.iter().chain(&parts).map(|(_, file)| *file) {
         let rel = format!("{}/{}", src.name(), tree.below(src, file));
-        codes.push((door, rel, linked(file, &code(file)?)?));
+        codes.push((rel, linked(file, &code(file)?)?));
+    }
+    for path in &held.files {
+        let Some(file) = tree.corpus.file(path) else {
+            continue;
+        };
+        codes.push((path.clone(), linked(file, &code(file)?)?));
     }
     let mut own: BTreeSet<String> = BTreeSet::new();
-    for (_, _, code) in &codes {
+    for (_, code) in &codes {
         own.extend(own_fields(code));
     }
     let ext_root = (!deps.is_empty()).then(|| {
@@ -1715,18 +1847,21 @@ fn grade_extension(
             pyre::NONE,
         )
     });
+    let core_src = src.parent().parent().join(CORE).join("src");
     let mut ext = Ext {
         tree,
         src,
         mods,
+        held: &held,
         doors,
         deps,
+        macros: exported_macros(tree, &core_src)?,
         texts: RefCell::new(HashMap::new()),
         findings,
         graded: 0,
         rule: RefCell::new(None),
     };
-    for (_, rel, code) in &codes {
+    for (rel, code) in &codes {
         let mut door = Door {
             rel: rel.clone(),
             code,
@@ -1759,7 +1894,7 @@ fn grade_extension(
         let body = String::from_utf8(body).expect("a statement blanked whole stays UTF-8");
 
         // 8. A type the doors' library declares of no size, held by value.
-        for hit in held.finditer(&body) {
+        for hit in no_size_named.finditer(&body) {
             let before = rstrip(chars_before(&body, hit.start(), 64));
             if BEHIND_A_POINTER.search(before).is_some() {
                 continue;
@@ -1849,9 +1984,11 @@ fn grade_extension(
     }
 
     let census = format!(
-        "{} extension door(s) read, {} path(s) into the stack graded, {} core file(s) read for \
-         the direction, {} type(s) of no size in the doors' view",
+        "{} extension door(s) and {} file(s) the doors' library compiles for itself read, {} \
+         path(s) into the stack graded, {} core file(s) read for the direction, {} type(s) of no \
+         size in the doors' view",
         present.len(),
+        held.files.len(),
         ext.graded,
         core_files.len(),
         no_size.len()
@@ -1990,6 +2127,8 @@ struct Fixture {
     upper: Vec<(&'static str, Vec<Value>)>,
     core_line: &'static str,
     platform_deps: Vec<Value>,
+    /// (a crate of `BELOW_CORE` that is not the platform, its dependencies); none for one not named.
+    below_deps: Vec<(&'static str, Vec<Value>)>,
     /// (the directory of a manifest, its text).
     manifests: Vec<(&'static str, &'static str)>,
 }
@@ -2002,6 +2141,7 @@ impl Default for Fixture {
             upper: Vec::new(),
             core_line: "",
             platform_deps: vec![dep("wz-host-sync", None, None)],
+            below_deps: Vec::new(),
             manifests: vec![(CORE, "[package]\nname = \"wz-session-core\"\n")],
         }
     }
@@ -2040,7 +2180,8 @@ impl Fixture {
             if name == "wz-platform" {
                 packages.push(package(name, &self.platform_deps));
             } else {
-                packages.push(package(name, &[]));
+                let stated = self.below_deps.iter().find(|(below, _)| *below == name);
+                packages.push(package(name, stated.map_or(&[][..], |(_, deps)| deps)));
             }
         }
         for (name, deps) in &self.upper {
@@ -2084,6 +2225,10 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
         upper,
         ..Fixture::default()
     };
+    let below = |name: &'static str, deps: Vec<Value>| Fixture {
+        below_deps: vec![(name, deps)],
+        ..Fixture::default()
+    };
     let manifest = |dir: &'static str, text: &'static str| Fixture {
         manifests: vec![(dir, text)],
         ..Fixture::default()
@@ -2091,6 +2236,18 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
     let d = |name: &str| dep(name, None, None);
     vec![
         ("agrees", Fixture::default(), false, ""),
+        (
+            "the heap on the ownership kernel",
+            below("wz-heap", vec![d("wz-own"), d("wz-runtime-core")]),
+            false,
+            "",
+        ),
+        (
+            "the ownership kernel on a member",
+            below("wz-own", vec![d("wz-host-sync")]),
+            true,
+            "wz-own has a normal dependency on wz-host-sync",
+        ),
         (
             "a new server module in core",
             core(&["storage_manager", "storage_new", "extauth"]),
@@ -2425,7 +2582,7 @@ fn graph_rows(report: &mut Report) -> usize {
 
 /// A core of the pico crate in miniature: an item of each visibility and kind the rules tell
 /// apart.
-const EXT_CORE: [(&str, &str); 9] = [
+const EXT_CORE: [(&str, &str); 13] = [
     (
         "abi.rs",
         concat!(
@@ -2539,13 +2696,74 @@ const EXT_CORE: [(&str, &str); 9] = [
         concat!(
             "mod prelude {}\npub mod abi;\npub mod bytes;\npub mod ext_interface;\nmod ffi;\n",
             "pub mod result;\npub mod session;\nmod session_ext;\nmod e2e;\npub mod e2e_sender;\n",
+            "mod refusal_slot;\npub mod report;\nmod headers;\nuse wz_capi_port::lent;\n",
         ),
     ),
     ("e2e.rs", "pub(crate) fn locked() {}\n"),
+    (
+        "refusal_slot.rs",
+        "use crate::bytes::z_string_copy_from_substr;\npub(crate) fn told() {}\n",
+    ),
+    (
+        "report.rs",
+        "pub use shape::*;\nmod shape;\npub(crate) fn taken() {}\n",
+    ),
+    ("report/shape.rs", "pub struct zext_report_t;\n"),
+    (
+        "ffi/boundary.rs",
+        "use crate::result::ZResult;\npub(crate) fn guarded() {}\n",
+    ),
+];
+
+/// The library of the doors in miniature, and the port file both libraries compile: each by its path
+/// from the core's `src`.
+const EXT_LIBRARY: [(&str, &str); 3] = [
+    (
+        "../../wz-capi-pico-ext/src/lib.rs",
+        concat!(
+            "#[path = \"../../wz-capi-pico/src/result.rs\"]\npub mod result;\n",
+            "#[path = \"../../wz-capi-pico/src/refusal_slot.rs\"]\nmod refusal_slot;\n",
+            "#[path = \"../../wz-capi-port/src/lent.rs\"]\nmod lent;\n",
+            "#[path = \"../../wz-capi-pico/src/report/shape.rs\"]\npub mod report;\n",
+            "#[cfg(test)]\n#[path = \"../../wz-capi-pico/src/headers.rs\"]\nmod headers;\n",
+            "mod ffi;\npub mod core_view;\n",
+            "#[path = \"../../wz-capi-pico/src/e2e.rs\"]\nmod e2e;\n",
+        ),
+    ),
+    (
+        "../../wz-capi-pico-ext/src/ffi.rs",
+        concat!(
+            "#[path = \"../../wz-capi-pico/src/ffi/boundary.rs\"]\nmod boundary;\n",
+            "pub(crate) use crate::core_view::told::step;\n",
+            "pub(crate) use boundary::guarded;\n",
+        ),
+    ),
+    ("../../wz-capi-port/src/lent.rs", "pub struct Lent;\n"),
+];
+
+/// The session core in miniature: a library module with the macro it exports, and a module that is
+/// none with its own.
+const EXT_SESSION_CORE: [(&str, &str); 2] = [
+    (
+        "text_out.rs",
+        "#[cfg(feature = \"alloc\")]\n#[macro_export]\nmacro_rules! sentence {\n    () => {};\n}\n",
+    ),
+    (
+        "diag.rs",
+        "#[macro_export]\nmacro_rules! diag_warn {\n    () => {};\n}\n",
+    ),
 ];
 
 const EXT_DOORS: [&str; 2] = ["e2e", "e2e_sender"];
-const EXT_DEPS: [&str; 3] = ["wz_app_frame", "wz_session_core", "wz_capi_port"];
+const EXT_DEPS: [&str; 7] = [
+    "wz_app_frame",
+    "wz_session_core",
+    "wz_capi_port",
+    "wz_heap",
+    "wz_own",
+    "wz_platform",
+    "wz_runtime_core",
+];
 
 /// A door that names the core as the rules allow.
 const EXT_CLEAN: &str = r#"//! `crate::session::session_handle` in prose is no reach.
@@ -2608,6 +2826,7 @@ pub mod session {
 fn extension_fixture(door: &str, core: &[(&str, Option<&str>)], view: Option<&str>) -> Corpus {
     let mut files: Vec<(String, Option<String>)> = EXT_CORE
         .iter()
+        .chain(&EXT_LIBRARY)
         .map(|(name, text)| (name.to_string(), Some(text.to_string())))
         .collect();
     files.push((
@@ -2623,8 +2842,11 @@ fn extension_fixture(door: &str, core: &[(&str, Option<&str>)], view: Option<&st
     }
     let mut out: Vec<(String, String)> = files
         .into_iter()
-        .filter_map(|(name, text)| text.map(|text| (format!("{PICO}/src/{name}"), text)))
+        .filter_map(|(name, text)| text.map(|text| (normpath(&format!("{PICO}/src/{name}")), text)))
         .collect();
+    for (name, text) in EXT_SESSION_CORE {
+        out.push((format!("{CORE}/src/{name}"), text.to_string()));
+    }
     if let Some(view) = view {
         out.push((format!("{EXT_CRATE}/{VIEW_FILE}"), view.to_string()));
     }
@@ -2755,15 +2977,40 @@ fn extension_rows() -> Vec<ExtRow> {
             true,
             "reaches `crate::session` through `TypeFacts`",
         ),
-        refused(
-            "a name of the sized reader that is no helper",
-            "use crate::sized_in::SizeRule;\n",
-            "boundary helpers of `crate::sized_in`",
+        (
+            "a boundary helper the doors' library has of the core's C functions",
+            "use crate::ffi::step;\n",
+            vec![],
+            doors(),
+            false,
+            "",
         ),
-        refused(
-            "a name of the defaults writer that is no helper",
-            "use crate::option_defaults::Preset;\n",
-            "boundary helpers of `crate::option_defaults`",
+        (
+            "a boundary helper the doors' library takes from neither",
+            "use crate::ffi::InCallback;\n",
+            vec![(
+                "../../wz-capi-pico-ext/src/ffi.rs",
+                Some(format!(
+                    "{}pub(crate) use crate::held::InCallback;\n",
+                    EXT_LIBRARY[1].1
+                )),
+            )],
+            doors(),
+            true,
+            "boundary helpers",
+        ),
+        (
+            "a boundary helper that reads state of the core",
+            "",
+            vec![(
+                "ffi/boundary.rs",
+                Some(
+                    "use crate::session::session_handle;\npub(crate) fn guarded() {}\n".to_string(),
+                ),
+            )],
+            doors(),
+            true,
+            "ffi/boundary.rs:1 names `crate::session::session_handle`",
         ),
         refused(
             "an inline path to a restricted helper",
@@ -2794,6 +3041,100 @@ fn extension_rows() -> Vec<ExtRow> {
             "the engine port",
             "use wz_capi_port::observation::events;\n",
             "a crate of the core's own",
+        ),
+        (
+            "the crates below the core",
+            concat!(
+                "use wz_heap::{heap_box, kept::Shared};\nuse wz_own::Under;\n",
+                "fn b() {\n    wz_platform::os::yield_now();\n}\n",
+            ),
+            vec![],
+            doors(),
+            false,
+            "",
+        ),
+        refused(
+            "a crate a row below the core allows, with no row of its own",
+            "use wz_runtime_core::runtime::Runtime;\n",
+            "a crate of the core's own",
+        ),
+        refused(
+            "a form of the heap by the core's name of it",
+            "use wz_session_core::bounded::heap_box;\n",
+            "not one of the library modules",
+        ),
+        (
+            "a macro of a library module, at the core's root",
+            "fn c() {\n    wz_session_core::sentence!();\n}\n",
+            vec![],
+            doors(),
+            false,
+            "",
+        ),
+        refused(
+            "a macro of a module that is no library",
+            "fn d() {\n    wz_session_core::diag_warn!();\n}\n",
+            "not one of the library modules",
+        ),
+        (
+            "a module each library compiles for itself",
+            "use crate::refusal_slot::told;\n",
+            vec![],
+            doors(),
+            false,
+            "",
+        ),
+        (
+            "a module each library compiles for itself that reads state of the core",
+            "use crate::refusal_slot::told;\n",
+            vec![(
+                "refusal_slot.rs",
+                Some("use crate::session::session_handle;\npub(crate) fn told() {}\n".to_string()),
+            )],
+            doors(),
+            true,
+            "refusal_slot.rs:1 names `crate::session::session_handle`",
+        ),
+        (
+            "a module of the port each library compiles for itself",
+            "use crate::lent::Lent;\n",
+            vec![],
+            doors(),
+            false,
+            "",
+        ),
+        (
+            "a module only the core compiles",
+            "use crate::refusal_slot::told;\n",
+            vec![(
+                "../../wz-capi-pico-ext/src/lib.rs",
+                Some(
+                    EXT_LIBRARY[0]
+                        .1
+                        .replace("mod refusal_slot;", "mod other_slot;"),
+                ),
+            )],
+            doors(),
+            true,
+            "a private module of the core",
+        ),
+        refused(
+            "a module the doors' library compiles for its tests alone",
+            "use crate::headers::include;\n",
+            "a private module of the core",
+        ),
+        refused(
+            "the core's own item beside the part of a module the doors' library compiles",
+            "use crate::report::taken;\n",
+            "the core",
+        ),
+        (
+            "a module the doors' library compiles from no file",
+            "",
+            vec![("refusal_slot.rs", None)],
+            doors(),
+            true,
+            "compiles `refusal_slot` from wz-capi-pico/src/refusal_slot.rs",
         ),
         refused(
             "a limit of the core",
@@ -2989,6 +3330,12 @@ fn zero_extension_rows() -> Vec<ZeroExtRow> {
             vec!["absent"],
             "no extension door file",
         ),
+        (
+            "no crate root of the doors' library",
+            vec![("../../wz-capi-pico-ext/src/lib.rs", None)],
+            EXT_DOORS.to_vec(),
+            "no crate root of the doors' library",
+        ),
     ]
 }
 
@@ -3125,14 +3472,14 @@ mod tests {
     fn layer_direction_gate_graph_and_source_rows_hold() {
         let mut report = Report::default();
         assert_eq!(graph_rows(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 34 + 4);
+        assert_eq!(report.stdout.lines().count(), 36 + 4);
     }
 
     #[test]
     fn layer_direction_gate_extension_rows_hold() {
         let mut report = Report::default();
         assert_eq!(extension_selftest(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 43 + 2 + 2 + 1);
+        assert_eq!(report.stdout.lines().count(), 56 + 3 + 2 + 1);
     }
 
     #[test]
@@ -3164,7 +3511,7 @@ mod tests {
         assert_eq!(
             census,
             "1 server module(s) still in wz-session-core of 1 listed; 0 of 5 upper crate(s) \
-             built; 2 platform crate(s) read; 4 core Rust file(s) read; 1 manifest(s) read"
+             built; 3 platform crate(s) read; 4 core Rust file(s) read; 1 manifest(s) read"
         );
     }
 

@@ -942,8 +942,9 @@ struct Lent {
 impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> PortMemory<S, C, PEERS> {
     /// The memory of a port over `socket`, bound already, whose sessions prove `psk` and time
     /// their handshakes on `clock`, written whole at `at`, where the port is lent it: it holds
-    /// thousands of bytes, which no frame is asked to.
-    pub fn write_at(at: &mut MaybeUninit<Self>, socket: S, psk: Psk, clock: C) {
+    /// thousands of bytes, which no frame is asked to. Answers what it wrote, as
+    /// [`MaybeUninit::write`] does.
+    pub fn write_at(at: &mut MaybeUninit<Self>, socket: S, psk: Psk, clock: C) -> &mut Self {
         let any = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED), 0);
         let nobody = Reached {
             at: any,
@@ -973,6 +974,8 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> PortMemory<S, C, PEE
                 unsafe { WrittenCell::write_at(lent, empty) }
             },
         });
+        // SAFETY: every field was written just above.
+        unsafe { at.assume_init_mut() }
     }
 }
 

@@ -48,7 +48,7 @@ mod program_transports;
     feature = "query",
     feature = "queryable",
     any(
-        feature = "model",
+        all(feature = "multi-thread", feature = "model"),
         all(
             feature = "session-groups",
             feature = "time-base",

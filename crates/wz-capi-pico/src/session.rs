@@ -1432,7 +1432,12 @@ unsafe fn release_handle(val: *mut c_void) {
 /// go: its connectivity listeners', which pico clears in `z_close` as a closed session delivers
 /// nothing, and its history clock, as it stamps no sample more. Each `drop(context)` runs here, or in
 /// the last call of its closure where one runs still.
-#[inline(always)]
+// Out of line: the frame of a close, which lies under all the close sends, holds none of this.
+#[cfg_attr(any(feature = "connectivity", feature = "advanced"), inline(never))]
+#[cfg_attr(
+    not(any(feature = "connectivity", feature = "advanced")),
+    inline(always)
+)]
 fn let_go_at_close(#[allow(unused_variables)] engine: &EngineHold) {
     #[cfg(feature = "connectivity")]
     EngineHold::as_ref(engine).close_face_watchers();
@@ -1547,8 +1552,6 @@ pub unsafe extern "C" fn z_open(
                 OpenOf::Session(cfg),
                 options,
                 #[cfg(feature = "open-declared")]
-                false,
-                #[cfg(feature = "open-declared")]
                 None,
             ),
             Err(code) => code,
@@ -1575,6 +1578,10 @@ pub(crate) trait BeforeLinks {
     /// # Safety
     /// The session [`Self::declare`] declared into is still live, its engine made.
     unsafe fn undo(&mut self);
+
+    /// Whether the session's links and read task wait for the program's start
+    /// (`zext_open`'s `ZEXT_OPEN_START_LATER`).
+    fn starts_later(&self) -> bool;
 }
 
 /// The one call every door that opens a session makes: the session placed in `zs` in a frame of
@@ -1601,15 +1608,12 @@ unsafe fn open_of(
     zs: *mut z_owned_session_t,
     of: OpenOf,
     options: *const z_open_options_t,
-    #[cfg(feature = "open-declared")] start_later: bool,
     #[cfg(feature = "open-declared")] mut before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
     match place_session(
         zs,
         of,
         options,
-        #[cfg(feature = "open-declared")]
-        start_later,
         #[cfg(feature = "open-declared")]
         &mut before,
     ) {
@@ -1636,14 +1640,12 @@ pub(crate) unsafe fn measure_open(of: OpenOf) -> ZResult {
         of,
         core::ptr::null(),
         #[cfg(feature = "open-declared")]
-        false,
-        #[cfg(feature = "open-declared")]
         None,
     )
 }
 
 /// [`z_open`] with `before` run on the session before its engine is made, its links to wait for the
-/// program's start where `start_later` says so (`zext_open`'s `ZEXT_OPEN_START_LATER`).
+/// program's start where it says so ([`BeforeLinks::starts_later`]).
 ///
 /// # Safety
 /// As [`z_open`]'s.
@@ -1652,11 +1654,10 @@ pub(crate) unsafe fn open_before_links(
     zs: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
     options: *const z_open_options_t,
-    start_later: bool,
     before: &mut dyn BeforeLinks,
 ) -> ZResult {
     match taken_config(zs, config) {
-        Ok(cfg) => open_of(zs, OpenOf::Session(cfg), options, start_later, Some(before)),
+        Ok(cfg) => open_of(zs, OpenOf::Session(cfg), options, Some(before)),
         Err(code) => code,
     }
 }
@@ -7583,9 +7584,10 @@ fn coop_node_clock_ask(
 
 /// What the steps of an open past its session's place read of the open. The session they step is
 /// in its place in the session's arena, so this is all of the open a step's caller holds.
+// A few bytes, which each frame of the open answers the next in a register: what else the open is
+// stated by lies with its statement (`OpenStated`).
 #[derive(Clone, Copy)]
 struct Opening {
-    purpose: crate::open_purpose::OpenPurpose,
     /// How far the open takes the first dial before it returns.
     until: wz_capi_coop::OpenUntil,
     /// The read task starts with the open.
@@ -8236,9 +8238,10 @@ unsafe fn place_session(
     zs: *mut z_owned_session_t,
     placed: OpenOf,
     options: *const z_open_options_t,
-    #[cfg(feature = "open-declared")] start_later: bool,
     #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<Opening, ZResult> {
+    #[cfg(feature = "open-declared")]
+    let start_later = (before.as_ref()).is_some_and(|before| before.starts_later());
     let open = open_config(&placed);
     #[cfg(wz_open_ahead)]
     let mut ahead = match &open {
@@ -8318,8 +8321,6 @@ pub(crate) mod open_ahead_tests {
                 &mut session,
                 OpenOf::Session(config.expect("a config")),
                 core::ptr::null(),
-                #[cfg(feature = "open-declared")]
-                false,
                 #[cfg(feature = "open-declared")]
                 &mut None,
             )
@@ -8624,7 +8625,7 @@ unsafe fn prepare_stated<'a>(
             if let Some(code) = (stated.region_claim.as_ref()).and_then(|claim| claim.short()) {
                 return Err(code);
             }
-            Err(stated.opening.purpose.refused(refused))
+            Err(stated.purpose.refused(refused))
         }
     }
 }
@@ -8669,6 +8670,7 @@ struct EngineMaking<'a, 't: 'a> {
 /// What the config and the options state of a session beside its engine's making
 /// ([`EngineMaking`]).
 struct OpenStated<'t, 'cfg> {
+    purpose: crate::open_purpose::OpenPurpose,
     /// The sets of links the session numbers, taken of the heap where the open still refuses.
     #[cfg(feature = "entity-link-table")]
     link_sets: crate::link_table::LinkSets,
@@ -8906,7 +8908,6 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
     let opening = Opening {
-        purpose,
         until,
         #[cfg(feature = "multi-thread")]
         start_read_task,
@@ -8927,6 +8928,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         storage,
     });
     let stated = stated_at.write(OpenStated {
+        purpose,
         #[cfg(feature = "entity-link-table")]
         link_sets: judged.link_sets.take(),
         under,
@@ -8958,6 +8960,8 @@ unsafe fn assemble_stated<'a>(
     >,
 ) -> AssembledOpen<'a> {
     let OpenStated {
+        // A measure ended at the session's memory: this session is opened.
+        purpose: _,
         #[cfg(feature = "entity-link-table")]
         link_sets,
         under:
@@ -9129,8 +9133,8 @@ unsafe fn steps_past_place(zs: *mut z_owned_session_t, opening: &Opening) -> ZRe
 /// The step of an open that opens the placed session's links as far as `opening.until`, or holds
 /// them back: a prepared session's to its start, which then opens them as this step would have or
 /// hands them on to the session's first step; and to that step under `link-activation`
-/// `at-first-run`, whoever makes it. The engine's refusal is answered here, as the open's purpose
-/// answers it, so no refusal of the engine's leaves this step's frame.
+/// `at-first-run`, whoever makes it. The engine's refusal is answered here, as that of an open which
+/// opens its session, so no refusal of the engine's leaves this step's frame.
 ///
 /// # Safety
 /// As [`open_placed`]'s.
@@ -9147,7 +9151,7 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
     // Read where the answer holds it: a refusal is never moved out of it to be read.
     match &handle.drive.open_links(opening.until) {
         Ok(()) => Z_OK,
-        Err(refused) => opening.purpose.refused(refused),
+        Err(refused) => coop_open_refusal(refused),
     }
 }
 
@@ -10670,6 +10674,19 @@ pub(crate) unsafe fn begin_close_undeclarations(zs: *const z_loaned_session_t, b
 #[cfg(feature = "open-declared")]
 pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
     session_handle(zs).is_none_or(|handle| handle.drive.is_settled())
+}
+
+/// What the close of the session `zs` left ([`wz_capi_coop::Session::close_report`]): nothing told
+/// where no close may be asked of it here either ([`closing_handle`]), as the reading takes the
+/// session's lock.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(all(feature = "open-declared", feature = "link-facts"))]
+pub(crate) unsafe fn close_report(zs: *const z_loaned_session_t) -> wz_capi_coop::CloseReport {
+    closing_handle(zs).map_or(wz_capi_coop::CloseReport::Stands, |handle| {
+        engine_ref(handle).close_report()
+    })
 }
 
 /// Begin, or go on with, the close of the session `zs` that waits for its threads under one
@@ -14021,6 +14038,9 @@ mod open_step_tests {
                 assert!(engine.is_some(), "undone over the engine");
                 self.undone += 1;
             }
+            fn starts_later(&self) -> bool {
+                false
+            }
         }
         let refused_declaration = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         for (answer, dials, code) in [
@@ -14037,8 +14057,7 @@ mod open_step_tests {
             let opened = world.try_dialling_by(|session, config, options| {
                 // SAFETY: the world's place, config and options; the config is moved into the
                 // open, which the session's place takes.
-                let opened =
-                    unsafe { open_before_links(session, config, options, false, &mut before) };
+                let opened = unsafe { open_before_links(session, config, options, &mut before) };
                 // SAFETY: the world's place, which stands across the call.
                 left_empty = Some(unsafe { (*session)._val.is_null() });
                 opened

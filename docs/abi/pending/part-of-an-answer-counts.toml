@@ -1,0 +1,13 @@
+summary = '''
+A get of an advanced subscriber's own, for a history or a recovery, counts `query_timeout_ms` from the last byte of
+an answer that came over a stream, and no more from the last answer, or the last fragment of one, that came whole.
+An answer that takes its link longer than that is heard. Before, its get ended while it was on its way: the history
+was counted as lost and the value was handed to nobody. An answer that stops coming ends the get as before.
+An answer behind something else its peer sent, a long live sample say, is waited for too, while the stream goes on
+bringing parts of that: up to ten times `query_timeout_ms` from the last answer. Before, such a get ended at
+`query_timeout_ms`. So a cache that never answers keeps the live samples beside it waiting for up to ten times as
+long as before, where the link is slow with them.
+'''
+change = "meaning"
+reason = '''the timeout says how long a peer that says nothing is waited for, and one whose answer is coming, or waits its turn on the link, is no such peer; decided under the owner's standing instruction of 2026-12-31.'''
+approved_by = "the owner's delegate, 2027-01-01"

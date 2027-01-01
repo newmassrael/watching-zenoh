@@ -89,6 +89,28 @@ fn a_long_put_amid_the_declarations_is_kept_for_their_end() {
     });
 }
 
+/// A put made amid the declarations comes to each peer whole once they ended, in its order, whatever its
+/// caller was answered and however long it waited: none is lost for the time it was made at. The CONTROL
+/// is that the declarations were not yet ended as it was made. Turned red by a put that is dropped or
+/// refused amid them (`Session::leg_on_link`).
+#[test]
+fn a_put_amid_the_declarations_is_heard_whole_whatever_it_was_answered() {
+    each_seed(|seed| {
+        for (driven, congestion) in WAYS {
+            let case = format!("seed {seed:#x}: driven {driven}, {congestion:?}");
+            let world = world(seed, "tcp", driven, scene(25));
+            assert!(!world.ended(), "CONTROL: {case}");
+            let puts = [numbered(0, BIG), numbered(1, BIG)];
+            for put in &puts {
+                let _answer = world.put(put, congestion);
+            }
+            world.to_the_end();
+            world.judged();
+            assert!(world.heard(&puts, &puts), "{case}");
+        }
+    });
+}
+
 /// Puts of five thousand bytes one after another as the declarations are told, a put each
 /// declaration's turn or all at once, are each answered as sent with no time passed, the first and the
 /// last of six alike, none counted lost, and each crosses whole behind the end. Turned red by a put

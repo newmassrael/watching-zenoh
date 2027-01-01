@@ -303,6 +303,10 @@ pub mod ext_interface {
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_AGAIN: u32 = wz_session_core::after_answer::AGAIN;
 
+    /// `awaits` of a `zext_after_answer_t` whose call exchanges the query a kept query names.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_LINE: u32 = wz_session_core::after_answer::LINE;
+
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
     #[repr(C)]
@@ -361,6 +365,11 @@ pub mod ext_interface {
             pub fn zext_interface_run_in_callback(
                 body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
                 context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(all(feature = "log-sink", feature = "transfer-endpoint"))]
+            pub fn zext_interface_warn(
+                text: *const core::ffi::c_char,
+                len: usize,
             ) -> crate::result::ZResult;
             #[cfg(feature = "call-cause")]
             pub fn zext_interface_call(
@@ -517,7 +526,7 @@ pub mod zid {
 
     /// A zenoh id (pico `z_id_t`).
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     pub struct z_id_t {
         pub id: [u8; Z_ID_SIZE],
     }
@@ -809,6 +818,9 @@ pub mod publication {
     pub type zext_send_outcome_t = u8;
     /// Handed to the links it may reach.
     pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
+    /// Refused, nothing of it sent.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
     /// Taken by some of the links it was made for and not by another.
     pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
@@ -1226,13 +1238,12 @@ pub mod decl_watch {
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,
         pub id: u64,
-        pub zid: [u8; wz_session_core::session_zid::ZID_MAX],
-        pub zid_len: u8,
+        pub node: super::zid::z_id_t,
         pub kind: u8,
         pub entity: u8,
         pub phase: u8,
         /// Zero.
-        pub reserved: [u8; 4],
+        pub reserved: [u8; 5],
     }
 
     /// The call of a declaration closure: the event, then the context.

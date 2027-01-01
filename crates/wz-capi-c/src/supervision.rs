@@ -28,8 +28,8 @@ use std::ffi::c_void;
 use wz_node_time::observation::supervision as supervisor;
 use wz_node_time::observation::Refusal;
 
-use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_OK};
+use crate::ffi::{guarded, value_into};
+use crate::result::{ZResult, WZ_CAPI_C_E_NOT_FOUND, Z_EGENERIC, Z_EINVAL, Z_OK};
 
 /// A checkpoint that missed its deadline, lent to the callback for the call only.
 #[allow(non_camel_case_types)]
@@ -53,9 +53,6 @@ pub const WZ_CAPI_C_SUPERVISION_EXPIRING: wz_capi_c_supervision_state_t =
     supervisor::STATE_EXPIRING;
 /// A checkpoint whose callback has run.
 pub const WZ_CAPI_C_SUPERVISION_EXPIRED: wz_capi_c_supervision_state_t = supervisor::STATE_EXPIRED;
-/// What `wz_capi_c_supervision_get_state` answers for a checkpoint there is none of.
-pub const WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT: wz_capi_c_supervision_state_t =
-    supervisor::STATE_NO_SUCH_CHECKPOINT;
 
 /// This ABI's code for a refusal of the supervision doors.
 fn code(refusal: Refusal) -> ZResult {
@@ -133,24 +130,54 @@ pub extern "C" fn wz_capi_c_supervision_check() -> ZResult {
     })
 }
 
-/// Whether the node is healthy: at least one checkpoint is supervised and every supervised one is
-/// armed. A node that feeds a hardware watchdog feeds it when this is true.
+/// Write to `out` whether the node is healthy: every supervised checkpoint is armed. A node that
+/// feeds a hardware watchdog feeds it when this is true. `WZ_CAPI_C_E_NOT_FOUND` with no checkpoint
+/// supervised, `Z_ENULL` for a null `out`; false on every error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_get_healthy() -> bool {
-    supervisor::healthy()
+pub unsafe extern "C" fn wz_capi_c_supervision_get_healthy(out: *mut bool) -> ZResult {
+    // SAFETY: the caller's contract.
+    guarded(|| unsafe { value_into(out, supervisor::healthy().ok_or(WZ_CAPI_C_E_NOT_FOUND)) })
 }
 
-/// The state of `checkpoint`: `WZ_CAPI_C_SUPERVISION_DISARMED`, `_ARMED`, `_EXPIRING` or
-/// `_EXPIRED`, or `WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT`.
+/// Write the state of `checkpoint` to `out`: `WZ_CAPI_C_SUPERVISION_DISARMED`, `_ARMED`,
+/// `_EXPIRING` or `_EXPIRED`. `Z_EINVAL` for a checkpoint the process does not watch, `Z_ENULL` for a
+/// null `out`; zeroed on every error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_get_state(checkpoint: u8) -> wz_capi_c_supervision_state_t {
-    supervisor::state(checkpoint)
+pub unsafe extern "C" fn wz_capi_c_supervision_get_state(
+    checkpoint: u8,
+    out: *mut wz_capi_c_supervision_state_t,
+) -> ZResult {
+    // SAFETY: the caller's contract.
+    guarded(|| unsafe { value_into(out, supervisor::state(checkpoint).map_err(code)) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_ENULL;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// What the door says of `checkpoint`, read over a value no state has.
+    fn state(checkpoint: u8) -> (ZResult, wz_capi_c_supervision_state_t) {
+        let mut out = 9;
+        // SAFETY: a writable state.
+        let code = unsafe { wz_capi_c_supervision_get_state(checkpoint, &mut out) };
+        (code, out)
+    }
+
+    /// What the door says of the node, read over `true`.
+    fn healthy() -> (ZResult, bool) {
+        let mut out = true;
+        // SAFETY: a writable flag.
+        let code = unsafe { wz_capi_c_supervision_get_healthy(&mut out) };
+        (code, out)
+    }
 
     /// How often a test's callback ran, how often its drop did, and the checkpoint it was told of.
     #[derive(Default)]
@@ -239,9 +266,22 @@ mod tests {
             assert_eq!(wz_capi_c_supervision_feed(255), Z_EINVAL);
             assert_eq!(wz_capi_c_supervision_stop(255), Z_EINVAL);
             assert_eq!(
-                wz_capi_c_supervision_get_state(255),
-                WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT
+                state(255),
+                (Z_EINVAL, 0),
+                "a refused read writes zero over what out held"
             );
+            assert_eq!(healthy(), (WZ_CAPI_C_E_NOT_FOUND, false));
+            // SAFETY: a null out, which both doors refuse.
+            unsafe {
+                assert_eq!(
+                    wz_capi_c_supervision_get_state(0, std::ptr::null_mut()),
+                    Z_ENULL
+                );
+                assert_eq!(
+                    wz_capi_c_supervision_get_healthy(std::ptr::null_mut()),
+                    Z_ENULL
+                );
+            }
         });
     }
 
@@ -249,17 +289,11 @@ mod tests {
     fn a_started_checkpoint_is_armed_and_stopped_by_the_program() {
         on_the_models_clock(|| {
             assert_eq!(wz_capi_c_supervision_start(0, 60_000), Z_OK);
-            assert_eq!(
-                wz_capi_c_supervision_get_state(0),
-                WZ_CAPI_C_SUPERVISION_ARMED
-            );
-            assert!(wz_capi_c_supervision_get_healthy());
+            assert_eq!(state(0), (Z_OK, WZ_CAPI_C_SUPERVISION_ARMED));
+            assert_eq!(healthy(), (Z_OK, true));
             assert_eq!(wz_capi_c_supervision_feed(0), Z_OK);
             assert_eq!(wz_capi_c_supervision_stop(0), Z_OK);
-            assert_eq!(
-                wz_capi_c_supervision_get_state(0),
-                WZ_CAPI_C_SUPERVISION_DISARMED
-            );
+            assert_eq!(state(0), (Z_OK, WZ_CAPI_C_SUPERVISION_DISARMED));
         });
     }
 
@@ -284,7 +318,7 @@ mod tests {
                 "the callback runs once for an expiry, however often the program checks"
             );
             assert_eq!(told.checkpoint.load(Ordering::SeqCst), 1);
-            assert!(!wz_capi_c_supervision_get_healthy());
+            assert_eq!(healthy(), (Z_OK, false));
             assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
             clear();
             assert_eq!(told.counts(), (1, 1));

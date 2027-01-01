@@ -269,7 +269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held = again;
         }
         #[cfg(wz_own_snapshot)]
-        if own_answered(&held.0, (interest_id, get), keyexpr) {
+        if own_answered(&held.0, (interest_id, get), face, &said) {
             return;
         }
         // A member asked for its tokens beside one that came again says them a second time.
@@ -547,7 +547,7 @@ fn reply_unread<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
 }
 
 /// Whether a token of the session's own answered the snapshot `get`, asked under `interest_id`, on
-/// the key `keyexpr` a peer's now answers it on, so that a session told each token
+/// the key `said`, one of the peer of face `face`, now answers it on, so that a session told each token
 /// (`LivelinessToSelf::EachToken`) hands its get the key once. Asked once every one of the session's own
 /// was handed (`Session::hand_tokens`): while some are ahead the peer's is handed, as the one on its
 /// key may be retracted before it is read. A session told of keys is handed the peer's
@@ -561,14 +561,26 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         wz_session_core::wire_id::InterestId,
         wz_session_core::session_tables::PendingGetHandle,
     ),
-    keyexpr: &str,
+    face: HeldFace,
+    said: &wz_session_core::declare::liveliness_sample::LivelinessSample<'_>,
 ) -> bool {
     !tables(&core.app).tokens().is_empty()
         && core.engine.config.liveliness_to_self == Some(LivelinessToSelf::EachToken)
         && tables(&core.app)
             .kept_pending_get(get)
             .is_some_and(|row| row.own_tokens_handed())
-        && registry::own_token_stood(&core.app, &LentKeys::from(core.keys), interest_id, keyexpr)
+        && {
+            let held = core.faces.get(face.at()).and_then(|place| {
+                let tokens = place.row.peer.tokens();
+                tokens.known_token(said.token_id, said.keyexpr)
+            });
+            registry::own_token_stood(
+                &core.app,
+                &LentKeys::from(core.keys),
+                interest_id,
+                (held, said.keyexpr),
+            )
+        }
 }
 
 /// Whether some of the session's own tokens are still to be handed to the snapshot `get` where a peer's

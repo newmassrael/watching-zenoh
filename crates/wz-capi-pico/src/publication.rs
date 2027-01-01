@@ -760,13 +760,14 @@ const _: () = {
     feature = "switch-doors"
 ))]
 fn has_no_use(options: &zext_put_options_t, kind: WriteKind) -> bool {
-    match kind {
-        WriteKind::Put => false,
+    let (reads_chooser, reads_links) = match kind {
+        WriteKind::Put => (true, true),
         #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-        WriteKind::Delete => options.destination_by != 0,
+        WriteKind::Delete => (false, true),
         #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-        WriteKind::Publisher => options.destination_by != 0 || options.links.slots != 0,
-    }
+        WriteKind::Publisher => (false, false),
+    };
+    (!reads_chooser && options.destination_by != 0) || (!reads_links && options.links.slots != 0)
 }
 
 /// Whether `options` set a member whose capability this build lacks: the QoS, the node, the
@@ -1449,6 +1450,10 @@ impl WriteStatements {
             // Its retry ended with no link having had room for it.
             #[cfg(feature = "publish-retry")]
             Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
+            // A link of a run's put had no room for it, which the run makes again. One no link was asked
+            // to take (`FanoutError::NotBegun`) is refused.
+            #[cfg(feature = "replay-cache")]
+            Err(FanoutError::ComesBack) => ZEXT_SEND_DROPPED,
             // A node of the write's set that nothing reached, or a list of which none was: sent to
             // none.
             #[cfg(feature = "publication-targets")]
@@ -3578,6 +3583,18 @@ mod tests {
                 crate::result::ZEXT_ERR_BUSY,
                 ZEXT_SEND_DROPPED,
             ),
+            #[cfg(feature = "replay-cache")]
+            (
+                &|stated| stated.sent(&Err(FanoutError::ComesBack)),
+                crate::result::ZEXT_ERR_BUSY,
+                ZEXT_SEND_DROPPED,
+            ),
+            #[cfg(feature = "replay-cache")]
+            (
+                &|stated| stated.sent(&Err(FanoutError::NotBegun)),
+                crate::result::ZEXT_ERR_BUSY,
+                ZEXT_SEND_REFUSED,
+            ),
             (&|stated| stated.sent(&Ok(1)), Z_OK, ZEXT_SEND_SENT),
             #[cfg(feature = "publication-fallback")]
             (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_NO_ROUTE),
@@ -4918,16 +4935,12 @@ mod sessions {
                     );
                 }
                 #[cfg(feature = "publication-reached-targets")]
-                silence.refused(
-                    "zext_put, a way to a set not named",
-                    ZEXT_ERR_UNSUPPORTED,
-                    || {
-                        put_stated(&zext_put_options_t {
-                            targets_mode: 7,
-                            ..zext_put_options_t::default()
-                        })
-                    },
-                );
+                silence.refused("zext_put, a way to a set not named", Z_EINVAL, || {
+                    put_stated(&zext_put_options_t {
+                        targets_mode: 7,
+                        ..zext_put_options_t::default()
+                    })
+                });
                 #[cfg(feature = "publication-fallback")]
                 silence.refused(
                     "zext_put, a fallback with no destination",

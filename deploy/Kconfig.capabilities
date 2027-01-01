@@ -641,7 +641,7 @@ config WZ_CAP_ENCODING_PARTS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_name, wz-own doors).
+	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_get_name, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLICATION_OPTIONS
@@ -1284,7 +1284,7 @@ config WZ_CAP_CONFORMANCE_DIGEST
 	bool "conformance-digest"
 	default n
 	help
-	  zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
+	  zext_library_get_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_CAPABILITY_QUERY

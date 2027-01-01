@@ -340,6 +340,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_tells_undecoded");
     }
 
+    // Whether the build reads the part of a unit that came so far for what it answers
+    // (`UnicastRx::hear_part`): it reads a link's units where the link holds them, and a get of its
+    // may count its time from its last answer.
+    println!("cargo:rustc-check-cfg=cfg(wz_hears_parts)");
+    if on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_RX_IN_PLACE")
+        && on("CARGO_FEATURE_REPLY_LOSS_MARKS")
+    {
+        println!("cargo:rustc-cfg=wz_hears_parts");
+    }
+
     // Whether the build reads what a group's members say for what it shows of the list of keys the
     // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
     // record are read with an allocator alone.

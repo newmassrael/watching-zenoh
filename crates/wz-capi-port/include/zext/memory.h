@@ -1097,13 +1097,20 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * build's ADVANCED_SUBSCRIBER_PENDING_BYTES. Since revision
  * @abi-revision(history-let-go-for-live).
  *
- * The queries of an advanced subscriber end once no answer came for
- * query_timeout_ms, counted from the last answer that did, or the last fragment
- * of one: a history or a recovery that goes on coming is heard whole, however
- * long it takes, but for one that keeps live samples waiting. A message is heard
- * once all of it is there, so where a link takes longer than query_timeout_ms to
- * carry one, that is to be set longer. Where the history
- * of a source that is not sequenced takes longer than ten times
+ * The queries of an advanced subscriber end once nothing of an answer came for
+ * query_timeout_ms: a history or a recovery that goes on coming is heard whole,
+ * however long it takes, one answer of it that takes longer than that among
+ * them, but for one that keeps live samples waiting. What came of an answer is
+ * read before the rest of it on a stream. An answer may come behind what its
+ * peer sent before it, a long live sample say: while a stream goes on bringing
+ * parts of that, a query waits up to ten times query_timeout_ms from its last
+ * answer. So a cache that never answers, beside live samples a slow link takes
+ * long over, keeps those samples that long and no longer. A message that comes
+ * whole at once has no part, as none over UDP has: where an answer is late behind
+ * such ones alone, the query ends by query_timeout_ms. Over TLS what came is seen
+ * a record at a time, and over a serial line a frame at a time. That a part
+ * counts is since revision @abi-revision(part-of-an-answer-counts). Where the
+ * history of a source that is not sequenced takes longer than ten times
  * query_timeout_ms, the live samples are delivered first. The history of a
  * sequenced source is waited for as long as its samples come, each new one
  * beginning that time anew; where none comes for ten times query_timeout_ms

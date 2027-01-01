@@ -397,6 +397,11 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 #[derive(Clone, Default)]
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
+/// Past the last of the JOINs a session of a group says close together: 1,550 ms behind the first it
+/// says, and 1,400 ms behind one that answers a member met.
+#[cfg(feature = "group")]
+pub(super) const OPENING_MS: u64 = 1_600;
+
 impl SetClock {
     /// What the clock reads, asked by the world of its own: it moves nothing (`Self::move_as_read`), as
     /// the world asks with the state of its network held, which a turn of the world would take again.
@@ -9146,6 +9151,15 @@ impl Sim {
     pub(super) fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
         WORLD.with(World::moved);
+    }
+
+    /// Let [`OPENING_MS`] pass, a `step` of the sessions each ten milliseconds.
+    #[cfg(feature = "group")]
+    pub(super) fn opening_passes(&self, mut step: impl FnMut()) {
+        for _ in 0..OPENING_MS / 10 {
+            self.advance_ms(10);
+            step();
+        }
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
