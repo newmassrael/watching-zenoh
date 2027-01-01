@@ -5255,6 +5255,32 @@ fn a_second_get_a_full_link_did_not_take_is_asked_again_as_the_second() {
     }
 }
 
+/// A cache that begins each answer and falls silent is sent two gets and no third, though its link had
+/// no room for the second as it was asked: what is counted is what reached the cache, whatever each get
+/// was for. Turned red by the refused second asked again as a first (`ask_node_unasked`), which its
+/// own time then has asked once more.
+#[test]
+fn a_cache_that_falls_silent_is_sent_no_third_get_past_a_full_link() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = recovering_nothing(&script);
+    script.callback(0)(&sample(5, 15).record());
+    script.reply(0, 0, &reply(3, 13));
+    script.time_out_leg(0, 0);
+    assert_eq!(script.get_count(), 2, "CONTROL: the second");
+    script.leave_unasked(1, 0, &[2]);
+    let mut get = 2;
+    while get < script.get_count() {
+        script.reply(get, 0, &reply(4, 14));
+        script.time_out_leg(get, 0);
+        get += 1;
+        assert!(get < 10, "asked without end");
+    }
+    let refused = 1;
+    assert_eq!(get - refused, 2, "gets that reached the cache");
+    assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
 /// Two nodes whose links had no room for the second gets of each are asked again by one get each, once
 /// both have some, and what is held of each waits for its own. Turned red by the end of the first of
 /// those gets passing over the room of the other's node (`ask_node_unasked`), whose held sample then
