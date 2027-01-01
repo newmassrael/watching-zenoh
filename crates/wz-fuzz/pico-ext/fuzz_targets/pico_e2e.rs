@@ -346,7 +346,8 @@ fn hold_verdict(v: &zext_e2e_verdict_t, frame_len: usize, keying: u8) {
 fn next_of(tx: &zext_owned_e2e_sender_t, stream: usize) -> Option<u64> {
     let mut next = 0u64;
     // SAFETY: `tx` is an owned sender or the gravestone; `next` is writable.
-    let rc = unsafe { zext_e2e_sender_get_next(zext_e2e_sender_loan(tx), stream, &mut next) };
+    let rc =
+        unsafe { zext_e2e_sender_get_next_counter(zext_e2e_sender_loan(tx), stream, &mut next) };
     stated(
         "e2e_sender_get_next",
         rc,
