@@ -3015,8 +3015,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let named = match self.room_named(&core.0, at, &mut held) {
                     RoomOwed::Written => return true,
                     RoomOwed::On(room) => {
-                        self.rooms.waits().parks_for_room(room)
-                            && names(&mut on, LinkWait::room(room))
+                        self.rooms.parks_for_room(room) && names(&mut on, LinkWait::room(room))
                     }
                     RoomOwed::Unnamed => false,
                 };
@@ -3620,7 +3619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let _ = core;
-        let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.waits().parks_for_room(on));
+        let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.parks_for_room(on));
         room.is_some_and(|room| names(on, wz_runtime_coop::session_drive::LinkWait::room(room)))
     }
 

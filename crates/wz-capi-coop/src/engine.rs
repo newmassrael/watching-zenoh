@@ -6369,21 +6369,15 @@ pub(crate) struct LinkRooms<W: LinkWaits> {
 struct RoomTable {
     places: RoomPlaces,
     mark: u64,
-    /// How many times the sends that sleep were rung for (`LinkRooms::ring_held`), wrapped round. A
-    /// send reads it before each pass and sleeps after it only where it still stands, so what
-    /// moves between the two is not slept past.
+    /// The sends that sleep in a wait of the stack's, which names `LinkRooms::bell`, and how many
+    /// times all that sleep were rung for (`LinkRooms::ring_held`). A send reads that count before each
+    /// pass and sleeps after it only where it still stands, so what moves between the two is not slept
+    /// past.
     #[cfg(wz_behind_waiters)]
-    rings: u32,
+    in_stack: wz_runtime_coop::session_drive::BellSleepers,
     /// How many sends sleep on `LinkRooms::rung` now: a ring with none asleep wakes nothing.
     #[cfg(wz_behind_waiters)]
     asleep: u32,
-    /// How many sleep in a wait of the stack's, which names `LinkRooms::bell`.
-    #[cfg(wz_behind_waiters)]
-    in_stack: u32,
-    /// How many of those the last ring is still to wake. A wait that finds the bell takes it from the
-    /// others, so each that wakes rings it again until none is left.
-    #[cfg(wz_behind_waiters)]
-    unrung: u32,
     /// Whether the session closed (`LinkRooms::close`): no send sleeps past it.
     #[cfg(wz_behind_waiters)]
     closed: bool,
@@ -6396,13 +6390,9 @@ impl RoomTable {
             places,
             mark: 0,
             #[cfg(wz_behind_waiters)]
-            rings: 0,
+            in_stack: wz_runtime_coop::session_drive::BellSleepers::none(),
             #[cfg(wz_behind_waiters)]
             asleep: 0,
-            #[cfg(wz_behind_waiters)]
-            in_stack: 0,
-            #[cfg(wz_behind_waiters)]
-            unrung: 0,
             #[cfg(wz_behind_waiters)]
             closed: false,
         }
@@ -6954,7 +6944,7 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
     pub(crate) fn begins(&mut self) -> bool {
         let begins = self.seen.is_none();
         if begins {
-            self.seen = Some(lock(&self.rooms.rooms).rings);
+            self.seen = Some(lock(&self.rooms.rooms).in_stack.rings());
         }
         begins
     }
@@ -7375,9 +7365,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// Let go of the table and wake the sends that sleep, if any does.
     #[cfg(wz_behind_waiters)]
     fn ring_held(&self, mut rooms: MutexGuard<'_, RoomTable>) {
-        rooms.rings = rooms.rings.wrapping_add(1);
-        rooms.unrung = rooms.in_stack;
-        let (asleep, in_stack) = (rooms.asleep != 0, rooms.in_stack != 0);
+        let in_stack = rooms.in_stack.ring();
+        let asleep = rooms.asleep != 0;
         drop(rooms);
         if asleep {
             self.rung.notify_all();
@@ -7407,11 +7396,11 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[inline(never)]
     fn sleep(&self, seen: Option<u32>, on: &mut NamedWaits, bound_us: u64) -> Slept {
         let mut rooms = lock(&self.rooms);
-        let rings = rooms.rings;
+        let rings = rooms.in_stack.rings();
         // What `rooms` came to since.
         let slept = |rooms: &RoomTable| Slept {
-            rings: rooms.rings,
-            moved: rooms.closed || rooms.rings != rings,
+            rings: rooms.in_stack.rings(),
+            moved: rooms.closed || rooms.in_stack.rings() != rings,
         };
         if bound_us == 0 || rooms.closed || seen.is_some_and(|seen| seen != rings) {
             return Slept { rings, moved: true };
@@ -7426,7 +7415,7 @@ impl<W: LinkWaits> LinkRooms<W> {
                 }
                 self.sleep_us.store(bound_us, Ordering::Relaxed);
                 rooms = lock(&self.rooms);
-                if rooms.closed || rooms.rings != rings {
+                if rooms.closed || rooms.in_stack.rings() != rings {
                     return slept(&rooms);
                 }
             }
@@ -7436,7 +7425,20 @@ impl<W: LinkWaits> LinkRooms<W> {
             rooms.asleep = rooms.asleep.saturating_sub(1);
             return slept(&rooms);
         }
-        rooms.in_stack = rooms.in_stack.saturating_add(1);
+        self.sleep_in_stack(rooms, on, bound_us)
+    }
+
+    /// The sleep of [`Self::sleep`] on what `on` names, one at least, in the stack's waits beside the
+    /// bell, `bound_us` at most, and a look where the stack has none: counted among those the bell wakes
+    /// from before the table, `rooms`, is let go of.
+    #[cfg(wz_behind_waiters)]
+    fn sleep_in_stack(
+        &self,
+        mut rooms: MutexGuard<'_, RoomTable>,
+        on: &mut NamedWaits,
+        bound_us: u64,
+    ) -> Slept {
+        let rings = rooms.in_stack.sleeps();
         drop(rooms);
         let bell = self.bell.as_ref().is_some_and(|bell| {
             let on_bell = wz_runtime_coop::session_drive::SessionWake::on(bell);
@@ -7454,19 +7456,42 @@ impl<W: LinkWaits> LinkRooms<W> {
         #[cfg(not(all(test, feature = "std", feature = "app-transport", feature = "group")))]
         let found = self.waits.wait_ready(on, bound_us) != 0;
         let mut rooms = lock(&self.rooms);
-        rooms.in_stack = rooms.in_stack.saturating_sub(1);
-        if rooms.rings != rings {
-            rooms.unrung = rooms.unrung.saturating_sub(1);
-        }
-        let mut slept = slept(&rooms);
-        slept.moved |= found;
-        let unrung = rooms.unrung;
+        let again = rooms.in_stack.wakes(rings);
+        let now = rooms.in_stack.rings();
         drop(rooms);
         // Taken by this wait, whether it was rung for it or not.
-        if unrung != 0 {
+        if again {
             self.ring_bell();
         }
-        slept
+        Slept {
+            rings: now,
+            moved: found || now != rings,
+        }
+    }
+
+    /// The wait of a close for the room of what `on` names, one at least, `bound_us` at most, beside the
+    /// session's reader as a send's: whether it came or the table rang meanwhile. No send sleeps past
+    /// [`Self::close`], and this does.
+    #[cfg(all(wz_behind_waiters, feature = "group"))]
+    pub(crate) fn rest_in_stack(&self, on: &mut NamedWaits, bound_us: u64) -> bool {
+        self.sleep_in_stack(lock(&self.rooms), on, bound_us).moved
+    }
+
+    /// Whether a wait on what a send or a close names takes nothing the session's reader is woken by: it
+    /// names the bell, or no other thread reads (`LinkWaits::parks_for_room`).
+    #[cfg(any(feature = "group", all(wz_behind_waiters, wz_runtime_link_owes)))]
+    pub(crate) fn waits_apart(&self) -> bool {
+        #[cfg(wz_behind_waiters)]
+        let apart = self.bell.is_some();
+        #[cfg(not(wz_behind_waiters))]
+        let apart = !cfg!(feature = "threads");
+        apart
+    }
+
+    /// Whether a sleep on the room of `on` lasts until it comes (`LinkWaits::parks_for_room`).
+    #[cfg(any(feature = "group", all(wz_behind_waiters, wz_runtime_link_owes)))]
+    pub(crate) fn parks_for_room(&self, on: WaitOn) -> bool {
+        self.waits.parks_for_room(on, self.waits_apart())
     }
 
     /// Sleep a look at most, or until rung: a send's wait for a slot or a buffer nothing names a
@@ -7483,7 +7508,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`).
     #[cfg(all(wz_behind_waiters, wz_window_waits))]
     pub(crate) fn rings_now(&self) -> u32 {
-        lock(&self.rooms).rings
+        lock(&self.rooms).in_stack.rings()
     }
 
     /// Sleep for the room of one link, `left_us` at most, with nothing of the session held but what the
@@ -7871,7 +7896,7 @@ impl<W: LinkWaits> LinkRooms<W> {
                     return Some(self.waits.wait_room(on, *left_us));
                 }
                 #[cfg(wz_behind_waiters)]
-                let seen = rooms.rings;
+                let seen = rooms.in_stack.rings();
                 let holds = held.hold(at);
                 let room = if holds {
                     drop(rooms);

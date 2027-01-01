@@ -31,6 +31,8 @@ use wz_session_core::link_settings::LinkCarrier;
 use crate::group_transport::EitherGroup;
 use crate::kept::{HeldWake, Shared};
 use crate::link_cells::CountKind;
+#[cfg(all(feature = "link-settings", any(unix, windows)))]
+use crate::session_drive::BellSleepers;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
@@ -218,15 +220,110 @@ pub enum EitherDial<D, E> {
 }
 
 /// A wake a stack made whose waker counts nothing (`SessionWake::waker`), held by a count of its
-/// own: the session holds it as a waker of it ([`StackWake`]), and the program's links beside the
-/// system's keep one for as long as the program holds them (`LinkWaits::wake_beside`), past the
-/// session that waits on it, so it is let go of, and the handle it owns closed, with the last
-/// holder of it.
+/// own: the session holds it as a waker of it ([`StackWake`]), so it is let go of, and the handle it
+/// owns closed, with the last holder of it.
 struct Counted<K>(K);
 
 impl<K: SessionWake> HeldWake for Counted<K> {
     fn wake_held(&self) {
         self.0.wake();
+    }
+}
+
+/// The system's wake as the program's links wake it beside theirs (`LinkWaits::wake_beside`), and the
+/// bell of the sends that wait for room beside the session's reader, which one such wake makes ready
+/// too while any of them sleeps: a wait takes the wake it names from the others, so the reader sleeps on
+/// the first and the sends on the second. The links keep it for as long as the program holds them, past
+/// the session, and what it owns is closed with its last holder.
+#[cfg(feature = "link-settings")]
+struct Beside<K> {
+    wake: K,
+    #[cfg(any(unix, windows))]
+    sends: wz_host_sync::in_place::Mutex<SendsAsleep, wz_host_sync::RawLock>,
+}
+
+/// The sends that sleep for the room of a link of the program's beside the system's ([`Beside`]), and
+/// their bell, once the session asked for it (`LinkWaits::bell`).
+#[cfg(all(feature = "link-settings", any(unix, windows)))]
+struct SendsAsleep {
+    bell: Option<core::task::Waker>,
+    asleep: BellSleepers,
+}
+
+#[cfg(all(feature = "link-settings", any(unix, windows)))]
+impl SendsAsleep {
+    /// Make the bell ready where `rings`.
+    fn ring(&self, rings: bool) {
+        if let Some(bell) = self.bell.as_ref().filter(|_| rings) {
+            bell.wake_by_ref();
+        }
+    }
+}
+
+#[cfg(feature = "link-settings")]
+impl<K: SessionWake> Beside<K> {
+    fn of(wake: K) -> Self {
+        Self {
+            wake,
+            #[cfg(any(unix, windows))]
+            sends: wz_host_sync::in_place::Mutex::const_new(
+                wz_host_sync::RawLock::new(),
+                SendsAsleep {
+                    bell: None,
+                    asleep: BellSleepers::none(),
+                },
+            ),
+        }
+    }
+
+    /// Ring `bell` from now on. An image parks no send.
+    fn hang(&self, bell: &StackWake) {
+        #[cfg(any(unix, windows))]
+        {
+            self.sends.lock().bell = Some(bell.waker.clone());
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = bell;
+    }
+
+    /// The bell a wait on `on` names, which makes it a send's: the one wake of it that is not the
+    /// reader's.
+    #[cfg(any(unix, windows))]
+    fn bell_of(&self, on: &[LinkWait]) -> Option<WaitOn> {
+        let own = self.wake.on();
+        let mut wakes = on.iter().map(|wait| wait.on);
+        wakes.find(|on| matches!(on, WaitOn::Wake(_)) && *on != own)
+    }
+
+    /// Count a send that waits for a link of the program's asleep: what [`Self::send_wakes`] is told.
+    #[cfg(any(unix, windows))]
+    fn send_sleeps(&self) -> u32 {
+        self.sends.lock().asleep.sleeps()
+    }
+
+    /// The wait of a send that named the bell ended, asleep for a link of the program's since `rings`
+    /// where it waited for one: the bell, which it may have taken, is rung again for those left.
+    #[cfg(any(unix, windows))]
+    fn send_wakes(&self, rings: Option<u32>) {
+        let mut sends = self.sends.lock();
+        let again = match rings {
+            Some(rings) => sends.asleep.wakes(rings),
+            None => sends.asleep.owes_a_ring(),
+        };
+        sends.ring(again);
+    }
+}
+
+#[cfg(feature = "link-settings")]
+impl<K: SessionWake> HeldWake for Beside<K> {
+    fn wake_held(&self) {
+        self.wake.wake();
+        #[cfg(any(unix, windows))]
+        {
+            let mut sends = self.sends.lock();
+            let rings = sends.asleep.ring();
+            sends.ring(rings);
+        }
     }
 }
 
@@ -258,7 +355,8 @@ fn every_wake<K: SessionWake + 'static>(wake: K) -> Result<StackWake, HeapRefuse
 /// program's own calls end the park. One over both parks on the system's waits with the system's
 /// wake beside them, which every wake of the program's links wakes as well: the program's input
 /// and room end the park as the system's do, and the program's waits are asked before it parks,
-/// without waiting. Once the session's reader waits on a readiness set
+/// without waiting. A send that waits beside the session's reader parks there too, on the bell it names
+/// ([`Beside`]). Once the session's reader waits on a readiness set
 /// (docs/design/receive-one-reader.md, D1.5), the system's side here is that set.
 #[derive(Clone)]
 pub struct JoinedWaits<V: LinkWaits, W>(Sides<V, W>);
@@ -271,7 +369,7 @@ enum Sides<V: LinkWaits, W> {
     Program(W),
     /// The system's sockets and, beside them, the program's transport.
     #[cfg(feature = "link-settings")]
-    Both(V, ProgramSide<W>),
+    Both(V, ProgramSide<V::Wake, W>),
 }
 
 impl<V: LinkWaits + Clone, W: Clone> Clone for Sides<V, W> {
@@ -285,52 +383,42 @@ impl<V: LinkWaits + Clone, W: Clone> Clone for Sides<V, W> {
     }
 }
 
-/// The program's side of waits over both stacks: its waits, and the session's wake, named by the
-/// system's wake it writes through the program's links (`LinkWaits::wake_beside`); none where the
-/// system makes no wake or the program's links cannot wake one beside theirs, every park then a
-/// look; the heap's refusal of one where it had no room, which the session's ask of its wake
-/// answers.
+/// The program's side of waits over both stacks: its waits, and the system's wake the program's links
+/// wake beside theirs ([`Beside`]); none where the system makes no wake or the program's links cannot
+/// wake one beside theirs, every park then a look; the heap's refusal of one where it had no room,
+/// which the session's ask of its wake answers.
 #[cfg(feature = "link-settings")]
-struct ProgramSide<W> {
+struct ProgramSide<K, W> {
     waits: W,
-    wake: Result<Option<StackWake>, HeapRefused>,
+    beside: Result<Option<Shared<Beside<K>>>, HeapRefused>,
 }
 
 #[cfg(feature = "link-settings")]
-impl<W> ProgramSide<W> {
-    /// The wake, where one was made.
-    fn wake(&self) -> Option<&StackWake> {
-        self.wake.as_ref().ok()?.as_ref()
+impl<K, W> ProgramSide<K, W> {
+    /// The wake the program's links wake, where one was made.
+    fn beside(&self) -> Option<&Shared<Beside<K>>> {
+        self.beside.as_ref().ok()?.as_ref()
     }
 }
 
 #[cfg(feature = "link-settings")]
-impl<W: LinkWaits> ProgramSide<W> {
+impl<K, W: LinkWaits> ProgramSide<K, W> {
     /// A wait over the system's waits ended: the wake the program's links wake writes again.
     fn waited(&self) {
-        if self.wake().is_some() {
+        if self.beside().is_some() {
             self.waits.beside_waited();
         }
     }
 }
 
 #[cfg(feature = "link-settings")]
-impl<W: Clone> Clone for ProgramSide<W> {
+impl<K, W: Clone> Clone for ProgramSide<K, W> {
     fn clone(&self) -> Self {
         Self {
             waits: self.waits.clone(),
-            wake: self.wake.as_ref().map(clone_of).map_err(|refused| *refused),
+            beside: self.beside.clone(),
         }
     }
-}
-
-/// A clone of the wake `wake` names, whose waker is counted.
-#[cfg(feature = "link-settings")]
-fn clone_of(wake: &Option<StackWake>) -> Option<StackWake> {
-    wake.as_ref().map(|wake| StackWake {
-        on: wake.on,
-        waker: wake.waker.clone(),
-    })
 }
 
 /// How many entries a wait that names a link of the program's, made with no room of its own to
@@ -374,35 +462,45 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
 
     /// The waits of `system` and `program` together: the system's wake, made here, which every
     /// wake of the program's links wakes from now on where the program's waits can, once until a
-    /// wait over both ends (`LinkWaits::wake_beside`). The session's wake is the program's, which
-    /// writes the system's the same way, else the system's own. Made once for the session, as its
-    /// waits are taken (`SessionLinks::waits`).
+    /// wait over both ends (`LinkWaits::wake_beside`). Made once for the session, as its waits are
+    /// taken (`SessionLinks::waits`).
     #[cfg(feature = "link-settings")]
     pub(crate) fn joined(system: V, program: W) -> Self {
-        let wake = Self::joined_wake(&system, &program);
+        let beside = Self::made_beside(&system, &program);
         Self(Sides::Both(
             system,
             ProgramSide {
                 waits: program,
-                wake,
+                beside,
             },
         ))
     }
 
-    /// The wake of [`Self::joined`], or the heap's refusal of a part of it.
+    /// The wake [`Self::joined`] has the links of `program` wake, or the heap's refusal of it.
     #[cfg(feature = "link-settings")]
-    fn joined_wake(system: &V, program: &W) -> Result<Option<StackWake>, HeapRefused> {
-        let Some(wake) = system.wake()?.map(every_wake).transpose()? else {
+    fn made_beside(
+        system: &V,
+        program: &W,
+    ) -> Result<Option<Shared<Beside<V::Wake>>>, HeapRefused> {
+        let Some(wake) = system.wake()? else {
             return Ok(None);
         };
-        if !program.wake_beside(&wake.waker) {
-            return Ok(None);
-        }
-        let waker = match program.wake()? {
-            Some(own) => every_wake(own)?.waker,
-            None => wake.waker,
-        };
-        Ok(Some(StackWake { on: wake.on, waker }))
+        let beside = Shared::try_boxed(Beside::of(wake)).map_err(|_| HeapRefused)?;
+        let woken = program.wake_beside(&Shared::into_waker(beside.clone()));
+        Ok(woken.then_some(beside))
+    }
+
+    /// The session's wake over both stacks: the program's, which writes the system's as the links' do,
+    /// else the system's own.
+    #[cfg(feature = "link-settings")]
+    fn wake_over(beside: &Shared<Beside<V::Wake>>, program: &W) -> Result<StackWake, HeapRefused> {
+        Ok(StackWake {
+            on: beside.wake.on(),
+            waker: match program.wake()? {
+                Some(own) => every_wake(own)?.waker,
+                None => Shared::into_waker(beside.clone()),
+            },
+        })
     }
 
     /// Wait on the system's entries of `on`, those past `split`, for at most `timeout_us`, and lower
@@ -411,7 +509,7 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
     #[cfg(feature = "link-settings")]
     fn wait_system(
         system: &V,
-        program: &ProgramSide<W>,
+        program: &ProgramSide<V::Wake, W>,
         on: &mut [LinkWait],
         split: usize,
         timeout_us: u64,
@@ -430,12 +528,12 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
     #[cfg(feature = "link-settings")]
     fn park(
         system: &V,
-        program: &ProgramSide<W>,
+        program: &ProgramSide<V::Wake, W>,
         on: &mut [LinkWait],
         split: usize,
         timeout_us: u64,
     ) -> usize {
-        let Some(wake) = program.wake() else {
+        let Some(beside) = program.beside() else {
             // Nothing the program's links bring ends the park: a look, over the system's entries,
             // or, where there are none, over the program's, which the system's waits cannot name
             // and so bound at a look.
@@ -445,7 +543,7 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
             }
             return Self::wait_system(system, program, on, split, look_us);
         };
-        let named = LinkWait::input(wake.on);
+        let named = LinkWait::input(beside.wake.on());
         if on
             .get(split..)
             .is_some_and(|entries| entries.contains(&named))
@@ -492,7 +590,7 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
     #[cfg(feature = "link-settings")]
     fn wait_sorted(
         system: &V,
-        program: &ProgramSide<W>,
+        program: &ProgramSide<V::Wake, W>,
         on: &mut [LinkWait],
         split: usize,
         timeout_us: u64,
@@ -516,11 +614,62 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
             ready = look(on);
             found
         };
-        for at in 0..found {
-            on.swap(ready.saturating_add(at), split.saturating_add(at));
-        }
-        ready.saturating_add(found)
+        found_first(on, ready, split, found)
     }
+
+    /// [`LinkWaits::wait_ready`] over `on`, which names `bell`, the bell of the sends that wait beside
+    /// the session's reader: as [`Self::wait_sorted`], parked on the bell, so nothing the reader sleeps
+    /// on is taken. The bell is among none of the found: who rang it for more than a link of the
+    /// program's says so itself.
+    ///
+    /// Counted asleep before the mark of the wake beside the program's links is lowered, and that before
+    /// they are looked at: a wake made after the look finds the mark down and the send asleep, and rings;
+    /// one left out before it is for what the look finds.
+    #[cfg(all(feature = "link-settings", any(unix, windows)))]
+    fn wait_of_a_send(
+        system: &V,
+        (program, beside): (&W, &Beside<V::Wake>),
+        bell: WaitOn,
+        on: &mut [LinkWait],
+        timeout_us: u64,
+    ) -> usize {
+        let split = program_first(on);
+        let look = |on: &mut [LinkWait]| {
+            let links = on.get_mut(..split).filter(|links| !links.is_empty());
+            links.map_or(0, |links| program.wait_ready(links, 0))
+        };
+        let rings = (split != 0).then(|| {
+            let rings = beside.send_sleeps();
+            program.beside_waited();
+            rings
+        });
+        let mut ready = look(on);
+        // Asked with the transport's waker kept, as a reader's are.
+        let came =
+            ready != 0 || (split != 0 && program.any_ready(on.get(..split).unwrap_or_default()));
+        let entries = on.get_mut(split..).unwrap_or_default();
+        let mut found = system.wait_ready(entries, if came { 0 } else { timeout_us });
+        beside.send_wakes(rings);
+        let rung = entries.iter().position(|wait| wait.on == bell);
+        if let Some(at) = rung.filter(|at| *at < found) {
+            found = found.saturating_sub(1);
+            entries.swap(at, found);
+        }
+        if ready == 0 {
+            ready = look(on);
+        }
+        found_first(on, ready, split, found)
+    }
+}
+
+/// Move the `found` entries of `on` from `split` on behind the `ready` at its front: how many they
+/// are together.
+#[cfg(feature = "link-settings")]
+fn found_first(on: &mut [LinkWait], ready: usize, split: usize, found: usize) -> usize {
+    for at in 0..found {
+        on.swap(ready.saturating_add(at), split.saturating_add(at));
+    }
+    ready.saturating_add(found)
 }
 
 impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
@@ -532,16 +681,14 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             Sides::Program(program) => program.wait(on, timeout_us),
             #[cfg(feature = "link-settings")]
             Sides::Both(system, program) => {
-                let joined = on.iter().any(is_program);
                 let mut set = [LinkWait::input(WaitOn::Wake(0)); JOINED_WAIT_SET];
-                if let Some(copy) = set.get_mut(..on.len()).filter(|_| joined) {
+                if let Some(copy) = set.get_mut(..on.len()) {
                     copy.copy_from_slice(on);
-                    let split = program_first(copy);
-                    let _ = Self::wait_sorted(system, program, copy, split, timeout_us);
+                    let _ = self.wait_ready(copy, timeout_us);
                     return;
                 }
                 // More of the program's entries than the copy holds: a look.
-                let bound_us = if joined {
+                let bound_us = if on.iter().any(is_program) {
                     timeout_us.min(LOOK_US)
                 } else {
                     timeout_us
@@ -557,10 +704,20 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             Sides::System(system) => system.wait_ready(on, timeout_us),
             Sides::Program(program) => program.wait_ready(on, timeout_us),
             #[cfg(feature = "link-settings")]
-            Sides::Both(system, program) => match program_first(on) {
-                0 => Self::wait_system(system, program, on, 0, timeout_us),
-                split => Self::wait_sorted(system, program, on, split, timeout_us),
-            },
+            Sides::Both(system, program) => {
+                #[cfg(any(unix, windows))]
+                if let Some((beside, bell)) = program
+                    .beside()
+                    .and_then(|beside| Some((beside, beside.bell_of(on)?)))
+                {
+                    let waited_by = (&program.waits, &**beside);
+                    return Self::wait_of_a_send(system, waited_by, bell, on, timeout_us);
+                }
+                match program_first(on) {
+                    0 => Self::wait_system(system, program, on, 0, timeout_us),
+                    split => Self::wait_sorted(system, program, on, split, timeout_us),
+                }
+            }
         }
     }
 
@@ -614,16 +771,18 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
-    // Over both stacks a wait that names a link of the program's lends the session's wake for its park
-    // (`Self::park`), which a send's sleep would take from the reader.
-    fn parks_for_room(&self, on: WaitOn) -> bool {
+    // Over both stacks a wait that names a link of the program's parks on the wake its links wake: the
+    // bell, or the session's own (`Self::park`), which only a wait apart from its reader may take.
+    fn parks_for_room(&self, on: WaitOn, apart: bool) -> bool {
         match (&self.0, on) {
-            (Sides::System(system), _) => system.parks_for_room(on),
-            (Sides::Program(program), _) => program.parks_for_room(on),
+            (Sides::System(system), _) => system.parks_for_room(on, apart),
+            (Sides::Program(program), _) => program.parks_for_room(on, apart),
             #[cfg(feature = "link-settings")]
-            (Sides::Both(..), WaitOn::AppLink(_)) => false,
+            (Sides::Both(_, program), WaitOn::AppLink(_)) => {
+                apart && program.beside().is_some() && program.waits.parks_for_room(on, apart)
+            }
             #[cfg(feature = "link-settings")]
-            (Sides::Both(system, _), _) => system.parks_for_room(on),
+            (Sides::Both(system, _), _) => system.parks_for_room(on, apart),
         }
     }
 
@@ -706,21 +865,27 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             Sides::System(system) => system.wake()?.map(every_wake).transpose(),
             Sides::Program(program) => program.wake()?.map(every_wake).transpose(),
             #[cfg(feature = "link-settings")]
-            Sides::Both(system, program) => match &program.wake {
+            Sides::Both(system, program) => match &program.beside {
                 Ok(None) => system.wake()?.map(every_wake).transpose(),
-                Ok(made) => Ok(clone_of(made)),
+                Ok(Some(beside)) => Self::wake_over(beside, &program.waits).map(Some),
                 Err(refused) => Err(*refused),
             },
         }
     }
 
-    // The one stack's, and over both the system's: a send that waits names the system's links alone.
+    // The one stack's, and over both the system's, which the program's links ring as well from here on.
     fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
         let bell = match &self.0 {
             Sides::System(system) => system.bell()?.map(every_wake),
             Sides::Program(program) => program.bell()?.map(every_wake),
             #[cfg(feature = "link-settings")]
-            Sides::Both(system, _) => system.bell()?.map(every_wake),
+            Sides::Both(system, program) => {
+                let bell = system.bell()?.map(every_wake).transpose()?;
+                if let Some((beside, bell)) = program.beside().zip(bell.as_ref()) {
+                    beside.hang(bell);
+                }
+                return Ok(bell);
+            }
         };
         bell.transpose()
     }
@@ -1906,8 +2071,9 @@ mod tests {
     }
 
     /// Whether a send's sleep lasts until a link's room comes is the answer of the stack the link is of,
-    /// and over both stacks no for one of the program's, whose wait would take the session's wake from
-    /// its reader. Turned red by joined waits that leave the question to the provided form.
+    /// and over both stacks no for one of the program's whose wait would take the session's wake from its
+    /// reader, or that no wake of its links ends. Turned red by joined waits that leave the question to
+    /// the provided form.
     #[test]
     fn a_sends_sleep_lasts_until_the_room_of_its_own_stacks_link() {
         struct Looks;
@@ -1918,23 +2084,29 @@ mod tests {
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 false
             }
-            fn parks_for_room(&self, _on: WaitOn) -> bool {
+            fn parks_for_room(&self, _on: WaitOn, _apart: bool) -> bool {
                 false
             }
         }
         type Parks = Room<true>;
         let (link, socket) = (WaitOn::AppLink(5), WaitOn::Socket(5));
         let program: JoinedWaits<Looks, Parks> = JoinedWaits::program(Room);
-        assert!(program.parks_for_room(link), "CONTROL: the provided form");
+        assert!(
+            program.parks_for_room(link, false),
+            "CONTROL: the provided form"
+        );
         let looks: JoinedWaits<Parks, Looks> = JoinedWaits::program(Looks);
-        assert!(!looks.parks_for_room(link), "the program's");
+        assert!(!looks.parks_for_room(link, true), "the program's");
         let system: JoinedWaits<Looks, Parks> = JoinedWaits::system(Looks);
-        assert!(!system.parks_for_room(socket), "the system's");
+        assert!(!system.parks_for_room(socket, true), "the system's");
         #[cfg(feature = "link-settings")]
         {
             let joined: JoinedWaits<Parks, Parks> = JoinedWaits::joined(Room, Room);
-            assert!(joined.parks_for_room(socket), "a socket beside its links");
-            assert!(!joined.parks_for_room(link), "the session's wake");
+            assert!(
+                joined.parks_for_room(socket, false),
+                "a socket beside its links"
+            );
+            assert!(!joined.parks_for_room(link, true), "no wake of its links");
         }
     }
 
@@ -2727,6 +2899,7 @@ mod tests {
         use crate::session_drive::StackWake;
 
         const WAKE: WaitOn = WaitOn::Wake(9);
+        const BELL: WaitOn = WaitOn::Wake(10);
         const SOCKET: WaitOn = WaitOn::Socket(3);
         const PROGRAM: WaitOn = WaitOn::AppLink(5);
 
@@ -2757,6 +2930,8 @@ mod tests {
             beside: Arc<Mutex<Option<Waker>>>,
             woken: Arc<Woken>,
             waited: Arc<AtomicUsize>,
+            /// How many times the bell it makes was rung.
+            rung: Arc<Woken>,
             makes_wake: bool,
             chains: bool,
             ready: bool,
@@ -2781,6 +2956,12 @@ mod tests {
                 Ok(self.makes_wake.then(|| StackWake {
                     on: WAKE,
                     waker: Waker::from(Arc::clone(&self.woken)),
+                }))
+            }
+            fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+                Ok(self.makes_wake.then(|| StackWake {
+                    on: BELL,
+                    waker: Waker::from(Arc::clone(&self.rung)),
                 }))
             }
             fn wake_beside(&self, waker: &Waker) -> bool {
@@ -2902,7 +3083,7 @@ mod tests {
             );
         }
 
-        /// The program's links keep the system's own waker beside theirs, and the session's wake is
+        /// The program's links keep a waker of the system's wake beside theirs, and the session's wake is
         /// the program's, which writes the system's through them; every wait over both, whichever
         /// path it takes, ends with the program's mark lowered (`LinkWaits::beside_waited`), so
         /// their next wake writes the system's again. A session over the system's sockets alone
@@ -2923,12 +3104,8 @@ mod tests {
                 .unwrap()
                 .clone()
                 .expect("the program's links keep a waker beside theirs");
-            let made = system
-                .wake()
-                .ok()
-                .flatten()
-                .expect("the system makes a wake");
-            assert!(beside.will_wake(&made.waker), "the system's own waker");
+            beside.wake_by_ref();
+            assert_eq!(system.woken.0.load(SeqCst), 1, "the system's own wake");
             let wake = waits.wake().ok().flatten().expect("the session's wake");
             assert_eq!(wake.on(), WAKE, "named by the system's wake");
             wake.wake();
@@ -2937,7 +3114,7 @@ mod tests {
                 1,
                 "written through the program's"
             );
-            assert_eq!(system.woken.0.load(SeqCst), 0, "not past it");
+            assert_eq!(system.woken.0.load(SeqCst), 1, "not past it");
             let lowered = || program.waited.load(SeqCst);
             assert_eq!(waits.wait_ready(&mut [LinkWait::input(PROGRAM)], 1_000), 0);
             assert_eq!(lowered(), 1, "after a wait over both");
@@ -2962,9 +3139,57 @@ mod tests {
             own.wake();
             assert_eq!(
                 system.woken.0.load(SeqCst),
-                2,
+                3,
                 "every wake of a session over the system's alone"
             );
+        }
+
+        /// A send's wait over both, which names the bell, parks on it and on the system's entries, with no
+        /// place lent to the session's wake, and answers what it found of them and not the bell. A wake of
+        /// the program's links rings the bell while such a send sleeps and at no other time, and the
+        /// system's wake at each. Turned red by a send's wait that parks on the session's wake
+        /// (`JoinedWaits::park`), by a bell among the found, and by a bell rung for no one.
+        #[test]
+        fn a_sends_wait_over_both_parks_on_its_bell_and_takes_no_wake_of_the_readers() {
+            /// The system's waits above, each of which a wake of the program's links comes beside.
+            struct Woken(Kept, Kept);
+            impl LinkWaits for Woken {
+                type Wake = StackWake;
+
+                fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+                    self.0.wait(on, timeout_us);
+                    let beside = self.1.beside.lock().unwrap().clone();
+                    beside.expect("kept beside the links").wake();
+                }
+                fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                    false
+                }
+                fn wake(&self) -> Result<Option<StackWake>, HeapRefused> {
+                    self.0.wake()
+                }
+                fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+                    self.0.bell()
+                }
+            }
+            let (system, program) = (system(), program());
+            let waits =
+                JoinedWaits::joined(Woken(system.clone(), program.clone()), program.clone());
+            let bell = waits.bell().ok().flatten().expect("the system's bell");
+            assert_eq!(bell.on, BELL);
+            let counts = || [&system.woken, &system.rung].map(|woken| woken.0.load(SeqCst));
+            let room = LinkWait::room(PROGRAM);
+            let (socket, rung) = (LinkWait::room(SOCKET), LinkWait::input(BELL));
+            let mut on = [socket, room, rung];
+            assert_eq!(waits.wait_ready(&mut on, 500_000), 1);
+            assert_eq!(on[0], socket, "the system's found");
+            assert!(on.contains(&room) && on.contains(&rung), "kept: {on:?}");
+            assert_eq!(system.told(), vec![(vec![socket, rung], 500_000)]);
+            assert_eq!(program.waited.load(SeqCst), 1, "the mark was lowered");
+            assert_eq!(counts(), [1, 1], "asleep for the program's link");
+            assert_eq!(waits.wait_ready(&mut [socket, rung], 500_000), 1);
+            assert_eq!(counts(), [2, 1], "asleep for the system's alone");
+            assert_eq!(waits.wait_ready(&mut [room], 500_000), 0);
+            assert_eq!(counts(), [3, 1], "the reader alone");
         }
 
         /// A link of the program's with what it waits for ends the wait before it parks; the
