@@ -4572,8 +4572,7 @@ fn what_a_callback_says_to_a_node_that_opened_anew_goes_behind_a_join() {
     });
 }
 
-/// A node that comes back, started again under its id or joined again, and whose first words a network
-/// drops for a while, with those said to it or alone, is known and heard soon after that: a session's
+/// A node that comes back, started again under its id, and whose first words a network drops for a while, with those said to it or alone, is known and heard soon after that: a session's
 /// matching listener stands matched, the node hears each value put, and each get is answered, whenever
 /// the others' beacons fall, whether the row of its life before stands, ends meanwhile or ended long
 /// before, and whether its port may have been another session's. A beacon alone would leave it unknown
@@ -4710,9 +4709,10 @@ fn comes_back_soon(dropped: &[&[(u8, u8)]]) {
     const KNOWN_MS: u64 = 400;
     const VALUE: &str = "demo/value";
     const ASKED: &str = "demo/asked";
-    /// How long the node is down before it starts again, or `None` for one that joins again: within
-    /// its lease, and so that the lease ends as its first words are dropped, or before.
-    const COMES: [Option<u64>; 4] = [None, Some(50), Some(LEASE_MS - 700), Some(LEASE_MS + 500)];
+    /// How long the node is down before it starts again: within its lease, and so that the lease ends as
+    /// its first words are dropped, or before. One that joins again in the session it had is none of
+    /// them: its JOIN goes on from the numbers it said, so no member that holds it tells it from a beat.
+    const COMES_MS: [u64; 3] = [50, LEASE_MS - 700, LEASE_MS + 500];
     let config = |member| {
         let mut config = member_config(member, GROUP).under(rejoined_after(100));
         config.groups[0].profile.join_interval_ms = JOIN_MS;
@@ -4741,15 +4741,15 @@ fn comes_back_soon(dropped: &[&[(u8, u8)]]) {
     };
     each_seed(|seed| {
         let mut wrong = Vec::new();
-        let of_ports = |(comes, dropped)| [false, true].map(|again| (comes, dropped, again));
-        for (comes, dropped, again) in (COMES.iter())
-            .flat_map(|comes| dropped.iter().map(move |dropped| (*comes, *dropped)))
+        let of_ports = |(down_ms, dropped)| [false, true].map(|again| (down_ms, dropped, again));
+        for (down_ms, dropped, again) in (COMES_MS.iter())
+            .flat_map(|down_ms| dropped.iter().map(move |dropped| (*down_ms, *dropped)))
             .flat_map(of_ports)
         {
             let _again = again.then(crate::engine::seams::ports_again);
             for past_beacon_ms in (0..JOIN_MS).step_by(500) {
                 let case = format!(
-                    "{comes:?}, {dropped:?}, again {again}, {past_beacon_ms}, seed {seed:#x}"
+                    "{down_ms}, {dropped:?}, again {again}, {past_beacon_ms}, seed {seed:#x}"
                 );
                 let turns = Turns::new(seed);
                 let network = Arc::new(Network::default());
@@ -4760,22 +4760,13 @@ fn comes_back_soon(dropped: &[&[(u8, u8)]]) {
                 let matches = watch_matching(&session, VALUE);
                 turns.for_ms(2 * JOIN_MS + past_beacon_ms);
                 assert_eq!(*matches.lock().unwrap(), [true], "CONTROL: {case}");
-                if let Some(down_ms) = comes {
-                    network.unheard.lock().unwrap().push((2, 1));
-                    SessionDrive::close(&*node);
-                    turns.for_ms(down_ms);
-                    *network.unheard.lock().unwrap() = dropped.to_vec();
-                    node = (turns.open_again(&network, 2, config(2))).expect("it joins again");
-                    heard.lock().unwrap().clear();
-                    hears(&node, &heard);
-                } else {
-                    *network.unheard.lock().unwrap() = dropped.to_vec();
-                    network.cut(2);
-                    while network.joins_of(2) == 1 {
-                        turns.turn_of(3, 1);
-                    }
-                    heard.lock().unwrap().clear();
-                }
+                network.unheard.lock().unwrap().push((2, 1));
+                SessionDrive::close(&*node);
+                turns.for_ms(down_ms);
+                *network.unheard.lock().unwrap() = dropped.to_vec();
+                node = (turns.open_again(&network, 2, config(2))).expect("it starts again");
+                heard.lock().unwrap().clear();
+                hears(&node, &heard);
                 let mut ask = QueryOptions::get();
                 ask.allowed_destination = Locality::Remote;
                 ask.timeout_ms = 300;

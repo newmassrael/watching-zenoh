@@ -7,9 +7,6 @@ behind it, then 50, 100, 200, 400 and 800 ms apart, and its tokens twice more. A
 port the host chose, as it does for every endpoint that names none, is at a new address each time it
 starts and has none to end: it sends no such Close. It says its first Join again 50, 150, 350, 750 and
 1,550 ms later all the same, as every session does, so a member that lost the first hears the session by the
-port the host chose, as it does for every endpoint that names none, is at a new address each time it
-starts and has none to end: it sends no such Close. It says its first Join again 50, 150, 350, 750 and
-1,550 ms later all the same, as every session does, so a member that lost the first hears the session by the
 next it gets and not at the next interval. The Join by which a session answers a member it met
 follows that rule too: it is said again 200, 600 and 1,400 ms later, one such run however many members are met,
 and the Join of a member the session knows is answered by none.
