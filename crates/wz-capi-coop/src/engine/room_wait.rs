@@ -334,7 +334,10 @@ impl<'w> From<Drops<'w>> for StateTurn<'w> {
     }
 }
 
-#[cfg(all(wz_state_turns, wz_holds_sends))]
+#[cfg(any(
+    all(feature = "gossip", not(wz_told_at_once)),
+    all(wz_tokens_first, wz_plans)
+))]
 impl StateTurn<'_> {
     /// Whether the take, and every other lock taken for the message, is waited for within a bound.
     const fn is_bounded(self) -> bool {
@@ -1035,7 +1038,7 @@ impl SendWait {
     /// dropped. Not one that goes on to the end of a chain begun, which nothing but the loss of its
     /// links ends.
     #[cfg(wz_state_turns)]
-    fn turn(&self) -> StateTurn<'_> {
+    pub(super) fn turn(&self) -> StateTurn<'_> {
         #[cfg(wz_session_turns)]
         {
             #[cfg(wz_promises)]
@@ -2376,7 +2379,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if fails {
             match legs {
                 _ if wait.is_of_a_set() => {}
-                Some((asked, no_room)) => self.note_went(asked, no_room, wait.told_lost()),
+                Some((asked, no_room)) => self.note_went(wait, asked, no_room),
                 None => self.note_last_end(),
             }
         }
@@ -2409,7 +2412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         while let Some(at) = of.next_from(from) {
             from = at.saturating_add(1);
-            let Some(cause) = self.lost_at(at) else {
+            let Some(cause) = self.lost_at(at, wait.turn()) else {
                 continue;
             };
             if told == 0 {
@@ -2428,12 +2431,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Note the links that went of those at the places `asked` a message of the calling thread's
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
     /// gone, or says that it takes no more, where others of them took the message or refused it; and
-    /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
+    /// one unknown where none does. The sends of the pass noted some of them as they failed
+    /// (`SendWait::told_lost`): those
     /// are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
-    fn note_went(&self, asked: &DroppedOn, no_room: &DroppedOn, mut told: usize) {
+    fn note_went(&self, wait: &SendWait, asked: &DroppedOn, no_room: &DroppedOn) {
+        let mut told = wait.told_lost();
         let next = |mut from: usize| loop {
             let at = asked.next_from(from)?;
             from = at.saturating_add(1);
@@ -2452,7 +2457,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let went = alone || self.link_went(at, asked);
             #[cfg(wz_dial_alone)]
             let went = alone;
-            let lost = self.lost_at(at);
+            let lost = self.lost_at(at, wait.turn());
             if went || lost.is_some() {
                 if told == 0 {
                     self.note_link_at(at, lost.unwrap_or(unknown));
@@ -2838,7 +2843,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session is closed, and where `turn` bounds the wait and another thread held the session for
     /// all of it, the legs then counted in the session's totals alone (`Self::count_kept_out`).
     #[cfg(all(wz_state_turns, feature = "link-facts"))]
-    fn live_to_count(&self, turn: StateTurn<'_>, lost: usize) -> Option<LiveCore<'_, L, C, Abi>> {
+    pub(super) fn live_to_count(
+        &self,
+        turn: StateTurn<'_>,
+        lost: usize,
+    ) -> Option<LiveCore<'_, L, C, Abi>> {
         #[cfg(not(wz_session_turns))]
         let _ = lost;
         match self.live_by(turn) {

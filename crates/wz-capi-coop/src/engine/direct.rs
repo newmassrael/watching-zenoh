@@ -31742,7 +31742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_waits)]
         if !refused.is_empty() {
             if self.program_drives() && !self.comes_back() {
-                return self.groups_refuse(put, drops.is_some(), sent, refused);
+                return self.groups_refuse(put, drops, sent, refused);
             }
             #[cfg(feature = "multicast-beside-unicast")]
             if let Some(beside) = beside.filter(|_| !self.waits_for_no_room()) {
@@ -31785,7 +31785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !behind.is_empty() {
             return self.groups_until_room(legs, sent, chain.get(), &behind, refused);
         }
-        self.count_groups_refused(sent.took, refused);
+        self.count_groups_refused(sent.took, refused, StateTurn::from(legs.drops));
         sent
     }
 
@@ -31799,13 +31799,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn groups_refuse(
         &self,
         put: &GroupPut<'_>,
-        droppable: bool,
+        drops: Drops<'_>,
         first: GroupsSent,
         refused: &mut DroppedOn,
     ) -> GroupsSent {
         #[cfg(not(wz_write_reports))]
         let _ = put;
-        let (why, settled) = if droppable {
+        let (why, settled) = if drops.is_some() {
             (FanoutError::HeldConduit, true)
         } else {
             (FanoutError::NoRoom, first.took)
@@ -31819,7 +31819,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "call-cause")]
             self.note_unsent_at(at, why);
         }
-        self.count_groups_refused(settled, refused);
+        self.count_groups_refused(settled, refused, StateTurn::from(drops));
         let mut sent = first;
         sent.and_row(leg);
         sent
@@ -31829,10 +31829,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where the put is `settled`: another link took it, or it may be dropped.
     #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
     #[inline(always)]
-    pub(super) fn count_groups_refused(&self, settled: bool, refused: &mut DroppedOn) {
+    pub(super) fn count_groups_refused(
+        &self,
+        settled: bool,
+        refused: &mut DroppedOn,
+        turn: StateTurn<'_>,
+    ) {
         if settled && !refused.is_empty() {
             #[cfg(feature = "link-facts")]
-            self.count_on_groups(refused);
+            self.count_on_groups(refused, turn);
+            #[cfg(not(feature = "link-facts"))]
+            let _ = turn;
             *refused = DroppedOn::none(0);
         }
     }
@@ -31845,17 +31852,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn count_on_groups(&self, refused: &DroppedOn) {
-        let Some(core) = self.live() else {
-            return;
+    pub(super) fn count_on_groups(&self, refused: &DroppedOn, turn: StateTurn<'_>) {
+        let groups = || {
+            let mut from = 0;
+            core::iter::from_fn(move || {
+                let at = refused.next_from(from)?;
+                from = at.saturating_add(1);
+                Some(at)
+            })
+            .filter(|at| {
+                let row = self.direct.get(*at);
+                row.is_some_and(|row| row.words.read.marks.kind() == RowKind::Group)
+            })
         };
-        let mut from = 0;
-        while let Some(at) = refused.next_from(from) {
-            from = at.saturating_add(1);
-            let row = self.direct.get(at);
-            if row.is_some_and(|row| row.words.read.marks.kind() == RowKind::Group) {
-                super::room_wait::count_missed_in(&core.0, at);
-            }
+        if let Some(core) = self.live_to_count(turn, groups().count()) {
+            groups().for_each(|at| super::room_wait::count_missed_in(&core.0, at));
         }
     }
 
@@ -31900,7 +31911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let ask = RoomAsk::Spent;
             let pass = GroupsPass::Waits(wait, Some(&last));
             let sent = self.groups_again(legs, ask, pass, first, &mut left, refused);
-            self.count_groups_refused(sent.took, refused);
+            self.count_groups_refused(sent.took, refused, wait.turn());
             return sent;
         }
         let mut kept = first;
@@ -31920,7 +31931,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }),
             |sent, _| sent,
         );
-        self.count_groups_refused(sent.took, refused);
+        self.count_groups_refused(sent.took, refused, wait.turn());
         if wait.lost() {
             sent.and_row(GroupsSent::row(Err(FanoutError::LinkLost), false));
         }
@@ -33093,12 +33104,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Why the link of the row at place `at` takes no more, where it does not: as the link itself
     /// says while it lies there, and as its row was told of it once it went. A write that met the
     /// loss, or the read that did, ends the wait for the link's room before the look that carries out
-    /// the link's end tells the row.
+    /// the link's end tells the row. The session is waited for as `turn` says, and the row alone is read
+    /// where it did not come.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
-    pub(super) fn lost_at(&self, at: usize) -> Option<wz_session_core::link::LinkCause> {
-        self.live()
+    pub(super) fn lost_at(
+        &self,
+        at: usize,
+        turn: StateTurn<'_>,
+    ) -> Option<wz_session_core::link::LinkCause> {
+        self.live_by(turn)
+            .ok()
             .and_then(|core| self.of_waited_link(&core.0, at, LinkActions::lost_for))
             .filter(|cause| cause.is_stated())
             .or_else(|| self.end_at(at))

@@ -1071,9 +1071,7 @@ fn main() {
     // says by what wait of the message's it may wait for the session (`StateTurn`).
     let counts_drops = set("CARGO_FEATURE_LINK_FACTS")
         && ((face_places && pushes) || (set("CARGO_FEATURE_GROUP") && (face_places || send_lock)));
-    if (send_waits && !one_link) || counts_refused || counts_drops {
-        println!("cargo:rustc-cfg=wz_state_turns");
-    }
+    let state_turns = (send_waits && !one_link) || counts_refused || counts_drops;
     // A put that goes on past a wait to faces no pass of that wait asked: those a gateway of its
     // region lets in meanwhile, and those the router sends itself. What the wait's links refused is
     // judged once these are done.
@@ -1415,6 +1413,9 @@ fn main() {
     let tokens_first = set("CARGO_FEATURE_LIVELINESS") && send_waits && !one_link && !told_at_once;
     if tokens_first {
         println!("cargo:rustc-cfg=wz_tokens_first");
+    }
+    if state_turns || (set("CARGO_FEATURE_GOSSIP") && !told_at_once) {
+        println!("cargo:rustc-cfg=wz_state_turns");
     }
     // A face's sends stand behind something its peer is told first (`Replays::sends_first_at`): the
     // tokens, or the topology list of a session that gossips.

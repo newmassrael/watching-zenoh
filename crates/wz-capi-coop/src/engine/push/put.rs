@@ -4995,7 +4995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
-            self.count_groups_refused(wait.took(), &mut refused);
+            self.count_groups_refused(wait.took(), &mut refused, wait.turn());
             return told(Answer::Through(keyexpr), wait.answer(groups.and(offered)));
         }
         // A group that failed answers the put, as the faces'
@@ -5008,13 +5008,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let beside = (&mut behind, &mut past);
             let faces = self.legs_beside_groups(Leg::Taken(leg), reached, wait, beside);
             let groups = wait.beside(behind.sent);
-            self.count_groups_refused(wait.took(), &mut past);
+            self.count_groups_refused(wait.took(), &mut past, wait.turn());
             let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
             return self.faces_told(droppable, wait, reached, keyexpr, sent);
         }
         let faces = self.legs_unheld(Leg::Taken(leg), reached, wait);
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
-        self.count_groups_refused(wait.took(), &mut refused);
+        self.count_groups_refused(wait.took(), &mut refused, wait.turn());
         let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
         self.faces_told(droppable, wait, reached, keyexpr, sent)
     }
@@ -6291,7 +6291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         #[cfg(feature = "group")]
-        self.count_on_groups(missed);
+        self.count_on_groups(missed, wait.turn());
         if !sent && !self.keeps_refused(true) {
             self.count_refused_on(wait, missed);
         }
