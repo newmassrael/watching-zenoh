@@ -6531,12 +6531,19 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
-            MessageLabel::Interest,
-        );
-        control(
             OutboundMessage::oam(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Oam,
+        );
+        // An interest waits for room, though the QoS it is handed says it may be dropped.
+        let interest =
+            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body));
+        assert_eq!(
+            interest.outbound,
+            Outbound::control(qos.with_congestion(CongestionControl::Block), true, none)
+        );
+        assert_eq!(
+            *interest.count.class(),
+            NetworkStatsClass::control(MessageLabel::Interest)
         );
         for message in [
             OutboundMessage::query(qos, true, none, data, crate::tx_buf::WireWriter::new(&body)),
