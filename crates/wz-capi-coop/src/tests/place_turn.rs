@@ -115,6 +115,11 @@ impl Linked {
                 policy
                     .select_held_publish_drop(drop)
                     .expect("the test build's domain holds every value");
+                // Nothing to a put to the links alone, which every put of [`put_of`] is.
+                #[cfg(feature = "local-subscriber")]
+                policy
+                    .select_local_subscriber(true.into())
+                    .expect("the test build's domain holds every value");
                 policy
             },
         );
@@ -775,6 +780,161 @@ mod searches {
         });
     }
 
+    /// `put` on this thread, while another takes the session of `listener` after the put passed
+    /// `points` and runs no more until it answered, or for a hundred milliseconds: whether this
+    /// thread stood back, how long the put took, and what it came to.
+    #[cfg(all(feature = "send-wait", wz_lays_puts))]
+    fn beside_a_holder<R>(
+        sim: &Sim,
+        listener: &IpEngine,
+        points: usize,
+        put: impl FnOnce() -> R,
+    ) -> (bool, u64, R) {
+        const STILL_MS: u64 = 100;
+        const MS_NS: u64 = 1_000_000;
+        let clock = sim.clock();
+        let answered = Parker::new();
+        scope(|threads| {
+            let holder = threads.spawn(|| {
+                listener.holding_as_a_step(|| {
+                    // The session's clock goes by as the host's does.
+                    for _ in 0..STILL_MS {
+                        if answered.park_timeout_ns(MS_NS) {
+                            break;
+                        }
+                        clock.advance_ms(1);
+                    }
+                });
+            });
+            stand_back_after(points, 0);
+            let from_ns = wz_host_sync::monotonic_ns();
+            let came_to = put();
+            let took_ns = wz_host_sync::monotonic_ns() - from_ns;
+            let stood = stood_back();
+            answered.unpark();
+            holder.join();
+            (stood, took_ns, came_to)
+        })
+    }
+
+    /// How a droppable put of the session's own may reach its subscribers.
+    #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
+    #[derive(Clone, Copy, Debug)]
+    enum OwnPut {
+        /// By options, of no publisher, to the links and the session's own.
+        Written,
+        /// By options, through a publisher's filter, to the links and the session's own.
+        Published,
+        /// By options, through a publisher's filter, to the session's own alone.
+        ToItsOwn,
+        /// As its publisher's plain way says, to the links alone, where the session has none of its own.
+        Bare,
+    }
+
+    /// One droppable put made as `way` says, beside a thread that takes the session after `points`
+    /// ([`beside_a_holder`]): whether the put's thread stood back, how long the put took, how many
+    /// heard it, and how many it was counted lost for.
+    #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
+    fn kept_from_its_own(points: usize, way: OwnPut) -> (bool, u64, usize, usize) {
+        use wz_capi_port::{FilteredPut, FilteredWrite};
+        use wz_session_core::publish_options::{QosLevels, WriteOwn};
+
+        in_one_order(move |sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.tx_queue.wait_before_drop_us = 10_000;
+            });
+            let listener: &IpEngine = &world.listener;
+            let own = (!matches!(way, OwnPut::Bare)).then(|| counting(listener, DOWN));
+            let opts = PublishOptions::put().with_congestion_control(CongestionControl::Drop);
+            let plain = opts.clone().plain_put_params().expect("a plain put");
+            let (_hold, filter) = super::super::plain_put::way_with(listener, DOWN, plain, |_| {
+                sim.turns_to_rest();
+            });
+            sim.turns_to_rest();
+            let put = || match way {
+                OwnPut::Written => FilteredPut::Sent(listener.publish_on_wire_all(
+                    DOWN,
+                    &WireKey::literal(),
+                    b"v",
+                    &opts,
+                )),
+                OwnPut::Published => {
+                    listener.publish_filtered(filter, b"v", FilteredWrite::Options(&opts))
+                }
+                OwnPut::ToItsOwn => listener.publish_filtered(
+                    filter,
+                    b"v",
+                    FilteredWrite::Options(&opts.clone().with_locality(Locality::SessionLocal)),
+                ),
+                OwnPut::Bare => listener.publish_filtered(
+                    filter,
+                    b"v",
+                    FilteredWrite::Bare(
+                        super::super::facts_of(QosLevels::of_plain(&plain)),
+                        WriteOwn::NONE,
+                    ),
+                ),
+            };
+            let (stood, took_ns, came_to) = beside_a_holder(sim, listener, points, put);
+            assert!(
+                matches!(came_to, FilteredPut::Sent(Ok(_))),
+                "{way:?} {points}: {came_to:?}"
+            );
+            let heard = world.heard(sim)[0] + own.map_or(0, |own| own.load(Ordering::SeqCst));
+            let lost = listener.messages_lost().expect("no call of the session's");
+            (
+                stood,
+                took_ns,
+                heard,
+                usize::try_from(lost).expect("a put is lost to two at most"),
+            )
+        })
+    }
+
+    /// A droppable put is answered within its one wait before a drop wherever another thread took the
+    /// session from it, whoever it is meant for: the session's own subscribers among them, and the links
+    /// whether its publisher's filter or none names it. Each it was meant for heard it, or it is counted
+    /// lost for that one, or once where nothing of it was decided. CONTROL: in some order it was heard
+    /// by all of them, and for the session's own in some it was not. Turned red by a take with no bound
+    /// before the calls of the session's own subscribers (`Session::hand_to_subscribers`), or by the
+    /// take that decides a put no link is sent (`Session::decide_in_turn`).
+    #[cfg(all(feature = "send-wait", feature = "local-subscriber", wz_lays_puts))]
+    #[test]
+    fn a_droppable_put_to_its_own_is_answered_in_its_wait_though_the_session_is_kept_from_it() {
+        /// The put's wait, a look, and the two turns of the clock a wait may end within.
+        const MOST_NS: u64 = 13_000_000;
+        let (mut late, mut told) = (Vec::new(), Vec::new());
+        for (way, meant) in [
+            (OwnPut::Written, 2),
+            (OwnPut::Published, 2),
+            (OwnPut::ToItsOwn, 1),
+            (OwnPut::Bare, 1),
+        ] {
+            let (mut whole, mut lost_some) = (false, false);
+            for points in 0.. {
+                let (stood, took_ns, heard, lost) = kept_from_its_own(points, way);
+                assert!(
+                    heard + lost == meant || (heard, lost) == (0, 1),
+                    "{way:?} {points}: {heard} heard, {lost} lost"
+                );
+                whole |= heard == meant;
+                lost_some |= lost > 0;
+                if took_ns > MOST_NS {
+                    late.push((way, points, took_ns / 1_000));
+                }
+                if !stood {
+                    break;
+                }
+            }
+            told.push((way, whole, lost_some));
+        }
+        assert!(late.is_empty(), "answered late (way, points, us): {late:?}");
+        for (way, whole, lost_some) in told {
+            let kept_from = lost_some || matches!(way, OwnPut::Bare);
+            assert!(whole && kept_from, "CONTROL: {way:?}: {whole} {lost_some}");
+        }
+    }
+
     /// What a run of [`a_droppable_put_is_answered_in_its_wait_wherever_the_session_is_kept_from_it`]
     /// came to: whether the put's thread stood back, how many points it passed where its world asked,
     /// how long the put took, what it was answered, and whether its client heard it.
@@ -790,8 +950,6 @@ mod searches {
         use super::super::sim::room_again;
 
         const WAIT_US: u64 = 10_000;
-        const STILL_MS: u64 = 100;
-        const MS_NS: u64 = 1_000_000;
         in_one_order(move |sim| {
             let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
                 config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
@@ -799,7 +957,6 @@ mod searches {
                 config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
             });
             let listener: &IpEngine = &world.listener;
-            let clock = sim.clock();
             let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
             let client = sim
                 .dialled_from(super::super::sim::host(3), port)
@@ -826,28 +983,7 @@ mod searches {
                 sim.turns_to_rest();
                 return (false, puts, 0, Ok(0), false);
             };
-            let answered = Parker::new();
-            let (stood, took_ns, own) = scope(|threads| {
-                let holder = threads.spawn(|| {
-                    listener.holding_as_a_step(|| {
-                        // The session's clock goes by as the host's does.
-                        for _ in 0..STILL_MS {
-                            if answered.park_timeout_ns(MS_NS) {
-                                break;
-                            }
-                            clock.advance_ms(1);
-                        }
-                    });
-                });
-                stand_back_after(points, 0);
-                let from_ns = wz_host_sync::monotonic_ns();
-                let own = droppable();
-                let took_ns = wz_host_sync::monotonic_ns() - from_ns;
-                let stood = stood_back();
-                answered.unpark();
-                holder.join();
-                (stood, took_ns, own)
-            });
+            let (stood, took_ns, own) = beside_a_holder(sim, listener, points, droppable);
             if ahead.is_some() {
                 room_again(client);
             }
