@@ -3181,13 +3181,13 @@ impl Unmet {
 
 /// A node of zenoh-pico whose first JOIN and declarations a network lost answers what a session asks
 /// its group, where another member stands, from an address the session holds no member at, and its next
-/// JOIN is an interval of 2,500 ms behind the first. Its frames have the session ask the group again, behind a JOIN of its own, and the
-/// node answers any Interest by a JOIN first: it is a member, and each get it is asked is answered, soon
-/// after its first frame, whenever the session's own beacon falls. The CONTROLs are that the session
-/// knows the other member alone before that frame, and how often one came well ahead of the node's next JOIN. Turned
-/// red by a frame of no member dropped with nothing asked (`MulticastDispatcher::admit_head_of`), or by
-/// an ask the group is not asked as no member owes one (`MulticastDispatcher::takes_ask`). Run under each
-/// seed of `SEEDS`.
+/// JOIN is an interval of 2,500 ms behind the first. Its frames have the session ask the group again,
+/// behind a JOIN of its own, and the node answers any Interest by a JOIN first: it is a member, and each
+/// get it is asked is answered, soon after its first frame, whenever the session's own beacon falls. The
+/// CONTROLs are that the session knows the other member alone before that frame, and how often one came
+/// well ahead of the node's next JOIN. Turned red by a frame of no member dropped with nothing asked
+/// (`MulticastDispatcher::admit_head_of`), or by an ask the group is not asked as no member owes one
+/// (`MulticastDispatcher::takes_ask`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
 #[test]
 fn a_node_whose_join_was_lost_is_drawn_out_by_the_frames_it_sends() {
@@ -3305,11 +3305,11 @@ fn is_drawn_out(was: Option<u8>) {
 /// Frames that come all the while from an address no member is at, or each from another, as of nodes the
 /// group refuses or of none, have a session ask its group a few times and then once in a lease at the
 /// most, each time behind one JOIN, however many the frames and the addresses; and eight members that hear
-/// them all ask no more than one of them would, as the others take its ask for theirs. Each ask has every
-/// member say what it declares. The CONTROL is that they ask at all, and that without such a frame none
-/// does. Turned red by an ask for each address or frame, by a pause that widens no further
-/// (`MulticastDispatcher::takes_ask`), or by an ask of another member's that leaves this one wanted
-/// (`MulticastDispatcher::takes_anothers`). Run under each seed of `SEEDS`.
+/// them all ask together no more than twice that, as the others take the first ask for theirs but for one
+/// that drew the same time. Each ask has every member say what it declares. The CONTROL is that they ask
+/// at all, and that without such a frame none does. Turned red by an ask for each address or frame, by a
+/// pause that widens no further (`MulticastDispatcher::takes_ask`), or by an ask of another member's that
+/// leaves this one wanted (`MulticastDispatcher::takes_anothers`). Run under each seed of `SEEDS`.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn frames_of_no_member_have_a_group_asked_once_in_a_lease_at_the_most() {
@@ -3366,7 +3366,7 @@ fn frames_of_no_member_have_a_group_asked_once_in_a_lease_at_the_most() {
             let most = if addresses == 0 {
                 0
             } else {
-                SOON + LEASES as usize
+                (SOON + LEASES as usize) * if count == 1 { 1 } else { 2 }
             };
             assert!(asks <= most, "{case}");
             assert!(joins <= most, "{case}");

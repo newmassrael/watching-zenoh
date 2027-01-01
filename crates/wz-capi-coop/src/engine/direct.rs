@@ -3298,6 +3298,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if group.notes.end_ask() {
             return;
         }
+        group.notes.join_for_unmet();
         // Until the JOIN it is owed leaves, the member may take nothing of this session.
         if group.notes.awaits_join() {
             group.notes.await_join(super::group::AWAITS_OWN_ASK);

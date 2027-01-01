@@ -7905,6 +7905,16 @@ impl<
         self.cells().count_reply_drop();
     }
 
+    /// Ask for the JOIN the ask of the group goes behind where it is for frames of no member
+    /// (`MulticastDispatcher::asks_unmet`): not while the next beacon is near, which their node hears as
+    /// soon, and one more would be taken for. Under the session's lock.
+    pub(super) fn join_for_unmet(&self) {
+        let asks = self.member_table().is_some_and(|table| table.asks_unmet());
+        if asks && self.cells().beacons_near() == 0 {
+            self.cells().ask_join();
+        }
+    }
+
     /// Note the last ask over where every member it waits for answered it
     /// (`MulticastDispatcher::ends_ask`), and whether it was. Under the session's lock.
     pub(super) fn end_ask(&self) -> bool {
