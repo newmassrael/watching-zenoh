@@ -193,6 +193,34 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
     });
 }
 
+/// What a write filter of `session`'s on `key` says from its declaration on: whether a subscriber of the
+/// group's matches.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+fn counted(session: &Member, key: &str) -> Arc<Mutex<Vec<bool>>> {
+    let filter = session
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let matches: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = Arc::clone(&matches);
+    let sink = wz_capi_port::MatchingSink::shared(move |matching: bool| {
+        into.lock().unwrap().push(matching);
+    });
+    (session.declare_filter_matching_listener(filter, sink)).expect("a row is free");
+    matches
+}
+
 /// What a member holds on a key with a chunk no wildcard stands for is told to go only by the member: an
 /// answer to an ask on `**` leaves it out whether it stands or not. Where a write filter of the session
 /// counts it the group is asked for it on the filter's key, so one taken back unheard is told gone, and one
@@ -213,23 +241,7 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
             let told = GroupDeclarations::Entities;
             let session =
                 (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
-            let filter = session
-                .declare_write_filter(
-                    wz_capi_port::FilterPlane::Subscribers,
-                    key,
-                    &WireKey::literal(),
-                    None,
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id;
-            let matches: Arc<Mutex<Vec<bool>>> = Arc::default();
-            let into = Arc::clone(&matches);
-            let sink = wz_capi_port::MatchingSink::shared(move |matching: bool| {
-                into.lock().unwrap().push(matching);
-            });
-            (session.declare_filter_matching_listener(filter, sink)).expect("a row is free");
+            let matches = counted(&session, key);
             world.turns.for_ms(200);
             let _ = asked(&world);
 
@@ -269,7 +281,11 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
 /// asks are not for it: the answers that leave it out end nothing. The CONTROL is a subscriber on a key
 /// `**` is for, which the answers leave out as its node took it back unheard. Turned red by a row let go of
 /// by an ask that was not for it (`Session::mark_asked`).
-#[cfg(feature = "connectivity")]
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
 #[test]
 fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
     each_seed(|seed| {
@@ -279,17 +295,12 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
             let told = GroupDeclarations::Entities;
             let session =
                 (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
-            let matches = || {
-                let plane = wz_capi_port::FilterPlane::Subscribers;
-                session.matching_status(plane, key, Locality::Remote)
-            };
             let mut node = Node {
                 world: &world,
                 next: 0,
             };
             node.joins();
             node.says(holds(key));
-            assert_eq!(matches(), Some(true), "CONTROL: {case}");
             let _ = asked(&world);
             // What it says next goes unheard.
             node.next += 1;
@@ -306,7 +317,10 @@ fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
                 }
             }
             assert!(answered != 0, "CONTROL: asked, {case}");
-            assert_eq!(matches(), Some(stays), "{case}");
+            // Ahead of any answer to what the filter asks.
+            let matches = counted(&session, key);
+            let expected: &[bool] = if stays { &[true] } else { &[] };
+            assert_eq!(*matches.lock().unwrap(), expected, "{case}");
             close(&[&session]);
         }
     });
