@@ -7858,7 +7858,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness-get"))]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -12236,7 +12236,7 @@ mod place_tests {
                 let again = row.tokens_ask(rest);
                 let others = [row.keys_ask(rest), row.tokens_ask(again), again, rest];
                 let turn = [&others[..], &on_keys].concat();
-                let told: std::collections::BTreeSet<_> = turn.iter().collect();
+                let told: alloc::collections::BTreeSet<_> = turn.iter().collect();
                 assert_eq!(told.len(), turn.len(), "{turn:#x?}");
                 assert!(turn.iter().all(|id| is_group_ask((*id).into())));
                 for (at, id) in on_keys.into_iter().enumerate() {
