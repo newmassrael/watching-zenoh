@@ -6922,9 +6922,13 @@ const NAMED_WAITS: usize = 8;
 
 /// What a send that waits for its links' room names in one sleep, in the sending thread's own frame.
 #[cfg(wz_behind_waiters)]
-pub(crate) type NamedWaits = wz_session_core::bounded::BoundedVec<
+pub(crate) type NamedWaits = WaitsOf<NAMED_WAITS>;
+
+/// What one sleep names, `N` at most, in the frame of the thread that sleeps.
+#[cfg(any(wz_behind_waiters, feature = "group", wz_window_waits))]
+pub(crate) type WaitsOf<const N: usize> = wz_session_core::bounded::BoundedVec<
     wz_runtime_coop::session_drive::LinkWait,
-    NAMED_WAITS,
+    N,
     wz_session_core::bounded::Static,
 >;
 
@@ -7487,7 +7491,8 @@ impl<W: LinkWaits> LinkRooms<W> {
             rooms.asleep = rooms.asleep.saturating_sub(1);
             return slept(&rooms);
         }
-        self.sleep_in_stack(rooms, on, bound_us)
+        let bell = self.bell_beside(on);
+        self.sleep_in_stack(rooms, on, bell, bound_us)
     }
 
     /// Whether the bell is for a send the last ring is still to wake, the table's or the stack's own.
@@ -7499,23 +7504,30 @@ impl<W: LinkWaits> LinkRooms<W> {
             && (rooms.in_stack.owes_a_ring() || self.waits.bell_owed() == Some(true))
     }
 
-    /// The sleep of [`Self::sleep`] on what `on` names, one at least, in the stack's waits beside the
-    /// bell, `bound_us` at most, and a look where the stack has none: counted among those the bell wakes
+    /// Name the bell beside what `on` names: whether the stack has one and `on` had a place for it.
+    #[cfg(wz_behind_waiters)]
+    fn bell_beside<const N: usize>(&self, on: &mut WaitsOf<N>) -> bool {
+        self.bell.as_ref().is_some_and(|bell| {
+            let on_bell = wz_runtime_coop::session_drive::SessionWake::on(bell);
+            on.push(wz_runtime_coop::session_drive::LinkWait::input(on_bell))
+                .is_ok()
+        })
+    }
+
+    /// The sleep of [`Self::sleep`] on what `on` names, one at least and the bell where `bell`
+    /// ([`Self::bell_beside`]), in the stack's waits, `bound_us` at most, and a look where it names
+    /// none: counted among those the bell wakes
     /// from before the table, `rooms`, is let go of.
     #[cfg(wz_behind_waiters)]
     fn sleep_in_stack(
         &self,
         mut rooms: MutexGuard<'_, RoomTable>,
-        on: &mut NamedWaits,
+        on: &mut [wz_runtime_coop::session_drive::LinkWait],
+        bell: bool,
         bound_us: u64,
     ) -> Slept {
         let rings = rooms.in_stack.sleeps();
         drop(rooms);
-        let bell = self.bell.as_ref().is_some_and(|bell| {
-            let on_bell = wz_runtime_coop::session_drive::SessionWake::on(bell);
-            on.push(wz_runtime_coop::session_drive::LinkWait::input(on_bell))
-                .is_ok()
-        });
         let bound_us = if bell {
             bound_us
         } else {
@@ -7547,14 +7559,20 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// The wait of a close for the room of what `on` names, one at least, `bound_us` at most, beside the
     /// session's reader as a send's: whether it came or the table rang meanwhile. No send sleeps past
     /// [`Self::close`], and this does.
-    #[cfg(all(wz_behind_waiters, feature = "group"))]
-    pub(crate) fn rest_in_stack(&self, on: &mut NamedWaits, bound_us: u64) -> bool {
-        self.sleep_in_stack(lock(&self.rooms), on, bound_us).moved
+    #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
+    pub(crate) fn rest_in_stack<const N: usize>(&self, on: &mut WaitsOf<N>, bound_us: u64) -> bool {
+        let bell = self.bell_beside(on);
+        self.sleep_in_stack(lock(&self.rooms), on, bell, bound_us)
+            .moved
     }
 
     /// Whether a wait on what a send or a close names takes nothing the session's reader is woken by: it
     /// names the bell, or no other thread reads (`LinkWaits::parks_for_room`).
-    #[cfg(any(feature = "group", all(wz_behind_waiters, wz_runtime_link_owes)))]
+    #[cfg(any(
+        feature = "group",
+        wz_window_waits,
+        all(wz_behind_waiters, wz_runtime_link_owes)
+    ))]
     pub(crate) fn waits_apart(&self) -> bool {
         #[cfg(wz_behind_waiters)]
         let apart = self.bell.is_some();
@@ -7564,7 +7582,11 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// Whether a sleep on the room of `on` lasts until it comes (`LinkWaits::parks_for_room`).
-    #[cfg(any(feature = "group", all(wz_behind_waiters, wz_runtime_link_owes)))]
+    #[cfg(any(
+        feature = "group",
+        wz_window_waits,
+        all(wz_behind_waiters, wz_runtime_link_owes)
+    ))]
     pub(crate) fn parks_for_room(&self, on: WaitOn) -> bool {
         self.waits.parks_for_room(on, self.waits_apart())
     }
@@ -33295,16 +33317,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// takes now: its socket, held by `held` from this look, made under the session's lock, to the
     /// wait's end, so the socket a sleep names is that link's until then. `Unnamed` where the socket
     /// cannot be held.
-    #[cfg(all(feature = "threads", wz_window_waits))]
+    #[cfg(wz_window_waits)]
     fn room_named(
         &self,
         core: &EngineState<L, C, Abi>,
         at: usize,
-        held: &mut HeldLinks<'_, Self>,
+        #[cfg(feature = "threads")] held: &mut HeldLinks<'_, Self>,
     ) -> wz_runtime_coop::faces::RoomOwed {
         use wz_runtime_coop::faces::{FaceWire, LinkWire, RoomOwed};
         let link = core.faces.face(at).and_then(|face| face.link.wire());
         match link.map_or(RoomOwed::Unnamed, |link| link.room_owed()) {
+            #[cfg(feature = "threads")]
             RoomOwed::On(on)
                 if is_given_again(on)
                     && !(self.rooms.waits().waits_for_room(on) && held.hold(at)) =>
