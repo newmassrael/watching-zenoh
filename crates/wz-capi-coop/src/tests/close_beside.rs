@@ -199,7 +199,8 @@ fn the_first_to_close_waits_for_no_peer_and_the_others_steps_read_it_out() {
 /// A close made while another session is open tells what it left once that session's steps read its
 /// peer out, and before that only that a link of it is still to be let go of. CONTROL: the stream stands
 /// as the close returns. Turned red by a report that takes the standing link for gone
-/// (`Session::close_report`).
+/// (`Session::close_report`), or by a count of the subscriber, whose row goes before the link, as a
+/// message its peer was owed (`Session::count_untold_links`).
 #[cfg(feature = "link-facts")]
 #[test]
 fn a_close_beside_an_open_session_reports_once_that_one_read_its_peer_out() {
@@ -209,6 +210,7 @@ fn a_close_beside_an_open_session_reports_once_that_one_read_its_peer_out() {
         sim.close_as_tcp();
         let listener = listener(&sim);
         let dialler = dialled(&sim, &listener, AnyMemory::of(&AllocatorMemory));
+        let _heard = heard_by(&dialler);
         put(&dialler);
         put(&listener);
         assert_eq!(dialler.close_report(), CloseReport::Stands, "{seed:#x}");

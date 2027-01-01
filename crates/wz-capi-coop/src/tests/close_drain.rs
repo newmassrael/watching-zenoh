@@ -159,7 +159,9 @@ fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
 /// call that closed it. What the close left is not known in that call, and is once the read returned.
 /// Turned red by a read that lets a closed link go with its peer unread, whose
 /// drop counts each wait as what it asked for (`Session::read_ends`): it lets go in a tenth of the
-/// linger; and by a report that takes a link not let go of for none (`Session::close_report`).
+/// linger; and by a report that takes a link not let go of for none (`Session::close_report`), or counts
+/// the subscriber let go of before its link as a message the peer was owed
+/// (`Session::count_untold_links`).
 #[test]
 fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
     use std::sync::{Arc, Mutex};

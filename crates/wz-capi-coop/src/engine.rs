@@ -10614,6 +10614,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// on (`EngineState::left_by_the_close`).
     #[cfg(feature = "link-facts")]
     left_said: bool,
+    /// Whether the close counted what the links that stand past it were not told of the declarations
+    /// (`Session::count_untold_links`), whose rows it lets go of from then on with no peer told.
+    #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+    untold_counted: bool,
     /// Whether a walk that lets a closed session's rows go sleeps on the session's wake, or was
     /// woken off it and has not told the others yet: they wait on `Session::changed` meanwhile
     /// (`Session::wait_for_a_holder`).
@@ -21151,6 +21155,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at).engine.released));
             #[cfg(feature = "link-facts")]
             left_empty(addr_of_mut!((*at).engine.left_said));
+            #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+            left_empty(addr_of_mut!((*at).engine.untold_counted));
             #[cfg(all(wz_leaders, wz_close_waits_place))]
             left_empty(addr_of_mut!((*at).engine.walk_led));
             left_empty(addr_of_mut!((*at).engine.lives));
@@ -21333,6 +21339,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         released: _,
                         #[cfg(feature = "link-facts")]
                             left_said: _,
+                        #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+                            untold_counted: _,
                         #[cfg(all(wz_leaders, wz_close_waits_place))]
                             walk_led: _,
                         links_so_far: _,
@@ -27478,6 +27486,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // the rows'.
     #[inline(never)]
     fn let_go_of_rows(&self, joins: bool) {
+        #[cfg(all(feature = "link-facts", not(wz_told_at_once)))]
+        self.count_untold_links();
         #[cfg(feature = "ticker")]
         self.let_go_of_jobs();
         loop {
