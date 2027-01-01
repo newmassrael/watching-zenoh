@@ -1474,6 +1474,7 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
 /// ([`MulticastDispatcher::owe_kinds`]), the bits of `crate::interest_build::InterestKinds`. A word
 /// shared for writes, as the member's debt is; zero in a row no member holds.
 #[cfg(feature = "interest-answer")]
+#[derive(Default)]
 struct Untold(SharedBits);
 
 #[cfg(feature = "interest-answer")]
@@ -2118,6 +2119,7 @@ enum Owes {
 /// What the table notes of the member in a row, where the row's id and role leave room for it
 /// (`crate::peer_row::PeerCommon::noted`): a field of the row's own would take each of its rows a word
 /// more.
+#[derive(Default)]
 struct MemberNotes {
     /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
     /// heard by then where that JOIN came behind it ([`NodeDebt::began_again`]): its low bits, which
@@ -2136,18 +2138,6 @@ const _: () = assert!(
     core::mem::size_of::<MemberNotes>() <= 6 && core::mem::align_of::<MemberNotes>() <= 2,
     "what the table notes of a member takes its row bytes of its own"
 );
-
-impl Default for MemberNotes {
-    fn default() -> Self {
-        Self {
-            stated: [0; 4],
-            #[cfg(feature = "group-key-form")]
-            list: PeerList::free(),
-            #[cfg(feature = "interest-answer")]
-            untold: Untold::none(),
-        }
-    }
-}
 
 impl MemberNotes {
     fn stated(&self) -> u32 {

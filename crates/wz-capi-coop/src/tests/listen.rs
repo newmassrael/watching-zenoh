@@ -4180,7 +4180,8 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 /// `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    not(wz_lays_puts)
 ))]
 #[test]
 fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() {
@@ -4303,7 +4304,8 @@ fn two_face_listener_dropping(
 /// Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole)
+    all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole),
+    not(wz_lays_puts)
 ))]
 #[test]
 fn under_every_face_a_listeners_put_spent_on_its_first_face_reaches_no_face() {
@@ -5098,6 +5100,94 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
     });
 }
 
+/// A droppable put of a listener with two clients that finds a face's send place held by another sender,
+/// and waits for no turn there, is laid for whoever takes the place next, whatever `held-publish-drop`
+/// says: its caller is answered as sent after one take of the session, no link counts it lost, and each
+/// client hears it once, the held one once the place is let go of.
+/// The places are held by the test's own threads, as sends hold them, and the put is made inside the test
+/// thread's hold barred from a wait on a face (`NoFaceWait`). Turned red by a put dropped at a held
+/// place (`Session::face_leg`), by one laid that no thread sends (`Session::send_owed_places`), or by one
+/// whose laying takes the session.
+#[cfg(all(
+    feature = "push",
+    feature = "link-facts",
+    all(debug_assertions, feature = "std", wz_face_places),
+    wz_lays_puts
+))]
+#[test]
+fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to_take_it() {
+    use std::sync::Barrier;
+    use wz_session_core::policy::HeldPublishDrop;
+
+    let drops = [
+        HeldPublishDrop::HeldFaces,
+        #[cfg(wz_drops_whole)]
+        HeldPublishDrop::EveryFace,
+    ];
+    for (drop, both) in drops
+        .iter()
+        .flat_map(|drop| [(*drop, false), (*drop, true)])
+    {
+        each_seed(|seed| {
+            let case = format!("{drop:?}, both faces held: {both}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = two_face_listener_dropping(&sim, drop, no_wait_for_a_turn);
+            let first = world_client(&sim, &endpoint, 3, 0xc1);
+            let second = world_client(&sim, &endpoint, 4, 0xc2);
+            let heard = [
+                counting(&first, "demo/laid/**"),
+                counting(&second, "demo/laid/**"),
+            ];
+            sim.turns_until("both faces", || listener.faces_up() == 2);
+            sim.turns_to_rest();
+            let session: &IpEngine = &listener;
+            // The put's answer and how often it took the session.
+            let publish = || {
+                let before = session.takes.core.load(Ordering::SeqCst);
+                let sent = session.publish_on_wire_all(
+                    "demo/laid/x",
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                (sent, session.takes.core.load(Ordering::SeqCst) - before)
+            };
+            // No thread holds two places: the second is held by a thread of the test's own.
+            let (held, done) = (Barrier::new(2), Barrier::new(2));
+            let told = std::thread::scope(|scope| {
+                let holder = scope.spawn(|| {
+                    let waits = || {
+                        held.wait();
+                        done.wait();
+                    };
+                    if both {
+                        session.holding_the_send_place_of(1, waits)
+                    } else {
+                        waits();
+                        Some(())
+                    }
+                });
+                held.wait();
+                let told = session.holding_the_send_place_of(0, publish);
+                done.wait();
+                holder
+                    .join()
+                    .expect("the holder returns")
+                    .expect("the second client's face holds its link at the second place");
+                told
+            });
+            assert_eq!(told, Some((Ok(0), 1)), "{case}");
+            sim.turns_to_rest();
+            let heard_each = [0, 1].map(|at: usize| heard[at].load(Ordering::SeqCst));
+            assert_eq!(heard_each, [1, 1], "each client once: {case}");
+            let counts = wz_capi_port::SessionApi::session_link_counts(session);
+            assert_eq!(counts.messages_lost_this_life, 0, "{case}");
+        });
+    }
+}
+
 /// A droppable put of a listener with two clients made while another sender holds both faces'
 /// send places is dropped on each under `held-publish-drop = held-faces`, counted lost on each link,
 /// and goes on as sent, as zenoh-pico's peer answers a put none of its peers took: neither client
@@ -5108,7 +5198,8 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
 /// seed of `SEEDS`, every session handed to the world.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    not(wz_lays_puts)
 ))]
 #[test]
 fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
