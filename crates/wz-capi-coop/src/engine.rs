@@ -4930,7 +4930,11 @@ pub(crate) struct Takes {
     /// held, each counted before it waits for its turn there or is answered by the place's holder
     /// (`direct::Session::place_in_turn`, `direct::Session::behind_held_place`), and those that found
     /// the session's send lock held and waited for their turn on it (`Session::send_to_publish`).
-    #[cfg(any(wz_place_turns, wz_lock_turns))]
+    #[cfg(any(
+        wz_place_turns,
+        wz_lock_turns,
+        all(wz_held_waits, any(wz_lock_held_in_room_wait, wz_one_lock))
+    ))]
     pub(crate) puts_found_held: core::sync::atomic::AtomicUsize,
     /// What the turns of droppable publishes on the send places they found held were given to wait, in
     /// microseconds, all of them together (`direct::Session::place_in_turn`).

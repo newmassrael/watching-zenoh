@@ -147,6 +147,53 @@ const GROUP_BATCH: usize = 2_048;
 /// A payload that fills most of a frame of its own: two do not share a datagram.
 const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
 
+/// A droppable put to a full group and a full link beside it, sent on each under the lock they share,
+/// waits `wait_before_drop` in all. CONTROL: one the full link alone holds up waits as long. Turned red
+/// by a wait for the link that begins as the group's ends (`Session::left_for_a_group`,
+/// `Session::write_lane`).
+#[cfg(all(
+    wz_one_send_place,
+    feature = "push",
+    feature = "listen",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_droppable_put_has_one_wait_for_a_full_group_and_a_full_link() {
+    /// More puts than a link keeps of its own before one waits.
+    const MOST: usize = 4_096;
+    let one_wait = DROP_WAIT..=DROP_WAIT + LOOKS;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let to = SocketAddr::new(SESSION_HOST, 7447);
+        let listens = |config: &mut crate::tests::Stated| {
+            config.lease_ms = 60_000;
+            config.tx_queue.expiry_keeps_session = true;
+            config.set_listen(vec![format!("tcp/{to}")]);
+        };
+        let member = filling_member_of(&sim, listens, |_| {});
+        let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let catch_all = crate::tests::CatchAll::None;
+        let whatami = wz_session_core::WhatAmI::Client;
+        let peer = sim.dialler().tcp(host, to, 0xc1, whatami, catch_all);
+        sim.reads_until(&member, "the peer's link", || {
+            peer.established() && member.faces_up() == 1
+        });
+        sim.withhold_room(sim.dialled_from(host, to).expect("the peer dialled"));
+        // A wait nothing ends spends the world's clock, as a host's does.
+        sim.spend_idle_waits();
+        let waited_us = || answer_with(&sim, &member, CongestionControl::Drop).1;
+        let alone = (0..MOST).map(|_| waited_us()).find(|&us| us != 0);
+        assert!(
+            alone.is_some_and(|us| one_wait.contains(&us)),
+            "CONTROL: {alone:?}"
+        );
+        sim.fill_group_for(GROUP_AT, FULL_FOR);
+        let both = waited_us();
+        assert!(one_wait.contains(&both), "held {both} us (seed {seed:#x})");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
 /// build whose links count none.
 pub(super) fn counted(drops: usize) -> Option<usize> {

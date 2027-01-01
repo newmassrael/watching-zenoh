@@ -9007,6 +9007,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     core: core::mem::ManuallyDrop::new(guard),
                 }));
             }
+            #[cfg(all(test, wz_held_waits, wz_one_lock))]
+            self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
             // A read of a run of declarations waits on no face, and lets go for a thread asleep on
             // the lock alone: a publish that tried again would try for as long as the run lasts.
             #[cfg(all(feature = "threads", feature = "tx-held-wait"))]
@@ -9128,6 +9130,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(send) = send {
                 return ToPublish::Live(send);
             }
+            #[cfg(all(test, wz_held_waits))]
+            self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
             let room = self.rooms.for_held(
                 self.held_drop,
                 self.holder(),
