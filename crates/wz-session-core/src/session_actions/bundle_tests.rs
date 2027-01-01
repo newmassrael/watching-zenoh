@@ -18365,7 +18365,6 @@ mod room_ask {
             if self.room.load(Ordering::SeqCst) || free_frame {
                 RoomAnswer::at_once(LinkRoom::Free)
             } else if self.frees_on_wait && wait.wait_us() > 0 {
-                self.untaken.store(false, Ordering::SeqCst);
                 RoomAnswer {
                     room: LinkRoom::Free,
                     waited_us: 1,
@@ -18423,6 +18422,15 @@ mod room_ask {
         }
 
         fn tx_slot_abort(&self, _slot: TxSlot) {}
+
+        /// Where `frees_on_wait`, the hand-over of a frame let wait finds the room that came meanwhile.
+        #[cfg(wz_batches_wait)]
+        fn let_wait(&self, wait_us: u64) -> Option<u64> {
+            if self.frees_on_wait && wait_us > 0 {
+                self.untaken.store(false, Ordering::SeqCst);
+            }
+            None
+        }
     }
 
     /// An established session over `link`.
