@@ -3948,7 +3948,10 @@ pub struct Session<
     /// Apart from the session's lock, so that a step on a session no link of which is up takes
     /// it not once; written before the step reads which faces are up, under that lock, so a link
     /// either is among them or is brought up after the write and reads it.
-    batching: AtomicBool,
+    ///
+    /// [`WINDOW_OPEN`] while it is, and `WINDOW_LEFT` from a step that waited for no room, whose links
+    /// hold some of it open or closed, until the next start or stop.
+    batching: AtomicU8,
     /// Whether a liveliness subscriber was declared in a session told its own tokens
     /// (`CoopConfig::liveliness_to_self`): until one is, no token of the session's own is looked at
     /// for who hears it. Written under the session's lock, and read under it or past a hold of it
@@ -12959,14 +12962,16 @@ impl BatchSteps {
     }
 
     /// The step's wait is over: a window that still holds what it held took it, late and not lost.
+    /// Whether one does.
     #[cfg(wz_windows_wait)]
-    fn takes_kept(&self) {
+    fn takes_kept(&self) -> bool {
         let kept = self
             .drops
             .get()
             .len()
             .saturating_add(self.blocks.get().len());
         self.took.set(self.took.get().saturating_add(kept));
+        kept != 0
     }
 
     /// The pass at hand leaves what the window at place `at` holds to the next.
@@ -13033,6 +13038,12 @@ struct WindowOwes {
     #[cfg(any(wz_face_places, wz_send_lock))]
     at: usize,
 }
+
+/// The program's batch window is open (`Session::batching`).
+const WINDOW_OPEN: u8 = 1;
+/// A step of it left some of what it held with the links, for want of room (`Session::batching`).
+#[cfg(wz_windows_wait)]
+const WINDOW_LEFT: u8 = 2;
 
 /// What `step` leaves the program's batch window as: open after a start, closed after a stop,
 /// and as it stood after a flush (`None`).
@@ -21803,7 +21814,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
-            addr_of_mut!((*at).batching).write(AtomicBool::new(false));
+            addr_of_mut!((*at).batching).write(AtomicU8::new(0));
             #[cfg(feature = "liveliness-to-self")]
             addr_of_mut!((*at).hears_own).write(AtomicBool::new(false));
             addr_of_mut!((*at).rooms).write(rooms);
@@ -33527,7 +33538,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// start found it open, so of two starts at once one is told it opened it.
     #[inline(always)]
     fn word_window(&self, step: BatchStep) -> bool {
-        window_open(step).is_some_and(|open| self.batching.swap(open, Ordering::SeqCst) && open)
+        window_open(step).is_some_and(|open| {
+            let word = if open { WINDOW_OPEN } else { 0 };
+            self.batching.swap(word, Ordering::SeqCst) & word != 0
+        })
     }
 
     /// Whether a batch door's step that no link or group took was made on a session with no
@@ -33544,7 +33558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         if step == BatchStep::Start {
-            self.batching.store(false, Ordering::SeqCst);
+            self.batching.store(0, Ordering::SeqCst);
         }
         true
     }
@@ -33708,7 +33722,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 |(), _| (),
             );
         }
-        steps.takes_kept();
+        if steps.takes_kept() {
+            self.batching.fetch_or(WINDOW_LEFT, Ordering::SeqCst);
+        }
     }
 
     /// Whether a droppable message a link of the session dropped is told its caller
@@ -33745,10 +33761,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the close's time: what it holds was answered as sent, and waits for its links' room as a stop's
     /// does, while the read task still makes that room. What is left of the time then.
     ///
-    /// Made where the window is closed too: what a stop that waited for no room left is held still.
+    /// Made where the window is closed and a stop that waited for no room left some of it held; a session
+    /// with none waits for no send's place here.
     // Out of line: what a step of the windows notes would lie under all the close does after it.
     #[inline(never)]
     fn end_batching(&self, left_us: u64) -> u64 {
+        if self.batching.load(Ordering::SeqCst) == 0 {
+            return left_us;
+        }
         let began_us = self.read_out_clock_us();
         let _ = self.window_step(Some(BatchStep::Stop), left_us);
         left_us.saturating_sub(self.read_out_clock_us().saturating_sub(began_us))

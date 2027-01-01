@@ -25333,7 +25333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Session::window_step`): the fence here, after the link was placed and its
         // session established, has the step find the link or this read find its word.
         crate::atomic::fence(Ordering::SeqCst);
-        if self.batching.load(Ordering::SeqCst) {
+        if self.batching.load(Ordering::SeqCst) & super::WINDOW_OPEN != 0 {
             // A start opens the window and sends nothing, so it has no loss to answer.
             let _ = actions.batch_start();
         }
