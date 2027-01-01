@@ -604,6 +604,12 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
+    /// Whether it is a snapshot that stands.
+    #[cfg(feature = "session-multicast")]
+    pub(super) fn stands_as_snapshot(&self) -> bool {
+        self.is_of(GetKind::Snapshot) && self.fate() == GetFate::Standing
+    }
+
     /// Whether the face at place `at` owes the get a Final, and where a group's member is named by the
     /// tag `sender` (0 for a link's peer), whether that member may be one that does
     /// (`crate::get_legs::LegColumn::member_owes`).

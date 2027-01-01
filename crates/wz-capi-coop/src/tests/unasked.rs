@@ -592,6 +592,10 @@ fn a_long_request_its_get_ended_before_holds_no_message_after_it() {
             (u64::from(SHORT_MS) * 1_000..WAIT_US).contains(&took_us),
             "seed {seed:#x}: CONTROL: it waited to its deadline, {took_us} us"
         );
+        assert!(
+            !world.engine.keeps_chain_of(&|sender| sender != 0),
+            "seed {seed:#x}: a link keeps the request's chain for the get that ended"
+        );
         sim.give_room(slow);
         let from_us = sim.clock().now_us();
         let (issued, told) = Asks::Get.ask(&world.engine);

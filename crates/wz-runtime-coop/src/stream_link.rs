@@ -15608,6 +15608,18 @@ mod tests {
             (actions, held)
         }
 
+        /// [`established`], whose link carried a message of its program's: what its close waits for the
+        /// peer to read. One that carried none is let go of with its peer unread
+        /// (`SessionLinkActions::tell_link_end`).
+        #[cfg(feature = "codec-close")]
+        fn carried(link: crate::link_cells::CellRc<Heap>, runtime: &CoopRuntime<Stopped>) -> Owned {
+            let (actions, held) = established(link, runtime);
+            actions
+                .send_push_literal_qos("home/carried", b"C", true, Priority::Data)
+                .expect("a stream with room takes it");
+            (actions, held)
+        }
+
         /// The stream is told the most one frame of its session's negotiated batch takes once the
         /// session is established, the batch behind its length, which the batch counts: what a
         /// stream that holds what its peer has not taken answers room by. CONTROL: nothing is
@@ -16292,7 +16304,7 @@ mod tests {
             const LEASE_US: u64 = LEASE_MS * 1_000;
             for counted in [false, true] {
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = established(trying_link(), &runtime);
+                let (actions, held) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 wz_session_core::link::BoxedLinkDriver::set_lease(&*link, LEASE_MS);
@@ -16595,7 +16607,7 @@ mod tests {
         fn a_close_reads_its_peer_to_its_end_before_it_lets_go() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
@@ -16651,7 +16663,7 @@ mod tests {
         fn a_close_whose_peer_never_ends_lets_go_at_its_linger() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
@@ -16695,7 +16707,7 @@ mod tests {
         fn a_close_reads_a_slow_peer_to_its_end_past_the_keep_alive_interval() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
@@ -16745,7 +16757,7 @@ mod tests {
         fn an_ended_links_drop_waits_for_its_peers_end_for_its_linger() {
             use crate::session_drive::SessionDatagramLink;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             let (waits, reads) = (pipe(&link).waits.clone(), pipe(&link).reads.clone());
@@ -16785,6 +16797,36 @@ mod tests {
             quiet_us
         }
 
+        /// A link told that its close listens for nothing of its peer ends once the peer's stack has every
+        /// byte, whatever lease the peer said. CONTROL: one told nothing listens for the lease. Turned red
+        /// by a close that listens to either alike (`StreamState::listen_no_more`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_told_to_listen_no_more_ends_once_its_peers_stack_has_every_byte() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            for listens in [true, false] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = carried(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                let leased_us = leased_us(&link, &actions);
+                if !listens {
+                    wz_session_core::link::BoxedLinkDriver::listen_no_more(&*link);
+                }
+                pipe(&link).acknowledged.set(true);
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let _ = link.close_turn(5);
+                let turn = if listens {
+                    CloseTurn::Reads {
+                        due_us: 5 + leased_us,
+                    }
+                } else {
+                    CloseTurn::Ended
+                };
+                assert_eq!(link.read_out_turn(5), turn, "listens: {listens}");
+            }
+        }
+
         /// A peer that never ends its stream holds the close, once its stack has every byte, for the
         /// lease it said and no longer: the reader's turn at that length lets go,
         /// the link ended in order. While the stack holds bytes for it the length does not begin, and
@@ -16797,7 +16839,7 @@ mod tests {
         fn a_close_lets_go_of_a_peer_that_was_silent_for_its_lease() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             let leased_us = leased_us(&link, &actions);
@@ -16846,7 +16888,7 @@ mod tests {
             ] {
                 let case = std::format!("silent for {silent_us}, said {said}");
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = established(trying_link(), &runtime);
+                let (actions, held) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 assert_eq!(leased_us(&link, &actions), 4_000_000, "CONTROL");
@@ -16895,7 +16937,7 @@ mod tests {
             const LOOKED_MS: u32 = 1_000;
             for (silent_us, left_us) in [(None, 4_000_000), (Some(1_000_000), 3_000_000)] {
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = established(trying_link(), &runtime);
+                let (actions, held) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 assert_eq!(leased_us(&link, &actions), 4_000_000, "CONTROL");
@@ -16930,7 +16972,7 @@ mod tests {
             use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
             for acknowledged in [false, true] {
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = established(trying_link(), &runtime);
+                let (actions, held) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 wz_session_core::link::BoxedLinkDriver::set_lease(&*link, 0);
@@ -16989,7 +17031,7 @@ mod tests {
             ] {
                 let case = std::format!("{undelivered}, {acknowledged}, {counts:?}");
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, parts) = established(trying_link(), &runtime);
+                let (actions, parts) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { parts.pump().reference() };
                 BoxedLinkDriver::set_lease(&*link, 0);
@@ -17021,7 +17063,7 @@ mod tests {
 
             for ends in [true, false] {
                 let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = established(trying_link(), &runtime);
+                let (actions, held) = carried(trying_link(), &runtime);
                 // SAFETY: the copy is read while the link's parts, which hold its sink, live.
                 let link = unsafe { held.pump().reference() };
                 let step_us = leased_us(&link, &actions) - 1;
@@ -17072,7 +17114,7 @@ mod tests {
         fn an_ended_links_drop_listens_to_a_peer_that_has_every_byte_for_its_lease() {
             use crate::session_drive::SessionDatagramLink;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             let (waits, reads) = (pipe(&link).waits.clone(), pipe(&link).reads.clone());
@@ -17159,7 +17201,7 @@ mod tests {
             }
 
             let held_open = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (control, control_held) = established(trying_link(), &held_open);
+            let (control, control_held) = carried(trying_link(), &held_open);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let control_link = unsafe { control_held.pump().reference() };
             control.end_link(wz_session_core::close_reason::CloseReason::Generic);
@@ -17170,7 +17212,7 @@ mod tests {
             );
 
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: as above.
             let link = unsafe { held.pump().reference() };
             let mut engine = new_session_engine::<CoopRuntime<Stopped, Heap, Shared>, _>(
@@ -17214,7 +17256,7 @@ mod tests {
             );
 
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (beside, held) = established(trying_link(), &runtime);
+            let (beside, held) = carried(trying_link(), &runtime);
             // SAFETY: as above.
             let link = unsafe { held.pump().reference() };
             let waits = pipe(&link).waits.get();
@@ -17251,7 +17293,7 @@ mod tests {
             use wz_session_core::close_reason::CloseReason;
 
             let lingering = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (control, control_held) = established(trying_link(), &lingering);
+            let (control, control_held) = carried(trying_link(), &lingering);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let control_link = unsafe { control_held.pump().reference() };
             pipe(&control_link).undelivered.set(u32::MAX);
@@ -17263,7 +17305,7 @@ mod tests {
             );
 
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: as above.
             let link = unsafe { held.pump().reference() };
             pipe(&link).undelivered.set(u32::MAX);
@@ -17291,7 +17333,7 @@ mod tests {
             use crate::session_drive::CloseClock;
             const TOOK_US: u64 = CloseClock::TICK_US / 10;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = carried(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             pipe(&link).undelivered.set(u32::MAX);
@@ -17316,7 +17358,7 @@ mod tests {
         fn a_close_over_a_stream_that_resets_nothing_lets_go_with_its_peer_unread() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
             let resetting = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (control, control_held) = established(trying_link(), &resetting);
+            let (control, control_held) = carried(trying_link(), &resetting);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let control_link = unsafe { control_held.pump().reference() };
             control.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
@@ -17340,7 +17382,7 @@ mod tests {
                     .expect("the place holds the socket's type"),
                 ))
                 .expect("the heap has room");
-                established(link, runtime)
+                carried(link, runtime)
             };
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = unresetting(&runtime);
