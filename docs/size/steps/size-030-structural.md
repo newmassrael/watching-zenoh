@@ -9,7 +9,7 @@ Source read: core e5d8832c679. Measured: the delivered form of the library at e5
 - The seven replacements below give back **MT 56,600 to 125,100, ST 47,500 to 100,900**. **Even the high end does not reach 0.2.0: 56,800 MT and 46,200 ST are left.** Only the first of them (22,464 / 22,400) is measured; the rest are estimates of bodies read in the source, nothing was built.
 - The reason is in the growth itself: 85,462 of the MT growth and 64,329 of the ST growth lie outside every second path named here. By source file it is spread over more than forty files, most of them with 1,000 to 4,000 each (section 4). Note 1 says that with the five new switches off nearly all growth is the bodies of defect repairs; I did not check that commit by commit.
 - **No choice of switches closes the gap either.** With all seven at their high and the other four new switches off (39,632 / 37,440, section 6), at least 17,200 MT and 8,800 ST are left, and 22,200 / 13,800 once R7, which needs the table, is not counted. So 0.2.0 needs, beyond this note, the open rows ONE-query, ONE-interest, ONE-decl-body, ONE-link and ONE-put, whose estimates are for other images and may not be added to these numbers.
-- R1 is a decision, not a diet: it takes out something the delivered form switched on (section 6). Without it the seven give MT 34,100 to 102,600, ST 25,100 to 78,500.
+- R1 is ruled (section 2): it lands only with the host library that carries the tool, which is not this note's work. Without it the seven give MT 34,100 to 102,600, ST 25,100 to 78,500.
 - Most per step: the group's second path. It is the only replacement that is worth more than 20 KB in ST, and ST is the tight one: the threads give it nothing.
 
 How the numbers were made: every byte of .text was given to its inlined chain of functions; a set is every chain that passes through a body that the replacement deletes. The sets are disjoint, in the order of the table: a byte is counted for the first replacement that deletes it. "Gross" is that set. "Net" is gross less what must come back. The yield of earlier replacements is a warning, used once: of 28 landed register rows with an estimate of 300 or more and a measurement, the sum measured is 51 % of the sum of their high estimates, and 9 came in below their low. Every low below carries that factor or a stricter one.
@@ -212,67 +212,71 @@ Searched for a second body beside them: the closed key set and a link's key ids 
 
 ### 4.1 Which commits the growth came with
 
-An estimate, not a measurement: nothing was built commit by commit. Each file's growth above was
+An estimate, not a measurement: nothing was built commit by commit. Each file's growth (MT) was
 shared among the commits between 92d19565c3 and e5d8832c679 in proportion to the code lines each one
-is blamed for (comments, blanks and test modules left out). Blame credits the last commit to touch a
-line, so a refactor that moved a fix's code takes its share. A subject that begins `fix` is counted
-as a defect repair and names its defect.
+is blamed for (comments, blanks and inline test modules left out). Blame credits the last commit to
+touch a line, so a refactor that moved a repair's code takes its share. A subject that begins `fix`
+is counted as a repair; that is a proxy, and the shares of single commits are rough. ST was not
+attributed.
 
-Of the 85,462 B (MT), 55,424 lie in files whose added lines can carry them. 14,057 lie in engine.rs,
-session_tables.rs, session_actions.rs and thin_call.rs, where 3 to 96 lines were added: that growth
-is copies and inlining of code written elsewhere, and no commit is named for it. The rest is padding
-and files under 2,100 B, not read.
+Of the 85,462 B, 67,307 lie in the files below. The other 18,155 were not read: thin_call.rs
+2,174 (3 added lines, so its growth is copies of code written elsewhere), padding 3,976, and the rest
+in files under 2,100 B each.
 
-| file (MT B) | growth | defect repairs | other |
+| file (MT B) | growth | `fix` commits | other |
 |---|---:|---:|---:|
-| engine/direct.rs | 20,545 | 15,666 | 4,879 |
+| engine/direct.rs | 20,545 | 15,606 | 4,939 |
+| session_tables.rs | 4,365 | 3,366 | 999 |
+| engine.rs | 3,816 | 2,558 | 1,258 |
 | query_rows.rs | 3,748 | 3,748 | 0 |
-| registry.rs | 3,623 | 1,636 | 1,987 |
-| direct/beats.rs | 3,259 | 3,243 | 16 |
+| session_actions.rs | 3,702 | 2,779 | 923 |
+| registry.rs | 3,623 | 1,618 | 2,005 |
+| direct/beats.rs | 3,259 | 3,242 | 17 |
 | replies.rs | 3,121 | 1,743 | 1,378 |
 | replay.rs | 2,969 | 1,266 | 1,703 |
-| shared_key_ids.rs | 2,943 | 1,646 | 1,297 |
-| key_catalogue.rs | 2,867 | 582 | 2,285 |
-| liveliness_subscriber.rs | 2,772 | 1,967 | 805 |
+| shared_key_ids.rs | 2,943 | 1,223 | 1,720 |
+| key_catalogue.rs | 2,867 | 462 | 2,405 |
+| liveliness_subscriber.rs | 2,772 | 2,083 | 689 |
 | direct/left.rs | 2,676 | 2,615 | 61 |
 | config_policy/table.rs | 2,480 | 26 | 2,454 |
 | link_settings.rs (both crates) | 2,345 | 672 | 1,673 |
-| send_wait.rs (C layer) | 2,076 | 232 | 1,844 |
-| **sum** | **55,424** | **35,042 (63 %)** | **20,382** |
+| send_wait.rs (C layer) | 2,076 | 136 | 1,940 |
+| **sum** | **67,307** | **43,143 (64 %)** | **24,164** |
 
-Other than repairs: features 10,200, refactorings 9,233, tests and chores 949. 354 repair commits share
-the 35,042; the largest shares:
+Other than `fix`: features 11,644, refactorings 11,532, tests, merges and chores 986. The largest
+shares of `fix` commits that repair behaviour, with the defect as each commit's message states it:
 
-| B | commit | defect, as its subject says it |
+| B | commit | defect |
 |---:|---|---|
-| 3,042 | a04b56c313 | Say how 48 queries end in one row of those owed |
-| 2,597 | 56c8bd1412 | Give freed room to the link that waited longest |
-| 2,543 | a92d0f1974 | Owe a full link the heartbeat it had no room for |
-| 1,878 | 6a10ff8ae5 | Hand a peer's key of any length whole |
-| 949 | 3221b51f56 | Hand a link's messages in the order they were sent |
-| 903 | 8cf0e07157 | Read a list's numbers whatever form names our keys |
-| 819 | d5ffd3d2a1 | Ask the closed set of what a peer declares |
-| 706 | b9aa071082 | Keep refused replies in an engine's table alone |
-| 592 | 2c82136416 | Read who says a known token's key from its row |
-| 545 | bb933e95f4 | Give a link's settings the width each value has |
-| 492 | 628bba7613 | Have a wait for room hold the links it names |
-| 468 | 8da0a2b8ef | Lay a droppable put whose place another holds |
-| 437 | cc9eae44c0 | Take a number missing on any link for a loss |
-| 422 | bd4c924ee8 | Count a heartbeat told by its send, not by the look |
-| 418 | 3dc039876d | Ask again for a key whose number the link lost |
-| 400 | 6f7d5e1368 | End a step whose callback keeps the transmit hold |
-| 400 | e0140b8572 | Remember a member as the session's own link goes |
+| 3,042 | a04b56c313 | two sessions that asked each other for mixed answers both stopped |
+| 2,912 | 56c8bd1412 | a link told of room lost its turn where another took the room first |
+| 2,527 | a92d0f1974 | a heartbeat a full link had no room for is owed, not dropped |
+| 2,227 | 6a10ff8ae5 | a peer's key longer than a row was not handed whole |
+| 955 | 3221b51f56 | a link's messages were handed out of the order they were sent in |
+| 823 | 8da0a2b8ef | a droppable put whose place another holds |
+| 694 | 3856fb2418 | known tokens left beside a get's running call |
+| 682 | 8cf0e07157 | a list's numbers read under whatever form names the keys |
+| 601 | 3d24d91b09 | what became of a put that waited for a window's room |
+| 583 | 628bba7613 | a wait for room holds the links it names |
+| 576 | d5ffd3d2a1 | the closed key set asked of what a peer declares |
+| 533 | 7ee1dc5951 | a get ends naming the legs it was never asked |
+| 455 | 9a56d152fa | a new link is told the tokens before any put |
 
-The largest shares that are not repairs: the table of constant bytes a session opens from (2,357), how
-far what was sent got (1,707), the closed key set in thirty-two bits (1,596), each member of a link's
-statement numbered (1,039).
+Large `fix` shares that are not defects of behaviour, and would not be covered by a ruling about
+defects: 706 (b9aa071082) keeps refused replies in one table and takes 312 B from another, a change of
+memory; 668 (2c82136416) stops a search of every key for each token of a get, a change of speed; 545
+(bb933e95f4) changes the widths of a link's settings in the ABI.
+
+The largest shares that are not `fix`: the table of constant bytes a session opens from (2,585), how
+far what was sent got (1,845), the closed key set in thirty-two bits (1,654), a link peer's word read
+once (1,124), each member of a link's statement numbered (1,039).
 
 ## 5. ABI (major 2 is open)
 
-- **Changes it: R1 only** (and only if it is decided). zext_open_table_from_config and zext_open_table_to_text leave the exports, capability 202 "open-table-tool" reads off, the header loses two declarations. 0.2.0 never had them, so no released program breaks; it must happen before 0.3.0 is released, or they are a promise.
+- **Changes it: R1 only** (when it lands with the host library). zext_open_table_from_config and zext_open_table_to_text leave the exports, capability 202 "open-table-tool" reads off, the header loses two declarations. 0.2.0 never had them, so no released program breaks; it must happen before 0.3.0 is released, or they are a promise.
 - R2 to R7 change no export, no struct and no value of the document, as designed. Three places where a step could do so by accident: R3.2 (what a put answers when its wait ends), R4 (the counts a program reads of what never came), R7 (texts of refusals).
 
-## 6. Decisions that are the owner's, with their size (only R1 is in the sums)
+## 6. Decisions that are the owner's, with their size (R1 is ruled and stays in the sums)
 
 | decision | bytes |
 |---|---|

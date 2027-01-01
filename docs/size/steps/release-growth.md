@@ -84,38 +84,13 @@ body, names seven replacements with their rows and corrects the figures below wh
 fell 8,200 (a family there is not one of section 2's). It also names large bodies that do work done
 elsewhere in the library, whether or not they grew: deleting one offsets growth anywhere.
 
-**Order.**
-
-1. **The group (R4).** The one replacement with zenoh-pico read by line, a design, a target and a
-   body that stays: another lane holds its files and its code. Its target is the per-job table of
-   [group-by-the-links-bodies.md](group-by-the-links-bodies.md) section 7: 134,391 B at 0.2.0 against
-   180,555 B now (Linux MT). That is a target and not a forecast; whether the design reaches it is
-   not settled there.
-2. **The open table (R1).** Ruled: not done by switching the feature off; it lands only together with
-   a separate host library that carries the tool, which is the transfer lane's work. zenoh-pico has
-   no twin, wz's own DLL form names neither capability, and only `open-table-tool` brings
-   `open-table` in. The delivered figure is of a pinning repository's form, which names both. Leaving
-   the maker of tables out of that form takes its bytes (`zext_open_table_from_config` 10,186 on
-   Windows; 17,395 of Linux MT symbols as a sum, not a measured saving).
-3. **The waits for room (R2)**, with `posted/rooms.rs`, Windows alone.
-
-**None of the larger bodies the later reading names is ready to be taken first**: none has both a
-body that stays and a target in bytes yet. Read again by source file on the Linux MT symbols of
-section 1:
-
-| candidate | its upper bound | what was read | what is still needed |
-|---|---:|---|---|
-| the read's own loops over `row_step`, which stays (10,981) | 47k | the loops now: `run_task` 10,223, the owner thread's body 12,280, `own_pass` 7,138, `lead_read` 6,476, `seat_wait` 319 = 36,436 (48,566 at 0.2.0). `lead_read`, `own_pass` and `owner_turn` wait differently (a leader among threads, an owner of rows) and step through `row_step` already; `run_task` is a dispatch to three tasks | which of the waits is a second body and which is a policy; zenoh-pico's read and lease tasks read beside them |
-| replay and "told" walks as one walk of what a link is owed | 72k | files named for replay hold 116,418 B, the feature itself among them; bodies named `tell` or `told` 77,737 (68,584) | the walks listed one by one, and which existing body would be the one kept |
-| a separate DTLS port | 31k | its own three files hold 20,223 B (21,473); copies of generic bodies over the port type are not separable by file | the symbols of a build without the port |
-| readers of locator text | 23k | grammar, group, dial and endpoint files hold 19,247 B, and one grammar already serves the engines | a second reader of one text, if there is one |
-| the repeated-push cache | 23k | not read | nothing: taking it out costs speed, which the target forbids |
-| listen code in programs that never listen | 42k an image | a static link's matter: the shared library exports every call | not for this artifact |
-
-R3 has no place in the order: every get of the subscriber already leaves by one body (`ask`), as
-zenoh-pico's by `_ze_advanced_subscriber_run_query`
-(`vendor/zenoh-pico/src/api/advanced_subscriber.c`), and what differs among the `ask_*` bodies is
-what each decides. Its estimate of up to 3,000 below was read from names and sizes alone.
+**The order, the targets and the bodies are now the second note's**
+([size-030-structural.md](size-030-structural.md), its sections 2 and 3), which reads the delivered
+form body by body. The parts numbered below are this note's and are kept as its reading: R1 is the
+open table (ruled: it lands only with a separate host library that carries the tool, the transfer
+lane's work, and not by switching the feature off), R4 is the group (that note's R2), R3 is the
+host's half of that note's R4. One walk for replay and "told", which this note had not read, was
+built and refuted ([replay-one-walk.md](replay-one-walk.md)).
 
 R4 has a design: [group-by-the-links-bodies.md](group-by-the-links-bodies.md), with zenoh-pico read
 by line, and its section 7 for what the group grew since. For R1 to R3 zenoh-pico's bodies have not
