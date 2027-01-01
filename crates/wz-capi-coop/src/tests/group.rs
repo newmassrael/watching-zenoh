@@ -6834,6 +6834,28 @@ mod alive {
         ids
     }
 
+    /// The Interests `member` sent on the group in turn that ask each member to say its tokens again
+    /// (`wz_session_core::interest_build::TOKENS_AGAIN`), each by its id.
+    fn asks_to_say_again(network: &Network, member: u8) -> Vec<u64> {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        let mut ids = Vec::new();
+        for (from, datagram) in &*network.datagrams.lock().unwrap() {
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Interest(asked)) = message {
+                    let of_every_token = interest_body(&asked.header_c_or_f)
+                        .is_some_and(|body| body.to() && body.keyexpr.as_option().is_none());
+                    let again = !asked.c() && asked.f() && of_every_token;
+                    ids.extend(again.then_some(asked.interest_id));
+                }
+            });
+        }
+        ids
+    }
+
     /// The Interests `member` sent on the group in turn that ask for the tokens held in a form a node
     /// that names keys by a list it was given leaves the group for (`wz_session_core::group_ask`): on no
     /// key, on one spelt, or on one by the number `listed` of that list. Each by its id.
@@ -7270,8 +7292,9 @@ mod alive {
     /// JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
     /// declared, made in each case. Turned red by an ask for tokens in another form
-    /// (`GroupAsk::Tokens`), or by one held back beside a node that said nothing it holds
-    /// (`MulticastDispatcher::asks_tokens_again`). Run under each seed of `SEEDS`.
+    /// (`GroupAsk::Tokens`), by one held back beside a node that said nothing it holds
+    /// (`MulticastDispatcher::asks_tokens_again`), or by one made of a member in another life than the one
+    /// it was let go of in (`NodeDebt::says_again`). Run under each seed of `SEEDS`.
     #[test]
     fn a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7373,6 +7396,7 @@ mod alive {
                 }
                 assert_eq!(of_shared(), [Delete], "CONTROL: {case}");
                 let before = token_asks_of(&network, 1).len();
+                let again = asks_to_say_again(&network, 1);
                 let asked = asks_of(&network, 1, true).len();
 
                 let next = match lost {
@@ -7407,6 +7431,13 @@ mod alive {
                     let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
                     answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
                 } else {
+                    // A node beside it was silent as long, and is asked for as one that goes on.
+                    if other == Other::Absent {
+                        let of_tokens = token_asks_of(&network, 1).len();
+                        assert_eq!(of_tokens, before, "its own word is waited for, {case}");
+                        let since = asks_to_say_again(&network, 1);
+                        assert_eq!(since, again, "its own word is waited for, {case}");
+                    }
                     let says = frame(next, holds(4, 0, Some(SHARED)));
                     hand_in(&network, 1, MEMBER, &says);
                 }
