@@ -796,6 +796,9 @@ struct SourceState {
     /// What is so of [`Self::LOST`] and the marks after it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     links: Marks,
+    /// What is so of [`Self::GONE`] and the marks after it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    said: Marks,
 }
 
 /// What the gets of one kind that are out were asked for, a source's or every publisher's history:
@@ -1225,6 +1228,14 @@ impl SourceState {
     /// often that is asked for.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const TELLS: Marks = Marks(1 << 7);
+    /// The source's token was told gone, and neither a token nor a live sample of it came since: a sample
+    /// that comes ahead of the token of a publisher that is back is the first word of it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const GONE: Marks = Marks(1);
+    /// A get of the source's history that a sample of it asked ahead of its token
+    /// ([`State::first_source`]) is out: the token that follows asks for the same.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const BY_SAMPLE: Marks = Marks(1 << 1);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
     /// asked again.
@@ -1789,6 +1800,8 @@ impl SourceState {
             waits_from: 0,
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
             links: Marks::NONE,
+            #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+            said: Marks::NONE,
         }
     }
 
@@ -1854,7 +1867,10 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn came_anew(&mut self) {
         #[cfg(feature = "engine-host")]
-        self.links.set(Self::HISTORY, true);
+        {
+            self.links.set(Self::HISTORY, true);
+            self.said = Marks::NONE;
+        }
         if self.delivers() {
             self.marks.set(Self::RENEWED, true);
             #[cfg(feature = "engine-host")]
@@ -1904,6 +1920,8 @@ impl SourceState {
         #[cfg(feature = "engine-host")]
         if none {
             self.attempt.rest();
+            #[cfg(feature = "advanced-history")]
+            self.said.set(Self::BY_SAMPLE, false);
             if self.owed == Owes::Answer {
                 self.owed = Owes::Nothing;
             }
@@ -4012,27 +4030,22 @@ impl State {
 
     /// The live `sample` of `source` came over the link of a node whose own history is out: the source
     /// waits beside it, as that may bring older samples the same session stamped, until it is over
-    /// ([`Self::next_rest`]).
+    /// ([`Self::next_rest`]). And whether the sample is the first word of that node: its token was told gone
+    /// ([`SourceState::GONE`]), or may still come where nothing was heard of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     #[inline(never)]
-    fn waits_beside(&mut self, source: &SourceKey, sample: &Delivery<'_>) -> u32 {
-        let (SourceKey::Timestamped(stamper), Some(peer)) = (source, sample.0.stated_link_peer())
-        else {
-            return 0;
+    fn waits_beside(&mut self, source: &SourceKey, sample: &Delivery<'_>) -> (u32, bool) {
+        let Some(node) = node_beside(source, sample) else {
+            return (0, false);
         };
-        if wz_session_core::peer_target::names_node(stamper.as_slice(), &peer) {
-            return 0;
-        }
-        let Some(node) = TimestampZid::new(peer.as_slice()) else {
-            return 0;
+        let Some((slot, state)) = self.sources.get_mut(&node) else {
+            return (0, sample.0.is_link_untold());
         };
-        let bit = (self.sources.get_mut(&SourceKey::Timestamped(node)))
-            .filter(|(_, state)| state.pending_queries != 0)
-            .map_or(0, |(slot, _)| row_bit(slot));
-        if bit != 0 {
-            self.history.set(Self::RESTS, true);
+        if state.pending_queries == 0 {
+            return (0, state.said.has(SourceState::GONE));
         }
-        bit
+        self.history.set(Self::RESTS, true);
+        (row_bit(slot), false)
     }
 
     /// Admit `sample` ([`Self::admit`]) and hand on what its step says, with the state borrowed.
@@ -4147,7 +4160,7 @@ impl State {
 ///   keyed by the timestamp's id and ordered by its time.
 /// * WITH neither — nothing to order by and nothing to de-duplicate against: `None`, and the
 ///   sample goes on as it came. It stays LAST: it is the fallback, not the rule.
-fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
+pub(super) fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
     if let Some(info) = sample.source_info() {
         let time = sample.0.timestamp.map_or(0, |(time, _)| time);
         let key = numbered_key(info.sn(), time);
@@ -4156,6 +4169,18 @@ fn ordered_by(sample: &Delivery<'_>) -> Option<(SourceKey, u64)> {
     sample
         .timestamp_hint()
         .map(|ts| (SourceKey::Timestamped(ts.zid), ts.time))
+}
+
+/// The source that is the node at the far end of the link `sample` came over, where the samples of
+/// `source` are ordered by the time another session stamped.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+pub(super) fn node_beside(source: &SourceKey, sample: &Delivery<'_>) -> Option<SourceKey> {
+    let SourceKey::Timestamped(stamper) = source else {
+        return None;
+    };
+    let peer = (sample.0.stated_link_peer())
+        .filter(|peer| !wz_session_core::peer_target::names_node(stamper.as_slice(), peer))?;
+    TimestampZid::new(peer.as_slice()).map(SourceKey::Timestamped)
 }
 
 /// Whether the sample of `source` at `key`, its place in the source's order, goes on now past the
@@ -4310,7 +4335,7 @@ impl State {
         #[cfg(not(feature = "advanced-history"))]
         let held_for_history = false;
         #[cfg(feature = "engine-host")]
-        let stops_at_first = live && self.marks.has(Self::STOPS_AT_FIRST) && !held_for_history;
+        let stops_at_first = live && self.marks.has(Self::STOPS_AT_FIRST);
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
         // With no history config there is no bound, which is upstream's answer (below).
@@ -4360,10 +4385,10 @@ impl State {
             _ => (false, false),
         };
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-        let (let_go, beside) = match &ordered {
+        let (let_go, (beside, node_gone)) = match &ordered {
             Some((source, _)) if live => (false, self.waits_beside(source, &sample)),
-            Some((source, key)) => (self.begins_past(source, *key, own), 0),
-            None => (false, 0),
+            Some((source, key)) => (self.begins_past(source, *key, own), (0, false)),
+            None => (false, (0, false)),
         };
         #[cfg(feature = "engine-host")]
         let patience_ms = self.patience_ms;
@@ -4393,6 +4418,28 @@ impl State {
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         if beside & !state.over_at != 0 {
             state.waits_beside(beside);
+        }
+        // Before what the sample says of its source's life is read: what asks for its history tells the
+        // source that its publisher may have begun another.
+        #[cfg(feature = "engine-host")]
+        if stops_at_first && state.pending_queries == 0 {
+            let numbered = matches!(source, SourceKey::Sequenced(_));
+            let first = if numbered {
+                state.last_sn().is_none()
+            } else {
+                made
+            };
+            #[cfg(feature = "advanced-history")]
+            let gone = node_gone || state.said.has(SourceState::GONE);
+            #[cfg(not(feature = "advanced-history"))]
+            let gone = false;
+            if gone || first && !held_for_history {
+                if made && numbered {
+                    out.start_job(state, tag);
+                }
+                run.lent = Handed::First;
+                return run;
+            }
         }
         // What another source waits for is asked of its own marks.
         let history_pending = held_for_history;
@@ -4507,18 +4554,6 @@ impl State {
             }
             state.links.set(SourceState::TELLS, numbered);
             state.links.set(speaks, true);
-        }
-        #[cfg(feature = "engine-host")]
-        if stops_at_first
-            && matches!(source, SourceKey::Sequenced(_))
-            && state.last_sn().is_none()
-            && state.pending_queries == 0
-        {
-            if made {
-                out.start_job(state, tag);
-            }
-            run.lent = Handed::First;
-            return run;
         }
 
         // How many held samples spill, where the sample is held back.
@@ -5905,12 +5940,49 @@ impl State {
         takes
     }
 
-    /// Stop at the first live sample of each numbered source from here on ([`Self::admit_first`]),
-    /// the engine's links as `links` says.
+    /// Stop at the first live sample of each source from here on, and at the first of one whose token was
+    /// told gone ([`Self::admit_first`]), the engine's links as `links` says.
     #[cfg(feature = "engine-host")]
     pub(super) fn stop_at_first(&mut self, links: u64) {
         self.marks.set(Self::STOPS_AT_FIRST, true);
         self.links_at_first = links;
+    }
+
+    /// The token of `source` was told gone: the next live sample of it, or one over the link of the node
+    /// it is, stops ([`Self::admit_first`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn token_gone(&mut self, source: &SourceKey) {
+        if let Some((_, state)) = self.sources.get_mut(source) {
+            state.said = SourceState::GONE;
+        }
+    }
+
+    /// Whether the token of `source` was told gone, which its live sample says it is back from: from here
+    /// on it is not.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn is_back(&mut self, source: &SourceKey) -> bool {
+        (self.sources.get_mut(source)).is_some_and(|(_, state)| {
+            let gone = state.said.has(SourceState::GONE);
+            state.said.set(SourceState::GONE, false);
+            gone
+        })
+    }
+
+    /// As [`Self::late_source`], for a live sample of `source` that came ahead of its token.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn first_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
+        let tag = self.late_source(source, now_ms)?;
+        let (_, state) = self.sources.tagged_mut(tag)?;
+        state.said.set(SourceState::BY_SAMPLE, true);
+        Some(tag)
+    }
+
+    /// Whether the history of `source`, whose token came, is asked for by a get that is out, as a sample
+    /// of it came first ([`Self::first_source`]): whoever put that had declared the cache before.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn is_asked_by_sample(&mut self, source: &SourceKey) -> bool {
+        (self.sources.get_mut(source))
+            .is_some_and(|(_, state)| state.said.has(SourceState::BY_SAMPLE))
     }
 
     /// The engine's links as they were at [`Self::stop_at_first`].

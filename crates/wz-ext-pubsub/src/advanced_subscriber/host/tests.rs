@@ -188,8 +188,6 @@ pub(crate) struct Script {
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
-    /// How often that was asked.
-    may_declares: std::sync::atomic::AtomicUsize,
     /// Whether the node of an answer has one cache alone to answer with, and of whom and on what key that was
     /// asked.
     one_cache: AtomicBool,
@@ -1005,7 +1003,6 @@ impl wz_capi_port::SessionApi for Script {
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         assert!(node != &ZID[..], "a publisher of this session");
         assert_eq!(since, self.links_moved(), "as they were at the declare");
-        self.may_declares.fetch_add(1, Ordering::SeqCst);
         // A router never says that it told all, so nothing is waited for on its word.
         node != [ROUTER] && self.telling.load(Ordering::SeqCst)
     }
@@ -5955,6 +5952,65 @@ fn a_first_value_waits_for_its_history_whatever_names_it() {
         assert!(misses.lock().unwrap().is_empty(), "{by:?}");
         assert_eq!(script.get_count(), 2, "{by:?}: nothing more");
     }
+}
+
+/// The first value over the link of a node nothing was heard of, which is still telling what it declares,
+/// waits for that node's history though the session that stamped it is known by another's: its token may
+/// come behind it. The CONTROLS go on at once: over a link that told all, and one of the node again once
+/// its history is over. Turned red by a value that stops only where its own source is new.
+#[test]
+fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() {
+    let by = NamedBy::AnothersTime;
+    if !NamedBy::each().any(|of| of == by) {
+        return;
+    }
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = detecting(&script);
+    let puts = |v: u8, over: u8, untold: bool| {
+        let sample = by.live(v);
+        let record = (sample.record()).stating_link_peer(SessionZid::new(&[over]).ok());
+        let record = if untold {
+            record.stating_link_untold()
+        } else {
+            record
+        };
+        script.callback(0)(&record);
+    };
+    puts(1, 0x05, false);
+    script.telling.store(true, Ordering::SeqCst);
+    puts(2, 0x03, false);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2], "CONTROL: a told link");
+    assert_eq!(script.get_count(), 1, "CONTROL: a told link");
+    puts(4, 0x02, true);
+    assert_eq!(script.get_count(), 2);
+    token_told(&script, LivelinessSampleKind::Put, &by.token());
+    assert_eq!(script.get_count(), 2, "asked once");
+    script.reply(1, 0, &by.kept(3));
+    assert_eq!(*delivered.lock().unwrap(), [1, 2], "held");
+    script.answer_leg(1, 0);
+    puts(5, 0x02, true);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
+    assert!(misses.lock().unwrap().is_empty());
+    assert_eq!(script.get_count(), 2, "nothing more");
+}
+
+/// The values of a node that forwards what others stamped and never says that it told all go on at once,
+/// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
+#[test]
+fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
+    let by = NamedBy::AnothersTime;
+    if !NamedBy::each().any(|of| of == by) {
+        return;
+    }
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = detecting(&script);
+    for v in 1..=3 {
+        let sample = by.live(v);
+        let record = (sample.record()).stating_link_peer(SessionZid::new(&[0x02]).ok());
+        script.callback(0)(&record.stating_link_untold());
+        assert_eq!(delivered.lock().unwrap().last(), Some(&v));
+    }
+    assert_eq!(script.get_count(), 1, "no history asked");
 }
 
 /// A value asks nothing and goes on at once where a node that told all it declares took a token back: it

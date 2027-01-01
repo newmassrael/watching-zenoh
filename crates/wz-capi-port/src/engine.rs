@@ -1191,11 +1191,12 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     }
 
     /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
-    /// come first: a peer of the session did not end its initial declarations, or `node` is a
-    /// client of the session, which ends none, and a link came up or went since
-    /// [`Self::links_moved`] answered `since`, or `node` is a member of a group, which ends none
-    /// either, and a node came since. The provided answer is no, for an engine that knows none of
-    /// it.
+    /// come first: the peer of a link that reaches it, or of any where none does, did not end its
+    /// initial declarations; or `node` is a client of the session or a peer the session is a client
+    /// of, which may end none, and a link came up or went since [`Self::links_moved`] answered
+    /// `since`; or `node` is a member of a group, which ends none either, and a node came since. Of
+    /// a router it is no: what it passes on follows what it says. The provided answer is no, for an
+    /// engine that knows none of it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
         false

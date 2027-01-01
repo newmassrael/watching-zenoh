@@ -63,6 +63,8 @@ pub struct SampleMeta {
     ts_stack: Option<crate::ts_stack::TsStack>,
     #[cfg(feature = "link-peer")]
     link_peer: Option<crate::session_zid::SessionZid>,
+    #[cfg(feature = "link-peer")]
+    link_untold: bool,
 }
 
 /// A sample the lane had no room for under `block`: its four parts in one buffer, cut by the lengths
@@ -115,6 +117,8 @@ impl<'a> Captured<'a> {
                 ts_stack: record.ts_stack.cloned(),
                 #[cfg(feature = "link-peer")]
                 link_peer: record.link_peer,
+                #[cfg(feature = "link-peer")]
+                link_untold: record.link_untold,
             },
             slices,
         }
@@ -574,6 +578,8 @@ impl<'a> LaneSample<'a> {
             ts_stack: self.meta.ts_stack.as_ref(),
             #[cfg(feature = "link-peer")]
             link_peer: self.meta.link_peer,
+            #[cfg(feature = "link-peer")]
+            link_untold: self.meta.link_untold,
             ..SampleRef::new(
                 self.key,
                 self.parts.payload,
@@ -1103,6 +1109,8 @@ mod tests {
         let sample = SampleRef {
             #[cfg(feature = "link-peer")]
             link_peer: Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
+            #[cfg(feature = "link-peer")]
+            link_untold: true,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1120,8 +1128,11 @@ mod tests {
         let record = back.record();
         #[cfg(feature = "link-peer")]
         assert_eq!(
-            record.link_peer,
-            Some(crate::session_zid::SessionZid::from_array([0x42; 4]))
+            (record.link_peer, record.link_untold),
+            (
+                Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
+                true
+            )
         );
         #[cfg(feature = "pubsub-ts-stack")]
         {

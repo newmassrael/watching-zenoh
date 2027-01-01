@@ -446,7 +446,14 @@ fn a_node_may_declare_until_its_own_link_ended_it() {
 
 /// A subscriber of late publishers on `demo/data` of `listener`, and the first byte of each value it is
 /// handed.
-#[cfg(all(feature = "advanced", feature = "push"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
 fn detects(
     listener: &HandedSession,
 ) -> (
@@ -475,7 +482,15 @@ fn detects(
 /// The first value of a peer still telling what it declares waits for the peer's cache where the session
 /// that stamped it is known by what came over another's link. Turned red by a wait for the history of a
 /// session that is new alone, past which the older one is late.
-#[cfg(all(feature = "advanced", feature = "push"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare",
+    feature = "link-peer"
+))]
 #[test]
 fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_cache() {
     use super::Command;
@@ -516,7 +531,14 @@ fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_
 /// and for no time, which the clock that stands still tells, and the next goes on at once. The CONTROL is a
 /// peer that told all, whose value asks nothing. Turned red by a value that goes on past the cached one, or
 /// one that waits out the get.
-#[cfg(all(feature = "advanced", feature = "push"))]
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare"
+))]
 #[test]
 fn a_value_ahead_of_its_token_waits_for_the_cache_of_a_peer_still_telling() {
     use super::Command;
