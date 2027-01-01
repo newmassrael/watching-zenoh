@@ -559,8 +559,10 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
 /// A close behind a full link that is owed tokens sleeps until the link's stack takes bytes, and looks
 /// at it between to hear whether its peer lives alone, a fixed number of times in the lease that peer
 /// said: no more often for a peer that reads again after six times as long. The CONTROLs are the tokens,
-/// told once it reads, and that the close waited for that. Turned red by a rest that ends at a look where
-/// the link's room is named (`Session::rest_for_room`), or by one that names none.
+/// told once it reads, and that the close waited for that. The session's waits are told that it closes
+/// ahead of the first of its own, as the program's clock may stand until it returns. Turned red by a rest
+/// that ends at a look where the link's room is named (`Session::rest_for_room`), by one that names none,
+/// or by a close that tells its waits nothing (`LinkWaits::close_began`).
 #[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
 #[test]
 fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
@@ -576,6 +578,7 @@ fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
             let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
             let _ = sim.take_waits();
             let took_ms = closed_in_ms(&sim.clock(), &engine);
+            assert_eq!(sim.close_told_after(), Some(0), "{case}");
             let waits = sim.take_waits();
             sim.turns_to_rest();
             assert_eq!(tokens_told(&router), TOKENS, "CONTROL: {case}");

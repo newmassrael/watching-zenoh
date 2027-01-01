@@ -34019,6 +34019,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
         self.mark_closed_to_the_program();
+        // Ahead of the close's first wait.
+        self.rooms.waits().close_began();
         let given_us = self.close_wait_us();
         // Told before the close waits for anything a send holds, with nothing of the session taken.
         #[cfg(wz_close_bounds_sends)]
