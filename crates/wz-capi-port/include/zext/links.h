@@ -532,9 +532,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try
  * of the endpoint that failed, a dial, a listen or a join, in place of its own
- * pace; each next wait is twice the last up to retry_most_ms, and every wait is
- * retry_ms where retry_most_ms is 0 or no longer than it. Both 0 for the
- * session's pace; a retry_most_ms with no retry_ms is refused. They are counted
+ * pace; each next wait is twice the last up to retry_max_ms, and every wait is
+ * retry_ms where retry_max_ms is 0 or no longer than it. Both 0 for the
+ * session's pace; a retry_max_ms with no retry_ms is refused. They are counted
  * from the first again once the link was up. Whether the session tries again,
  * and until when, stays the session's; where it dials several endpoints in
  * turn, the turn comes again at the shortest wait one of them states, an
@@ -555,7 +555,7 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * group_keep_alive is the keepalives a group sends in one lease, a group's
  * alone, a group of zenoh's rules, which sends none of its own, among them; 0
  * for the group's.
- * A build without link-times takes none of send_ms, retry_ms, retry_most_ms,
+ * A build without link-times takes none of send_ms, retry_ms, retry_max_ms,
  * init_phase_ms, open_phase_ms, first_open_ms, first_open_stated and
  * group_keep_alive: a statement that names one is refused there
  * (ZEXT_ERR_UNSUPPORTED), and each is the session's.
@@ -587,19 +587,19 @@ typedef struct zext_link_settings_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   uint64_t initial_sn;
-  uint64_t lease_ms;        /* 0: the session's */
-  uint64_t join_interval_ms; /* 0: the group's; a group's alone */
-  uint64_t handshake_ms;    /* 0: the session's; a link's alone */
-  uint64_t init_phase_ms;   /* 0: handshake_ms's alone; a link's alone */
-  uint64_t open_phase_ms;   /* 0: handshake_ms's alone; a link's alone */
-  uint64_t first_open_ms;   /* with first_open_stated; 0: no wait */
-  uint64_t send_ms;         /* 0: the session's */
-  uint64_t retry_ms;        /* 0: the session's pace */
-  uint64_t retry_most_ms;   /* 0: every wait is retry_ms */
+  uint32_t lease_ms;        /* 0: the session's */
+  uint32_t join_interval_ms; /* 0: the group's; a group's alone */
+  uint32_t handshake_ms;    /* 0: the session's; a link's alone */
+  uint32_t init_phase_ms;   /* 0: handshake_ms's alone; a link's alone */
+  uint32_t open_phase_ms;   /* 0: handshake_ms's alone; a link's alone */
+  uint32_t first_open_ms;   /* with first_open_stated; 0: no wait */
+  uint32_t send_ms;         /* 0: the session's */
+  uint32_t retry_ms;        /* 0: the session's pace */
+  uint32_t retry_max_ms;    /* 0: every wait is retry_ms */
   uint32_t keep_alive;      /* 0: the session's; a link's alone */
   uint32_t group_keep_alive; /* 0: the group's; a group's alone */
-  uint32_t max_members;     /* 0: the group's; a group's alone */
-  uint32_t max_links;       /* 0: the session's; a listener's alone */
+  uint16_t max_members;     /* 0: the group's; a group's alone */
+  uint16_t max_links;       /* 0: the session's; a listener's alone */
   uint16_t batch_size;      /* 0: the session's */
   zext_sn_resolution_t sn_resolution;
   zext_link_carrier_t carrier;
@@ -629,9 +629,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * without link-times, for a write_filter in one without link-write-filter and
  * for a max_links in one without link-capacity; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width, carrier, crossing or write_filter code no
- * constant names, a max_links past 65535, an
+ * constant names, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
- * first_open_ms without it, a retry_most_ms with no
+ * first_open_ms without it, a retry_max_ms with no
  * retry_ms, and an origin past the ring of the width the
  * same statement states; ZEXT_ERR_POLICY_OFF for a width the build's
  * sn-resolution domain leaves out, and a crossing its crossing-links domain

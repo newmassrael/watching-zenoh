@@ -87,41 +87,41 @@ pub struct zext_link_settings_t {
     /// The link's first sequence number, read when `initial_sn_stated` is 1.
     pub initial_sn: u64,
     /// The lease the link or the group advertises, in milliseconds; 0 for the session's.
-    pub lease_ms: u64,
+    pub lease_ms: u32,
     /// How often the session beacons on a group, in milliseconds; 0 for the group's. A group's
     /// alone.
-    pub join_interval_ms: u64,
+    pub join_interval_ms: u32,
     /// The bound of the link's dial and handshake, or of the handshake of a link taken on the
     /// endpoint, in milliseconds; 0 for the session's. A link's alone.
-    pub handshake_ms: u64,
+    pub handshake_ms: u32,
     /// The bound of the link's Init exchange within its handshake's, in milliseconds; 0 for the
     /// whole handshake's alone. A link's alone.
-    pub init_phase_ms: u64,
+    pub init_phase_ms: u32,
     /// The bound of the link's Open exchange within its handshake's, in milliseconds; 0 for the
     /// whole handshake's alone. A link's alone.
-    pub open_phase_ms: u64,
+    pub open_phase_ms: u32,
     /// How long `z_open` waits for its first link where the config dials the endpoint, in
     /// milliseconds, read when `first_open_stated` is 1: 0 waits for none.
-    pub first_open_ms: u64,
+    pub first_open_ms: u32,
     /// How long a message that may not be dropped waits for room on the link or the group, and one
     /// that may be dropped at most, in milliseconds; 0 for the session's.
-    pub send_ms: u64,
+    pub send_ms: u32,
     /// How long the session waits after the first try of the endpoint that failed, in
     /// milliseconds; 0 for the session's own pace.
-    pub retry_ms: u64,
+    pub retry_ms: u32,
     /// The longest of those waits, each next twice the last, in milliseconds; 0 waits `retry_ms`
     /// after every try. Read with `retry_ms` alone.
-    pub retry_most_ms: u64,
+    pub retry_max_ms: u32,
     /// The keepalives a link sends in one lease; 0 for the session's. A link's alone.
     pub keep_alive: u32,
     /// The keepalives a group sends in one lease; 0 for the group's. A group's alone.
     pub group_keep_alive: u32,
     /// How many members the session holds on a group, at most the group's own cap; 0 for the
     /// group's. A group's alone.
-    pub max_members: u32,
+    pub max_members: u16,
     /// How many links taken on the endpoint the session holds at once; 0 for the session's limit
     /// alone. A listener's alone.
-    pub max_links: u32,
+    pub max_links: u16,
     /// The batch the link or the group offers, at most the session's or the group's; 0 for theirs.
     pub batch_size: u16,
     /// The width the link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -161,7 +161,7 @@ impl zext_link_settings_t {
         crossing: ZEXT_LINK_CROSSING_SESSION,
         send_ms: 0,
         retry_ms: 0,
-        retry_most_ms: 0,
+        retry_max_ms: 0,
         init_phase_ms: 0,
         open_phase_ms: 0,
         first_open_ms: 0,
@@ -177,26 +177,26 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_link_settings_t, initial_sn) == 8);
     assert!(offset_of!(zext_link_settings_t, lease_ms) == 16);
-    assert!(offset_of!(zext_link_settings_t, join_interval_ms) == 24);
-    assert!(offset_of!(zext_link_settings_t, handshake_ms) == 32);
-    assert!(offset_of!(zext_link_settings_t, init_phase_ms) == 40);
-    assert!(offset_of!(zext_link_settings_t, open_phase_ms) == 48);
-    assert!(offset_of!(zext_link_settings_t, first_open_ms) == 56);
-    assert!(offset_of!(zext_link_settings_t, send_ms) == 64);
-    assert!(offset_of!(zext_link_settings_t, retry_ms) == 72);
-    assert!(offset_of!(zext_link_settings_t, retry_most_ms) == 80);
-    assert!(offset_of!(zext_link_settings_t, keep_alive) == 88);
-    assert!(offset_of!(zext_link_settings_t, group_keep_alive) == 92);
-    assert!(offset_of!(zext_link_settings_t, max_members) == 96);
-    assert!(offset_of!(zext_link_settings_t, max_links) == 100);
-    assert!(offset_of!(zext_link_settings_t, batch_size) == 104);
-    assert!(offset_of!(zext_link_settings_t, sn_resolution) == 106);
-    assert!(offset_of!(zext_link_settings_t, carrier) == 107);
-    assert!(offset_of!(zext_link_settings_t, crossing) == 108);
-    assert!(offset_of!(zext_link_settings_t, write_filter) == 109);
-    assert!(offset_of!(zext_link_settings_t, initial_sn_stated) == 110);
-    assert!(offset_of!(zext_link_settings_t, first_open_stated) == 111);
-    assert!(size_of::<zext_link_settings_t>() == 112);
+    assert!(offset_of!(zext_link_settings_t, join_interval_ms) == 20);
+    assert!(offset_of!(zext_link_settings_t, handshake_ms) == 24);
+    assert!(offset_of!(zext_link_settings_t, init_phase_ms) == 28);
+    assert!(offset_of!(zext_link_settings_t, open_phase_ms) == 32);
+    assert!(offset_of!(zext_link_settings_t, first_open_ms) == 36);
+    assert!(offset_of!(zext_link_settings_t, send_ms) == 40);
+    assert!(offset_of!(zext_link_settings_t, retry_ms) == 44);
+    assert!(offset_of!(zext_link_settings_t, retry_max_ms) == 48);
+    assert!(offset_of!(zext_link_settings_t, keep_alive) == 52);
+    assert!(offset_of!(zext_link_settings_t, group_keep_alive) == 56);
+    assert!(offset_of!(zext_link_settings_t, max_members) == 60);
+    assert!(offset_of!(zext_link_settings_t, max_links) == 62);
+    assert!(offset_of!(zext_link_settings_t, batch_size) == 64);
+    assert!(offset_of!(zext_link_settings_t, sn_resolution) == 66);
+    assert!(offset_of!(zext_link_settings_t, carrier) == 67);
+    assert!(offset_of!(zext_link_settings_t, crossing) == 68);
+    assert!(offset_of!(zext_link_settings_t, write_filter) == 69);
+    assert!(offset_of!(zext_link_settings_t, initial_sn_stated) == 70);
+    assert!(offset_of!(zext_link_settings_t, first_open_stated) == 71);
+    assert!(size_of::<zext_link_settings_t>() == 72);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
@@ -266,9 +266,9 @@ fn no_write_filter(code: zext_link_write_filter_t) -> Result<(), ZResult> {
 /// refuses rather than open the link at the session's as though it had stated none.
 #[cfg(not(feature = "link-times"))]
 fn states_times(raw: &zext_link_settings_t) -> bool {
-    let waits = raw.send_ms | raw.retry_ms | raw.retry_most_ms;
+    let waits = raw.send_ms | raw.retry_ms | raw.retry_max_ms;
     let opens = raw.init_phase_ms | raw.open_phase_ms | raw.first_open_ms;
-    let rest = u64::from(raw.first_open_stated) | u64::from(raw.group_keep_alive);
+    let rest = u32::from(raw.first_open_stated) | raw.group_keep_alive;
     waits | opens | rest != 0
 }
 
@@ -286,10 +286,6 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     let write_filter = write_filter_of(raw.write_filter)?;
     #[cfg(not(feature = "link-write-filter"))]
     no_write_filter(raw.write_filter)?;
-    #[cfg(feature = "link-capacity")]
-    if raw.max_links > u32::from(u16::MAX) {
-        return Err(Z_EINVAL);
-    }
     // Refused rather than read as the session's bound alone.
     #[cfg(not(feature = "link-capacity"))]
     if raw.max_links != 0 {
@@ -307,23 +303,23 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     // In the order of the members (`LinkSettings::of_counts`).
     let settings = LinkSettings::of_counts([
         u64::from(raw.batch_size),
-        raw.lease_ms,
+        u64::from(raw.lease_ms),
         u64::from(raw.keep_alive),
-        raw.join_interval_ms,
+        u64::from(raw.join_interval_ms),
         u64::from(raw.max_members),
-        raw.handshake_ms,
+        u64::from(raw.handshake_ms),
         #[cfg(feature = "link-times")]
-        raw.send_ms,
+        u64::from(raw.send_ms),
         #[cfg(feature = "link-times")]
-        raw.retry_ms,
+        u64::from(raw.retry_ms),
         // A longest of 0 holds every wait at the first, and one with no first is refused as the
         // config keeps the statement.
         #[cfg(feature = "link-times")]
-        raw.retry_most_ms.max(raw.retry_ms),
+        u64::from(raw.retry_max_ms.max(raw.retry_ms)),
         #[cfg(feature = "link-times")]
-        raw.init_phase_ms,
+        u64::from(raw.init_phase_ms),
         #[cfg(feature = "link-times")]
-        raw.open_phase_ms,
+        u64::from(raw.open_phase_ms),
         #[cfg(feature = "link-times")]
         u64::from(raw.group_keep_alive),
         #[cfg(feature = "link-capacity")]
@@ -332,7 +328,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     #[cfg(feature = "link-times")]
     let settings = match (raw.first_open_stated, raw.first_open_ms) {
         (0, 0) => settings,
-        (1, wait_ms) => settings.with_first_open_ms(Some(wait_ms)),
+        (1, wait_ms) => settings.with_first_open_ms(Some(u64::from(wait_ms))),
         // A wait with the flag that states it left out is one the program meant to state.
         _ => return Err(Z_EINVAL),
     };
@@ -411,11 +407,11 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// code no constant names, an `initial_sn_stated` other than 0 or 1, and an origin
 /// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
 /// interval, member cap, handshake bound, exchange's bound, wait for room or wait between tries of
-/// 0 is the session's or the group's, and a `retry_most_ms` with no `retry_ms`, a
+/// 0 is the session's or the group's, and a `retry_max_ms` with no `retry_ms`, a
 /// `first_open_stated` other than 0 or 1 or a `first_open_ms` with it 0 is `Z_EINVAL`, where a
 /// build without `link-times` answers any of the times stated, from `send_ms` on, with
 /// `ZEXT_ERR_UNSUPPORTED`, as one without `link-write-filter` answers a write filter's rule and one
-/// without `link-capacity` a `max_links`, which past 65535 is `Z_EINVAL`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
+/// without `link-capacity` a `max_links`; `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
 /// leaves out, and a crossing its `crossing-links` domain leaves out;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
@@ -1285,10 +1281,10 @@ mod tests {
         }
     }
 
-    /// A count of links is held for an endpoint from 1 to 65535, 0 the session's bound alone; one
-    /// past that is refused, and one stated for a node. A build without `link-capacity` refuses
-    /// every count and holds nothing. Turned red by a count cut to fit its member, one a build
-    /// cannot keep and answers as kept, or one read as another count of the statement's.
+    /// A count of links is held for an endpoint from 1 to 65535, 0 the session's bound alone, and one
+    /// stated for a node is refused. A build without `link-capacity` refuses every count and holds
+    /// nothing. Turned red by a count a build cannot keep and answers as kept, or one read as another
+    /// count of the statement's.
     #[test]
     fn a_count_of_links_is_held_up_to_the_most_a_listener_takes() {
         let mut cfg = config(false);
@@ -1310,12 +1306,11 @@ mod tests {
                     LinkSettings::default().with_max_links(held_as)
                 );
             }
-            assert_eq!(state(&mut cfg, LISTEN, &counted(65536)), Z_EINVAL);
             assert_eq!(of_node, Z_EINVAL);
         }
         #[cfg(not(feature = "link-capacity"))]
         {
-            for count in [1, 65535, 65536] {
+            for count in [1, 65535] {
                 assert_eq!(
                     state(&mut cfg, LISTEN, &counted(count)),
                     ZEXT_ERR_UNSUPPORTED
@@ -1868,7 +1863,7 @@ mod tests {
         let times: [Stated; 8] = [
             |raw| raw.send_ms = 1,
             |raw| raw.retry_ms = 1,
-            |raw| raw.retry_most_ms = 1,
+            |raw| raw.retry_max_ms = 1,
             |raw| raw.init_phase_ms = 1,
             |raw| raw.open_phase_ms = 1,
             |raw| raw.first_open_ms = 1,
@@ -1914,21 +1909,21 @@ mod tests {
 
         let waits = |first_ms, most_ms| Some(LinkRetry { first_ms, most_ms });
         let mut cfg = config(false);
-        for (retry_ms, retry_most_ms, read) in [
+        for (retry_ms, retry_max_ms, read) in [
             (40, 0, waits(40, 40)),
             (40, 320, waits(40, 320)),
             (0, 0, None),
         ] {
             let raw = zext_link_settings_t {
                 retry_ms,
-                retry_most_ms,
+                retry_max_ms,
                 ..zext_link_settings_t::DEFAULT
             };
             assert_eq!(state(&mut cfg, DIAL, &raw), Z_OK);
             assert_eq!(held(&cfg, DIAL), LinkSettings::default().with_retry(read));
         }
         let no_first = zext_link_settings_t {
-            retry_most_ms: 320,
+            retry_max_ms: 320,
             ..zext_link_settings_t::DEFAULT
         };
         assert_eq!(state(&mut cfg, DIAL, &no_first), Z_EINVAL);

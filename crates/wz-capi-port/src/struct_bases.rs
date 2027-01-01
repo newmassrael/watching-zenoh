@@ -81,7 +81,7 @@ struct_bases! {
     zext_keyexpr_options_t: 16, 16;
     zext_link_cause_t: 16, 12;
     zext_link_report_t: 48, 24;
-    zext_link_settings_t: 112, 112;
+    zext_link_settings_t: 72, 72;
     zext_liveliness_get_options_t: 40, 32;
     zext_liveliness_subscriber_options_t: 16, 16;
     zext_liveliness_token_options_t: 24, 24;
