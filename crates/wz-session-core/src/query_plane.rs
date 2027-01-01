@@ -160,6 +160,19 @@ impl<C: PlaneCalls> QueryPlane<C> {
         C::Queues::with(&self.holds, f)
     }
 
+    /// The Final owed to place `at` ([`FinalHolds::row_final_at`]), once `left` is let go of where one is
+    /// told ([`FinalHolds::final_left`]), in one hold.
+    // Out of line: the look at the rows would stand under the Final its reader sends.
+    #[inline(never)]
+    pub fn row_final(&self, at: usize, left: Option<&UnsentFinal>) -> Option<RowFinal> {
+        self.with_holds(|holds| {
+            if let Some(left) = left {
+                let _ = holds.final_left(left);
+            }
+            holds.row_final_at(at)
+        })
+    }
+
     /// How many Requests were refused for want of a row, as the rows count them
     /// ([`FinalHolds::refused`]).
     pub fn refused(&self) -> u64 {

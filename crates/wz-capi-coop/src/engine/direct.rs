@@ -27134,7 +27134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let past_held = if walk == owed::WalkBy::End && self.rooms.line_goes_first(at) {
                 let row = next
                     .take()
-                    .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)));
+                    .unwrap_or_else(|| self.plane.row_final(at, None));
                 let Some(row) = row else {
                     return true;
                 };
@@ -27172,7 +27172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .or(kept.map(whole))
                 .or_else(|| {
                     next.take()
-                        .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)))
+                        .unwrap_or_else(|| self.plane.row_final(at, None))
                 });
             // What is owed at the priority of a put that found no room was made after it.
             #[cfg(wz_put_rings)]
@@ -27320,10 +27320,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     match kept_by.filter(|_| kept.is_some()) {
                         Some(mark) => self.answers_owed.pop_refused(mark),
                         None => {
-                            next = Some(self.plane.with_holds(|holds| {
-                                let _ = holds.final_left(&of);
-                                holds.row_final_at(at)
-                            }));
+                            next = Some(self.plane.row_final(at, Some(&of)));
                         }
                     }
                 }
