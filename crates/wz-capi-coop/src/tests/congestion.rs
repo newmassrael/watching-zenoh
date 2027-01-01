@@ -1265,7 +1265,7 @@ mod searches {
     use std::sync::Arc;
     use wz_host_sync::atomic::{AtomicBool, Ordering};
     use wz_host_sync::model::{check, now_ns, scope};
-    use wz_runtime_coop::session_drive::{LinkWait, SessionWake};
+    use wz_runtime_coop::session_drive::{BellSleepers, LinkWait, SessionWake};
 
     const HOUR_US: u64 = 3_600_000_000;
 
@@ -1319,6 +1319,53 @@ mod searches {
         }
     }
 
+    /// [`Belled`] whose bell something beside the session rings as well, for the sends that sleep as it
+    /// does, as the program's links do beside the system's (`wz_runtime_coop::either_links`), and
+    /// whether what it rings for came, which a sleep looks at once it is counted.
+    #[derive(Clone)]
+    struct RungBeside(Belled, Arc<(wz_host_sync::Mutex<BellSleepers>, AtomicBool)>);
+
+    impl RungBeside {
+        fn ring(&self, came: bool) {
+            self.1 .1.store(came, Ordering::Release);
+            let mut sleepers = self.1 .0.lock();
+            if sleepers.ring() {
+                self.0 .0.wake();
+            }
+        }
+    }
+
+    impl LinkWaits for RungBeside {
+        type Wake = ModelBell;
+
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+            let rings = self.1 .0.lock().sleeps();
+            if !self.1 .1.load(Ordering::Acquire) {
+                self.0.wait(on, timeout_us);
+            }
+            let mut sleepers = self.1 .0.lock();
+            if sleepers.wakes(rings) {
+                self.0 .0.wake();
+            }
+        }
+
+        fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+            self.0.wait_room(on, timeout_us)
+        }
+
+        fn bell(&self) -> Result<Option<ModelBell>, wz_session_core::link::HeapRefused> {
+            self.0.bell()
+        }
+    }
+
+    fn belled() -> Belled {
+        let made = (
+            wz_host_sync::Mutex::new(false),
+            wz_host_sync::Condvar::new(),
+        );
+        Belled(ModelBell(Arc::new(made)))
+    }
+
     /// Sends that wait on one face, one for each of `named` and in the stack's waits, its link's
     /// room among what they name, where that says so, look at `moved` and sleep again until it is
     /// so, beside `moves`, which is handed what stands ahead of them in the line. The model's clock
@@ -1328,12 +1375,19 @@ mod searches {
         named: &'static [bool],
         moves: fn(&LinkRooms<Belled>, &AtomicBool, WaitingOnSet<'_, Belled>),
     ) {
+        sleep_over(belled, named, moves);
+    }
+
+    /// [`sleep_beside`] over the stack `made` makes.
+    fn sleep_over<W: LinkWaits + Clone + Sync + 'static>(
+        made: fn() -> W,
+        named: &'static [bool],
+        moves: fn(&LinkRooms<W>, &AtomicBool, WaitingOnSet<'_, W>),
+    ) where
+        W::Wake: Sync,
+    {
         check(move || {
-            let made = (
-                wz_host_sync::Mutex::new(false),
-                wz_host_sync::Condvar::new(),
-            );
-            let mut rooms = rooms(&Belled(ModelBell(Arc::new(made))));
+            let mut rooms = rooms(&made());
             rooms.hang_bell().expect("the stack makes one");
             let rooms = &rooms;
             rooms.hold(0, WaitOn::Socket(10));
@@ -1443,6 +1497,23 @@ mod searches {
             rooms.ring();
             moved.store(true, Ordering::Release);
             rooms.ring();
+            core::mem::forget(ahead);
+        });
+    }
+
+    /// As the one above, for a bell something beside the session rings. Turned red by a send that asks
+    /// the session's own rings alone whether the bell is another's, and by one that wakes last of those
+    /// and leaves a send asleep that left the bell to it.
+    #[test]
+    fn a_send_woken_first_from_beside_leaves_the_bell_to_the_rest() {
+        let made = || {
+            let sleepers = wz_host_sync::Mutex::new(BellSleepers::none());
+            RungBeside(belled(), Arc::new((sleepers, AtomicBool::new(false))))
+        };
+        sleep_over(made, &[true, true], |rooms, moved, ahead| {
+            rooms.waits().ring(false);
+            moved.store(true, Ordering::Release);
+            rooms.waits().ring(true);
             core::mem::forget(ahead);
         });
     }
