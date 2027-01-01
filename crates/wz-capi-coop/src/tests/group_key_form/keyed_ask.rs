@@ -163,7 +163,7 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
             node.joins();
             // By a number of a list, as a node that holds one names its keys, behind what was lost.
             node.next += 1;
-            node.says(fx::declare(fx::decl_subscriber(1, NUMBER.into(), None)));
+            node.says(fx::declare(fx::decl_subscriber(1, NUMBER, None)));
             let (mut asks, mut wrong, mut numbered) = (0, Vec::new(), 0);
             for _ in 0..3 * LEASE_MS / 1_000 {
                 node.joins();
@@ -193,6 +193,34 @@ fn a_node_that_opened_just_now_takes_every_ask_for_what_stands() {
     });
 }
 
+/// What a write filter of `session`'s on `key` says from its declaration on: whether a subscriber of the
+/// group's matches.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+fn counted(session: &Member, key: &str) -> Arc<Mutex<Vec<bool>>> {
+    let filter = session
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let matches: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = Arc::clone(&matches);
+    let sink = wz_capi_port::MatchingSink::shared(move |matching: bool| {
+        into.lock().unwrap().push(matching);
+    });
+    (session.declare_filter_matching_listener(filter, sink)).expect("a row is free");
+    matches
+}
+
 /// What a member holds on a key with a chunk no wildcard stands for is told to go only by the member: an
 /// answer to an ask on `**` leaves it out whether it stands or not. Where a write filter of the session
 /// counts it the group is asked for it on the filter's key, so one taken back unheard is told gone, and one
@@ -213,23 +241,7 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
             let told = GroupDeclarations::Entities;
             let session =
                 (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
-            let filter = session
-                .declare_write_filter(
-                    wz_capi_port::FilterPlane::Subscribers,
-                    key,
-                    &WireKey::literal(),
-                    None,
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id;
-            let matches: Arc<Mutex<Vec<bool>>> = Arc::default();
-            let into = Arc::clone(&matches);
-            let sink = wz_capi_port::MatchingSink::shared(move |matching: bool| {
-                into.lock().unwrap().push(matching);
-            });
-            (session.declare_filter_matching_listener(filter, sink)).expect("a row is free");
+            let matches = counted(&session, key);
             world.turns.for_ms(200);
             let _ = asked(&world);
 
@@ -260,6 +272,55 @@ fn a_subscriber_on_a_verbatim_key_stands_until_its_node_says_so() {
                 let told = core::mem::take(&mut *matches.lock().unwrap());
                 assert_eq!(told, [stands], "stands {stands}, {case}");
             }
+            close(&[&session]);
+        }
+    });
+}
+
+/// What a member holds on such a key stays known to a session no write filter of which counts it, whose
+/// asks are not for it: the answers that leave it out end nothing. The CONTROL is a subscriber on a key
+/// `**` is for, which the answers leave out as its node took it back unheard. Turned red by a row let go of
+/// by an ask that was not for it (`Session::mark_asked`).
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[test]
+fn a_subscriber_on_a_verbatim_key_no_ask_was_for_stays_known() {
+    each_seed(|seed| {
+        for (key, stays) in [("lab/plain/one", false), ("lab/@own/one", true)] {
+            let case = format!("{key} (seed {seed:#x})");
+            let world = World::new(seed);
+            let told = GroupDeclarations::Entities;
+            let session =
+                (world.try_open(1, GroupKeyForm::Whole, None, Vec::new(), told)).expect("it joins");
+            let mut node = Node {
+                world: &world,
+                next: 0,
+            };
+            node.joins();
+            node.says(holds(key));
+            let _ = asked(&world);
+            // What it says next goes unheard.
+            node.next += 1;
+            let mut answered = 0;
+            for turn in 0..LEASE_MS / 100 {
+                if turn % 20 == 0 {
+                    node.joins();
+                }
+                world.turns.for_ms(100);
+                for ask in asked(&world) {
+                    assert!(!stays || !ask.is_for(key), "{ask:?}, {case}");
+                    node.says(fx::answering(fx::declare(fx::decl_final()), ask.id));
+                    answered += usize::from(ask.subscribers);
+                }
+            }
+            assert!(answered != 0, "CONTROL: asked, {case}");
+            // Ahead of any answer to what the filter asks.
+            let matches = counted(&session, key);
+            let expected: &[bool] = if stays { &[true] } else { &[] };
+            assert_eq!(*matches.lock().unwrap(), expected, "{case}");
             close(&[&session]);
         }
     });
