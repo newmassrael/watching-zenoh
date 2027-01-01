@@ -491,16 +491,24 @@ mod searches {
 
     /// A droppable put that finds its link's place taken as the session closes, the place kept past the
     /// put's wait, is heard where it was answered as sent, and told the close otherwise, none answered as
-    /// sent counted lost, wherever either of the two threads stands still for a second. CONTROL: some order gives
-    /// each. Turned red by a put laid once the close looked at what lies laid for the last time
+    /// sent counted lost, wherever either of the two threads stands still for a second, and the put's for longer than the
+    /// close waits for its links. CONTROL: some order gives each. Turned red by a put laid once the close looked at what lies laid for the last time
     /// (`Session::end_kept_puts`).
     #[cfg(all(feature = "link-facts", wz_lays_puts))]
     #[test]
     fn a_put_kept_out_of_its_links_place_beside_a_close_is_heard_or_told_the_close() {
         const WAIT_US: u64 = 1_000;
         const STILL_NS: u64 = 1_000_000_000;
-        for (by_the_library, close_stands) in
-            [(false, false), (false, true), (true, false), (true, true)]
+        // Past all a close waits for its links.
+        const PAST_A_CLOSE_NS: u64 = 2_000 * wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+        let stands = [
+            (false, STILL_NS),
+            (false, PAST_A_CLOSE_NS),
+            (true, STILL_NS),
+        ];
+        for (by_the_library, (close_stands, still_ns)) in [false, true]
+            .into_iter()
+            .flat_map(|by| stands.map(|stands| (by, stands)))
         {
             let mut came_to = [0; 2];
             // The close comes as the put begins to wait for the place, or once its wait is over.
@@ -517,14 +525,14 @@ mod searches {
                         holding(listener, || {
                             let own = threads.spawn(|| {
                                 if !close_stands {
-                                    stand_back_after(points, STILL_NS);
+                                    stand_back_after(points, still_ns);
                                 }
                                 (put(listener, CongestionControl::Drop), stood_back())
                             });
                             Parker::new().park_timeout_ns(after_ns);
                             let closed = threads.spawn(|| {
                                 if close_stands {
-                                    stand_back_after(points, STILL_NS);
+                                    stand_back_after(points, still_ns);
                                 }
                                 wz_capi_port::SessionDrive::close(listener);
                                 stood_back()
@@ -537,7 +545,7 @@ mod searches {
                         (own, if close_stands { closed } else { stood })
                     });
                     let case = format!(
-                        "library {by_the_library}, {close_stands} {points} {after_ns}: {own:?}"
+                        "library {by_the_library}, {close_stands} {still_ns} {points} {after_ns}: {own:?}"
                     );
                     let lost = listener.messages_lost_on_the_books();
                     let heard = world.heard(sim)[0];
@@ -558,7 +566,8 @@ mod searches {
                     (after_ns, points) = ((WAIT_US + 1) * 1_000, 0);
                 }
             }
-            let case = format!("library {by_the_library}, the close stands: {close_stands}");
+            let case =
+                format!("library {by_the_library}, the close stands: {close_stands} {still_ns}");
             assert!(
                 came_to.iter().all(|runs| *runs > 0),
                 "CONTROL: {case}: {came_to:?}"
