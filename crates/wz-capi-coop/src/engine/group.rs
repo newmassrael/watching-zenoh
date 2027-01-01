@@ -1254,6 +1254,51 @@ const ASKED_TOKENS: wz_session_core::wire_id::InterestId = 1 << 1;
 /// by the ask itself where no tokens were.
 const ASKED_KEYS: wz_session_core::wire_id::InterestId = 1;
 
+/// The asks for the tokens on each key with a chunk that begins with `@`, which no wildcard stands for:
+/// each of a datagram of its own, made one behind another by ids that follow one another, ahead of the one
+/// on every other key.
+#[cfg(feature = "liveliness")]
+#[derive(Clone, Copy)]
+pub(super) struct AskedApart {
+    first: wz_session_core::wire_id::InterestId,
+    many: u16,
+}
+
+#[cfg(feature = "liveliness")]
+impl AskedApart {
+    pub(super) const NONE: Self = Self { first: 0, many: 0 };
+
+    /// One more was made, by `id`.
+    pub(super) fn made(&mut self, id: wz_session_core::wire_id::InterestId) {
+        if self.many == 0 {
+            self.first = id;
+        }
+        self.many = self.many.saturating_add(1);
+    }
+
+    /// Which of them has the id `id`.
+    fn nth(self, id: u64) -> Option<u16> {
+        let past = id.checked_sub(u64::from(self.first))?;
+        u16::try_from(past).ok().filter(|nth| *nth < self.many)
+    }
+}
+
+/// Which of the asks the session made its group last for what the members declare ([`GroupFace::asked`]).
+#[derive(Clone, Copy)]
+enum OwnAsk {
+    /// For the rest they declare: `alone` with none for their tokens ahead of it.
+    Rest { alone: bool },
+    /// For each to say its tokens again.
+    #[cfg(feature = "liveliness")]
+    Again,
+    /// For the tokens on every key a wildcard stands for.
+    #[cfg(feature = "liveliness")]
+    EveryToken,
+    /// For those on a key apart, the one of this place among them ([`AskedApart`]).
+    #[cfg(feature = "liveliness")]
+    Apart(u16),
+}
+
 /// What the members are asked for beside the rest they declare.
 #[derive(Clone, Copy)]
 pub(super) struct Beside {
@@ -1617,6 +1662,9 @@ pub(super) struct RowCells {
     /// The id of the last Interest in what the members declared, asked as the session joined and as
     /// what a member declared is owed (`GroupFace::ask_returned`): `0`, which no Interest has, before the first.
     asked_returned: UnderLock<Cell<wz_session_core::wire_id::InterestId>>,
+    /// Those made ahead of it on a key apart.
+    #[cfg(feature = "liveliness")]
+    asked_apart: UnderLock<Cell<AskedApart>>,
     /// Whether the frame the group's read reads put off an answer its end writes
     /// (`GroupNotes::put_off_member`).
     put_off: InReadSlot<Cell<super::replay::PutOff>>,
@@ -1664,6 +1712,8 @@ impl RowCells {
             #[cfg(wz_read_leaves)]
             left: crate::atomic::AtomicBool::new(false),
             asked_returned: UnderLock::new(Cell::new(0)),
+            #[cfg(feature = "liveliness")]
+            asked_apart: UnderLock::new(Cell::new(AskedApart::NONE)),
             put_off: InReadSlot::new(Cell::new(super::replay::PutOff::default())),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
             told: core::sync::atomic::AtomicUsize::new(0),
@@ -1722,6 +1772,8 @@ impl RowCells {
         }
         // An answer to an ask of the join before is none of this one's.
         self.asked_returned.get_mut().set(0);
+        #[cfg(feature = "liveliness")]
+        self.asked_apart.get_mut().set(AskedApart::NONE);
     }
 
     /// Govern this join of the group by the session's rules: the group over `transport`, of the
@@ -3856,6 +3908,16 @@ impl<
     /// lock.
     pub(super) fn ask_due(&self, now_ms: u64) -> Option<bool> {
         self.table()?.ask_due(now_ms)
+    }
+
+    /// Those on keys apart were asked for ahead of the ask that is about to be told ([`Self::asked`]). Under
+    /// the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn asked_apart(&self, apart: AskedApart) {
+        self.cells().asked_apart.at(self.held()).set(apart);
+        if let Some(table) = self.table() {
+            table.asked_apart();
+        }
     }
 
     /// The group is asked by the ask of the id `interest_id` ([`Self::ask_returned`]): the ends of its
@@ -7608,37 +7670,73 @@ impl<
         }
     }
 
-    /// The end of an answer to the Interest `id`, as the member table reads one (`AnswerEnd`): of the last
-    /// ask of `GroupFace::ask_returned` or of one of the two for the members' tokens ahead of it. `None`
-    /// of any other. Under the session's lock, which `held` proves.
-    pub(super) fn answers_ask(&self, held: Hold<'_>, id: u64) -> Option<AnswerEnd> {
+    /// Which ask of the last this session made its group the Interest `id` is. `None` of any other. Under
+    /// the session's lock, which `held` proves.
+    fn own_ask(&self, held: Hold<'_>, id: u64) -> Option<OwnAsk> {
         let last = self.cells().asked_returned.at(held).get();
-        let tokens = last & ASKED_TOKENS != 0;
-        let end = |again, rest| AnswerEnd {
-            ours: true,
-            again,
-            rest,
-            alone: rest && !tokens,
-            held: false,
-        };
         if last == 0 {
             return None;
         }
+        let tokens = last & ASKED_TOKENS != 0;
         if u64::from(last) == id {
-            return Some(end(false, true));
+            return Some(OwnAsk::Rest { alone: !tokens });
         }
         #[cfg(feature = "liveliness")]
         if tokens {
             let row = self.slot.row();
             let again = row.tokens_ask(last);
             if u64::from(again) == id {
-                return Some(end(true, false));
+                return Some(OwnAsk::Again);
             }
             if u64::from(row.tokens_ask(again)) == id {
-                return Some(end(false, false));
+                return Some(OwnAsk::EveryToken);
             }
+            let apart = self.cells().asked_apart.at(held).get();
+            return apart.nth(id).map(OwnAsk::Apart);
         }
         None
+    }
+
+    /// Whether that is one of them: what is said in the answer to it is said to this session.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn answers_ask(&self, held: Hold<'_>, id: u64) -> bool {
+        self.own_ask(held, id).is_some()
+    }
+
+    /// The node of the tag `sender` ended an answer to the Interest `id`: what the member table reads of it
+    /// (`AnswerEnd`), `None` where it was no ask of the last, or is no end of a part of it. Those for the
+    /// tokens on a key apart and the one on every other are one part, which ends with the last of them where
+    /// the node ended its answer to each. Under the session's lock, which `held` proves.
+    pub(super) fn answer_ended(&self, held: Hold<'_>, sender: u64, id: u64) -> Option<AnswerEnd> {
+        let end = AnswerEnd {
+            ours: true,
+            again: false,
+            rest: false,
+            alone: false,
+            held: false,
+        };
+        #[cfg(not(feature = "liveliness"))]
+        let _ = sender;
+        match self.own_ask(held, id)? {
+            OwnAsk::Rest { alone } => Some(AnswerEnd {
+                rest: true,
+                alone,
+                ..end
+            }),
+            #[cfg(feature = "liveliness")]
+            OwnAsk::Again => Some(AnswerEnd { again: true, ..end }),
+            #[cfg(feature = "liveliness")]
+            OwnAsk::EveryToken => {
+                let many = self.cells().asked_apart.at(held).get().many;
+                let table = self.member_table()?;
+                table.apart_answered(sender, many).then_some(end)
+            }
+            #[cfg(feature = "liveliness")]
+            OwnAsk::Apart(nth) => {
+                self.member_table()?.apart_ended(sender, nth);
+                None
+            }
+        }
     }
 
     /// The node of the tag `sender` ended an answer to the Interest `id`: where the last ask was for the keys
@@ -7681,7 +7779,7 @@ impl<
         (sender, id): (u64, Option<u64>),
     ) -> NodeDuties {
         let said = TokenSaid {
-            ours: id.is_some_and(|id| self.answers_ask(held, id).is_some()),
+            ours: id.is_some_and(|id| self.answers_ask(held, id)),
             asked: id.is_some(),
         };
         self.asks_table(|table| table.word_token(sender, said, table.heard_ms(sender)))

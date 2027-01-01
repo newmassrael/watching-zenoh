@@ -108,7 +108,7 @@ fn settled_apart(held: &[(u64, &'static str)]) -> (Hears, Living) {
 /// group loses the ask on that key, and not the one on every other: the end of the answer to this one is no
 /// end of what the first was to be answered with. The CONTROLs are that the key was asked for, and that the
 /// node was asked for it once more. Turned red by the end of one ask read as the end of each made with it
-/// (`GroupNotes::answers_ask`).
+/// (`GroupNotes::answer_ended`).
 #[test]
 fn a_token_whose_ask_alone_is_lost_is_not_told_gone() {
     let (mut world, mut node) = settled_apart(&[(1, APART), (2, OLD)]);
@@ -123,7 +123,7 @@ fn a_token_whose_ask_alone_is_lost_is_not_told_gone() {
 
 /// A token on a key apart whose first word the group lost, and then the ask for it, is told in the end: the
 /// ask it lost is made again, as its answer did not end. The CONTROL is that token told where no ask is
-/// lost. Turned red by the end of the other ask read as the end of both (`GroupNotes::answers_ask`).
+/// lost. Turned red by the end of the other ask read as the end of both (`GroupNotes::answer_ended`).
 #[test]
 fn a_token_lost_with_the_ask_for_it_is_told_in_the_end() {
     for loses in [0, 1, 2] {
@@ -143,7 +143,7 @@ fn a_token_lost_with_the_ask_for_it_is_told_in_the_end() {
 
 /// A node whose one token is on a key apart is known by its answer to that ask to answer whole, so what it
 /// took back unheard is told gone by the end of its next. Turned red by a token that names the ask on a key
-/// apart taken for one in answer to another's (`GroupNotes::word_token`).
+/// apart taken for one in answer to another's (`GroupNotes::answers_ask`).
 #[test]
 fn a_node_that_holds_a_token_apart_alone_is_known_to_answer() {
     let (mut world, mut node) = settled_apart(&[(1, APART)]);

@@ -3312,7 +3312,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 .then_some(super::group::ANSWERS_SUBSCRIBER);
             #[cfg(not(feature = "liveliness"))]
             let of_subscriber = None;
-            if let Some(end) = of_subscriber.or_else(|| group.notes.answers_ask(held, id)) {
+            if let Some(end) = of_subscriber.or_else(|| group.notes.answer_ended(held, sender, id))
+            {
                 group.put_off(group.notes.answer_end(sender, end));
                 #[cfg(feature = "liveliness")]
                 {
@@ -4964,7 +4965,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if let Some(group) = self.group.as_ref().filter(|group| !group.left) {
                 let named = declare.view().interest_id.as_option().copied();
                 let held = super::group::lock_held(&core.0);
-                room.ours = named.is_some_and(|id| group.notes.answers_ask(held, id).is_some());
+                room.ours = named.is_some_and(|id| group.notes.answers_ask(held, id));
                 let (old, former) = match said {
                     NodeSaid::Earlier { old, former } => (old, former),
                     _ => (false, false),

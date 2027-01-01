@@ -16691,6 +16691,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 tokens,
                 key,
             };
+            #[cfg(feature = "liveliness")]
+            let mut apart = group::AskedApart::NONE;
+            #[cfg(not(feature = "liveliness"))]
+            let apart = ();
             // Whether those that stand were asked for, by this session's hearing or beside the keys.
             #[cfg(feature = "liveliness")]
             let mut told = None;
@@ -16699,18 +16703,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 if keys && group.refuses_rest(push) {
                     return None;
                 }
-                // Ahead of the one on every key, the end of whose answer is the end of these too, as a
-                // member answers in the order it is asked. The numbers of its keys are asked for with the
+                // Ahead of the one on every key, the end of whose answer is the end of these too where the
+                // member ended its answer to each (`GroupNotes::answer_ended`). The numbers of its keys are asked for with the
                 // first of them, as its answer may name them so, and by the same ask with that one again, as
                 // either datagram may be lost: one that hears both is asked for the same once more.
                 let mut named = keys.then(|| u64::from(push.keys_ask(id)));
                 let mut from = 0;
-                while let Some((past, _)) = next_verbatim(tables(app), group.nth(), from) {
-                    let id = tables_mut(app).take_entity_id()?;
-                    if let Some((_, key)) = next_verbatim(tables(app), group.nth(), from) {
-                        // Whether it left is the whole's to say (`GroupTx::together`).
-                        verbatim &= group.ask_tokens_held(push, (id, key), (None, named.take()));
+                while let Some((past, key)) = next_verbatim(tables(app), group.nth(), from) {
+                    let id = tables(app).next_entity_id()?;
+                    // Whether it left is the whole's to say (`GroupTx::together`).
+                    let asked = group.ask_tokens_held(push, (id, key), (None, named.take()));
+                    if asked {
+                        let _ = tables_mut(app).take_entity_id();
+                        apart.made(id);
                     }
+                    verbatim &= asked;
                     from = past;
                 }
                 // The id says that they were asked for: with no ask for them none goes.
@@ -16746,9 +16753,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 group.answer_own(push, tables(app), told);
             }
             group.answer_own(push, tables(app), &own(id, true, false, None));
-            Some((id, verbatim))
+            Some((id, verbatim, apart))
         });
-        let Some((id, verbatim)) = asked.filter(|_| left == group::Left::All) else {
+        let Some((id, verbatim, apart)) = asked.filter(|_| left == group::Left::All) else {
             group.wants_ask();
             return false;
         };
@@ -16758,7 +16765,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         #[cfg(not(feature = "declare"))]
         let _ = verbatim;
+        #[cfg(not(feature = "liveliness"))]
+        let () = apart;
         if let Some(group) = group_at(&self.faces, at) {
+            #[cfg(feature = "liveliness")]
+            group.asked_apart(apart);
             group.asked(id);
         }
         let mut from = 0;

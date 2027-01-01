@@ -53,8 +53,9 @@ what it declared alive again as the member is heard (row 2).
    group to this form.
 3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
    where a member may have said something of its tokens unheard (rows 1 to 3). A key with a chunk that
-   begins with `@` is asked for ahead of it, as no wildcard stands for such a chunk: a member answers in
-   the order it is asked, so the end of its answer to `**` is the end of each.
+   begins with `@` is asked for ahead of it by a datagram of its own, as no wildcard stands for such a
+   chunk, and the group may lose that one alone. A member answers in the order it is asked, so the end of
+   its answer to `**` is the end of all where it ended its answer to each of those, and of none else.
 4. **A program asks for its own key.** A liveliness subscriber that wants the history asks once, as it
    is declared, and so does a get. A subscriber that wants none asks nothing. No ask of tokens is held
    by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.

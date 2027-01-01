@@ -43,6 +43,9 @@ pub(super) struct NodeSeat {
     /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]).
     was: Cell<Numbers>,
     holds_was: Cell<bool>,
+    /// How many of the asks the group was made last on a key apart it answered to their ends, from the first
+    /// on ([`MulticastDispatcher::apart_ended`]).
+    apart: Cell<u16>,
     node: MemberNode,
 }
 
@@ -56,6 +59,7 @@ impl NodeSeat {
                 stated: 0,
             }),
             holds_was: Cell::new(false),
+            apart: Cell::new(0),
             node: MemberNode::new(),
         }
     }
@@ -1153,6 +1157,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// The group was asked for what its members declared, and no node ended an answer to that ask yet.
+    pub fn asked_apart(&self) {
+        self.peers.iter().for_each(|slot| slot.seat.apart.set(0));
+    }
+
+    /// The node of the tag `sender` ended its answer to the `nth` of the asks made last on a key apart, one
+    /// with a chunk that begins with `@`, each of which has a datagram of its own. It answers in the order
+    /// it is asked, so an end that is not the next one shows that it missed an ask, or its answer was.
+    pub fn apart_ended(&self, sender: u64, nth: u16) {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
+        if let Some(seat) = seat.filter(|seat| seat.apart.get() == nth) {
+            seat.apart.set(nth.saturating_add(1));
+        }
+    }
+
+    /// Whether the node of the tag `sender` ended its answer to each of those, `many` of them: the end of its
+    /// answer to the ask made behind them is the end of theirs only then.
+    pub fn apart_answered(&self, sender: u64, many: u16) -> bool {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
+        seat.is_some_and(|seat| seat.apart.get() == many)
+    }
+
     /// The node of the tag `sender` ended an answer.
     pub fn answer_end(&self, sender: u64, end: AnswerEnd, now_ms: u64) -> NodeDuties {
         self.given(sender, now_ms, NodeEvent::AnswerEnd(end))
@@ -1443,6 +1469,34 @@ mod tests {
         assert_eq!(gap.judged.verdict(), Some(RxAdmit::Gap { missing: 1 }));
         assert_eq!(told(gap.duties), [Duty::LinesUnsure]);
         d
+    }
+
+    /// The asks on the keys apart are answered as each was to its end, in the order they were made, by each
+    /// node for itself and from the last ask of the group on: an end said twice, or behind one that is
+    /// missing, is none of the next. Turned red by ends that are counted alone
+    /// (`MulticastDispatcher::apart_ended`), or kept over an ask (`MulticastDispatcher::asked_apart`).
+    #[test]
+    fn the_asks_on_keys_apart_are_answered_as_each_ended() {
+        let mut d = table::<2>();
+        let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+        let _ = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_000);
+        let [a, b] = [d.sender_at(0), d.sender_at(1)];
+        for (ends, answered) in [
+            (&[][..], false),
+            (&[0], false),
+            (&[1], false),
+            (&[0, 0], false),
+            (&[0, 1], true),
+            (&[0, 0, 1], true),
+        ] {
+            d.asked_apart();
+            ends.iter().for_each(|nth| d.apart_ended(a, *nth));
+            assert_eq!(d.apart_answered(a, 2), answered, "{ends:?}");
+            assert!(!d.apart_answered(b, 2), "CONTROL: {ends:?}: another's");
+        }
+        d.asked_apart();
+        assert!(!d.apart_answered(a, 2), "asked anew");
+        assert!(d.apart_answered(a, 0), "none was made");
     }
 
     /// A node met first is asked for what it declares only where it said something that no row heard: one
