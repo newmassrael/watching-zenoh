@@ -4994,6 +4994,9 @@ pub(crate) struct Takes {
     /// counted once however many rows it reached.
     #[cfg(feature = "push")]
     pub(crate) pinned_samples: core::sync::atomic::AtomicUsize,
+    /// The received samples whose number was read, in a session that judges them by it (`two_ways`).
+    #[cfg(wz_two_ways)]
+    pub(crate) numbers_read: core::sync::atomic::AtomicUsize,
     /// Of the samples handed one row at a time, those read where their frame lies.
     #[cfg(feature = "push")]
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,

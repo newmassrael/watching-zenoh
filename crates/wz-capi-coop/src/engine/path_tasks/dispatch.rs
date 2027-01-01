@@ -34,8 +34,6 @@ use wz_heap::Block;
 #[cfg(feature = "push")]
 use wz_session_core::delivery_lane::copied::Admission;
 use wz_session_core::delivery_lane::copied::{CopiedLane, LaneBounds, LaneSample};
-#[cfg(all(feature = "push", wz_two_ways))]
-use wz_session_core::driver_loop::InPlaceRecord;
 use wz_session_core::key_gate::ClassId;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::FaceLink;
@@ -155,8 +153,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Copy `sample`, which came as `came` says, into the lane of the dispatch task `task`,
     /// for the task to hand: `false`, with nothing done, where no body of the task takes from
-    /// the lane, the caller then handing it itself. A Push of a number, `way` where the place of the
-    /// face it came on is `at`, is judged as it is handed: one the lane loses was handed to nobody.
+    /// the lane, the caller then handing it itself. A Push of a number, `way` beside the place of the
+    /// face it came on, is judged as it is handed: one the lane loses was handed to nobody.
     // Out of line: what the copy works with is in no frame of a callback the caller runs itself.
     #[cfg(feature = "push")]
     #[inline(never)]
@@ -165,13 +163,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         task: &PathTask,
         sample: &SampleRef<'_>,
         &(_, class, link): &super::super::registry::PushCame,
-        #[cfg(wz_two_ways)] (at, record): (usize, &InPlaceRecord<'_, '_>),
+        #[cfg(wz_two_ways)] way: Option<(usize, super::super::two_ways::Way)>,
     ) -> bool {
         let came = Came {
             class,
             link,
             #[cfg(wz_two_ways)]
-            way: super::super::two_ways::Way::of(record).map(|way| (at, way)),
+            way,
         };
         let mut held = lock(&task.held);
         let Some(dispatch) = held.dispatch.as_mut().filter(|dispatch| dispatch.live) else {
