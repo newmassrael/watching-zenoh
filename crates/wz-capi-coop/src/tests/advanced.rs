@@ -2253,8 +2253,9 @@ fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() 
 
 /// The histories of several publishers of one key that number nothing, over a group that loses some of
 /// every member's datagrams: what comes whole counts none, and what does not counts one. A loss of one
-/// publisher's answer says nothing of another's. Turned red by a loss taken for every member's, after
-/// which the next value of each is never known to be its neighbour's.
+/// publisher's answer says nothing of another's, nor does one whose node answered whole at once leave the
+/// others' in doubt. Turned red by a loss taken for every member's, after which the next value of each is
+/// never known to be its neighbour's, or by what went on before the others taken for what is not known.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2269,23 +2270,29 @@ fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() 
 #[test]
 fn a_loss_of_one_publishers_history_is_not_counted_of_anothers() {
     let mut wrong = Vec::new();
-    for publishers in [&[1u8, 3][..], &[1, 3, 4, 5]] {
-        for of_a_thousand in [5u64, 10] {
-            for seed in 0..8u64 {
-                let mut state = seed ^ 0x5eed;
-                let loses = move |_: &[u8]| {
-                    wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand
-                };
-                let (heard, lost, asked) =
-                    histories_over_a_lossy_group(seed, loses, false, publishers, Puts::None);
-                let whole = heard.len() == 400 * publishers.len();
-                if lost != u64::from(!whole) {
-                    wrong.push(format!(
-                        "{} publishers, {of_a_thousand} of 1000, seed {seed}: {} heard, {lost} counted, asked {asked}",
-                        publishers.len(),
-                        heard.len()
-                    ));
-                }
+    // The seeds past the first are where one node's whole answer came before another's.
+    let cells: [(&[u8], u64, &[u64]); 5] = [
+        (&[1, 3], 5, &[0, 1, 2, 3, 4, 5, 6, 7]),
+        (&[1, 3], 10, &[0, 1, 2, 3, 4, 5, 6, 7, 21]),
+        (&[1, 3, 4, 5], 1, &[15]),
+        (&[1, 3, 4, 5], 5, &[0, 1, 2, 3, 4, 5, 6, 7, 12, 26]),
+        (&[1, 3, 4, 5], 10, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 23]),
+    ];
+    for (publishers, of_a_thousand, seeds) in cells {
+        for &seed in seeds {
+            let mut state = seed ^ 0x5eed;
+            let loses = move |_: &[u8]| {
+                wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand
+            };
+            let (heard, lost, asked) =
+                histories_over_a_lossy_group(seed, loses, false, publishers, Puts::None);
+            let whole = heard.len() == 400 * publishers.len();
+            if lost != u64::from(!whole) {
+                wrong.push(format!(
+                    "{} publishers, {of_a_thousand} of 1000, seed {seed}: {} heard, {lost} counted, asked {asked}",
+                    publishers.len(),
+                    heard.len()
+                ));
             }
         }
     }

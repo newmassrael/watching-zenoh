@@ -9229,6 +9229,81 @@ fn what_one_node_lost_is_told_of_its_own_sources_alone() {
     }
 }
 
+/// A node that gave all of its answer, nothing lost, ends the wait of its own publisher, whose samples go
+/// on while another node's history is asked for again: gone on, they are whole still, and the history is
+/// over as the other's is. The CONTROLS are a loss nobody names the node of after them, which may be of a
+/// sample of theirs another node keeps, and samples an earlier answer left a hole between, which the whole
+/// one begins past: what nobody can say of is counted. Turned red by one that went on whole taken for one
+/// nothing is known of (`State::node_answered`), by a loss of anybody's that leaves it whole
+/// (`State::follows_loss`), or by a wait that ends whole whatever is held.
+#[test]
+fn what_went_on_whole_leaves_no_hole_in_the_history_of_every_node() {
+    use LostBefore::{Nothing, OfAny, OfResponder};
+    type Part = &'static [(u8, LostBefore)];
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let of = |node: u8, v: u8| {
+        let mut sample = stamped(v);
+        if let InboundReplyBody::Put { timestamp, .. } = &mut sample.body {
+            *timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[node]).unwrap());
+        }
+        sample
+    };
+    let (own, other) = (0x02, 0x03);
+    // What each answer brings of the node heard, with the first of which or the second it is heard whole,
+    // what the other's loses in the first, and how many are counted and asked.
+    let cells: [(&str, [Part; 2], usize, LostBefore, (u64, usize)); 3] = [
+        (
+            "whole",
+            [&[(1, Nothing), (2, Nothing)], &[]],
+            0,
+            OfResponder,
+            (0, 2),
+        ),
+        (
+            "CONTROL: of nobody named",
+            [&[(1, Nothing), (2, Nothing)], &[]],
+            0,
+            OfAny,
+            (1, 3),
+        ),
+        (
+            "CONTROL: past a hole",
+            [&[(1, Nothing), (3, OfResponder)], &[(5, Nothing)]],
+            1,
+            OfResponder,
+            (1, 3),
+        ),
+    ];
+    for (name, brings, heard_at, lost, expected) in cells {
+        counting_in(1024 * 1024, &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
+            for get in 0..expected.1 {
+                for &(v, after) in brings.get(get).copied().unwrap_or_default() {
+                    script.reply_past(get, &of(own, v), after);
+                }
+                if get == heard_at {
+                    let node = SessionZid::new(&[own]).unwrap();
+                    script.answered.lock().unwrap().push(node);
+                    tell_room(script, false);
+                    let went: Vec<u8> = brings.concat().iter().map(|&(v, _)| v).collect();
+                    assert_eq!(*delivered.lock().unwrap(), went, "{name}");
+                }
+                // The other's answer loses one the next brings.
+                let after = if get == 0 { lost } else { Nothing };
+                script.reply_past(get, &of(other, 11), Nothing);
+                if get != 0 {
+                    script.reply_past(get, &of(other, 12), Nothing);
+                }
+                script.reply_past(get, &of(other, 13), after);
+                script.calling(get, 0).note_end(GetOutcome::HOLED_EARLIER);
+                script.end_leg(get, 0);
+            }
+            let came = (losses.load(Ordering::SeqCst), script.get_count());
+            assert_eq!(came, expected, "{name}");
+        });
+    }
+}
+
 /// Two histories out at once, whose answers come among each other: together whole they count nothing, and
 /// what neither brought is one.
 #[test]
