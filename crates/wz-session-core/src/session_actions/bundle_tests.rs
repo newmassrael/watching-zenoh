@@ -1567,7 +1567,7 @@ fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
 #[test]
 fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
     let (actions, link) = bundle();
-    actions.open_without_handshake();
+    actions.enter_established();
     let tx = &actions.link.tx;
     let put = || actions.send_push_literal("a/b", b"x", true).is_ok();
     let counted = || {
