@@ -627,7 +627,8 @@ fn a_peer_that_falls_silent_while_the_close_sleeps_is_waited_for_its_lease_from_
 /// The tokens a link was not told are counted as the close lets go of the session's rows whether the link's
 /// send place is free then or another holds it, as the send a close is made below does, and once: a count
 /// after it finds none. The CONTROL is the free place. Turned red by a count that passes a held link over
-/// (`Session::count_untold_links`), or that leaves what it counted owed (`Replays::count_owed`).
+/// (`Session::count_untold_links`), or that a close finished later makes again
+/// (`EngineHalf::untold_counted`).
 #[cfg(all(
     feature = "link-facts",
     feature = "listen",
@@ -646,7 +647,7 @@ fn what_a_held_link_was_not_told_is_counted_as_a_free_ones_is() {
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         let (_router, engine, _) = tokens_behind_a_full_link(&sim, 4_000, PUT_WAIT_MS, false);
         let before = engine.messages_lost_on_the_books();
-        let count = || engine.count_untold_links();
+        let count = || engine.count_untold_links(&mut crate::engine::HoldersWait::new());
         if held {
             (engine.holding_the_send_place_of(0, count)).expect("the place holds the link");
         } else {
@@ -895,7 +896,7 @@ fn reports_as_told(engine: &IpEngine, told: &[String]) {
         of: "messages",
         bytes: left.bytes,
         unacknowledged: left.unacknowledged,
-        limit_us: LINGER_MS * 1_000,
+        session_closed: true,
     };
     let lines = Vec::from_iter((!line.is_none()).then(|| line.to_string()));
     assert_eq!(told, lines, "{left:?}");

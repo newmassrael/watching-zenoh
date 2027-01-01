@@ -624,7 +624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A topology list is written in the order of the faces, under a hold of its own.
         #[cfg(feature = "gossip")]
         for at in _untold.places() {
-            let _ = self.write_told_of(at, false, None);
+            let _ = self.write_told_of(at, false, None, None, super::StateTurn::default());
         }
     }
 
@@ -850,6 +850,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let core = &mut held.0;
+        // Once, by a close that gave up and is finished later as well.
+        if core::mem::replace(&mut core.engine.untold_counted, true) {
+            return;
+        }
         if core.holds_a_link() {
             for (at, face) in self.direct.slots().enumerate() {
                 let mut held = match face.map_or(Lend::Empty, |face| {
@@ -871,28 +875,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(wire) = held.tx().and_then(|tx| tx.wire()) {
                     let actions = &wire.actions;
                     let tx = &actions.link.tx;
-                    tx.sends_nowhere(|| core.send_owed_nowhere(at, actions));
+                    tx.sends_nowhere(false, || core.send_owed_nowhere(at, actions));
                 }
             }
         }
-        core.engine.untold_counted = true;
     }
 
     /// Say what the close left, once the last row of the released session let go of its link
     /// (`EngineState::left_by_the_close`).
     #[cfg(feature = "link-facts")]
-    pub(in crate::engine) fn say_what_the_close_left(&self) {
-        let _ = self.close_report();
+    pub(in crate::engine) fn say_what_the_close_left(&self, by: &mut HoldersWait) {
+        if let Some(mut held) = self.lock_by(by) {
+            let _ = Self::report_of(&mut held.0);
+        }
     }
 
     /// What the session's close left: the numbers of its one line in the log, which is said by now
     /// where there is anything to say. The same at each call once it is over.
     #[cfg(feature = "link-facts")]
+    pub fn close_report(&self) -> CloseReport {
+        // The thread a close was left to may hold the session for as long as it is stopped: what it
+        // has not finished is not over, and nothing waits for it.
+        #[cfg(wz_close_hands_on)]
+        if self.is_closing()
+            && (!self.standing.ended() || self.seat.is_left(crate::engine::seat::LEFT_ROWS))
+        {
+            return match self.try_lock() {
+                Some(mut held) => Self::report_of(&mut held.0),
+                None => CloseReport::Pending,
+            };
+        }
+        Self::report_of(&mut self.lock_called().0)
+    }
+
+    /// [`Self::close_report`], under the session's lock.
+    #[cfg(feature = "link-facts")]
     #[cold]
     #[inline(never)]
-    pub fn close_report(&self) -> CloseReport {
-        let mut held = self.lock_called();
-        let core = &mut held.0;
+    fn report_of(core: &mut EngineState<L, C, Abi>) -> CloseReport {
         if !core.engine.released {
             return CloseReport::Stands;
         }

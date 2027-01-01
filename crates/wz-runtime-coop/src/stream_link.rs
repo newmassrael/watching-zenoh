@@ -18391,7 +18391,14 @@ mod tests {
 
             check(|| {
                 // A build that asks its peer nothing closes by the reader's turn alone.
-                let asks = question();
+                #[cfg(wz_close_asks)]
+                let asks = Some(question());
+                #[cfg(not(wz_close_asks))]
+                let asks = None::<(
+                    CloseQuestion,
+                    Vec<u8>,
+                    wz_session_core::close_confirm::CloseAnswer,
+                )>;
                 let link = waiting();
                 if let Some((_, asked, _)) = &asks {
                     assert_eq!(link.tx_last(asked), LinkSendOutcome::Sent);

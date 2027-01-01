@@ -6976,31 +6976,21 @@ fn still_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.take_room_refused() && !(cfg!(wz_links_wait) && ask == RoomAsk::Spent)
 }
 
-/// Count lost what was held for the link of place `at`, which went before it: of the session's
-/// totals, and of the lives of the face where it stands with no link, and what was answered as sent among
-/// what the log says never left.
+/// Count lost the `replies` made for the link of place `at`, which went before them: of the session's
+/// totals, and of the lives of the face where it stands with no link.
 #[cfg(all(wz_owes_answers, feature = "link-facts"))]
 #[cold]
 #[inline(never)]
 fn count_gone<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &mut EngineState<L, C, Abi>,
     at: usize,
-    gone: owed::Gone,
+    replies: u32,
 ) {
-    if gone.is_none() {
-        return;
-    }
-    let lost = u64::from(gone.messages).saturating_add(gone.refused.into());
     let links = &mut core.engine.transport.links;
-    links.retire_lost(lost);
-    links.retire_never_left(wz_session_core::link::NeverLeft {
-        messages: gone.messages.into(),
-        bytes: gone.bytes,
-        ..Default::default()
-    });
+    links.retire_lost(replies.into());
     let face = links.face_mut(&mut core.faces, at);
     if let Some(face) = face.filter(|face| face.facts.standing().is_none()) {
-        face.lost = face.lost.saturating_add(lost);
+        face.lost = face.lost.saturating_add(replies.into());
     }
 }
 
@@ -15272,7 +15262,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 let plane = &self.engine.plane;
                 let refused = plane.with_holds(|holds| holds.refused_lost_with(generation));
-                count_gone(state, at, owed::Gone::default().and_refused(refused));
+                if refused != 0 {
+                    count_gone(state, at, refused);
+                }
             }
             // A close that began says it with the rest of what it left.
             #[cfg(feature = "link-facts")]
@@ -27388,12 +27380,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // What the wait of the one sent came to, whichever way it asks the link.
             let waited = if reply.is_some() { ask } else { asked };
-            let reply_bytes = core::cell::Cell::new(0);
             let sent = if let Some((mark, _)) = reply {
                 let sent = self
                     .answers_owed
                     .send_first_at(at, mark, &of, |written, bytes| {
-                        reply_bytes.set(bytes.len());
                         match on {
                             Some(OwedOn::Link(actions)) => {
                                 // A link that kept no chain of it would take its first fragments anew at

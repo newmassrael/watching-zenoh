@@ -264,39 +264,6 @@ pub(super) enum Sent {
     Lost,
 }
 
-/// What was held for a link that went before it, as a walk of what a place owes finds it.
-#[cfg(wz_owes_answers)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Gone {
-    /// The messages whose callers were answered that they were sent, and their bytes.
-    pub(super) messages: u32,
-    pub(super) bytes: u64,
-    /// The replies their makers were refused for want of room, and make no more.
-    pub(super) refused: u32,
-}
-
-#[cfg(wz_owes_answers)]
-impl Gone {
-    /// A message of `bytes` bytes more.
-    pub(super) fn and_message(mut self, bytes: usize) -> Self {
-        self.messages = self.messages.saturating_add(1);
-        self.bytes = self.bytes.saturating_add(bytes as u64);
-        self
-    }
-
-    /// So many `refused` replies more.
-    pub(super) fn and_refused(mut self, refused: u32) -> Self {
-        self.refused = self.refused.saturating_add(refused);
-        self
-    }
-
-    /// Whether nothing was held.
-    #[cfg(feature = "link-facts")]
-    pub(super) fn is_none(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// The answers held, behind their lock: the replies, and how many answers found no place or were
 /// sent past their wait.
 #[cfg(wz_owes_answers)]
@@ -1670,6 +1637,7 @@ impl OwedAnswers {
         while let Some(put) = self.first_laid(at, mark, Priorities::NONE) {
             bytes = bytes.saturating_add(put.bytes().len() as u64);
             put.sent();
+            gone = gone.saturating_add(1);
         }
         (gone, bytes)
     }

@@ -7973,7 +7973,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[cfg(wz_behind_waiters)]
     fn sleep_in_stack(
         &self,
-        mut rooms: MutexGuard<'_, RoomTable>,
+        #[cfg(wz_close_hands_on)] mut rooms: HeldRooms<'_, W>,
+        #[cfg(not(wz_close_hands_on))] mut rooms: MutexGuard<'_, RoomTable>,
         on: &mut [wz_runtime_coop::session_drive::LinkWait],
         bell: bool,
         bound_us: u64,
@@ -8023,7 +8024,10 @@ impl<W: LinkWaits> LinkRooms<W> {
         on: &mut WaitsOf<N>,
         bound_us: u64,
     ) -> bool {
-        let rooms = lock(&self.rooms);
+        // A table a stopped thread holds is no wait's: the close looks again, and rests by itself.
+        let Some(rooms) = self.table() else {
+            return true;
+        };
         if rooms.in_stack.rings() != seen {
             return true;
         }
@@ -28405,8 +28409,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(not(feature = "zenoh-session-rules"))]
                 let going = Going::Untold(&[]);
-                #[cfg(all(wz_close_hands_on, feature = "link-facts", not(wz_told_at_once)))]
-                guard.0.count_untold_links(row);
                 // The one undeclaration of a row, through legs that tell no one: the close tells
                 // no peer, no matching listener and no subscriber of the session's own anything
                 // of the rows it takes, as zenoh's close takes its listeners and subscribers out
@@ -34756,6 +34758,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_put_rings))]
         let left_us = given_us;
         let left_us = self.end_batching(left_us);
+        #[cfg(wz_close_hands_on)]
+        wait.leave_at_most(self.due.now_us(), left_us);
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
         // be in a call that waits for this one. Each task is told below, once the session is
@@ -34988,7 +34992,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.standing.released() {
                 #[cfg(feature = "group")]
                 self.leave_group_rows(wait);
-                self.release(wait, &mut ends);
+                if self.end_gets_with_session(false, wait) {
+                    self.release(wait, &mut ends);
+                } else {
+                    wait.miss_the_lock();
+                }
             }
             if ends.is_none() && self.seat.take_left(seat::LEFT_REST) {
                 ends = Some(EndsForTheOthers(self));
@@ -35222,7 +35230,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// The watches of the peers' declarations end with the session, which its close released: each
+    /// End what answers the program of the session's gets and of its watches, as the close is about to
+    /// release it: whether all of it was ended, which it was not where `wait` gave the session's lock up.
+    ///
+    /// A get still pending, or ended and not yet handed out, ends with its session as a cancellation
+    /// ends it: nothing more of it is handed out, and its row is dropped here with no lock held, after a
+    /// call of it in flight on another thread, as zenoh-pico's close waits for the callbacks in flight;
+    /// from inside a delivery by the call that ends last. Before the session is released, which writes
+    /// each link's Close and, where a send ends in its call, waits there for the link's room: no answer
+    /// reaches it from here on, and a peer that reads no more would hold its end past the time it was
+    /// asked with.
+    #[inline(always)]
+    fn end_gets_with_session(&self, joins: bool, wait: &mut direct::HoldersWait) -> bool {
+        // A group not left above is, by the close of its row.
+        let _ = wait.missed();
+        let _ = joins;
+        #[cfg(feature = "query")]
+        if let Some(core) = self.lock_by(wait) {
+            self.retire_gets_by(
+                GetsPicked::Each,
+                joins,
+                core,
+                #[cfg(wz_close_hands_on)]
+                wait,
+            );
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        self.let_go_of_watches(joins, wait);
+        !wait.missed()
+    }
+
+    /// The watches of the peers' declarations end with the session, which its close is about to release: each
     /// sink, and the C context it holds, is let go of here with no lock held, one out for a call on
     /// another thread after the call returns.
     // Out of line, ahead of the waits for the links: what every watch left lies in this frame, which
