@@ -9580,8 +9580,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Messages of the face at place `at`, of `member` of a group there where the engine names one,
-    /// whose records are handed under the tag `sender` (0 for a link's peer) and whose node stands at no
-    /// other address there where it is `alone`, were lost, and nothing says what they were
+    /// whose records are handed under the tag `sender` (0 for a link's peer), were lost, and nothing says
+    /// what they were
     /// ([`IterationEvent::AnswersMissed`](crate::driver_loop::IterationEvent)): every standing get
     /// that peer still owes an answer is told at its end that its answer may be cut
     /// ([`GetFate::Holed`]). One whose Final the peer said (`Self::end_member`), or that was asked
@@ -9589,14 +9589,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
-    pub fn miss_replies(&mut self, at: usize, member: Option<&[u8]>, sender: u64, alone: bool) {
+    pub fn miss_replies(&mut self, at: usize, member: Option<&[u8]>, sender: u64) {
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
             if !row.owes_from(at, sender) || !row.answered_by(member) {
                 continue;
             }
             if let Some(row) = self.kept_pending_get_mut(handle) {
-                row.lose_reply(at, sender, alone);
+                row.lose_reply(at, sender);
             }
         }
     }
@@ -9811,7 +9811,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Some(LegEnded::Owed);
         }
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        row.joins_losses(None);
+        row.joins_losses();
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
@@ -10352,7 +10352,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
-        row.joins_losses(None);
+        row.joins_losses();
         row.give_fate(over(row));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);

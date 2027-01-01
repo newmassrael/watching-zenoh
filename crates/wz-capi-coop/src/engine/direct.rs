@@ -2969,8 +2969,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            // A node's records come under one tag, at whichever address it stands.
-            tables_mut(&mut core.app).miss_replies(at, member, sender, true);
+            tables_mut(&mut core.app).miss_replies(at, member, sender);
         });
     }
 
