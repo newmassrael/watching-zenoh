@@ -214,6 +214,74 @@ sized_out!(unsafe zext_runtime_facts_t);
 #[cfg(wz_session_facts)]
 sized_out!(unsafe zext_session_facts_t);
 
+/// Whether the session `session` loans may declare the histories the doors of the replay cache
+/// make: `ZEXT_ERR_BEHAVIOUR_UNNAMED` for a session opened without them, `Z_OK` for any other,
+/// for a loan the door refuses itself, and in a build with no open that names behaviours.
+///
+/// # Safety
+/// `session` is null or a live loaned session.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_admits_histories(
+    session: *const crate::session::z_loaned_session_t,
+) -> ZResult {
+    guarded(|| {
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(session, crate::behaviours::HISTORIES) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
+        let _ = session;
+        Z_OK
+    })
+}
+
+/// [`zext_interface_admits_histories`] for the transfers of an endpoint bound to the session.
+///
+/// # Safety
+/// `session` is null or a live loaned session.
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_admits_bindings(
+    session: *const crate::session::z_loaned_session_t,
+) -> ZResult {
+    guarded(|| {
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(session, crate::behaviours::TRANSFERS) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
+        let _ = session;
+        Z_OK
+    })
+}
+
+/// [`zext_interface_admits_histories`] for the transfers put on `publisher`. Inside a callback of
+/// a link, where the session cannot be read, the code every door that cannot wait answers there.
+///
+/// # Safety
+/// `publisher` is null or a live loaned publisher.
+#[cfg(feature = "transfer-sender")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_admits_transfers(
+    publisher: *const crate::pubsub::z_loaned_publisher_t,
+) -> ZResult {
+    guarded(|| {
+        #[cfg(feature = "open-named")]
+        if let Some(code) =
+            crate::behaviours::publisher_refused(publisher, crate::behaviours::TRANSFERS)
+        {
+            return code;
+        }
+        let _ = publisher;
+        Z_OK
+    })
+}
+
 /// Write the version of this interface into `out`, whose `struct_size` the caller has set.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is short of

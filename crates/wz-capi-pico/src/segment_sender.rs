@@ -436,6 +436,16 @@ pub unsafe extern "C" fn zext_segment_sender_put(
             }
             return Z_ERR_NULL;
         }
+        #[cfg(feature = "open-named")]
+        if let Some(code) =
+            crate::behaviours::publisher_refused(publisher, crate::behaviours::TRANSFERS)
+        {
+            clear_refusal(refusal);
+            if let Some(result) = &result {
+                result.put(&zext_segment_result_t::default());
+            }
+            return code;
+        }
         let read = if options.is_null() {
             Ok(Default::default())
         } else {

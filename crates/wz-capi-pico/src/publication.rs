@@ -1586,6 +1586,22 @@ unsafe fn write_stated(
     write: WriteOf,
     stated: WriteStatements,
 ) -> ZResult {
+    // A report the program handed is a link rule's, which a session opened without them tells none
+    // of.
+    #[cfg(all(feature = "open-named", feature = "publication-fallback"))]
+    let stated = {
+        let mut stated = stated;
+        // SAFETY: the caller's.
+        if stated
+            .link_report
+            .as_ref()
+            .is_some_and(|report| report.is_handed())
+            && unsafe { crate::behaviours::withheld(zs, crate::behaviours::LINK_RULES) }
+        {
+            stated.refuse(crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED);
+        }
+        stated
+    };
     // SAFETY: the caller's.
     let (links, retry) = unsafe { (links_on(zs, stated.links), retry_on(zs, stated.retry)) };
     let source = WriteSource::Session { zs, keyexpr, links };
@@ -1610,6 +1626,20 @@ unsafe fn publisher_stated(
     let mut stated = WriteStatements::none();
     // SAFETY: the caller's.
     unsafe { stated.read_options(ext, WriteKind::Publisher) };
+    #[cfg(all(feature = "open-named", feature = "publication-fallback"))]
+    if stated
+        .link_report
+        .as_ref()
+        .is_some_and(|report| report.is_handed())
+    {
+        // SAFETY: the caller's.
+        let refused = unsafe {
+            crate::behaviours::publisher_refused(publisher, crate::behaviours::LINK_RULES)
+        };
+        if let Some(code) = refused {
+            stated.refuse(code);
+        }
+    }
     let retry = retry_shaped(stated.retry);
     // SAFETY: the caller's.
     let code =
