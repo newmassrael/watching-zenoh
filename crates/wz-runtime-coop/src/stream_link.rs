@@ -13675,6 +13675,84 @@ mod tests {
             assert_eq!(answer.waited_us, DROP_US);
         }
 
+        /// `first` lent for a frame that may be dropped and `second` behind it, which is published: two
+        /// records, the first still its session's. The first, with what hands it over.
+        #[cfg(wz_many_records)]
+        fn two_records(link: &StreamFlow) -> (TxSlot, usize) {
+            let wait = RoomWait::Drop { wait_us: 0 };
+            let (_, lent) = link.room_for(true, TxLane::of(Priority::DEFAULT), wait);
+            let lent = lent.expect("a record");
+            let start = lent.grant.headroom;
+            // SAFETY: the record was lent just now to this call alone, and holds the five bytes
+            // behind its headroom.
+            unsafe { core::ptr::copy_nonoverlapping(b"first".as_ptr(), lent.base.add(start), 5) };
+            link.pipe().takes.set(Some(0));
+            assert_eq!(send_lent(link, b"second", Some(0)), LinkSendOutcome::Sent);
+            assert!(link.pipe().writes.borrow().is_empty(), "CONTROL: behind it");
+            link.pipe().room_waits.borrow_mut().clear();
+            (lent.grant.slot, start)
+        }
+
+        /// What the ring holds behind a rest is waited for by whoever asks for its room, as the rest is:
+        /// a sender that may drop its message waits its own wait in all, one that may not its whole wait
+        /// again with each byte taken. The peer reads both frames whole. Turned red by a record behind
+        /// the rest written within the link's wait (`StreamFlow::write_owed`).
+        #[cfg(wz_many_records)]
+        #[test]
+        fn a_record_behind_a_rest_is_waited_for_as_its_asker_may_wait() {
+            const DROP_US: u64 = 5 * SERVICE_WAIT_US;
+            for wait in [
+                RoomWait::Drop { wait_us: DROP_US },
+                RoomWait::Block { wait_us: WAIT_US },
+            ] {
+                let link = shaped(WAIT_US);
+                let (slot, start) = two_records(&link);
+                link.pipe().takes.set(Some(1));
+                let (lane, channel) = (Priority::DEFAULT, Reliability::Reliable);
+                let sent = link.tx_slot_send(slot, start, 5, channel, lane);
+                assert_eq!(sent, LinkSendOutcome::Sent);
+                assert!(link.leaves_rest(), "CONTROL: the first is cut");
+                link.pipe().room_waits.borrow_mut().clear();
+                link.pipe().trickle.set(Some(6));
+                link.pipe().trickle_us.set(Some(SERVICE_WAIT_US));
+                let (answer, _) = link.room_for(false, TxLane::of(lane), wait);
+                assert_eq!(answer.room, LinkRoom::Free, "{wait:?}");
+                let waits = link.pipe().room_waits.borrow().clone();
+                assert!(waits.len() > 1, "CONTROL: both were waited for: {waits:?}");
+                for (at, waited) in (0u64..).zip(&waits) {
+                    let left_us = match wait {
+                        RoomWait::Drop { wait_us } => wait_us - at * SERVICE_WAIT_US,
+                        RoomWait::Block { wait_us } => wait_us,
+                    };
+                    assert_eq!(*waited, left_us, "{wait:?}: {waits:?}");
+                }
+                assert_eq!(
+                    link.pipe().writes.borrow().concat(),
+                    [batch(b"first"), batch(b"second")].concat()
+                );
+            }
+        }
+
+        /// A frame given back unwritten lets the one published behind it lead, which the link offers its
+        /// stream and waits for no more: what the stream does not take of it, all of it here, stands first
+        /// for the link's next step, as it was answered sent. Turned red by a give-back that waits for
+        /// the stream, or that lets go of what it did not take.
+        #[cfg(wz_many_records)]
+        #[test]
+        fn a_frame_given_back_waits_for_nothing_and_keeps_the_one_behind_it() {
+            let link = shaped(WAIT_US);
+            let (slot, _) = two_records(&link);
+            link.tx_slot_abort(slot);
+            let waits = link.pipe().room_waits.borrow().clone();
+            assert!(waits.iter().all(|wait| *wait == 0), "{waits:?}");
+            assert!(link.leaves_rest() && !ring_is_free(&link), "it stands");
+            assert_eq!(send_lent(&link, b"third", None), LinkSendOutcome::Sent);
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                [batch(b"second"), batch(b"third")].concat()
+            );
+        }
+
         /// The Close of a link goes behind the rest of a frame, and never into it: written once the
         /// stream takes the rest, and not at all while it takes none. Turned red by a Close whose
         /// bytes the peer reads as the frame's.

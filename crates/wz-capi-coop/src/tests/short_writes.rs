@@ -1732,6 +1732,56 @@ fn a_droppable_put_to_two_full_links_waits_once_in_all() {
     });
 }
 
+/// A droppable put that sends a window's batch to a stream that takes nothing waits its own wait alone,
+/// though the batch holds a put that may not be dropped: it is told it found no room, the batch stands
+/// whole, and the peer hears that one, and what was put after it, once it reads again. Alike where a
+/// droppable put joined the batch before. CONTROL: every put of the batch was answered at once. Turned
+/// red by a batch written within the wait of the put that opened it, or by one given up with the
+/// droppable put (`StreamFlow::let_wait`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_droppable_put_that_sends_a_blocking_puts_batch_waits_its_own_wait_alone() {
+    each_seed(|seed| {
+        for (len, joined) in [(PAYLOAD - 100, false), (PAYLOAD / 2 - 50, true)] {
+            let sim = Sim::new(seed);
+            let router = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let publisher = publisher(&sim);
+            sim.rest(&publisher);
+            assert_eq!(publisher.batch_all(BatchStep::Start), 1, "the window");
+            sim.withhold_room(STAND_IN_AT);
+            let mut batch = vec![payload(1, 0, len)];
+            let mut puts = vec![CongestionControl::Block];
+            if joined {
+                batch.push(payload(1, 1, len));
+                puts.push(CongestionControl::Drop);
+            }
+            for (payload, congestion) in batch.iter().zip(puts) {
+                let answer = timed_put(&sim, &publisher, payload, congestion);
+                assert_eq!(answer, (true, 0), "CONTROL: into the batch");
+            }
+            let past = payload(2, 0, PAYLOAD);
+            assert_eq!(
+                timed_put(&sim, &publisher, &past, CongestionControl::Drop),
+                (false, DROP_WAIT_US),
+                "joined {joined}: its own wait, told"
+            );
+            room_again(STAND_IN_AT);
+            let after = payload(3, 0, PAYLOAD);
+            let answer = timed_put(&sim, &publisher, &after, CongestionControl::Block);
+            assert_eq!(answer, (true, 0), "joined {joined}: the next");
+            assert_eq!(publisher.batch_all(BatchStep::Stop), 1);
+            sim.rest(&publisher);
+            batch.push(after);
+            assert_heard(
+                &heard(&router),
+                &batch,
+                "the peer hears the batch and what was put after it",
+            );
+            assert_eq!(publisher.faces_up(), 1, "a drop ends no link");
+        }
+    });
+}
+
 /// Where each link's room is waited for in its own send, a droppable put whose first peer reads again
 /// within the wait has for the second what the first left of it: the first hears the put, the second
 /// where it reads again in time, and the put returns as it does or as its one wait ends. Turned red by
