@@ -47,16 +47,31 @@ use crate::sample_kind::SampleKind;
 pub struct LinkPeer {
     /// The zid the link's handshake gave for the node.
     pub zid: crate::session_zid::SessionZid,
-    /// Whether that node did not say, as the message was read, that it told all it declared as the
-    /// link came up, so word of it may come behind the message. `false` where the engine does not
-    /// say, and for a router, whose word of a node comes before what it passes on.
-    pub untold: bool,
+    /// [`Self::untold_link`], in bytes that are aligned to none: as a word it takes each copy of the peer, and
+    /// what holds one, a word more.
+    untold: [u8; 4],
 }
 
 impl LinkPeer {
     /// The peer `zid`, with nothing of what it told.
     pub const fn told(zid: crate::session_zid::SessionZid) -> Self {
-        Self { zid, untold: false }
+        Self::over(zid, 0)
+    }
+
+    /// The peer `zid` over the link `link` ([`Self::untold_link`]).
+    pub const fn over(zid: crate::session_zid::SessionZid, link: u32) -> Self {
+        Self {
+            zid,
+            untold: link.to_ne_bytes(),
+        }
+    }
+
+    /// Which of the nodes the session came to reach that node is, by their count as the link came up, where it
+    /// did not say, as the message was read, that it told all it declared as the link came up, so word of
+    /// it may come behind the message. Zero where it did, where the engine does not say, and for a router,
+    /// whose word of a node comes before what it passes on.
+    pub const fn untold_link(&self) -> u32 {
+        u32::from_ne_bytes(self.untold)
     }
 }
 
@@ -134,6 +149,11 @@ pub struct SampleRef<'a> {
     /// ([`Self::payload_shared_owned`]), and a sample no one keeps makes none.
     #[cfg(feature = "alloc")]
     pub frame: Option<FrameRange<'a>>,
+    /// Whether the producer said the frame it names is ONE run of bytes
+    /// ([`crate::link::RxBytes::single_run_len`] is `Some` for it), so that the payload's
+    /// slice boundaries are its length.
+    #[cfg(feature = "alloc")]
+    pub single_run: bool,
     /// Whether this sample's keyexpr is the keyexpr of the sample the caller delivered to the same
     /// callback in the call just before this one, as the caller says. A callback that keeps a copy
     /// of the last key may then leave it as it is. `false` is always right.
@@ -224,10 +244,6 @@ pub struct FrameRange<'a> {
     pub frame: &'a crate::link::RxBytes,
     /// Where the payload lies in `frame`, as `(start, end)`.
     pub range: (u32, u32),
-    /// Whether the caller said the frame is ONE run of bytes
-    /// ([`crate::link::RxBytes::single_run_len`] is `Some` for it), so that the payload's
-    /// slice boundaries are its length.
-    pub single_run: bool,
 }
 
 #[cfg(feature = "rx-shared-bytes")]
@@ -247,7 +263,6 @@ impl<'a> FrameRange<'a> {
         Some(Self {
             frame,
             range: (u32::try_from(start).ok()?, u32::try_from(end).ok()?),
-            single_run: frame.single_run_len().is_some(),
         })
     }
 }
@@ -306,6 +321,8 @@ impl<'a> SampleRef<'a> {
             #[cfg(feature = "alloc")]
             frame: None,
             #[cfg(feature = "alloc")]
+            single_run: false,
+            #[cfg(feature = "alloc")]
             key_unchanged: false,
             #[cfg(feature = "alloc")]
             plain: false,
@@ -363,15 +380,15 @@ impl<'a> SampleRef<'a> {
         }
     }
 
-    /// The same sample as one whose link's node may still declare what it held
-    /// ([`Self::is_link_untold`]): unchanged where no link's peer is stated, and in a build whose
-    /// samples carry none.
-    pub const fn stating_link_untold(self) -> Self {
+    /// The same sample as one that came over the link `link` ([`LinkPeer::untold_link`]), whose node may still
+    /// declare what it held: unchanged where no link's peer is stated, and in a build whose samples carry
+    /// none.
+    pub const fn stating_untold_link(self, link: u32) -> Self {
         #[cfg(feature = "sample-link-peer")]
         {
             match self.link_peer {
                 Some(of) => Self {
-                    link_peer: Some(LinkPeer { untold: true, ..of }),
+                    link_peer: Some(LinkPeer::over(of.zid, link)),
                     ..self
                 },
                 None => self,
@@ -379,6 +396,7 @@ impl<'a> SampleRef<'a> {
         }
         #[cfg(not(feature = "sample-link-peer"))]
         {
+            let _ = link;
             self
         }
     }
@@ -401,16 +419,19 @@ impl<'a> SampleRef<'a> {
         }
     }
 
-    /// Whether the node the sample's link reaches may still declare what it held as the link came up
-    /// ([`LinkPeer::untold`]): no in a build whose samples carry none of it.
-    pub const fn is_link_untold(&self) -> bool {
+    /// The link the message came over, where the node it reaches may still declare what it held as the link
+    /// came up ([`LinkPeer::untold_link`]): zero in a build whose samples carry none of it.
+    pub const fn stated_untold_link(&self) -> u32 {
         #[cfg(feature = "sample-link-peer")]
         {
-            matches!(self.link_peer, Some(of) if of.untold)
+            match self.link_peer {
+                Some(of) => of.untold_link(),
+                None => 0,
+            }
         }
         #[cfg(not(feature = "sample-link-peer"))]
         {
-            false
+            0
         }
     }
 
@@ -460,6 +481,7 @@ impl<'a> SampleRef<'a> {
         }
         Self {
             frame: FrameRange::of(self.payload, frame),
+            single_run: frame.single_run_len().is_some(),
             ..self
         }
     }
@@ -477,6 +499,7 @@ impl<'a> SampleRef<'a> {
         #[cfg(feature = "rx-shared-bytes")]
         {
             self.frame = frame.and_then(|frame| FrameRange::of(self.payload, frame));
+            self.single_run = frame.is_some_and(|frame| frame.single_run_len().is_some());
         }
         #[cfg(not(feature = "rx-shared-bytes"))]
         let _ = frame;
@@ -497,7 +520,7 @@ impl<'a> SampleRef<'a> {
             payload: self.payload_shared_owned()?,
             single_run_len: self
                 .frame
-                .filter(|frame| frame.single_run)
+                .filter(|_| self.single_run)
                 .map(|frame| frame.range.1.saturating_sub(frame.range.0) as usize),
         })
     }
@@ -798,8 +821,8 @@ impl<'s> PlainSample<'s> {
             frame: Some(FrameRange {
                 frame: self.frame,
                 range: self.range,
-                single_run: self.single_run,
             }),
+            single_run: self.single_run,
             key_unchanged: self.key_unchanged,
             plain: true,
             ..SampleRef::new(
@@ -1277,14 +1300,15 @@ mod link_peer_tests {
             bare.stating_link_peer(Some(node(6))).stated_link_peer(),
             Some(node(6))
         );
-        assert!(!linked.is_link_untold());
-        assert!(linked.stating_link_untold().is_link_untold());
+        assert_eq!(linked.stated_untold_link(), 0);
+        assert_eq!(linked.stating_untold_link(7).stated_untold_link(), 7);
         assert_eq!(
-            linked.stating_link_untold().stated_link_peer(),
+            linked.stating_untold_link(7).stated_link_peer(),
             Some(node(6))
         );
-        assert!(
-            !bare.stating_link_untold().is_link_untold(),
+        assert_eq!(
+            bare.stating_untold_link(7).stated_untold_link(),
+            0,
             "no peer, nothing untold"
         );
         assert_eq!(linked.stating_link_peer(None).link_peer, None);
@@ -1303,9 +1327,10 @@ mod link_peer_tests {
                 let stated = bare.stating_link_peer(peer);
                 let kept = Sample::from_record(&stated);
                 assert_eq!(kept.record().stated_link_peer(), peer, "{kind:?}");
-                // A kept sample says what the live one said of its node, untold too.
-                let kept = Sample::from_record(&stated.stating_link_untold());
-                assert_eq!(kept.record().is_link_untold(), peer.is_some(), "{kind:?}");
+                // A kept sample says what the live one said of its node, the link it may still tell over too.
+                let kept = Sample::from_record(&stated.stating_untold_link(7));
+                let link = if peer.is_some() { 7 } else { 0 };
+                assert_eq!(kept.record().stated_untold_link(), link, "{kind:?}");
             }
         }
     }

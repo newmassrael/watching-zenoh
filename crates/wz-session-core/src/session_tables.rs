@@ -10190,7 +10190,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::answer_leg`] of a Final that came from `member`, the member of the group that sent
     /// it, as `Self::admit_reply_from` reads a reply's: a get narrowed to one node ends its leg on
     /// that member's Final alone, and a Final of another member is stray.
-    #[cfg(feature = "addressed-gets")]
     pub fn answer_leg_from(
         &mut self,
         handle: PendingGetHandle,

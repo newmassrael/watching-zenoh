@@ -2617,6 +2617,19 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
     callback: *mut crate::closures::zext_moved_closure_link_event_with_cause_t,
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
+    // A session opened without records tells no link event: what the call moves in is released
+    // and no listener made, as on every refusal.
+    #[cfg(feature = "open-named")]
+    if crate::behaviours::withheld(zs, crate::behaviours::RECORDS) {
+        return guarded(|| {
+            crate::closures::zext_closure_link_event_with_cause_drop(callback);
+            let _ = take_filter(link_listener_asks(options).1);
+            if !listener.is_null() {
+                z_internal_link_events_listener_null(listener);
+            }
+            crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED
+        });
+    }
     declare_link_door(
         &ZEXT_LINK_LISTENER,
         declare_zext_link_listener_row,

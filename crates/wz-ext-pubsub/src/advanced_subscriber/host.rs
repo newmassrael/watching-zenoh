@@ -2800,34 +2800,35 @@ unsafe fn ahead_of_its_token<E: SubscriberHost>(
     view: &SampleRef<'_>,
 ) -> Option<SourceKey> {
     let engine = E::upgrade(&shared.engine)?;
-    // SAFETY: the caller's.
-    let links = unsafe { decide(shared, |state| state.links_at_first()) };
-    let own = engine.session_zid();
-    // Of the node the link reaches, where the sample says it: what lies behind another is told by that.
-    let teller = view.stated_link_peer();
-    let tells = |key: &SourceKey| {
-        let node = teller.as_ref().map_or(key.node(), SessionZid::as_slice);
-        !names_node(key.node(), own.as_slice()) && engine.may_declare(node, links)
-    };
-    // SAFETY: the caller's.
-    let is_back = |key: &SourceKey| unsafe { decide(shared, |state| state.is_back(key)) };
     let sample = Delivery::of(view);
     let (source, _) = ordered_by(&sample)?;
-    let beside = node_beside(&source, &sample);
-    if let Some(node) = beside.as_ref() {
-        let _ = is_back(node);
-        if tells(node) {
-            return beside;
-        }
-    }
-    let back = is_back(&source);
-    let asks = match &source {
-        _ if names_node(source.node(), own.as_slice()) => false,
-        SourceKey::Timestamped(_) if beside.is_some() => back,
-        SourceKey::Timestamped(_) if view.stated_link_peer().is_some() => tells(&source),
-        // A group's member is at the far end of no link, and never says that it told all.
-        _ => back || tells(&source),
+    // SAFETY: the caller's.
+    let (back, unasked, links) = unsafe {
+        decide(shared, |state| {
+            let back = state.is_back(&source);
+            let unasked = state.is_first_of_its_link(&source, &sample);
+            (back, unasked, state.links_at_first())
+        })
     };
+    // Of the node the link reaches, where the sample says it: what lies behind another is told by that.
+    let teller = view.stated_link_peer();
+    let tells = || {
+        let node = teller.as_ref().map_or(source.node(), SessionZid::as_slice);
+        unasked
+            || (teller.is_none() || view.stated_untold_link() != 0)
+                && engine.may_declare(node, links)
+    };
+    let beside = node_beside(&source, &sample);
+    if beside.is_some() && tells() {
+        return beside;
+    }
+    let asks = !names_node(source.node(), engine.session_zid().as_slice())
+        && match &source {
+            SourceKey::Timestamped(_) if beside.is_some() => back,
+            SourceKey::Timestamped(_) if teller.is_some() => tells(),
+            // A group's member is at the far end of no link, and never says that it told all.
+            _ => back || tells(),
+        };
     asks.then_some(source)
 }
 
@@ -2921,7 +2922,7 @@ unsafe fn ask_recovery<E: SubscriberHost>(
         }) {
             // SAFETY: the caller's.
             if unsafe { decide(shared, |state| state.owe_to_node(tag, now)) } {
-                if waits_for_node(engine, nodes as u16, by) {
+                if engine.awaits_node_after(nodes, Some(by)) {
                     return refused;
                 }
                 // SAFETY: the caller's.
@@ -2948,13 +2949,6 @@ unsafe fn ask_recovery<E: SubscriberHost>(
 /// Whether the engine tells the column of a node it comes to reach.
 fn tells_nodes<E: SubscriberHost>(shared: &Shared<E>) -> bool {
     E::upgrade(&shared.engine).is_some_and(|engine| engine.tells_get_room())
-}
-
-/// Whether no node came past the `nodes` the engine had come to reach, by their low bits: the column
-/// is told once one does, and by `by_ms` ([`Entry::GetRoom`]).
-fn waits_for_node<E: SubscriberHost>(engine: &E, nodes: u16, by_ms: u64) -> bool {
-    let came = engine.nodes_came();
-    came as u16 == nodes && engine.awaits_node_after(came, Some(by_ms))
 }
 
 /// Ask again, over within `timeout_ms` of `now`, the get the source `tag` names was owed, a node having
@@ -3019,7 +3013,7 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
             Owed::Node(tag, nodes, left) => {
                 let by = now.saturating_add(u64::from(left));
                 let waits = E::upgrade(&shared.engine)
-                    .is_none_or(|engine| waits_for_node(&engine, nodes, by));
+                    .is_none_or(|engine| engine.awaits_node_after(nodes, Some(by)));
                 // SAFETY: the caller's.
                 if !waits && unsafe { ask_node(shared, tag, now, left) } {
                     room = RoomWord::None;

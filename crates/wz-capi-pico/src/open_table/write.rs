@@ -172,6 +172,9 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         listen_shares,
         made_of_null,
         entries: _,
+        // What an open that names behaviours leaves in the config it judged, which no table holds.
+        #[cfg(feature = "open-named")]
+            unnamed: _,
     } = state;
     #[cfg(any(
         feature = "key-wire-forms",

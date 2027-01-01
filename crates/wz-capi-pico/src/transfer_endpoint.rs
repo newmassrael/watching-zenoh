@@ -128,6 +128,20 @@ mod port {
     pub(super) use crate::abi::z_view_keyexpr_t;
     pub(super) use crate::door_reads::{Clock, TimeBaseLoan};
     pub(super) use crate::e2e::session_facts as facts;
+    /// What the core, which knows what its session was opened without, answers a binding.
+    ///
+    /// # Safety
+    /// `session` is a loaned session.
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    pub(super) unsafe fn admits(session: *const z_loaned_session_t) -> crate::result::ZResult {
+        crate::ffi::step(|| crate::ext_interface::zext_interface_admits_bindings(session))
+    }
     pub(super) use crate::ffi::catch;
     pub(super) use crate::pubsub::{
         z_closure_sample, z_loaned_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t,

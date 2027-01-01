@@ -26,6 +26,17 @@ pub(crate) struct SessionValue {
     /// program's, those undeclared since among them.
     #[cfg(all(feature = "session-counts", feature = "advanced"))]
     history: wz_session_core::cache_arena::HistoryCounts,
+    /// The behaviours the session is opened without (`crate::behaviours`), for the doors that
+    /// reach it from an entity.
+    #[cfg(all(
+        feature = "open-named",
+        any(
+            feature = "transfer-sender",
+            feature = "segment-sender",
+            feature = "publication-fallback"
+        )
+    ))]
+    unnamed: core::sync::atomic::AtomicU32,
 }
 
 impl SessionValue {
@@ -38,6 +49,15 @@ impl SessionValue {
             settings: wz_platform::sync::Lock::new(()),
             #[cfg(all(feature = "session-counts", feature = "advanced"))]
             history: wz_session_core::cache_arena::HistoryCounts::new(),
+            #[cfg(all(
+                feature = "open-named",
+                any(
+                    feature = "transfer-sender",
+                    feature = "segment-sender",
+                    feature = "publication-fallback"
+                )
+            ))]
+            unnamed: core::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -73,6 +93,33 @@ impl SessionValue {
     #[cfg(all(feature = "session-counts", feature = "advanced"))]
     pub(crate) fn history(&self) -> &wz_session_core::cache_arena::HistoryCounts {
         &self.history
+    }
+
+    /// Open the session without `behaviours`, a bit each: said once, before it is handed out.
+    #[cfg(all(
+        feature = "open-named",
+        any(
+            feature = "transfer-sender",
+            feature = "segment-sender",
+            feature = "publication-fallback"
+        )
+    ))]
+    pub(crate) fn withhold(&self, behaviours: u32) {
+        self.unnamed
+            .store(behaviours, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the session is opened without `behaviour`.
+    #[cfg(all(
+        feature = "open-named",
+        any(
+            feature = "transfer-sender",
+            feature = "segment-sender",
+            feature = "publication-fallback"
+        )
+    ))]
+    pub(crate) fn withholds(&self, behaviour: usize) -> bool {
+        self.unnamed.load(core::sync::atomic::Ordering::Relaxed) & (1 << behaviour) != 0
     }
 
     /// The times the session gives.

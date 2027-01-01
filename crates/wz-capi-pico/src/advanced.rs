@@ -695,6 +695,11 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         }
         *pub_ = ze_owned_advanced_publisher_t::null_value();
+        // The encoding taken above is dropped as this returns.
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(zs, crate::behaviours::HISTORIES) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
         // The options read and judged whole before the session and the key, as
         // zenoh-pico judges them before it declares the publisher inside.
         let mut block_options = match advanced_publisher_options(options) {
@@ -1682,6 +1687,13 @@ unsafe fn declare_subscriber_state(
         }
         None => None,
     };
+
+    // A session opened without histories takes none: the closure and the lent bytes taken above
+    // are released as this returns.
+    #[cfg(feature = "open-named")]
+    if crate::behaviours::withheld(zs, crate::behaviours::HISTORIES) {
+        return Err(crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED);
+    }
 
     // A closed session takes no declaration; the closure consumed above runs its drop. The set
     // the subscriber's own row of the closed key set names is read with its key, and every entity

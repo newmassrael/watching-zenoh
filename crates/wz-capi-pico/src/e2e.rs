@@ -328,6 +328,11 @@ pub(crate) unsafe fn replay_facts(
     if facts.closed {
         return Err(crate::result::Z_ERR_SESSION_CLOSED);
     }
+    let admitted =
+        crate::ffi::step(|| crate::ext_interface::zext_interface_admits_histories(session));
+    if admitted != crate::result::Z_OK {
+        return Err(admitted);
+    }
     Ok(ReplayFacts {
         policy: ReplayPolicies::of(&facts).ok_or(crate::result::ZEXT_ERR_UNSUPPORTED)?,
         depth_max: facts.replay_depth_max,

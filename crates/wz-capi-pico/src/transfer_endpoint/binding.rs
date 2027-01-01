@@ -42,7 +42,7 @@ use wz_session_core::try_sentence;
 
 use super::codes::{ZResult, INVALID, NO_MEMORY, NULL, OK, UNSUPPORTED};
 use super::port::{
-    catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, warn,
+    admits, catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, warn,
     watch_closed, z_closure_sample, z_loaned_sample_t, z_loaned_session_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t,
     Clock, ClosedWatch, PutLinks, TimeBaseLoan, Told, HEARS_OTHERS_ALONE, POLICY_OFF, TELLS,
@@ -523,6 +523,10 @@ pub(super) unsafe fn bind(
         };
         if session.is_null() || (keys.is_null() && count != 0) {
             return NULL;
+        }
+        let admitted = admits(session);
+        if admitted != OK {
+            return admitted;
         }
         let facts = match facts(session) {
             Ok(facts) => facts,
