@@ -353,7 +353,11 @@ fn act_of(path: &[String]) -> Option<Act> {
 /// The timed waits of `wz_host_sync`'s condition variables, by name and arguments: in a scenario
 /// its checker runs they wait on the model's clock, which moves only as every thread of the run
 /// sleeps, so no load of the host changes their answer.
-const MODELLED: [(&str, usize); 2] = [("wait_timeout_ms", 2), ("wait_for", 2)];
+const MODELLED: [(&str, usize); 3] = [
+    ("wait_timeout_ms", 2),
+    ("wait_for", 2),
+    ("wait_timeout_while", 3),
+];
 
 /// What a method of this name with this many arguments does.
 fn method_act(name: &str, args: usize) -> Option<Act> {

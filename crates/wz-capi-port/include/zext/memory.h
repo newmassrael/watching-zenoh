@@ -1113,8 +1113,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * history of a source that is not sequenced takes longer than ten times
  * query_timeout_ms, the live samples are delivered first. That time begins anew
  * with each new sample of it older than the live ones, however slowly they come
- * one by one, since revision @abi-revision(history-in-parts-heard-first). The
- * history of a
+ * one by one, since revision @abi-revision(slow-history-heard-first): before, as
+ * the history was asked for again alone. The history of a
  * sequenced source is waited for as long as its samples come, each new one
  * beginning that time anew; where none comes for ten times query_timeout_ms
  * while the query goes on, for the answers of other publishers say, its live

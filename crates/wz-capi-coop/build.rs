@@ -904,11 +904,10 @@ fn main() {
         println!("cargo:rustc-cfg=wz_windows_wait");
     }
     // A face's link lent with its place waited for (`DirectRow::lend_actions`): by a send written
-    // after its take, a plan or the router, and by an order to close and a reading of the counts.
+    // after its take or the router, and by an order to close and a reading of the counts.
     println!("cargo:rustc-check-cfg=cfg(wz_lends_actions)");
     let sends_lend = (send_waits || in_place)
         && (set("CARGO_FEATURE_ROUTER")
-            || plans
             || (send_lock && (send_legs || set("CARGO_FEATURE_QUERYABLE"))));
     // The second kind walks every face, under the session's lock where it keeps each place
     // (`Session::under_places`).

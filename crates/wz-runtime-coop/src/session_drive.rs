@@ -47,7 +47,10 @@ use wz_session_core::caps;
 use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
+#[cfg(any(
+    not(all(feature = "session-slot", feature = "reassembly")),
+    feature = "hears-parts"
+))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd};
@@ -440,6 +443,15 @@ impl TakeRest {
             more: None,
             by,
         }
+    }
+
+    /// Have the walk this is of, which took nothing yet, go on from what [`Self::unit`] was read of.
+    // Out of line: a walk goes on from a record alone, and what it puts here lies in the walk's frame.
+    #[inline(never)]
+    pub fn go_on(&mut self, unit: Option<HeldUnit>, unread: bool) {
+        self.record = unit.is_some() && !unread;
+        self.unit = unit;
+        self.unread = unread;
     }
 }
 
@@ -10676,6 +10688,33 @@ mod any_set_tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0, "CONTROL: held");
         drop(set);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod take_rest_tests {
+    use super::*;
+
+    /// A walk that goes on holds the unit it ended at a record of as one with a record in it, or the
+    /// one behind as not read, and stays its reader's. CONTROL: a walk that goes on from no unit holds
+    /// no record. Turned red by a go-on that leaves the reader out, or that takes an unread unit for
+    /// one with a record (`TakeRest::go_on`).
+    #[test]
+    fn a_walk_that_goes_on_keeps_its_reader() {
+        let bytes = [0u8; 4];
+        // SAFETY: the bytes outlive the unit, and no link writes them.
+        let unit = unsafe { HeldUnit::at(&bytes, bytes.len()) };
+        for (held, unread, record) in [
+            (Some(unit), false, true),
+            (Some(unit), true, false),
+            (None, false, false),
+        ] {
+            let mut rest = TakeRest::walked_by(WalkedBy::WAITER);
+            rest.go_on(held, unread);
+            assert_eq!((rest.record, rest.unread), (record, unread));
+            assert_eq!(rest.unit.map(HeldUnit::used), held.map(HeldUnit::used));
+            assert_eq!(rest.by, WalkedBy::WAITER);
+        }
     }
 }
 
