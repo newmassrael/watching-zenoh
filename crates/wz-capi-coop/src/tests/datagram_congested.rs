@@ -765,8 +765,9 @@ fn a_declaration_its_host_refuses_beside_a_read_is_never_heard() {
 #[test]
 fn a_link_whose_puts_the_host_refuses_is_kept_by_both_its_ends() {
     use super::sim::{host, world_listener_under};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use wz_capi_port::{ListenerAsk, SubscriberSink};
+    use wz_host_sync::Mutex;
     use wz_session_core::policy::KeepAlivePace;
     use wz_session_core::sink::SampleRef;
 
@@ -815,7 +816,7 @@ fn a_link_whose_puts_the_host_refuses_is_kept_by_both_its_ends() {
             let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
             let into = Arc::clone(&heard);
             let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                into.lock().unwrap().extend(sample.payload.first());
+                into.lock().extend(sample.payload.first());
             });
             listener
                 .declare_entity_on_wire(
@@ -845,7 +846,7 @@ fn a_link_whose_puts_the_host_refuses_is_kept_by_both_its_ends() {
             }
             assert_eq!(put(3), Ok(0), "{case}");
             sim.turns_to_rest();
-            assert_eq!(*heard.lock().unwrap(), [1, 3], "{case}");
+            assert_eq!(*heard.lock(), [1, 3], "{case}");
             drop((listener_turned, client_turned));
             SessionDrive::close(&*client);
             SessionDrive::close(&*listener);
