@@ -2109,7 +2109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBegins::Ordinary => {}
             PutBegins::OfRun => return self.put_of_a_run(make),
             #[cfg(wz_owes_answers)]
-            PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::ComesBack)),
+            PutBegins::Behind => return FilteredPut::Sent(Err(FanoutError::NotBegun)),
         }
         let put = make();
         #[cfg(wz_close_bounds_sends)]

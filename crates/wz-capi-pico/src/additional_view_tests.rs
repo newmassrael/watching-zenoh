@@ -761,6 +761,11 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         view::publication::ZEXT_SEND_DROPPED,
         crate::publication::ZEXT_SEND_DROPPED
     );
+    #[cfg(feature = "replay-cache")]
+    assert_eq!(
+        view::publication::ZEXT_SEND_REFUSED,
+        crate::publication::ZEXT_SEND_REFUSED
+    );
     assert_eq!(
         view::publication::ZEXT_SEND_SENT,
         crate::publication::ZEXT_SEND_SENT

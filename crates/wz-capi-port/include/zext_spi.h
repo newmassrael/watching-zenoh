@@ -391,7 +391,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * that of a put made outside run, and ends the put. A put past the 16th of a run
  * answers ZEXT_ERR_BUSY too, though every link has room, so that a run with ever
  * more to put holds up nothing the session reads: run comes once more when the
- * session looked at one of its links, and that put then goes as any other. One
+ * session looked at one of its links, and that put then goes as any other. The
+ * report of a put so answered (zext_send_report_t) tells the two apart, since
+ * revision @abi-revision(report-of-a-put-that-comes-again): ZEXT_SEND_DROPPED
+ * where a link had no room for it, whatever others took it, and
+ * ZEXT_SEND_REFUSED where no link was asked to take it. One
  * such after of a session has its turn at a time, until it is through; as the
  * session closes each runs once, its puts refused. Where every put waits for room in its call, one made
  * in run waits there instead, and none is answered so.

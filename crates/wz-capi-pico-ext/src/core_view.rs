@@ -809,6 +809,9 @@ pub mod publication {
     pub type zext_send_outcome_t = u8;
     /// Handed to the links it may reach.
     pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
+    /// Refused, nothing of it sent.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
     /// Taken by some of the links it was made for and not by another.
     pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 

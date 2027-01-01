@@ -315,7 +315,8 @@ mod port {
                 | FanoutError::RetrySpent
                 | FanoutError::Expired
                 | FanoutError::NoRoom
-                | FanoutError::ComesBack,
+                | FanoutError::ComesBack
+                | FanoutError::NotBegun,
             ) => (false, true),
             Err(
                 FanoutError::ExceedsCapacity

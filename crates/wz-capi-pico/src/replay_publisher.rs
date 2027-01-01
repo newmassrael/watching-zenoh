@@ -83,7 +83,6 @@ use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
 use wz_heap::kept::Shared as Counted;
 use wz_heap::{heap_box, write_fields};
 use wz_host_sync::{Instant, ThreadsMutexGuard};
-use wz_session_core::after_answer::MOST_PUTS;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Admitted, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch,
@@ -111,7 +110,7 @@ use crate::ffi::{guard_val, guarded, size_into};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
-use crate::publication::zext_send_report_t;
+use crate::publication::{zext_send_report_t, ZEXT_SEND_REFUSED};
 use crate::pubsub::z_loaned_publisher_t;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
@@ -483,26 +482,18 @@ struct Release<'a> {
     room: &'a mut [u8],
     /// [`Lane::waits`], of the frame every link is owed.
     waits: Option<Option<Cut>>,
-    /// What waits was refused for the count of its run's puts ([`MOST_PUTS`]) and not for want of room,
-    /// so no link has any of it.
+    /// [`Refused::untried`], of what waits.
     untried: bool,
 }
 
-/// How many puts a run made, the one the session refused among them.
-#[derive(Default)]
-struct Made(Cell<usize>);
-
-impl Made {
-    /// The run makes one more.
-    fn one_more(&self) {
-        self.0.set(self.0.get().saturating_add(1));
-    }
-
-    /// Whether the last was one past the count a run may make before it comes again.
-    fn past_the_count(&self) -> bool {
-        let before = self.0.get().saturating_sub(1);
-        before != 0 && before.is_multiple_of(MOST_PUTS as usize)
-    }
+/// Why a frame went out no further.
+struct Refused {
+    code: ZResult,
+    /// Where the pieces of the frame stopped; none of a whole frame, or of one not begun.
+    cut: Option<Cut>,
+    /// The session asked no link to take the put it refused, for the sake of what is asked of it
+    /// meanwhile, and so no link has any of that put.
+    untried: bool,
 }
 
 /// Who puts what every link is owed.
@@ -914,19 +905,16 @@ impl Shared {
         cut: Option<Cut>,
         held: bool,
         as_of: u32,
-        made: &Made,
-    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, Refused> {
         let mut live = self.pieces(&self.live_segments);
-        self.put_by(live.as_deref_mut(), frame, cut, held, as_of, made)
+        self.put_by(live.as_deref_mut(), frame, cut, held, as_of)
     }
 
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces the
     /// splitter `by` cuts under `segmented`, from `cut` on. What the puts answer: `Z_OK`, or the code
-    /// of the first one a peer missed that another took (`crate::piece_put`). Refused, the code, and
-    /// where the pieces stopped. A `held` frame lies in the program's storage, which nothing is read of
-    /// once a callback of one of its puts dropped the cache. `as_of` is what links every piece passes over
-    /// ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says. Each is counted
-    /// in `made`.
+    /// of the first one a peer missed that another took (`crate::piece_put`). A `held` frame lies in
+    /// the program's storage, which nothing is read of once a callback of one of its puts dropped the
+    /// cache. `as_of` is what links every piece passes over ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says.
     fn put_by(
         &self,
         by: Option<&mut Option<SegmentSender>>,
@@ -934,17 +922,25 @@ impl Shared {
         cut: Option<Cut>,
         held: bool,
         as_of: u32,
-        made: &Made,
-    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, Refused> {
         let pieces = PiecePuts::new();
+        let untried = Cell::new(false);
+        let refused = |code, cut| Refused {
+            code,
+            cut,
+            untried: untried.get(),
+        };
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
             let mut put = Ok(());
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
             let copied = unsafe {
                 with_payload(bytes, |payload| {
-                    made.one_more();
-                    put = pieces.put_by(|report| put_left(&self.publisher, payload, as_of, report));
+                    put = pieces.put_by(|report| {
+                        let code = put_left(&self.publisher, payload, as_of, report);
+                        untried.set((*report).outcome == ZEXT_SEND_REFUSED);
+                        code
+                    });
                     Z_OK
                 })
             };
@@ -960,10 +956,10 @@ impl Shared {
         let Some(sender) = by else {
             return match put_one(frame) {
                 Ok(()) => Ok(pieces.answer(Z_OK)),
-                Err(code) => Err((code, None)),
+                Err(code) => Err(refused(code, None)),
             };
         };
-        let sender = sender.as_mut().ok_or((Z_EINVAL, None))?;
+        let sender = sender.as_mut().ok_or_else(|| refused(Z_EINVAL, None))?;
         let (chunk, cut) = {
             let mut cuts = locked(&self.cuts);
             let begun = cut.map_or_else(
@@ -975,7 +971,7 @@ impl Shared {
                 },
                 Some,
             );
-            (cuts.chunk, begun.ok_or((Z_EINVAL, None))?)
+            (cuts.chunk, begun.ok_or_else(|| refused(Z_EINVAL, None))?)
         };
         match sender.split_rest(frame, chunk, cut, put_one) {
             Ok(_) => Ok(pieces.answer(Z_OK)),
@@ -984,8 +980,8 @@ impl Shared {
                 transfer,
                 sent,
                 ..
-            }) => Err((error, Some(Cut { transfer, sent }))),
-            Err(SplitError::Refused(_)) => Err((Z_EINVAL, None)),
+            }) => Err(refused(error, Some(Cut { transfer, sent }))),
+            Err(SplitError::Refused(_)) => Err(refused(Z_EINVAL, None)),
         }
     }
 
@@ -1040,7 +1036,6 @@ impl Shared {
     /// again.
     fn release_held(&self, in_run: bool) -> bool {
         let thread = wz_host_sync::current_thread();
-        let made = Made::default();
         loop {
             let owes = locked(&self.cache)
                 .as_ref()
@@ -1056,7 +1051,7 @@ impl Shared {
                 return false;
             }
             let by = if in_run { Sends::Run } else { Sends::Call };
-            if self.send_held(&mut release, by, thread, &made) {
+            if self.send_held(&mut release, by, thread) {
                 return true;
             }
             if in_run {
@@ -1069,9 +1064,9 @@ impl Shared {
     /// Put each frame every link is owed, as [`Self::release_held`] says, by `thread`, the calling
     /// one. A frame no link takes is given up, and counted. The last sends put what some links may have
     /// taken in a run on none again, as only that run sends it to the rest alone: a whole frame, or a
-    /// piece, which the pieces behind it follow. What a run was refused for its count alone, which
-    /// `made` tells, no link has, and they put it.
-    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize, made: &Made) -> bool {
+    /// piece, which the pieces behind it follow. What a run was refused untried no link has, and they put
+    /// it.
+    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize) -> bool {
         self.releasing.store(thread, Ordering::Release);
         let comes = loop {
             let next = match locked(&self.cache).as_mut() {
@@ -1092,14 +1087,20 @@ impl Shared {
             });
             let frame = release.room.get(..next.len).unwrap_or_default();
             let put = if gives_up {
-                Err((Z_EINVAL, None))
+                Err(Refused {
+                    code: Z_EINVAL,
+                    cut: None,
+                    untried: false,
+                })
             } else {
-                self.put(frame, cut, true, next.as_of, made)
+                self.put(frame, cut, true, next.as_of)
             };
-            if let (Err((ZEXT_ERR_BUSY, cut)), Sends::Run, false) = (&put, &by, self.is_gone()) {
-                release.waits = Some(*cut);
-                release.untried = made.past_the_count();
-                break true;
+            if let (Err(refused), Sends::Run, false) = (&put, &by, self.is_gone()) {
+                if refused.code == ZEXT_ERR_BUSY {
+                    release.waits = Some(refused.cut);
+                    release.untried = refused.untried;
+                    break true;
+                }
             }
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(Owed::All, &next, put.is_ok());
@@ -1180,8 +1181,6 @@ impl Shared {
         mut pieces: Option<&mut Option<SegmentSender>>,
     ) -> bool {
         let to = Owed::Link(answer);
-        // Where in the frame a put was refused last, in the run of a cache that is dropped.
-        let mut refused = None;
         loop {
             let (next, closes) = {
                 let mut cache = locked(&self.cache);
@@ -1214,22 +1213,14 @@ impl Shared {
                 return false;
             }
             let frame = room.get(..next.len).unwrap_or_default();
-            let made = Made::default();
-            let put = self.put_by(
-                pieces.as_deref_mut(),
-                frame,
-                waited.flatten(),
-                true,
-                0,
-                &made,
-            );
-            if let Err((ZEXT_ERR_BUSY, cut)) = &put {
-                // The session may have refused it for the count of the run's puts alone, for the sake
-                // of what is asked meanwhile: nothing more is recorded now, so the run ends as it is.
-                let at = Some(cut.map(|cut| cut.sent));
-                let again = closes && core::mem::replace(&mut refused, at) != at;
+            let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true, 0);
+            let busy = put.as_ref().err();
+            if let Some(refused) = busy.filter(|refused| refused.code == ZEXT_ERR_BUSY) {
+                // Of a cache that is dropped nothing more is recorded, so the run ends though it makes
+                // the put it was refused untried again.
+                let again = closes && refused.untried;
                 if again || !self.out_of_time.load(Ordering::Acquire) {
-                    lane.waits.set(Some(*cut));
+                    lane.waits.set(Some(refused.cut));
                     if again {
                         continue;
                     }
@@ -1244,7 +1235,6 @@ impl Shared {
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(to, &next, put.is_ok());
             }
-            refused = None;
         }
     }
 
@@ -1319,8 +1309,7 @@ impl Shared {
             take()
         } else {
             let from = Instant::now();
-            let made = Made::default();
-            self.send_held(&mut locked(&self.release), Sends::Last(from), thread, &made);
+            self.send_held(&mut locked(&self.release), Sends::Last(from), thread);
             self.send_to_links(from, thread);
             let _release = locked(&self.release);
             take()
@@ -2082,13 +2071,14 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         if !sent.goes {
             return Z_OK;
         }
-        let put = shared.put(frame, None, false, sent.as_of, &Made::default());
+        let put = shared.put(frame, None, false, sent.as_of);
         if let Some(cache) = locked(&shared.cache).as_mut() {
             cache.send_went(&sent);
         }
         shared.ask_due();
         match put {
-            Ok(code) | Err((code, _)) => code,
+            Ok(code) => code,
+            Err(refused) => refused.code,
         }
     })
 }
@@ -3696,7 +3686,6 @@ mod tests {
             use wz_session_core::caps::REPLAY_DEPTH_MAX;
             let events = REPLAY_DEPTH_MAX / 2;
             let frames = events + INSTANCES as usize;
-            assert!(frames > MOST_PUTS as usize, "CONTROL: more than a run puts");
             let shapes = [
                 ReplayReplyShape::FramePerSample,
                 ReplayReplyShape::Segmented,
