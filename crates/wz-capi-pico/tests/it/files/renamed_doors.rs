@@ -36,7 +36,7 @@ fn pico_headers(include: &Path) {
         .filter(|line| !line.starts_with("//"))
         .map(|line| {
             let mut out = String::new();
-            let mut rest = line;
+            let mut rest = line.as_str();
             while let Some((before, tail)) = rest.split_once('@') {
                 let (name, after) = tail.split_once('@').expect("a name ends with its sign");
                 out.push_str(before);
