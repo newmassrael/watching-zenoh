@@ -6482,19 +6482,6 @@ impl State {
         no_later(by_ms, state.owed_by)
     }
 
-    /// How long an answer says nothing for before it is taken for silent, where the engine takes one so after
-    /// `silence_ms`, zero for one that takes none so: no more than a part of a get's time, or one that
-    /// waits no longer than that has the end it lost asked for by none.
-    #[cfg(feature = "engine-host")]
-    fn takes_for_silent(&mut self, silence_ms: u32) -> u32 {
-        let most = match self.patience_ms {
-            0 => u32::MAX,
-            patience_ms => (patience_ms / 4).max(1),
-        };
-        self.silence_ms = silence_ms.min(most);
-        self.silence_ms
-    }
-
     /// A get of the source `tag` names is about to be asked at `now_ms`, over at `by_ms`, of an
     /// engine that came to reach `nodes` nodes so far and takes an answer for silent once it said
     /// nothing for `silence_ms`, zero for one that takes none so: the instant it is over at, which
@@ -6507,7 +6494,7 @@ impl State {
         nodes: u32,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
-        let silence_ms = self.takes_for_silent(silence_ms);
+        self.silence_ms = silence_ms;
         self.note_get();
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return by_ms;
@@ -6542,7 +6529,7 @@ impl State {
         by_ms: u64,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
-        let silence_ms = self.takes_for_silent(silence_ms);
+        self.silence_ms = silence_ms;
         self.note_get();
         #[cfg(feature = "advanced-history")]
         self.asks_anew();
