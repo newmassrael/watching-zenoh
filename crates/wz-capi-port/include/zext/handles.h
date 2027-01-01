@@ -60,7 +60,9 @@ extern "C" {
  *   - just after the link came up, until the session has told the node there
  *     of all it has declared;
  *   - while the link has no room yet for a reply, or for the end of a query's
- *     replies, that the session has to send on it.
+ *     replies, that the session has to send on it, for as long as a message that
+ *     may not be dropped waits for the node there (block/wait_before_close,
+ *     zext/config.h).
  * What waits is kept in one fixed place of the session's. Once that is full the
  * oldest of what waits that is no query is handed before the queries it came
  * behind, as many as make room, so that two sessions that fill each other's
@@ -69,13 +71,18 @@ extern "C" {
  * sent before it; the program's log says when it first happens, and at each
  * doubling of the count. Only then may a program that answers from what its
  * subscriber was handed answer with a value the asking node wrote after it
- * asked. While its link is up the query is late and not lost, however long the
- * link has no room. Two sessions that ask each other more queries than that
- * place keeps, with no room left on the link either way, both stand still: the
- * link between them ends then, by its lease within two of them at the latest,
- * and every get that waited on it ends with it. A node
- * whose next write must never reach the answer writes once every reply of its
- * get has come. The queries of a group do not wait so.
+ * asked. A node whose next write must never reach the answer writes once every
+ * reply of its get has come. The queries of a group do not wait so.
+ * A node that took nothing for the whole of that wait is waited for no longer.
+ * Under a tx-expiry-keeps-session policy that is off, its link is closed. Under
+ * one that is on, which it is unless stated, the queries that wait are handed in
+ * their order with the link as full as before, and until that node takes
+ * something their answers wait for nothing: a reply the session has no place
+ * left to keep is refused, z_query_reply answers ZEXT_ERR_TRANSPORT_TX_FAILED
+ * (-100), and the get it was for ends with an error and then its end. Each get
+ * is ended once. The end of one get may then come after a reply to a later one:
+ * the order the ends of two gets come in is promised by neither this library nor
+ * zenoh-pico, which finds the get an end is for by its number.
  *
  * The library lets go of a callback once, after its last call has returned:
  * then its drop runs, and z_undeclare_subscriber returns after it, as

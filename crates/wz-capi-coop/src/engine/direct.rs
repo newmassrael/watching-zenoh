@@ -25585,8 +25585,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// line that goes on makes (`Self::line_next`). So
     /// no Request is refused for want of room among those kept, and a link's read keeps one
     /// refused Final at a time (`owed::REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
-    /// Requests are let go of; two sessions that stop each other's read so are left to the policy of an
-    /// expiry that closes (`DirectFace::owed_spent`), and else to their link's lease. A session of datagram links alone keeps
+    /// Requests are let go of; two sessions that stop each other's read so are left to the expiry
+    /// of their wait for room (`DirectFace::owed_spent`). A session of datagram links alone keeps
     /// no Request, so its read stops as soon as the link owes answers, and at the first Request it
     /// leaves where the link owes the end of the declarations.
     #[cfg(wz_owes_answers)]
@@ -25604,7 +25604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owes_answers)]
     #[inline(never)]
     fn keeps_past_a_batch(&self, debts: owed::Debts) -> bool {
-        if !debts.owes_now() && !debts.waits_late() && self.records_kept.keeps_none() {
+        if !debts.owes_now() && self.records_kept.keeps_none() {
             return false;
         }
         !self
@@ -25884,8 +25884,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`DirectFace::owed_spent`) has each sent past its wait, which the session's expiry policy
     /// settles (`RoomAsk::Spent`), counted. A Final left in its row, and the Err before it, is not let
     /// go of then: it is all that tells the requester its get is over, so once the policy settled
-    /// its wait it waits on for as long as the link lives, holding nothing back but the Requests of its
-    /// link (`owed::OwedAnswers::mark_late`, `owed::Debts::requests_wait`). So does one the face's mark keeps for want of a row, which
+    /// its wait it waits on for as long as the link lives, holding nothing else back
+    /// (`owed::OwedAnswers::mark_late`). So does one the face's mark keeps for want of a row, which
     /// holds the link's read back alone (`owed::Debts::waits_for_row`). Nor is a reply held, which its maker was told went, on a
     /// session that such an expiry keeps; one whose link went first is that link's loss. What its place holds another session than its query
     /// came on for, or no link, is let go of and counted as dropped (`QueryPlane::note_stale`).
