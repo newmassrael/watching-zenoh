@@ -6877,7 +6877,7 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
 #[cfg(wz_put_rings)]
 fn send_put_laid<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    hand: &super::laid::InHand<'_>,
+    hand: &wz_session_core::laid_puts::InHand<'_>,
     ask: RoomAsk,
 ) -> super::owed::Sent {
     use wz_session_core::session_actions::EgressAsk;
@@ -6901,7 +6901,7 @@ fn send_put_laid<C: ClockSource + 'static, D: ?Sized + DynSink>(
 #[cfg(wz_put_rings)]
 pub(super) fn goes_behind_a_chain<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    put: &super::laid::LaidPut,
+    put: &wz_session_core::laid_puts::LaidPut,
 ) -> bool {
     let kept = |sender| sender != 0 && sender != super::room_wait::KEPT_PUTS;
     if !actions.keeps_chain_of(&kept) {
@@ -26070,7 +26070,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = self.direct.get(at) else {
             return false;
         };
-        let mut past = super::laid::Priorities::NONE;
+        let mut past = wz_session_core::laid_puts::Priorities::NONE;
         // Those of a link that went are this link's to count, so none is found gone here.
         let gone = core::cell::Cell::new(0);
         let behind = self.send_laid(at, face, Some(actions), RoomAsk::Tries, &gone, &mut past);
@@ -26107,7 +26107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         on: Option<&LinkActions<C, SinkOf<L>>>,
         ask: RoomAsk,
         gone: &core::cell::Cell<u32>,
-        past: &mut super::laid::Priorities,
+        past: &mut wz_session_core::laid_puts::Priorities,
     ) -> Option<wz_session_core::qos::Priority> {
         let mark = &face.words.owes;
         loop {
@@ -26147,7 +26147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // of no put in another's hand: one put back since is looked at again here.
                     crate::atomic::fence(Ordering::SeqCst);
                     if face.generation() != put.generation {
-                        *past = super::laid::Priorities::NONE;
+                        *past = wz_session_core::laid_puts::Priorities::NONE;
                     }
                     continue;
                 }
@@ -26306,7 +26306,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sender: u64,
         stands: impl FnOnce() -> bool,
         write: impl FnOnce(
-            super::laid::PutRoom<'_, '_>,
+            wz_session_core::laid_puts::PutRoom<'_, '_>,
         ) -> Option<wz_session_core::session_actions::WrittenPut>,
     ) -> bool {
         let generation = face.generation();
@@ -26357,7 +26357,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .answers_owed
             .lay(at, mark, (face.generation(), 0), |free| {
                 let written = leg.write_whole(|len| {
-                    if super::laid::past_every_ring(len) {
+                    if wz_session_core::laid_puts::past_every_ring(len) {
                         wait.outlasts_declarations();
                     }
                     free.of(len)
@@ -26422,7 +26422,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mark = face.map(|face| &face.words.owes);
         // The priorities a put laid for the place found no room at.
         #[cfg(wz_put_rings)]
-        let mut past = super::laid::Priorities::NONE;
+        let mut past = wz_session_core::laid_puts::Priorities::NONE;
         let kept_by = mark.filter(|_| walk == owed::WalkBy::Read);
         // The next Final its row owes the place, once one was read: read again with the last let go
         // of.

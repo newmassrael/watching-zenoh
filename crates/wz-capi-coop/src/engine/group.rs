@@ -4389,8 +4389,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_lays_on_groups)]
     #[cold]
     #[inline(never)]
-    pub(super) fn send_laid(&self, ask: RoomAsk) -> super::laid::Priorities {
-        let mut past = super::laid::Priorities::NONE;
+    pub(super) fn send_laid(&self, ask: RoomAsk) -> wz_session_core::laid_puts::Priorities {
+        let mut past = wz_session_core::laid_puts::Priorities::NONE;
         while let Some(mut hand) = self.steps.wake.laid.first(past) {
             let put = hand.put();
             if put.generation != self.facts().generation || !self.is_live() {
