@@ -458,7 +458,8 @@ impl WalkedBy {
     #[cfg(any(test, wz_readers_wait))]
     pub const WAITER: Self = Self {
         waits_next: true,
-        ..Self::READER
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
     };
 
     /// The same reader, `awaited` saying whether another link it reads waits for a receive buffer of
