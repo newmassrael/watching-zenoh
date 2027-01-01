@@ -41,7 +41,8 @@ use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::result::{
-    ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -345,7 +346,13 @@ fn hold_verdict(v: &zext_e2e_verdict_t, frame_len: usize, keying: u8) {
 fn next_of(tx: &zext_owned_e2e_sender_t, stream: usize) -> Option<u64> {
     let mut next = 0u64;
     // SAFETY: `tx` is an owned sender or the gravestone; `next` is writable.
-    unsafe { zext_e2e_sender_get_next(zext_e2e_sender_loan(tx), stream, &mut next) }.then_some(next)
+    let rc = unsafe { zext_e2e_sender_get_next(zext_e2e_sender_loan(tx), stream, &mut next) };
+    stated(
+        "e2e_sender_get_next",
+        rc,
+        &[Z_OK, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL],
+    );
+    (rc == Z_OK).then_some(next)
 }
 
 fn protect_and_judge(

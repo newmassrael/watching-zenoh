@@ -7,9 +7,9 @@
 //! same functions, each with the class its transport reads off the message.
 
 use crate::network_message::NetworkMessage;
-#[cfg(feature = "codec-push")]
-use crate::publish_options::SendAs;
 use crate::qos::Priority;
+#[cfg(feature = "codec-push")]
+use crate::send_as::SendAs;
 #[cfg(all(wz_data_send, feature = "codec-frame"))]
 use crate::transport_tx::LossAnswer;
 #[cfg(wz_data_send)]

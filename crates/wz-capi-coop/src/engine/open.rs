@@ -288,63 +288,110 @@ pub(in crate::engine) unsafe fn let_go_state<
     }
 }
 
-/// The links an open made at their place in the engine's transport ([`LinksAt`]), where the
-/// session's tables are the arena's: let go of where they lie if the reserve is refused after it made
-/// them, as nothing else holds them until then, and handed to the engine once nothing refuses
-/// ([`Self::held`]).
-pub(in crate::engine) struct LinksMade<L> {
-    at: NonNull<L>,
+/// A part of the engine an open made at its place there, so it lies in no frame of the open: the links
+/// ([`links_made`]) and the session's wake ([`wake_made`]). Let go of where it lies if the reserve is
+/// refused after it was made, as nothing else holds it until then, and handed to the engine once
+/// nothing refuses ([`Self::held`]).
+pub(in crate::engine) struct PartMade<T> {
+    at: NonNull<T>,
 }
 
-impl<L> LinksMade<L> {
-    /// Make the links of `links` at `at`, over `clock`.
+impl<T> PartMade<T> {
+    /// The part at `at`.
     ///
     /// # Safety
-    /// `at` is aligned and valid for writes of `L`, reached by nothing else until the links are
-    /// handed on ([`Self::held`]), and outlives this value.
+    /// `at` holds a whole `T`, reached by nothing else until it is handed on ([`Self::held`]), and
+    /// outlives this value.
     #[inline(always)]
-    pub(in crate::engine) unsafe fn make<C>(
-        links: impl LinksAt<L, C>,
-        clock: &C,
-        at: *mut L,
-    ) -> Self {
-        // SAFETY: the caller's: the place is valid, and so not null.
-        let at = unsafe { NonNull::new_unchecked(at) };
-        // SAFETY: the caller's; a `MaybeUninit` is laid out as the value it holds.
-        links.make_at(clock, unsafe { &mut *at.as_ptr().cast() });
-        Self { at }
+    unsafe fn at(at: *mut T) -> Self {
+        Self {
+            // SAFETY: the caller's: the place holds a value, and so is not null.
+            at: unsafe { NonNull::new_unchecked(at) },
+        }
     }
 
-    /// The links, written whole at their place by `LinksAt::make_at`'s contract.
-    #[inline(always)]
-    pub(in crate::engine) fn links(&mut self) -> &mut L {
-        // SAFETY: written whole by `make`, and reached through this value alone.
-        unsafe { self.at.as_mut() }
-    }
-
-    /// The links handed to the engine, which holds them from here: nothing of the open lets them go.
+    /// The part handed to the engine, which holds it from here: nothing of the open lets it go.
     #[inline(always)]
     pub(in crate::engine) fn held(self) {
         core::mem::forget(self);
     }
 }
 
-impl<L> Drop for LinksMade<L> {
+impl<T> core::ops::Deref for PartMade<T> {
+    type Target = T;
+
     #[inline(always)]
-    fn drop(&mut self) {
-        // SAFETY: the links are whole at their place, and dropped by nothing else.
-        unsafe { let_go_links(self.at.as_ptr()) }
+    fn deref(&self) -> &T {
+        // SAFETY: whole by `at`'s contract, and reached through this value alone.
+        unsafe { self.at.as_ref() }
     }
 }
 
-/// Let go of the links a refused lend made at `at`: the one body each refusal after the links
-/// were made reaches, cold and apart from the open's.
+impl<T> core::ops::DerefMut for PartMade<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as `deref`.
+        unsafe { self.at.as_mut() }
+    }
+}
+
+impl<T> Drop for PartMade<T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: the part is whole at its place, and dropped by nothing else.
+        unsafe { let_go_made(self.at.as_ptr()) }
+    }
+}
+
+/// Make the links of `links` at `at`, over `clock`.
 ///
 /// # Safety
-/// `at` holds whole links, dropped by nothing else, and read by nothing after.
+/// `at` is aligned and valid for writes of `L`, reached by nothing else until the links are handed on
+/// ([`PartMade::held`]), and outlives the answer.
+#[inline(always)]
+pub(in crate::engine) unsafe fn links_made<L, C>(
+    links: impl LinksAt<L, C>,
+    clock: &C,
+    at: *mut L,
+) -> PartMade<L> {
+    // SAFETY: the caller's; a `MaybeUninit` is laid out as the value it holds.
+    links.make_at(clock, unsafe { &mut *at.cast() });
+    // SAFETY: the caller's, and the links are whole there by `LinksAt::make_at`'s contract.
+    unsafe { PartMade::at(at) }
+}
+
+/// Make the session's wake of `waits` at `at`, or none there where the session `asks` for none, or
+/// answer why the stack makes none. Out of line: the stack answers it by value, which would lie in
+/// the open's own frame, the one its deepest ways stand on.
+///
+/// # Safety
+/// As [`links_made`].
+#[cfg(any(feature = "time-base", feature = "threads"))]
+#[inline(never)]
+pub(in crate::engine) unsafe fn wake_made<W: LinkWaits>(
+    waits: &W,
+    asks: bool,
+    at: *mut Option<W::Wake>,
+) -> Result<PartMade<Option<W::Wake>>, wz_runtime_coop::session_drive::WakeRefused> {
+    let wake = match asks {
+        true => waits.wake()?,
+        false => None,
+    };
+    // SAFETY: the caller's.
+    Ok(unsafe {
+        at.write(wake);
+        PartMade::at(at)
+    })
+}
+
+/// Let go of the part a refused reserve made at `at`: the one body each refusal after the part was
+/// made reaches, cold and apart from the open's.
+///
+/// # Safety
+/// `at` holds a whole part, dropped by nothing else, and read by nothing after.
 #[cold]
 #[inline(never)]
-unsafe fn let_go_links<L>(at: *mut L) {
+unsafe fn let_go_made<T>(at: *mut T) {
     // SAFETY: the caller's.
     unsafe { drop_part(at) }
 }
@@ -493,4 +540,46 @@ unsafe fn state_parts<
 ))]
 fn watch_rows<Abi: EngineCallbacks>(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     DeclWatches::<Abi::DeclWatch>::rows(limits).map_err(ArenaRefused::Lend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+    use core::mem::MaybeUninit;
+
+    /// A part that counts its drops.
+    struct Counted<'a>(&'a Cell<u32>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// A part made at its place in the engine is let go of there, once, where the open is refused
+    /// after it, and stays whole there once the engine holds it. Turned red by a guard that leaves a
+    /// refused open's part, whose handles of the system stay open then, or by one that lets go of a
+    /// part the engine holds (`PartMade::held`).
+    #[test]
+    fn a_part_made_in_place_goes_with_a_refused_open_and_stays_once_held() {
+        for held in [false, true] {
+            let drops = Cell::new(0);
+            let mut place = MaybeUninit::uninit();
+            place.write(Counted(&drops));
+            // SAFETY: the place holds the value, and is reached through the guard alone while it
+            // stands.
+            let made = unsafe { PartMade::at(place.as_mut_ptr()) };
+            assert_eq!(made.0.get(), 0, "CONTROL: whole at its place");
+            match held {
+                true => made.held(),
+                false => drop(made),
+            }
+            assert_eq!(drops.get(), u32::from(!held), "held: {held}");
+            if held {
+                // SAFETY: the guard left the value whole, and nothing else holds it.
+                unsafe { place.assume_init_drop() };
+            }
+        }
+    }
 }

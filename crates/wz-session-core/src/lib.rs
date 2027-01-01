@@ -1439,6 +1439,9 @@ pub mod message_name;
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 
+// How one publication rides the wire: the channel, the express flag and the priority.
+pub mod send_as;
+
 // What one publish asks for, independent of the engine that sends it (`PublishOptions`, the
 // plain-put facts, the typed refusal). Moved down from `wz-runtime-tokio`, which re-exports it,
 // so a C ABI over the cooperative engine describes a publish without that engine.

@@ -111,7 +111,7 @@ unsafe extern "C" fn dropped(ctx: *mut c_void) {
 
 /// `zext_close` of `session` that leaves it closing, refused for what `pending` says and waiting
 /// `timeout_ms` for its threads.
-unsafe fn close(session: &mut z_owned_session_t, pending: u32, timeout_ms: u32) -> i8 {
+unsafe fn close(session: &mut z_owned_session_t, pending: u8, timeout_ms: u32) -> i8 {
     let mut ext: zext_close_options_t = std::mem::zeroed();
     ext.struct_size = std::mem::size_of::<zext_close_options_t>();
     zext_close_options_default(&mut ext);

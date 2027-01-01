@@ -592,9 +592,10 @@ pub enum IterationEvent<'a, 'f> {
     /// so a host tells who asked that a reply is missing. A message whose staged bytes end before
     /// the id it answers is told by the drop alone. `Copy`.
     AnswerOverlong(crate::network_message::Answered),
-    /// A part of an answer sent in fragments came, and is not its last: whoever asked, by what the
-    /// answer's first bytes say, is being answered. A group names the member just before, as of the
-    /// message whole. `Copy`.
+    /// A part of an answer came, and is not its last: one of its fragments, or what a stream brought so
+    /// far of the unit it lies in, told of to a host that hears parts ([`EventSink::hears_parts`]).
+    /// Whoever asked, by what the answer's first bytes say, is being answered. A group names the member
+    /// just before, as of the message whole. `Copy`.
     AnswerComes(crate::network_message::Answered),
     /// Numbers of the peer's reliable channel were jumped over where what carries them may lose a
     /// message, a datagram link or a group: what they carried is lost and nothing says what it was,
@@ -2484,6 +2485,15 @@ pub trait EventSink {
         false
     }
 
+    /// Whether someone is waited for by when its answers last came, so that the receive tells of a part
+    /// of an answer that came and is not whole yet ([`IterationEvent::AnswerComes`]), which it then
+    /// reads the part for. Asked of a part alone, where the link has nothing else to hand. A sink
+    /// around another asks that one. Defaults to `false`.
+    #[cfg(feature = "reply-loss-marks")]
+    fn hears_parts(&mut self) -> bool {
+        false
+    }
+
     /// Takes of whole units begin (`begun`) or ended (`face_read::FaceRx::runs`): between the two
     /// this sink is handed what the link already holds, one unit after another while it reads on
     /// ([`Self::reads_on`]), and the link is not waited for. A host that keeps something from one unit
@@ -2617,6 +2627,9 @@ pub(crate) enum ReadTo<'f> {
     /// To be stepped over, each shown to this.
     #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
     Look(&'f &'f Look<'f>),
+    /// To be stepped over up to the first that answers, whole or not, which is noted here.
+    #[cfg(wz_hears_parts)]
+    Answer(&'f core::cell::Cell<Option<crate::network_message::Answered>>),
 }
 
 /// Where a lent record lies and whose it is: what a walk hands each record with besides the
@@ -3884,6 +3897,12 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // is the most the record's bytes can be.
     #[inline(always)]
     fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        #[cfg(wz_hears_parts)]
+        if let (false, ReadTo::Answer(first)) = (self.lends, self.place.to) {
+            core::hint::cold_path();
+            first.set(crate::network_message::answered_by(ahead).map(|(answered, _)| answered));
+            return first.get().is_some();
+        }
         let leaves = self.lends && self.may_stop && self.on_event.leaves_answer(ahead, ahead.len());
         self.dispatched |= leaves;
         leaves
@@ -4774,6 +4793,19 @@ impl<'a> LentWalk<'a> {
     pub(crate) fn shown_to(mut self, look: &'a &'a Look<'a>) -> Self {
         self.lends = false;
         self.place.to = ReadTo::Look(look);
+        self.may_stop = false;
+        self
+    }
+
+    /// The same walk stepping over its records and handing none ([`Self::unlent`]), up to the first that
+    /// answers, which it notes in `first` by the head of it alone: the payload may be cut in it.
+    #[cfg(wz_hears_parts)]
+    pub(crate) fn up_to_answer(
+        mut self,
+        first: &'a core::cell::Cell<Option<crate::network_message::Answered>>,
+    ) -> Self {
+        self.lends = false;
+        self.place.to = ReadTo::Answer(first);
         self.may_stop = false;
         self
     }

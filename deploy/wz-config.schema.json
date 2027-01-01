@@ -3178,7 +3178,7 @@
         "link-sets": {
           "description": "The sets of links the entities of the closed key set name by number, from 1 in the list's order: an entity declared with none takes the set its own row names (the entity-link-table capability of the pico ABI).",
           "type": "array",
-          "maxItems": 255,
+          "maxItems": 65535,
           "items": {
             "type": "object",
             "properties": {

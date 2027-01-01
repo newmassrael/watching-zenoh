@@ -122,19 +122,29 @@ unsafe fn ends_of(of: Ends) -> (Came, usize) {
     let asking = world.dialling();
     let stopped = of.beside_a_stopped.then(|| world.dialling());
     world.turns_to_rest();
+    let (mut subscriber, heard, told) = recovers(&asking);
+    let mut beside = stopped.as_ref().map(|node| recovers(node));
+    // The last rest of the run: from the first publisher on, a heartbeat may be due at every pass.
+    world.turns_to_rest();
     let publishers: Vec<_> = (0..of.publishers)
         .map(|nth| publisher(&of, &serving, nth))
         .collect();
-    let (mut subscriber, heard, told) = recovers(&asking);
-    let mut beside = stopped.as_ref().map(|node| recovers(node));
-    world.turns_to_rest();
-    let count = || heard.lock().expect("no test failed in it").len();
+    let besides = beside.as_ref().map(|(_, heard, _)| Arc::clone(heard));
+    let has_heard =
+        |heard: &Heard, values: usize| heard.lock().expect("no test failed in it").len() >= values;
+    let hears = || [Some(&asking), stopped.as_ref()].into_iter().flatten();
+    // Heard by each, whose link has room for the next put again.
+    let all_heard = |values: usize| {
+        has_heard(&heard, values)
+            && (besides.iter()).all(|heard| has_heard(heard, values))
+            && world.has_reached(&serving, hears())
+    };
+    world.turns_until("the publishers to be told of", || all_heard(0));
     let put = |nth: usize| put_on(&publishers[nth % of.publishers], nth, BYTES);
     for nth in 0..of.publishers {
         assert_eq!(put(nth), Z_OK, "{of:?}");
-        world.turns_to_rest();
+        world.turns_until("CONTROL: each value heard before", || all_heard(nth + 1));
     }
-    assert_eq!(count(), of.publishers, "CONTROL: {of:?}: heard before");
 
     let stands_ms = |for_ms: u64| {
         let from_ms = world.now_ms();
@@ -143,7 +153,7 @@ unsafe fn ends_of(of: Ends) -> (Came, usize) {
             world.advance_ms(20);
         }
     };
-    for node in [Some(&asking), stopped.as_ref()].into_iter().flatten() {
+    for node in hears() {
         world.stop_reading(node, 0);
     }
     let every = 3 * of.publishers;
@@ -168,7 +178,11 @@ unsafe fn ends_of(of: Ends) -> (Came, usize) {
         told: *told.lock().expect("no test failed in it"),
     };
     world.read_again();
-    world.turns_to_rest();
+    if let Some(heard) = &besides {
+        world.turns_until("the other link's values, once it has room", || {
+            has_heard(heard, every)
+        });
+    }
     let undeclared = |of: &mut ze_owned_advanced_subscriber_t| {
         ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(of))
     };

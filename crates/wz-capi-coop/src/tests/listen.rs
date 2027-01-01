@@ -4335,7 +4335,13 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 /// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(
+        not(wz_lays_puts),
+        feature = "link-facts",
+        feature = "admission-retry",
+        all(feature = "shared-key-ids", not(feature = "host-sys"))
+    )
 ))]
 fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
     config.tx_queue.wait_before_drop_us = 0;
@@ -5176,6 +5182,49 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
     });
 }
 
+/// What `run` answers while a thread of the test's own holds the send place of `session`'s face at
+/// place `at`, as a send beside it does: no thread holds two places, so a test that asks for both held
+/// holds one itself inside `run`. The place is let go of once `run` ended, an unwind among the ways,
+/// so a `run` that failed fails the test and leaves no thread waiting.
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(feature = "link-facts", not(wz_lays_puts))
+))]
+fn beside_a_holder_of<U>(session: &IpEngine, at: usize, run: impl FnOnce() -> U) -> U {
+    use wz_host_sync::Parker;
+
+    struct LetsGo<'a>(&'a Parker);
+    impl Drop for LetsGo<'_> {
+        fn drop(&mut self) {
+            self.0.unpark();
+        }
+    }
+
+    let (held, over) = (Parker::new(), Parker::new());
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let up = session.holding_the_send_place_of(at, || {
+                held.unpark();
+                over.park();
+            });
+            // A face with no link holds no place: the test is told of it, and not left to wait.
+            held.unpark();
+            up
+        });
+        held.park();
+        let answer = {
+            let _lets_go = LetsGo(&over);
+            run()
+        };
+        holder
+            .join()
+            .expect("the holder returns")
+            .expect("a client's face holds its link at the holder's place");
+        answer
+    })
+}
+
 /// A droppable put of a listener with two clients that finds a face's send place held by another sender,
 /// and waits for no turn there, is laid for whoever takes the place next, whatever `held-publish-drop`
 /// says: its caller is answered as sent after one take of the session, no link counts it lost, and each
@@ -5192,7 +5241,6 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
 ))]
 #[test]
 fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to_take_it() {
-    use std::sync::Barrier;
     use wz_session_core::policy::HeldPublishDrop;
 
     let drops = [
@@ -5230,30 +5278,12 @@ fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to
                 );
                 (sent, session.takes.core.load(Ordering::SeqCst) - before)
             };
-            // No thread holds two places: the second is held by a thread of the test's own.
-            let (held, done) = (Barrier::new(2), Barrier::new(2));
-            let told = std::thread::scope(|scope| {
-                let holder = scope.spawn(|| {
-                    let waits = || {
-                        held.wait();
-                        done.wait();
-                    };
-                    if both {
-                        session.holding_the_send_place_of(1, waits)
-                    } else {
-                        waits();
-                        Some(())
-                    }
-                });
-                held.wait();
-                let told = session.holding_the_send_place_of(0, publish);
-                done.wait();
-                holder
-                    .join()
-                    .expect("the holder returns")
-                    .expect("the second client's face holds its link at the second place");
-                told
-            });
+            let held_put = || session.holding_the_send_place_of(0, publish);
+            let told = if both {
+                beside_a_holder_of(session, 1, held_put)
+            } else {
+                held_put()
+            };
             assert_eq!(told, Some((Ok(0), 1)), "{case}");
             sim.turns_to_rest();
             let heard_each = [0, 1].map(|at: usize| heard[at].load(Ordering::SeqCst));
@@ -5279,7 +5309,6 @@ fn a_listeners_droppable_put_that_finds_a_face_held_is_sent_there_by_the_next_to
 ))]
 #[test]
 fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
-    use std::sync::Barrier;
     use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
@@ -5310,27 +5339,10 @@ fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
                     .with_congestion_control(CongestionControl::Drop),
             )
         };
-        // No thread holds two places: the second is held by a thread of the test's own until the
-        // put returned.
-        let (held, done) = (Barrier::new(2), Barrier::new(2));
         let session: &IpEngine = &listener;
-        let dropped = std::thread::scope(|scope| {
-            let holder = scope.spawn(|| {
-                session.holding_the_send_place_of(1, || {
-                    held.wait();
-                    done.wait();
-                })
-            });
-            held.wait();
-            let dropped = session.holding_the_send_place_of(0, publish);
-            done.wait();
-            assert!(
-                holder.join().expect("the holder returns").is_some(),
-                "the second client's face holds its link at the second place"
-            );
-            dropped
-        })
-        .expect("a client's face holds its link at the first place");
+        let dropped =
+            beside_a_holder_of(session, 1, || session.holding_the_send_place_of(0, publish))
+                .expect("a client's face holds its link at the first place");
         assert_eq!(dropped, Ok(0), "dropped on both faces, each its link's");
         #[cfg(feature = "link-facts")]
         assert_eq!(

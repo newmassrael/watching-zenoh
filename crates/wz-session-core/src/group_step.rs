@@ -137,6 +137,11 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
+    /// The next beacon, due at `next_join_ms`, may be due sooner for a JOIN that left so
+    /// ([`crate::multicast_dispatch::JOINS_ANSWERED`]).
+    fn beacon_behind(&mut self, next_join_ms: &mut u64) {
+        let _ = next_join_ms;
+    }
     /// The holder heeds the tokens of the group's members since this was asked last, or those of more keys,
     /// and whether it asked the group for those that stand there
     /// ([`MulticastDispatcher::tokens_heard`]). Asked before each datagram read and at the step's end.
@@ -1128,6 +1133,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             if to_all && now >= self.beacon_due_ms {
                 self.beacon_due_ms = next_due(0, now, params.join_interval_ms);
             }
+            host.beacon_behind(&mut self.beacon_due_ms);
         }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
         // a wait made meanwhile ends at no due already past. Before it nothing is read.

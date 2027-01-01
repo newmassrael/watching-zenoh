@@ -233,11 +233,8 @@ fn run(by: By, count: usize, apart_us: u64, draw: u64) -> Came {
             members.iter().all(known)
         });
         sim.turns_to_rest();
-        // What each said before another knew it is asked for, after a while drawn by their number.
-        for _ in 0..30 {
-            sim.advance_ms(10);
-            sim.turns_to_rest();
-        }
+        // The JOINs of their opening are over.
+        sim.opening_passes(|| sim.turns_to_rest());
     }
     // From here on a member is stepped by its own program alone.
     sim.waits_block();

@@ -14,9 +14,9 @@ use crate::atomic::{fence, AtomicPtr, AtomicUsize};
 use crate::handed::FaceSlots;
 use crate::lent_push::{KeptHead, PutHead};
 use crate::named_key::NamedKey;
-use crate::publish_options::SendAs;
 use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
+use crate::send_as::SendAs;
 use crate::wire_id::ExprId;
 use crate::wire_key::MappedId;
 

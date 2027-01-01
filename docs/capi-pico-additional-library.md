@@ -27,8 +27,10 @@ versioned C interface through which the doors read what the core holds beyond th
 session's facts, a payload's bytes in place, and the core's in-callback mark. Of the other crates
 of the stack a door names only stateless libraries (`wz-app-frame`, the models and pure values of
 `wz-session-core`). No file of the core names a door, comments included.
-`scripts/lib/layer_direction_gate.py` holds both directions over the sources (its rules 4 to 8 and
-`EXTENSION_DOORS`).
+A module the doors' library compiles for itself from the same file (`wz-capi-pico-ext/src/lib.rs`
+says which) a door names freely, and that file is held to the doors' rules.
+`scripts/wz-verify.sh layer_direction_gate` holds both directions over the sources (its rules 4 to 8
+and `EXTENSION_DOORS`).
 
 ## 2. Two forms from one source
 

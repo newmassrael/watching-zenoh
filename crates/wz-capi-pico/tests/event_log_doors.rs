@@ -87,7 +87,9 @@ unsafe fn every_door_answers(code: i8) {
     );
     assert_eq!(cursor, 0, "the cursor did not move");
     assert_eq!(zext_event_advance(1), code);
-    assert_eq!(zext_event_get_dropped(), 0, "no log refused nothing");
+    let mut dropped = 5u64;
+    assert_eq!(zext_event_get_dropped(&mut dropped), code);
+    assert_eq!(dropped, 0, "a refused read writes zero");
 }
 
 unsafe fn read(cursor: &mut u64, args: &mut [u64]) -> zext_event_t {
@@ -168,7 +170,10 @@ fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers
         assert_eq!(first_left.sequence, lost.sequence);
 
         // ARM 6: nothing was refused, and releasing changes nothing a reader sees.
-        assert_eq!(zext_event_get_dropped(), 0);
+        let mut dropped = 5u64;
+        assert_eq!(zext_event_get_dropped(&mut dropped), Z_OK);
+        assert_eq!(dropped, 0);
+        assert_eq!(zext_event_get_dropped(std::ptr::null_mut()), Z_ERR_NULL);
         assert_eq!(zext_event_advance(total), Z_OK);
         let mut reread = total - 1;
         assert_eq!(read(&mut reread, &mut buffer).sequence, total - 1);

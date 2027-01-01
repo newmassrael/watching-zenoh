@@ -46,14 +46,16 @@ use wz_session_core::bounded::heap_box;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{bytes_copy_from_parts, ByteBuf};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, value_into};
 use crate::piece_put::PiecePuts;
 use crate::prelude::Box;
 use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put_options_default, z_publisher_put_options_t, z_timestamp_t,
 };
 use crate::refusal_slot::{clear_refusal, refuse_document, tell_refusal};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+};
 use crate::sized::Out;
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
@@ -545,8 +547,9 @@ pub unsafe extern "C" fn zext_segment_sender_split(
     })
 }
 
-/// The number the next message carries. Returns `false`, and writes nothing, when the largest was
-/// sent and the sender does not restart, or when an argument is null or the gravestone.
+/// The number the next message carries, written to `out`. `ZEXT_ERR_NOT_FOUND` when the largest was
+/// sent and the sender does not restart, `Z_ERR_NULL` for a null argument or the gravestone; zeroed on
+/// every error.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
@@ -554,19 +557,14 @@ pub unsafe extern "C" fn zext_segment_sender_split(
 pub unsafe extern "C" fn zext_segment_sender_get_next(
     this_: *const zext_loaned_segment_sender_t,
     out: *mut u64,
-) -> bool {
-    guard_val(|| {
-        if out.is_null() {
-            return false;
-        }
-        let Some(sender) = sender_of(this_) else {
-            return false;
-        };
-        let Some(next) = locked(sender).next() else {
-            return false;
-        };
-        *out = next;
-        true
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            sender_of(this_)
+                .ok_or(Z_ERR_NULL)
+                .and_then(|sender| locked(sender).next().ok_or(ZEXT_ERR_NOT_FOUND)),
+        )
     })
 }
 

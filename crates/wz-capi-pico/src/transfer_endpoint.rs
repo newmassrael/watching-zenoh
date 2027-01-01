@@ -198,11 +198,12 @@ mod port {
     pub(super) fn warn(text: &str) {
         #[cfg(feature = "log-sink")]
         {
-            // SAFETY: the text's own bytes, for the call.
-            let warn = || unsafe {
-                crate::ext_interface::zext_interface_warn(text.as_ptr().cast(), text.len())
-            };
-            let _ = crate::ffi::aside(warn);
+            let _ = crate::ffi::aside(|| {
+                // SAFETY: the text's own bytes, for the call.
+                unsafe {
+                    crate::ext_interface::zext_interface_warn(text.as_ptr().cast(), text.len())
+                }
+            });
         }
         #[cfg(not(feature = "log-sink"))]
         let _ = text;

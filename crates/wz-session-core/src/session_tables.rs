@@ -9568,6 +9568,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether a standing get's owner counts its time from the last answer ([`Self::waits_on`]), so a
+    /// part of one that came is to be told ([`Self::hear_part`]).
+    #[cfg(feature = "reply-loss-marks")]
+    #[cold]
+    #[inline(never)]
+    pub fn hears_parts(&self) -> bool {
+        if F::PATIENCE_TICKS == 0 || self.next_get_deadline().is_none() {
+            return false;
+        }
+        let mut cursor = 0;
+        core::iter::from_fn(|| self.next_kept_pending_get(&mut cursor)).any(|(_, row)| {
+            row.fate() == GetFate::Standing && row.owner.and_then(GetsOwner::patience_ms).is_some()
+        })
+    }
+
     /// The get an answer from the face at place `at`, and from `member` of a group there, is one to, by
     /// the `handle` it names, as an answer read whole finds it (`Self::admit_reply_placed`): none where that
     /// face owes it nothing.

@@ -6,7 +6,7 @@
 //!
 //! Every function reaches the core through `z_string_*` alone and holds no state of it, so both
 //! libraries compile this file for themselves: the core, for the segment sender it runs, and the
-//! doors' library. The layer-direction gate grades it as it grades a door (`HELD_AS_DOORS`).
+//! doors' library. The layer-direction gate grades it as it grades a door.
 
 use alloc::string::String;
 use core::ffi::c_char;

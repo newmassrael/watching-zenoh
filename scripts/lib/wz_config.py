@@ -7552,7 +7552,7 @@ def emit_config_schema(decl: dict) -> str:
     # `zext/link-sets`, read by the pico ABI's document door in a build with the
     # `entity-link-table` capability: the sets `zext_config_set_link_sets` is lent, numbered from 1
     # in the list's order, each the slots of a set, which the reader judges as that door does (a
-    # slot below 64, each once; at most 255 sets). With `named-link-sets` a set may name group rows
+    # slot below 64, each once; at most 65,535 sets). With `named-link-sets` a set may name group rows
     # by their ids beside its slots, or in their place, and bear a name no other set bears; each
     # under the rule of a link's name (`LinkName`, at most 31 bytes).
     link_name = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "maxLength": 31}
@@ -7563,7 +7563,7 @@ def emit_config_schema(decl: dict) -> str:
                             "set its own row names (the entity-link-table capability of the pico "
                             "ABI)."),
             "type": "array",
-            "maxItems": 255,
+            "maxItems": 65535,
             "items": {
                 "type": "object",
                 "properties": {

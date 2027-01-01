@@ -687,7 +687,7 @@ typedef struct zext_declaration_t {
 } zext_declaration_t;
 
 /* When zext_open opens the session's links (zext_open_options_t's start). */
-typedef uint32_t zext_open_start_t;
+typedef uint8_t zext_open_start_t;
 #define ZEXT_OPEN_START_NOW ((zext_open_start_t)0)   /* with the open, as z_open */
 #define ZEXT_OPEN_START_LATER ((zext_open_start_t)1) /* at zext_session_start */
 
@@ -698,15 +698,13 @@ typedef struct zext_open_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
-  zext_open_start_t start;  /* ZEXT_OPEN_START_* */
-#if SIZE_MAX > 0xFFFFFFFFu
-  uint8_t reserved[4]; /* zero */
-#endif
+  zext_open_start_t start;              /* ZEXT_OPEN_START_* */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_open_options_t;
 
 /* What a step of zext_close that fails does (zext_close_options_t's
  * on_failure). */
-typedef uint32_t zext_close_failure_t;
+typedef uint8_t zext_close_failure_t;
 #define ZEXT_CLOSE_CONTINUE ((zext_close_failure_t)0)  /* every step, then the close */
 #define ZEXT_CLOSE_KEEP_OPEN ((zext_close_failure_t)1) /* stop, the session open */
 /* closing first; stop, the session left closing (session-state). Defined in
@@ -717,7 +715,7 @@ typedef uint32_t zext_close_failure_t;
 
 /* What zext_close does with a get or a query the session still owes its
  * program (zext_close_options_t's pending). */
-typedef uint32_t zext_close_pending_t;
+typedef uint8_t zext_close_pending_t;
 #define ZEXT_CLOSE_PENDING_END ((zext_close_pending_t)0)    /* ended, as z_close */
 #define ZEXT_CLOSE_PENDING_REFUSE ((zext_close_pending_t)1) /* the close refused */
 /* refused while the program keeps a query, a get ended; with
@@ -746,12 +744,10 @@ typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
+  uint32_t timeout_ms; /* milliseconds */
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
-  uint32_t timeout_ms; /* milliseconds */
-#if SIZE_MAX > 0xFFFFFFFFu
-  uint8_t reserved[4]; /* zero */
-#endif
+  uint8_t reserved[2]; /* zero */
 } zext_close_options_t;
 
 #if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
@@ -980,7 +976,7 @@ typedef struct zext_open_device_t {
  * returned.
  *
  * ZEXT_ERR_NULL for a NULL session or table, or a value with no name or data.
- * ZEXT_ERR_UNSUPPORTED for a table whose table_format is later than this library
+ * ZEXT_ERR_UNSUPPORTED for a table whose table_format is not the one this library
  * reads, for one bound to another build, for one that states what this library
  * does not have, the log naming it, for a reserved byte set in table or device,
  * for a member of device this library has no use for, and for a 16-byte

@@ -100,16 +100,17 @@ pub(in crate::engine) struct OpenReserved<
         any(feature = "quic", all(feature = "listen", feature = "serial-host"))
     ))]
     port_wake: Option<PortWakeOwner>,
-    /// The session's one wake (`EngineHalf::wake`), made of the waits its rooms hold.
+    /// The session's one wake (`EngineHalf::wake`), at its place in the engine's half, made of the waits
+    /// its rooms hold.
     #[cfg(any(feature = "time-base", feature = "threads"))]
-    wake: Option<<L::Waits as LinkWaits>::Wake>,
+    wake: PartMade<Option<<L::Waits as LinkWaits>::Wake>>,
     /// The faces' rooms, written in their place with the session's waits ([`session_rooms`]).
     rooms: PlacedOf<LinkRooms<L::Waits>>,
     /// The chain buffers that grow, with the count the allocator gave them.
     #[cfg(feature = "grow-with-peers")]
     growing: super::super::ChainSource,
     /// The links, at their place in the engine's transport.
-    links: LinksMade<L>,
+    links: PartMade<L>,
     /// The session's keys, over the blocks past the application's rows.
     keys: KeySpace,
     /// The ABI's places of the session's own.
@@ -174,14 +175,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the arena was reserved by `plan`, whose offsets each table here, in the reserve
         // and in the lend is made at, once, and nothing is lent of it but through these tables.
         let laid = unsafe { arena.laid(plan.head_bytes()) };
-        // The engine holds the links from here.
+        // The engine holds the links and the wake from here.
         links.held();
+        #[cfg(any(feature = "time-base", feature = "threads"))]
+        wake.held();
         // SAFETY: `core` is the place of the engine's state beside its lock, inside the engine's
         // place, valid for writes of a state that stays there: each field below is written once,
         // from the local it was taken in or by its maker, and none is read before it is written.
         unsafe {
-            #[cfg(any(feature = "time-base", feature = "threads"))]
-            addr_of_mut!((*core).engine.wake).write(wake);
             #[cfg(all(
                 feature = "threads",
                 any(feature = "quic", all(feature = "listen", feature = "serial-host"))
@@ -340,13 +341,13 @@ pub(in crate::engine) fn reserve_session<
     // for them, reached by nothing else until the engine is handed out, and held by the claim
     // past the links' hold.
     let mut made = unsafe {
-        LinksMade::make(
+        links_made(
             links,
             clock,
             LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)),
         )
     };
-    let links = made.links();
+    let links = &mut *made;
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table here and in
     // the lend is made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -440,12 +441,12 @@ pub(in crate::engine) fn reserve_session<
     // cause the session work: a get asked from another thread wakes its wait through the ledger, and
     // a clock the program moves wakes it by its word.
     #[cfg(feature = "threads")]
-    let wake = rooms.waits().wake()?;
-    #[cfg(all(feature = "time-base", not(feature = "threads")))]
-    let wake = match clock_told {
-        true => rooms.waits().wake()?,
-        false => None,
-    };
+    let clock_told = true;
+    // SAFETY: the place of the wake lies in the engine's place, valid for writes of it, aligned for
+    // it, reached by nothing else until the engine is handed out, and held by the claim past the
+    // wake's hold.
+    #[cfg(any(feature = "time-base", feature = "threads"))]
+    let wake = unsafe { wake_made(rooms.waits(), clock_told, addr_of_mut!((*core).engine.wake)) }?;
     // The cell the ports wake it through, a count of the heap's.
     #[cfg(all(
         feature = "threads",

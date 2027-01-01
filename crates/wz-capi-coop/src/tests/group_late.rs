@@ -27,7 +27,7 @@ use wz_session_core_test_support as fx;
 use super::declaration_pace::{snapshots, INTERVAL_MS};
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
 use super::group_wire::{beacon, beacon_at, hand_in, hand_in_from, walk_datagram};
-use super::sim::each_seed;
+use super::sim::{each_seed, OPENING_MS};
 use crate::EngineHold;
 
 const SUBSCRIBED: &str = "late/subscribed/**";
@@ -152,6 +152,7 @@ impl Scene {
     fn standing(seed: u64) -> Self {
         let scene = Self::new(seed);
         scene.declares();
+        scene.turns.for_ms(OPENING_MS);
         scene
     }
 
@@ -716,7 +717,7 @@ mod behind_a_put {
         let kinds = entities() | InterestKinds::TOKENS;
         each_seed(|seed| {
             for returns in [false, true] {
-                // The session's own beacon falls where it falls.
+                // The session's own beacon falls where it falls: the JOIN that answers is the first.
                 let [(free, asked), (held, asked_behind)] = [false, true].map(|held| {
                     let scene = Scene::standing(seed);
                     scene.declares_a_token();
@@ -737,7 +738,10 @@ mod behind_a_put {
                     scene.puts();
                     let mut said = said(&scene.network, since);
                     said.retain(|said| *said != Said::Ask);
-                    said.dedup_by(|next, last| (*next, *last) == (Said::Join, Said::Join));
+                    let mut joined = false;
+                    said.retain(|said| {
+                        *said != Said::Join || !core::mem::replace(&mut joined, true)
+                    });
                     scene.turns.for_ms(SETTLED_MS);
                     let asked = self::said(&scene.network, since).contains(&Said::Ask);
                     SessionDrive::close(&*scene.session);
