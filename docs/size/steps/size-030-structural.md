@@ -157,6 +157,12 @@ of section 0 that count this replacement are to be read less its estimate.
 - New form: the document's reader turns a member into the table's (part, member, value) and calls the same state_row; the document's own statements go: write_document config_policy.rs:2050-2095 (6,727, with listen_set config_members.rs:1380, 2,400) and the per-member half of DocumentKeys::written config_members.rs:1470. The document's reader stays: read_document_text config_policy.rs:1509, read_document config_members.rs:1905, Walk::read_one :1789, read_value :1972, whole_part :1852.
 - The document's family shrank since 0.2.0 (-5,718 to -5,770 outside the table), so this pays only for the table's 11,700. Estimate 0 - 5,000. Could not be established: whether the document's error texts (which name the member's place in the text) survive one shared writer, and which of write_document's members have no row in the table; if either fails, this replacement is void.
 
+### R8. The data cells: closures lent as address and call
+
+- A borrowed closure passed as `&mut dyn FnMut` links a method table for each closure made one. zenoh-pico passes a function pointer and a context, two words and no table.
+- New form: the engine's borrowed closures are `thin_fn_mut!` callbacks (wz-session-core/src/thin_call.rs): what a refused declaration takes back, the long-key hand, the place of a query's answer, the input store's read. A face bit is written by one body that takes its new value, where two bodies were picked between through a table.
+- Deletes: the method tables of those closures and `get_legs::set_bit` / `clear_bit`. Bytes: data and relocated constants only; no RAM.
+
 ### Candidates looked at that give nothing for this target
 
 | candidate | fact |
