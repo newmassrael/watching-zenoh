@@ -1332,6 +1332,8 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_sent_what_leaves_later() {
 #[cfg(all(feature = "listen", feature = "send-wait"))]
 #[test]
 fn a_late_window_that_never_leaves_is_counted_lost_once() {
+    /// The steps a session has to find that its one link ended.
+    const ENDS_WITHIN: usize = 64;
     for step in [BatchStep::Flush, BatchStep::Stop] {
         for peer_leaves in [true, false] {
             each_seed(|seed| {
@@ -1341,7 +1343,12 @@ fn a_late_window_that_never_leaves_is_counted_lost_once() {
                 assert_eq!(client.messages_lost(), Some(0), "CONTROL: {case}");
                 if peer_leaves {
                     sim.end_stream_at(STAND_IN_AT);
-                    sim.rest(&client);
+                    let ended = (0..ENDS_WITHIN).any(|_| {
+                        let stepped = SessionDrive::step_once(&*client, 0);
+                        sim.turn();
+                        stepped.is_err()
+                    });
+                    assert!(ended, "CONTROL: the session ends with its link, {case}");
                 }
                 SessionDrive::close(&*client);
                 sim.turns_to_rest();
