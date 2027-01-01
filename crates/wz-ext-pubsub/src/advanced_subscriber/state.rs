@@ -839,13 +839,14 @@ impl Attempt {
     }
 
     /// Until when the need is not over, its answer having said a word at `now_ms` that brought nothing
-    /// new: for twice the silence it is waited on by since ([`Self::before`]), so that what is asked at the
-    /// end of that one has a silence too, and no longer than a get waits. So the silences of a cache that
-    /// gives its values further apart than `silence_ms` grow past that before the need is over
-    /// (RFC 6298, section 5.5), and it is heard to its end.
+    /// new: for a silence, or once it was asked again for a get's time, which the silences of a cache that
+    /// gives its values further apart than `silence_ms` grow up to (RFC 6298, section 5.5).
     fn speaks_until(self, now_ms: u64, silence_ms: u32, patience_ms: u32) -> u64 {
-        let wait = u64::from(silence_ms) << self.step();
-        now_ms.saturating_add(wait.min(u64::from(patience_ms)))
+        let wait = match self.step() {
+            0 => patience_ms.min(silence_ms),
+            _ => patience_ms,
+        };
+        now_ms.saturating_add(u64::from(wait))
     }
 
     /// Nothing of the need is out, or what is asked now is asked for more than the gets before it.
