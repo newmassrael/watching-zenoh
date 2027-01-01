@@ -6549,8 +6549,7 @@
 "wz-capi-coop:tests::send_wait:::c0f94748 send-wait" = ""
 
 # The same wait beside a read task that reads on, one another thread stops, and another thread's step,
-# searched in the build of the laid puts' leg. Scope `lane`: its tests ran 46 s on a 32-core host
-# (2027-01-01).
+# searched in the build of the laid puts' leg. Scope `lane`: its tests ran 46 s (2027-01-01).
 "wz-capi-coop:tests::send_wait::searches:::2e0a9127" = "wz-capi-coop|lane|tests::send_wait::searches::|"
 "wz-capi-coop:tests::send_wait::searches:::2e0a9127 app-transport" = ""
 "wz-capi-coop:tests::send_wait::searches:::2e0a9127 declare" = ""
