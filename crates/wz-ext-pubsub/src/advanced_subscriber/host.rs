@@ -2867,7 +2867,15 @@ unsafe fn ask_recovery<E: SubscriberHost>(
     let tag = request.tag;
     let engine = E::upgrade(&shared.engine);
     loop {
-        let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+        #[cfg_attr(not(feature = "advanced-history"), expect(unused_mut))]
+        let mut parameters =
+            GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
+        // What is before a source's first sample is of its history, whose bound by an age says that what
+        // is older is not asked for. Past a sample that went on, all that is missing is.
+        #[cfg(feature = "advanced-history")]
+        if request.from_sn.is_none() {
+            parameters.within(shared.contract, shared.late.1);
+        }
         let by = now.saturating_add(u64::from(timeout_ms));
         let (nodes, silence) =
             (engine.as_ref()).map_or((0, 0), |engine| (engine.nodes_came(), engine.silence_ms()));
