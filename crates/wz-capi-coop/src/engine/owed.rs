@@ -332,7 +332,7 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// (`Session::ask_room`), taken and set again as `ROW` is. `LATE` marks a Final left in its row past its
 /// wait for room, and the replies held past theirs, which wait on as long as the link lives
 /// (`Session::send_owed_at`), taken and set
-/// again as `ROW` is and apart from the debts, as no send is held back for it any more. `PUTS` marks a put held back for an answer
+/// again as `ROW` is and apart from the debts, as nothing is held back for it any more. `PUTS` marks a put held back for an answer
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`), or
 /// a column's get that did (`Session::look_unasked`): apart from the debts, as neither is an answer.
 /// `INPUT` marks input of the link the store keeps for its
@@ -403,9 +403,8 @@ const WAITS: MarkWord = 256;
 #[cfg(wz_owes_answers)]
 const LEFT: MarkWord = 512;
 /// The bit of a face's mark set while a Final owed to the face's place, the Err before it or a reply
-/// the store holds waits past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it holds no send
-/// back, and its wait has no end but the link's. The Requests of the link wait for it as for any answer
-/// ([`Debts::requests_wait`]).
+/// the store holds waits past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
+/// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
 const LATE: usize = LEFT << 1;
 /// The bit of a face's mark set while a queryable's program waits for the face's room to go on with
@@ -704,15 +703,13 @@ impl Debts {
         owes_in(self.0)
     }
 
-    /// Whether a Request of the face's link waited for its dispatch: the face had answers left to send,
-    /// those past their wait for room among them, or its link the end of the declarations. An answer
-    /// past its wait lets the puts go ahead, but the link has no more room for it than before, and a
-    /// Request handed then is answered with nowhere to put its reply and its Final. That end goes before any answer: an answer longer than a
+    /// Whether a Request of the face's link waited for its dispatch: the face owed answers, or its
+    /// link the end of the declarations. That end goes before any answer: an answer longer than a
     /// batch may not go before it, and none of its length is known before its query is dispatched.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn requests_wait(self) -> bool {
-        let waits = self.answers_left();
+        let waits = owes_in(self.0);
         #[cfg(wz_holds_chains)]
         let waits = waits || self.amid();
         waits
@@ -796,7 +793,7 @@ impl Debts {
     /// Whether an answer of the face waits past its wait for room ([`LATE`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    pub(super) fn waits_late(self) -> bool {
+    fn waits_late(self) -> bool {
         self.0 & LATE != 0
     }
 
@@ -2422,7 +2419,7 @@ mod tests {
     }
 
     /// A face with a Final left past its wait is visited by the look and counted once for it, beside
-    /// whatever it owes, and owes nothing for it: no send waits for it.
+    /// whatever it owes, and owes nothing for it: its Requests are dispatched and its read goes on.
     /// Turned red by a late Final taken for an answer owed, by one the look does not visit, which
     /// nothing then sends, or by a mark that goes with a Final owed within its wait.
     #[test]
@@ -2559,20 +2556,20 @@ mod tests {
         assert!(!mark.owes() && !owed.owing_any(), "every mark cleared");
     }
 
-    /// A reply held past its wait is no answer a send waits for, but the Requests of its link do, and its
-    /// face is looked for until it left, and a Final left in its row beside it is owed as any. The first reply held behind a Final
+    /// A reply held past its wait is no answer the rest waits for, but its face is looked for until it
+    /// left, and a Final left in its row beside it is owed as any. The first reply held behind a Final
     /// past its wait is owed, and so is that Final again. The CONTROL is the reply within its wait.
-    /// Turned red by `REPLIES` read as owing beside `LATE`, by a Request let go beside it, by a face let go of while it holds the reply,
+    /// Turned red by `REPLIES` read as owing beside `LATE`, by a face let go of while it holds the reply,
     /// or by `LATE` left standing for a reply that had no wait.
     #[test]
-    fn a_reply_held_past_its_wait_is_looked_for_and_holds_requests_back_alone() {
+    fn a_reply_held_past_its_wait_is_looked_for_and_holds_nothing_back() {
         let owed = store();
         let mark = OwesMark::new();
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         assert!(owed.hold(to, &mark, reply(1, 0)).is_ok());
         assert!(mark.owes() && mark.word().requests_wait(), "CONTROL");
         owed.mark_late(&mark);
-        assert!(!mark.owes() && !mark.word().owes() && mark.word().requests_wait());
+        assert!(!mark.owes() && !mark.word().owes() && !mark.word().requests_wait());
         assert!(mark.holds_replies() && mark.word().looked_for() && owed.owing_any());
         assert!(owed.hold(to, &mark, reply(1, 1)).is_ok());
         assert!(!mark.owes(), "one more behind it has no wait of its own");

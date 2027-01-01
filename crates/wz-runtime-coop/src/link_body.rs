@@ -15,7 +15,7 @@ use core::mem::MaybeUninit;
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-#[cfg(wz_link_parks)]
+#[cfg(wz_ring_offers)]
 use wz_session_core::link::RingRecord;
 #[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
@@ -357,26 +357,41 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     // A stream leaves a batch a window filled in its ring while the ring has room for another, to
     // write the batches of the window in one write; a datagram socket takes each datagram whole at
     // its send, and an added link is asked as it is made.
-    #[cfg(wz_link_parks)]
-    fn ring_park(
+    #[cfg(wz_ring_offers)]
+    fn ring_offer(
         &self,
-        record: RingRecord,
+        record: &RingRecord,
         len: usize,
         reliability: Reliability,
         priority: Priority,
-    ) -> LinkSendOutcome {
-        let grant = record.lent().grant;
-        match self {
-            LinkBody::Flow(flow) => flow.tx_slot_park(
+        parks: bool,
+        keeps: bool,
+    ) -> Option<LinkSendOutcome> {
+        let flow = match self {
+            LinkBody::Flow(flow) => flow,
+            LinkBody::Added(link) => {
+                return link.ring_offer(record, len, reliability, priority, parks, keeps);
+            }
+        };
+        let (grant, carried) = (record.lent().grant, record.carried());
+        #[cfg(wz_link_parks)]
+        if parks && !flow.is_datagram() {
+            return Some(flow.tx_slot_park(
                 grant.slot,
                 grant.headroom,
                 len,
                 reliability,
                 priority,
-                record.carried(),
-            ),
-            LinkBody::Added(link) => link.ring_park(record, len, reliability, priority),
+                carried,
+            ));
         }
+        let (start, lane) = (grant.headroom, (reliability, priority));
+        flow.hand_frame(grant.slot, start, len, lane, carried, keeps)
+    }
+
+    #[cfg(wz_batches_wait)]
+    fn let_wait(&self, wait_us: u64) -> Option<u64> {
+        on_flow!(self, flow => flow.let_wait(wait_us))
     }
 
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.

@@ -6971,20 +6971,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const BESIDE: ExprId = 31;
         let told =
             |row: &KeyexprRow<'_, P::Key, P::KeyLen>| row.told() && face.hears(row.told_on());
-        let asked = keyexpr_row_by_id(self.keyexprs(), number).filter(|(_, row)| told(row));
-        let Some((_, asked)) = asked else {
-            return false;
-        };
-        if !say(number, asked.key()) {
-            return true;
-        }
-        for (_, row) in self.keyexpr_rows() {
-            let past = row.id().saturating_sub(number);
-            if (1..=BESIDE).contains(&past) && told(&row) && !say(row.id(), row.key()) {
+        // The one asked for before the rest, which are not said where it stands for none.
+        let mut stands = false;
+        for asked in [true, false] {
+            for (_, row) in self.keyexpr_rows() {
+                let past = row.id().checked_sub(number).filter(|past| *past <= BESIDE);
+                if past.is_some_and(|past| (past == 0) == asked) && told(&row) {
+                    stands = true;
+                    if !say(row.id(), row.key()) {
+                        return true;
+                    }
+                }
+            }
+            if !stands {
                 break;
             }
         }
-        true
+        stands
     }
 
     /// The form of an entity's key whose wire names the declaration `mapping_id` (`0` for none):
@@ -10158,18 +10161,67 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The node of the member `from` of the group at place `at` stands at the address of the member
     /// `to` too, both by the tags their records are handed under: it says one Final, from either, so it
-    /// owes at `to` what it owes at `from`.
+    /// owes at `to` what it owes at `from`. Whether it owes a snapshot its answer, which it is to be asked
+    /// for once more ([`Self::next_asked_again`]).
     #[cfg(feature = "session-multicast")]
-    pub fn member_goes_on(&mut self, at: usize, from: u64, to: u64) {
+    pub fn member_goes_on(&mut self, at: usize, from: u64, to: u64) -> bool {
         use crate::get_legs::LegColumn;
-        let mut cursor = 0;
+        let (mut cursor, mut asks) = (0, false);
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             if let Some(row) = self.kept_pending_get_mut(handle) {
                 if row.owed.member_owes(at, from) != Some(false) {
                     let _ = row.owed.set_member(at, to, true);
+                    asks |= row.stands_as_snapshot() && row.owed.came_again(at, to);
                 }
             }
         }
+        asks
+    }
+
+    /// The member of the group at place `at` whose records are handed under the tag `sender` began again
+    /// there, or, where it `may_go_on`, may have: a snapshot asked of it before is asked of it once more
+    /// ([`Self::next_asked_again`]) and goes on owed, whether one does. A query is not, as a queryable would
+    /// answer it twice: the member owes it nothing but where it may go on ([`Self::member_left`]).
+    #[cfg(feature = "session-multicast")]
+    #[cold]
+    pub fn member_began_anew(&mut self, at: usize, sender: u64, may_go_on: bool) -> bool {
+        use crate::get_legs::LegColumn;
+        let (mut cursor, mut asks) = (0, false);
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            let again = (self.kept_pending_get_mut(handle))
+                .is_some_and(|row| row.stands_as_snapshot() && row.owed.came_again(at, sender));
+            if !again && !may_go_on {
+                let _ = self.end_member(handle, at, sender);
+            }
+            asks |= again;
+        }
+        asks
+    }
+
+    /// The next snapshot at or after `cursor` that a member of the group at place `at` owed its answer to
+    /// as it came again, and that the group owes yet: what the group is asked for once more, by the same
+    /// Interest. The cursor moves past it.
+    #[cfg(all(feature = "session-multicast", feature = "liveliness-get"))]
+    #[cold]
+    pub fn next_asked_again(&self, at: usize, cursor: &mut usize) -> Option<&PendingGet<F, P>> {
+        use crate::get_legs::LegColumn;
+        while let Some((_, row)) = self.next_kept_pending_get(cursor) {
+            if row.stands_as_snapshot() && row.owed.asks_again(at) {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    /// Whether the member of the group at place `at` tagged `sender` owes the snapshot `handle` names no
+    /// answer though it is asked for one more ([`Self::next_asked_again`]): what it says of it then it said
+    /// before, or was not asked.
+    #[cfg(all(feature = "session-multicast", feature = "liveliness-get"))]
+    pub fn said_already(&self, handle: PendingGetHandle, at: usize, sender: u64) -> bool {
+        use crate::get_legs::LegColumn;
+        self.kept_pending_get(handle).is_some_and(|row| {
+            row.owed.asks_again(at) && row.owed.member_owes(at, sender) == Some(false)
+        })
     }
 
     /// The member of the group at place `at` whose records were handed under the tag `sender` left it,

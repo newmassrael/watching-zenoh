@@ -35,7 +35,9 @@ use wz_session_core::runtime_cell::{CountCell, FlagCell};
     feature = "liveliness-token"
 ))]
 use wz_session_core::send_place::{conduit_of, PlaceMessage};
-use wz_session_core::send_place::{OwnBatch, PlaceOffer, PlaceWire, SendCell, SendPlace, Waited};
+use wz_session_core::send_place::{
+    BatchWait, OwnBatch, PlaceOffer, PlaceWire, SendCell, SendPlace, Waited,
+};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::StatDrop;
@@ -374,11 +376,11 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     }
 
     /// How long a frame sent with no message's own wait to go by waits for the socket's room at
-    /// most: a blocking message's, as zenoh-pico flushes its batch
-    /// (`vendor/zenoh-pico/src/api/api.c` @
+    /// most: as the messages it holds, up to a blocking message's wait, which is how zenoh-pico
+    /// flushes its batch (`vendor/zenoh-pico/src/api/api.c` @
     /// `return _z_send_n_batch(session, Z_CONGESTION_CONTROL_BLOCK);`).
-    fn flush_wait_us(&self) -> u64 {
-        self.params.tx_queue.wait_before_close_us
+    fn flush_wait(&self) -> BatchWait {
+        BatchWait::of_queue(&self.params.tx_queue, 0)
     }
 
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close, its
@@ -388,7 +390,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     // One body for the Close and the KeepAlive, each sent from a body of its own.
     #[inline(never)]
     pub fn send_unframed(&self, datagram: &[u8]) -> bool {
-        self.with_place(|place, wire| place.send_unframed(wire, datagram, self.flush_wait_us()))
+        self.with_place(|place, wire| place.send_unframed(wire, datagram, &mut self.flush_wait()))
             .unwrap_or(false)
     }
 
@@ -446,7 +448,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Close the batch window and send what the batch holds (zenoh-pico `zp_batch_stop`).
     #[cfg(feature = "transport-batching")]
     pub fn batch_stop(&self) {
-        let _ = self.with_place(|place, wire| place.batch_stop(wire, self.flush_wait_us()));
+        let _ = self.with_place(|place, wire| place.batch_stop(wire, &mut self.flush_wait()));
     }
 
     /// Whether a JOIN of the group left through this state: its holder's beacon, or one sent
@@ -483,13 +485,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         let left = self.with_place(|place, wire| {
             // What the batch holds leaves ahead of the JOIN, which states the numbers past it; a
             // socket that still refuses what the place keeps has no room for the JOIN either.
-            place.flush(wire, self.flush_wait_us());
+            place.flush_within(wire, &mut self.flush_wait());
             if place.holds() {
                 return false;
             }
             let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
             self.encode_join(place, &mut beacon)
-                .is_some_and(|join| place.send_unframed(wire, join, 0))
+                .is_some_and(|join| place.send_unframed(wire, join, &mut BatchWait::give_up()))
         });
         let left = left.unwrap_or(false);
         if left {
@@ -630,7 +632,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             // more was written into (`io/zenoh-transport/src/common/pipeline.rs` @
             // `fn try_pull_deep(&mut self) -> Pull {`).
             if open_outside_window(place) {
-                place.flush(wire, self.flush_wait_us());
+                place.flush_within(wire, &mut self.flush_wait());
             }
             #[cfg(feature = "multicast-send-hold")]
             {
@@ -676,7 +678,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     pub fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
         let len = self.with_place(|place, wire| {
-            place.flush(wire, self.flush_wait_us());
+            place.flush_within(wire, &mut self.flush_wait());
             self.encode_join(place, &mut beacon).map(<[u8]>::len)
         });
         let Some(join) = len.flatten().and_then(|len| beacon.get(..len)) else {
@@ -744,7 +746,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// `zp_batch_flush`).
     #[cfg(feature = "transport-batching")]
     pub fn batch_flush(&self) {
-        let _ = self.with_place(|place, wire| place.flush(wire, self.flush_wait_us()));
+        let _ = self.with_place(|place, wire| place.flush_within(wire, &mut self.flush_wait()));
     }
 
     /// The counters the group's sends are counted into, which its receives are counted into too.

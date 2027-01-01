@@ -130,6 +130,11 @@ pub struct PublishOptions<'a> {
     /// publish may run while another thread closes its session, which lets go of the filter.
     #[cfg(feature = "link-history-gate")]
     pub publisher: Option<u32>,
+    /// Whether the publish says again what stands now, as a publisher's heartbeat does, so that it is
+    /// worth nothing beside a newer one: made in the run of a periodic job, a link that holds a write
+    /// still, or whose turn is another job's, may pass it over, and the job makes it again once the link
+    /// has room. `false` (the default) for a publish that says something new, which no one makes again.
+    pub restates: bool,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -269,6 +274,7 @@ impl<'a> PublishOptions<'a> {
             left_to_nodes: self.left_to_nodes,
             #[cfg(feature = "link-history-gate")]
             publisher: self.publisher,
+            restates: self.restates,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -314,6 +320,7 @@ impl<'a> PublishOptions<'a> {
             left_to_nodes,
             #[cfg(feature = "link-history-gate")]
             publisher,
+            restates,
             reliability,
             kind,
             timestamp,
@@ -347,6 +354,7 @@ impl<'a> PublishOptions<'a> {
                 left_to_nodes,
                 #[cfg(feature = "link-history-gate")]
                 publisher,
+                restates,
                 reliability,
                 kind,
                 timestamp,
@@ -2644,6 +2652,21 @@ mod plain_put_tests {
         options.left_to_nodes = put;
         assert_eq!(options.lend_apart().0.left_to_nodes, put);
         assert_eq!(options.into_owned_parts().0.left_to_nodes, put);
+    }
+
+    /// Options kept past their call restate where the publish they were made for does, and a publish says
+    /// something new unless it says otherwise. Turned red by a split that leaves the mark behind, which
+    /// has a heartbeat kept for later go as a value does.
+    #[test]
+    fn a_publish_restates_only_where_it_says_so() {
+        assert!(!PublishOptions::put().restates && !PublishOptions::del().restates);
+        for restates in [false, true] {
+            let mut options = PublishOptions::put();
+            options.restates = restates;
+            assert_eq!(options.lend_apart().0.restates, restates);
+            assert_eq!(options.clone().into_kept_parts().0.restates, restates);
+            assert_eq!(options.into_owned_parts().0.restates, restates);
+        }
     }
 
     /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an

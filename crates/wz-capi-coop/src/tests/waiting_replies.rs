@@ -312,11 +312,10 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
 }
 
 /// A peer that asks on and takes nothing is waited for once by all its queries: the reply that waited is
-/// refused with its wait spent, and the queries behind it are not handed, in steps that may wait for
-/// nothing. The clock moves by that one wait alone. Once the
-/// link has room each of them is handed and answered whole. Turned red by a wait of the read's own for
-/// what the callback left owed, or by a query handed with no room for its answer
-/// (`owed::Debts::requests_wait`).
+/// refused with its wait spent, and from there each query's replies, its Err and its Final are left
+/// without a wait, in steps that may wait for nothing. The clock moves by that one wait alone. Once the
+/// link has room each query has its end. The queries' ids lie apart, so no two of the ends are one
+/// message. Turned red by a wait of the read's own for what the callback left owed.
 #[test]
 fn the_queries_of_a_peer_that_takes_nothing_wait_once_together() {
     const ASKED: u32 = 200;
@@ -329,19 +328,15 @@ fn the_queries_of_a_peer_that_takes_nothing_wait_once_together() {
         for more in 1..ASKED {
             router.send(asks(RID + 2 * more, "demo/long/a"));
         }
-        let mut steps = 0;
-        sim.steps_until(&engine, 0, "steps with the clock standing still", || {
-            steps += 1;
-            steps > 20
+        sim.steps_until(&engine, 0, "each query's callback to return", || {
+            told.lock().unwrap().len() == of_one * ASKED as usize
         });
-        assert_eq!(told.lock().unwrap().len(), of_one, "none more is handed");
         assert_eq!(sim.clock().now_us() - began, WAIT_US, "seed {seed:#x}");
+        let later = told.lock().unwrap().split_off(of_one);
+        assert!(later.iter().all(|(came, _)| came.is_err()), "CONTROL");
         assert_eq!(engine.faces_up(), 1, "the link stays up");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
-        let later = told.lock().unwrap().split_off(of_one);
-        assert_eq!(later.len(), of_one * (ASKED as usize - 1), "each is handed");
-        assert!(later.iter().all(|(came, _)| came.is_ok()), "seed {seed:#x}");
         for number in 0..ASKED {
             assert_eq!(
                 heard_of(&router, RID + 2 * number).2,
@@ -350,6 +345,141 @@ fn the_queries_of_a_peer_that_takes_nothing_wait_once_together() {
             );
         }
     });
+}
+
+/// A link whose read stopped for room behind a reply that waited is judged by its peer's bytes, though
+/// the wait read on and keeps what came of the link: it stands for as long as the peer lives, many leases
+/// with nothing of it read, and ends within two leases once the peer stopped. So does one a cache's node
+/// came to stand for in that callback, whose answers no clock but the lease ends (`Session::owed_until`),
+/// so its read stays stopped. The CONTROL is that it does there. Turned red by a lease that hears a peer in what the session keeps of its link (`Session::serve_debts`), which a peer that stopped leaves
+/// there for good.
+#[cfg(all(wz_runtime_link_owes, feature = "replay-cache"))]
+#[test]
+fn a_peer_that_asked_on_and_stopped_loses_its_link_by_its_lease() {
+    use super::ROUTER_LEASE_MS;
+    use wz_capi_port::{AfterLink, Awaited, QueryRow, SessionDrive};
+    unsafe extern "C" fn nothing(_: *mut core::ffi::c_void) {}
+    /// The node as the callback, which runs on this thread alone, is handed it.
+    struct AtNode(*const AfterLink);
+    // SAFETY: the session of the test is read by its own thread.
+    unsafe impl Send for AtNode {}
+    // SAFETY: as above.
+    unsafe impl Sync for AtNode {}
+    impl AtNode {
+        fn node(&self) -> &AfterLink {
+            // SAFETY: the node is let go of after the session.
+            unsafe { &*self.0 }
+        }
+    }
+    /// The queries asked at once, past what a batch of the session holds.
+    const ASKED: u32 = 1_000;
+    const STEP_MS: u32 = 500;
+    let scene = |seed: u64, stands: bool| {
+        // Before the session, which lets go of it as it closes.
+        let node = AfterLink::new(nothing, core::ptr::null_mut(), Awaited::Over);
+        node.pass_from(1);
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    // Past the test: the peer hears nothing of this session meanwhile.
+                    lease_ms: 100 * ROUTER_LEASE_MS,
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: WAIT_US,
+                        expiry_keeps_session: true,
+                        ..one_batch_a_lane(config.tx_queue)
+                    },
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xe1),
+                    ..asks
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        sim.reads_for_itself(true);
+        let told = Told::default();
+        let (into, clock) = (told.clone(), sim.clock());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let (held, after) = (kept.clone(), AtNode(&node));
+        declare(&engine, "demo/long/**", move |engine, query, row| {
+            for number in 0..REPLIES {
+                let came = reply_own(engine, query, row, &[number; LONG]);
+                into.lock().unwrap().push((came, clock.now_us()));
+            }
+            if !stands {
+                return;
+            }
+            if let Some(row) = held.lock().unwrap().take() {
+                // SAFETY: the node outlives the session, and is handed to it alone.
+                let kept = unsafe { engine.after_answer_link(row, after.node().into(), 9) };
+                assert_eq!(kept, Ok(()), "CONTROL: the node stands");
+            }
+        });
+        let into = kept.clone();
+        declare(&engine, "demo/held/**", move |engine, _, row| {
+            *into.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see each queryable", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::Query(RID + 1, "demo/held/a"));
+        sim.steps_until(&engine, 0, "the query to be kept", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        for nth in 0..ASKED {
+            router.send(asks(RID + 2 * nth, "demo/long/a"));
+        }
+        sim.steps_until(&engine, 0, "the callback to return", || {
+            told.lock().unwrap().len() >= usize::from(REPLIES)
+        });
+        let from_us = sim.clock().now_us();
+        sim.steps_with_time(&engine, STEP_MS, "five leases of a peer that lives", || {
+            let past_us = sim.clock().now_us() - from_us;
+            assert_eq!(
+                engine.faces_up(),
+                1,
+                "its peer lives, {past_us} us, stands {stands}, seed {seed:#x}"
+            );
+            past_us >= 5 * ROUTER_LEASE_MS * 1_000
+        });
+        // What is read on, a query a step, says that its peer sent: the read comes to its rest first.
+        let (mut heard, mut idle) = (0, 0);
+        sim.steps_until(&engine, 0, "the read to come to rest", || {
+            let now = told.lock().unwrap().len();
+            idle = if now == heard { idle + 1 } else { 0 };
+            heard = now;
+            idle > 20
+        });
+        assert_eq!(
+            engine.reads_stopped_for_room(),
+            stands,
+            "CONTROL, seed {seed:#x}"
+        );
+        router.freeze();
+        let from_us = sim.clock().now_us();
+        let took_ms = || (sim.clock().now_us() - from_us) / 1_000;
+        let most_ms = 2 * ROUTER_LEASE_MS + 2 * u64::from(STEP_MS);
+        sim.steps_with_time(
+            &engine,
+            STEP_MS,
+            "two leases of a peer that stopped",
+            || engine.faces_up() == 0 || took_ms() > most_ms,
+        );
+        assert_eq!(
+            engine.faces_up(),
+            0,
+            "its peer stopped, stands {stands}, seed {seed:#x}"
+        );
+        SessionDrive::close(&*engine);
+    };
+    for stands in [false, true] {
+        each_seed(|seed| scene(seed, stands));
+    }
 }
 
 /// In a step of the program's a callback's reply waits for nothing, whichever its query asks for: the one
@@ -735,13 +865,11 @@ fn a_refused_reply_takes_none_told_sent_with_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A reply the session holds past its wait for room, told its maker as sent, holds nothing of another
-/// link back: its peer is answered at once and hears of the session within its lease. A later query of
-/// the peer that rests waits, as its answer has no room either. The reply leaves once there is room, its
-/// Final behind it, and the later query is answered then. The CONTROLS are the
+/// A reply the session holds past its wait for room, told its maker as sent, holds nothing back: the
+/// other link's peer is answered at once and hears of the session within its lease, and a later query of
+/// the peer that rests is handed. It leaves once there is room, its Final behind it. The CONTROLS are the
 /// wait, spent and counted once, and the reply unheard. Turned red by a reply that still counts as owed
-/// (`owed::owes_in`), by one whose wait begins again, or by a query handed with no room for its answer
-/// (`owed::Debts::requests_wait`).
+/// (`owed::owes_in`), or by one whose wait begins again.
 #[cfg(all(
     wz_runtime_link_owes,
     feature = "listen",
@@ -774,8 +902,8 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
         });
         other.send(asks(RID, "demo/short/b"));
         router.send(asks(RID + 1, "demo/short/c"));
-        sim.steps_until(&engine, 0, "the other link's query to be answered", || {
-            handed(2) && heard_of(&other, RID).2 == 1
+        sim.steps_until(&engine, 0, "each later query to be answered", || {
+            handed(3) && heard_of(&other, RID).2 == 1
         });
         assert_eq!(heard_of(&other, RID), (usize::from(REPLIES), 0, 1));
         // Neither peer speaks meanwhile, so for less than the lease that would end its link.
@@ -791,13 +919,11 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
         sim.keeps_alive(0, from, lease_ms);
         assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: it rests");
-        assert!(handed(2), "the later query waits, seed {seed:#x}");
         let went = told.lock().unwrap().clone();
         assert!(went[0] > 1 && went[0] < usize::from(REPLIES), "CONTROL");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
         assert_eq!(heard_of(&router, RID), (went[0], 1, 1), "seed {seed:#x}");
-        assert!(handed(3), "the later query is handed, seed {seed:#x}");
         assert_eq!(heard_of(&router, RID + 1).2, 1, "seed {seed:#x}");
     });
 }

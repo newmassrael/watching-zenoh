@@ -2857,27 +2857,18 @@ fn two_peers_on(
     rows_of([y, x].into_iter().zip(want))
 }
 
-/// An IPv6 scouting group, on the four scopes an IPv6 group can have. Measured on the real
-/// library, whose default interface list holds IPv4 addresses ALONE
-/// (`commons/zenoh-util/src/net/mod.rs` @ `if ipaddr.is_ipv4() {`), so the Scout leaves from
-/// sockets that cannot send to an IPv6 group:
-///
-/// - a LINK-LOCAL group (`ff02::`, `ff12::`) fails the open: upstream binds the scouting socket to
-///   the group address itself on unix, and Linux refuses to bind a link-local multicast address
-///   that carries no scope id;
-/// - a wider group (`ff05::`, `ff0e::`) opens, and the two peers never find each other: each
-///   opens after `scouting/delay` and hears only itself.
-///
-/// The real library's rows are asserted first. A host with no IPv6 fails every one of these opens,
-/// and the wz arm must then fail them too, which is why wz is compared to the real rows and not
-/// to a table of its own.
+/// An IPv6 scouting group of a scope wider than a link's own. Measured on the real library, whose
+/// default interface list holds IPv4 addresses ALONE (`commons/zenoh-util/src/net/mod.rs` @
+/// `if ipaddr.is_ipv4() {`), so the Scout leaves from sockets that cannot send to an IPv6 group: the
+/// open succeeds, and the two peers never find each other, each opening after `scouting/delay` and
+/// hearing only itself. The network's device holds an IPv6 address, so the host carries the group.
 // wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc() {
     if wz_codegen_build::enter_network(
-        "multicast-loopback",
+        "scouting-interfaces",
         &wz_codegen_build::libtest_name!(
             a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc
         ),
@@ -2887,40 +2878,86 @@ fn a_node_scouting_on_an_ipv6_group_behaves_identically_on_wz_and_libzenohc() {
         return;
     }
     let programs = programs();
-    for (n, (group, link_local)) in [
-        ("[ff02::231]:7601", true),
-        ("[ff12::231]:7602", true),
-        ("[ff05::231]:7603", false),
-        ("[ff0e::231]:7604", false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let key = format!("wz/scouting/v6/{n}");
-        let refused = "open=-4";
-        let alone = ["Y", "X"].map(|tag| format!("open=0 | declare=0 senders={tag} dups=0"));
-        let want = if link_local {
-            [refused; 2]
-        } else {
-            alone.each_ref().map(String::as_str)
-        };
-        let oracle = two_peers_on(
-            &programs.reference,
-            &programs.reference,
-            (&key, group),
-            &[],
-            want,
+    let alone = ["Y", "X"].map(|tag| format!("open=0 | declare=0 senders={tag} dups=0"));
+    let want = alone.each_ref().map(String::as_str);
+    let run = |y, group| {
+        let key = format!("wz/scouting/v6/{group}");
+        two_peers_on(y, &programs.reference, (&key, group), &[], want)
+    };
+    // Every group is graded before a row decides: which scopes differ is the finding.
+    let groups = ["[ff05::231]:7603", "[ff0e::231]:7604"];
+    let graded = groups.map(|group| {
+        (
+            group,
+            run(&programs.reference, group),
+            run(&programs.wz, group),
+        )
+    });
+    for (group, oracle, wz) in &graded {
+        assert_eq!(
+            oracle, &want,
+            "the REAL library's rows for two peers on {group} are not what this file expects: \
+             {graded:?}"
         );
-        assert!(
-            oracle == want || oracle == [refused; 2],
-            "the REAL library's rows for two peers on {group} are neither {want:?} nor both \
-             refused (a host with no IPv6): {oracle:?}"
-        );
-        let wz = two_peers_on(&programs.wz, &programs.reference, (&key, group), &[], want);
         assert_eq!(
             wz, oracle,
             "§5.27 api-compat-c: a wz peer (first) and a real peer on the IPv6 group {group} do \
-             not end as two real peers do"
+             not end as two real peers do: {graded:?}"
+        );
+    }
+}
+
+/// An IPv6 scouting group of a link's own scope (`ff02::`, `ff12::`) is where wz goes on and the
+/// real library does not. Upstream binds its scouting socket to the group with no scope id
+/// (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `match socket.bind(&SocketAddr::new(addr, sockaddr.port()).into()) {`), which Linux refuses for a
+/// group of that scope on every host, so its open fails; wz binds the group in the zone of an
+/// interface, and two wz peers find each other there. Turned red by a wz that fails the open as the
+/// real library does, by one that opens on a group it does not reach, and by a real library that
+/// opens, which ends the difference.
+// wz-proves: none -- states where wz opens and the original cannot; no original is reached
+#[test]
+#[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
+            ABI arm this needs)"]
+fn a_node_scouting_on_an_ipv6_group_of_a_links_scope_opens_where_libzenohc_cannot() {
+    if wz_codegen_build::enter_network(
+        "scouting-interfaces",
+        &wz_codegen_build::libtest_name!(
+            a_node_scouting_on_an_ipv6_group_of_a_links_scope_opens_where_libzenohc_cannot
+        ),
+        &[ZENOH_C_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    let Programs { reference, wz, .. } = &programs();
+    let refused = "open=-4";
+    let met = "open=0 | declare=0 senders=X,Y dups=0";
+    // Every group is graded before a row decides: which scopes differ is the finding.
+    let graded = ["[ff02::231]:7601", "[ff12::231]:7602"].map(|group| {
+        let key = format!("wz/scouting/v6/{group}");
+        let rows = |y, x, want| two_peers_on(y, x, (&key, group), &[], want);
+        (
+            group,
+            rows(reference, reference, [refused; 2]),
+            rows(wz, reference, [ALONE, refused]),
+            rows(wz, wz, [met; 2]),
+        )
+    });
+    for (group, both_real, beside_real, both_wz) in &graded {
+        assert_eq!(
+            both_real, &[refused; 2],
+            "the REAL library's rows for two peers on {group} are not what this file expects: \
+             {graded:?}"
+        );
+        assert_eq!(
+            beside_real,
+            &[ALONE, refused],
+            "a wz peer (first) beside a real one that cannot open on {group}: {graded:?}"
+        );
+        assert_eq!(
+            both_wz, &[met; 2],
+            "two wz peers on {group} do not find each other: {graded:?}"
         );
     }
 }

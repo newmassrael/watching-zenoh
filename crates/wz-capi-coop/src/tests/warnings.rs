@@ -77,7 +77,7 @@ pub(super) fn take_errors() -> Vec<String> {
 }
 
 /// The warnings of the session's links this thread wrote since it last asked.
-#[cfg(feature = "push")]
+#[cfg(any(feature = "push", feature = "query"))]
 pub(super) fn take_of_links() -> Vec<String> {
     LINKS_WARNED.take()
 }

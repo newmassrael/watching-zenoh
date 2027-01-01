@@ -400,3 +400,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .count()
     }
 }
+
+#[cfg(all(test, feature = "storage-profile"))]
+mod tests {
+    use super::super::tests::{begin_owned, keys_open, Calls, Ender};
+    use super::*;
+    use crate::built_tables::of_build;
+    use core::mem::MaybeUninit;
+    use core::ptr::NonNull;
+
+    /// A get is taken where its taker lent the place, and nothing is written there where none is left to
+    /// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
+    #[test]
+    fn a_get_is_taken_at_the_place_its_taker_lent() {
+        let mut tables = keys_open(of_build::<Calls>());
+        let get = begin_owned(&mut tables, 7);
+        let mut ender = Ender::default();
+        let (mut cursor, mut place) = (0, MaybeUninit::uninit());
+        let lent = NonNull::from(&mut place).cast();
+        let into = ValuePlace::new(&mut place);
+        let mut taken = (tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into))
+            .expect("the one that stands");
+        assert_eq!((taken.lies_at(), taken.handle), (lent, get));
+        assert_eq!(taken.end, GetFate::Closed);
+        assert!(!taken.more, "no other stands");
+        assert!(taken.callback.take().is_some(), "no call of it runs");
+        drop(taken);
+        let into = ValuePlace::new(&mut place);
+        let none = tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into);
+        assert!(none.is_none(), "taken once");
+    }
+}
