@@ -83,46 +83,6 @@
     {
       "workflow": ".github/workflows/platform.yml",
       "job": "capi-coop",
-      "step": "a single-threaded pico C program on the cooperative engine (observed)",
-      "kind": "continue-on-error",
-      "why_soft": "a single-threaded pico C program run as a listening and a dialing process on one loopback port, driving its session with zp_read, zp_send_keep_alive and zp_spin_once",
-      "gate_when": "two consecutive green main runs on the Linux and the Windows row",
-      "promote_after_green": 2,
-      "allowed_consecutive_red": 1,
-      "declared": "2026-11-21",
-      "expires": "2026-12-21",
-      "note": "red on the Windows row on every main run read on 2026-11-21 (six of six): the library did not build, for the link failure noted on the step before it",
-      "renewals": [
-        {
-          "on": "2026-12-20",
-          "until": "2027-01-10",
-          "why": "red since the tcp/ link became a capability (link-tcp): the step's feature list named no link, so the library opened none (rc -92 from z_open). The change that renews this names link-tcp, and on Linux the same form reads red without it and passes with it; the Windows row, where the program did not compile, has not been read with it. It becomes a gate after two consecutive green main runs"
-        }
-      ]
-    },
-    {
-      "workflow": ".github/workflows/platform.yml",
-      "job": "capi-coop",
-      "step": "a single-threaded pico C program on the library without std (observed)",
-      "kind": "continue-on-error",
-      "why_soft": "the single-threaded pico C program of the step before it, run against the library built without std (os-host on Linux and on Windows, the capi-nostd profile) in a target directory of its own; a new form of the library on both hosts",
-      "gate_when": "two consecutive green main runs on the Linux and the Windows row",
-      "promote_after_green": 2,
-      "allowed_consecutive_red": 1,
-      "declared": "2026-11-22",
-      "expires": "2026-12-22",
-      "note": "added on 2026-11-22 with no main run read yet",
-      "renewals": [
-        {
-          "on": "2026-12-20",
-          "until": "2027-01-10",
-          "why": "red since the tcp/ link became a capability (link-tcp): the step's feature list named no link. The change that renews this names link-tcp, with which the program passes on Linux against the library without std; the Windows row, where the program did not compile, has not been read with it. It becomes a gate after two consecutive green main runs"
-        }
-      ]
-    },
-    {
-      "workflow": ".github/workflows/platform.yml",
-      "job": "capi-coop",
       "step": "the pico ABI crate's tests in the package build without std (observed)",
       "kind": "continue-on-error",
       "why_soft": "the pico ABI crate's unit and integration tests, its door tests among them, in the build the Windows all-doors DLL is made from (host-peer-ext-admin resolved with its limits and policies), on the cooperative engine without std; a new build of the crate's tests on both hosts, observed as each new step of this job starts",
