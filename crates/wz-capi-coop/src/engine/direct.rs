@@ -29728,7 +29728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused retraction.
         if let Some(take_back) = takes_back.as_mut().filter(|_| refused) {
             cold_path();
-            waits = self.take_back_refused(core, &mut **take_back);
+            self.take_back_untold(core, &mut **take_back);
+            (waits, _) = self.write_told_decided(core, None);
             owes = true;
         }
         // Each face's word says what it owes still, one whose last change was written among them.
@@ -29761,21 +29762,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.write_plan(PlanWrite::Plan(&slot), own);
         }
         written
-    }
-
-    /// What a link refused of an operation taken back by its `take_back` and written, under the take that
-    /// read the refusal: the faces to write it to that another send holds.
-    // Out of line: the legs it is taken back through would lie under every declaration.
-    #[cfg(wz_plans)]
-    #[cold]
-    #[inline(never)]
-    fn take_back_refused(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        take_back: &mut dyn FnMut(&(), &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
-    ) -> super::ToldFaces {
-        take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
-        self.write_told_decided(core, None).0
     }
 
     /// Whether the session's close came before one of the faces `owing` was told what it is owed, asked

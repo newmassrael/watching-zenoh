@@ -24335,13 +24335,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
         if let Some(take_back) = takes_back.filter(|_| turn.whole_refused) {
             cold_path();
-            take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
+            self.take_back_untold(core, take_back);
             let _ = core.tell_owed(at, None, &replay::Reach::Lent(actions), None);
         }
         OwedOn {
             owes: self.note_owing(core).has(at),
             whole_refused: turn.whole_refused,
         }
+    }
+
+    /// Take back by `take_back` what a link refused an operation, under the take that read the refusal,
+    /// through legs that reach no link: what it leaves the faces owed is its caller's to write.
+    // Out of line: its legs would lie under every write of what a face is owed.
+    #[cfg(wz_plans)]
+    #[cold]
+    #[inline(never)]
+    fn take_back_untold(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        take_back: &mut dyn FnMut(&(), &mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+    ) {
+        take_back(&(), core, &mut Legs::untold(self.unheld_tx()));
     }
 
     /// [`Self::planned_with`] of an operation on `key` whose declaration fails whole where a link
