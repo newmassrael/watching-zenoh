@@ -111,7 +111,8 @@ pub enum CloseTurn {
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
     /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13), as the peer's next send
     /// to one let go of does; the peer's own stack may discard what its program had not read too, as
-    /// Windows's does.
+    /// Windows's does. Its reader is told so as well of a link that another thread is in a send on, which
+    /// this turn reached nothing of: a later one may.
     Reads {
         /// When the link lets go of its peer, unless it hears of it first.
         due_us: u64,
@@ -121,8 +122,9 @@ pub enum CloseTurn {
     /// ([`SessionDatagramLink::asking_turn`]), so a close that asks nothing makes neither.
     Asks,
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
-    /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
-    /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
+    /// later turn may, and the place's holder closes it whole as it lets go if none does. A view of a
+    /// face's place answers it (`crate::faces::SiteWire`); a link itself does to its reader, where
+    /// another receive runs on it, or where a send on it holds it still at the limit of the close.
     Held,
 }
 

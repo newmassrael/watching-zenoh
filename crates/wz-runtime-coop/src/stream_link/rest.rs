@@ -367,7 +367,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let Some(mut reading) = self.free_reading() else {
             return;
         };
-        let tx = self.tx.hold();
+        // A thread stopped in the middle of a send has the half for as long: the close is told nothing
+        // of the silence, and counts it from its first turn.
+        let Some(tx) = self.tx.try_hold() else {
+            return;
+        };
         if self.read_peer(reading.right.lend()) != PeerRead::Quiet {
             return;
         }

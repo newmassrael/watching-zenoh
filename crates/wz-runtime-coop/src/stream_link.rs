@@ -2447,6 +2447,18 @@ const CLOSE_READS_PER_TURN: usize = 256;
 /// the turn's bound is in its reads (`CLOSE_READS_PER_TURN`).
 const CLOSE_SCRATCH_BYTES: usize = 16;
 
+/// What a turn of a link's reader comes to at `now_us` where another thread is in a send on the link,
+/// which may be stopped there: it reads on, and is tried again, until the close gives up, whose last
+/// turn leaves the link to that thread. Ended sooner, a link whose send returned at once would be let
+/// go of with its peer still to read what it was sent.
+fn beside_a_holder(now_us: u64) -> CloseTurn {
+    if now_us < CLOSE_OVER_US {
+        CloseTurn::Reads { due_us: now_us }
+    } else {
+        CloseTurn::Held
+    }
+}
+
 /// What the reads one turn of a link's close makes of its peer came to (`StreamFlow::read_peer`,
 /// `StreamFlow::read_answer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3857,6 +3869,13 @@ mod tx_half {
                 #[cfg(not(any(unix, windows)))]
                 core::hint::spin_loop();
             }
+        }
+
+        /// [`Self::hold`], which no holder is beside.
+        #[cfg(not(feature = "keeps-rest"))]
+        #[inline(always)]
+        pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
+            Some(self.hold())
         }
 
         /// The half, held: the session that sends on the link sends one frame at a time
@@ -6422,7 +6441,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let last = loop {
             let now_us = clock.at(stack_us);
             let mut took = false;
-            let due_us = match self.close_turn_by(None, None, None, now_us, &mut took) {
+            let due_us = match self.close_turn_by(None, None, None, None, now_us, &mut took) {
                 CloseTurn::Owes { due_us } => due_us,
                 turn => break turn,
             };
@@ -6497,7 +6516,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: the close's loop and the driver's turn of a closing link call it.
     #[inline(never)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
-        self.close_turn_by(None, None, None, now_us, &mut false)
+        self.close_turn_by(None, None, None, None, now_us, &mut false)
     }
 
     // `Self::close_turn`, or, where it hears, `Self::read_out_turn`, of a link whose session asks
@@ -6506,20 +6525,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // all the link was handed, as its end of the stream does.
     pub(crate) fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
         let CloseAsks::Hears(answer) = asks else {
-            return self.close_turn_by(None, None, Some(asks), now_us, &mut false);
+            return self.close_turn_by(None, None, None, Some(asks), now_us, &mut false);
         };
         if self.free_reading().is_none() {
             return CloseTurn::Held;
         }
+        // One hold for the answer's read and the turn that ends on it, which a thread in between would
+        // keep from what was heard.
+        let tx = self.tx.try_hold();
+        if tx.is_none() {
+            return beside_a_holder(now_us);
+        }
         #[cfg(feature = "close-tells-peers")]
-        let read = self.read_answer(answer);
+        let read = tx.as_ref().and_then(|tx| self.read_answer(tx, answer));
         #[cfg(not(feature = "close-tells-peers"))]
         let (_, read) = (answer, None);
         let Some(mut reading) = self.free_reading() else {
             return CloseTurn::Held;
         };
         let right = Some(reading.right.lend());
-        self.close_turn_by(right, read, Some(asks), now_us, &mut false)
+        self.close_turn_by(tx, right, read, Some(asks), now_us, &mut false)
     }
 
     // One turn of the close by the link's reader, which alone may read the peer to its end: the
@@ -6532,7 +6557,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return CloseTurn::Held;
         };
         let right = Some(reading.right.lend());
-        self.close_turn_by(right, None, None, now_us, &mut false)
+        self.close_turn_by(None, right, None, None, now_us, &mut false)
     }
 
     // A tick's wait for the peer's input between two turns of `Self::read_out_turn`, which the
@@ -6546,11 +6571,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // `Self::close_turn`, or, with the `right` to read the socket, `Self::read_out_turn`; `took` is
     // told where the stream took bytes in the turn. With `asks`, `Self::asking_turn`, whose reads of
-    // the peer came to `read` where it scanned them.
+    // the peer came to `read` where it scanned them under `held`, the send half it goes on with.
     // Out of line: one body for all.
     #[inline(never)]
     fn close_turn_by(
         &self,
+        held: Option<TxHold<'_, C>>,
         right: Option<ReadRight<'_>>,
         read: Option<PeerRead>,
         asks: Option<CloseAsks<'_>>,
@@ -6565,7 +6591,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             return CloseTurn::Ended;
         };
-        let tx = self.tx.hold();
+        // The writer's turn is made under the place the link's sends are; the reader's is under none
+        // of theirs, and the thread it finds in a send may be stopped there.
+        let held = held.or_else(|| match right {
+            Some(_) => self.tx.try_hold(),
+            None => Some(self.tx.hold()),
+        });
+        let Some(tx) = held else {
+            return beside_a_holder(now_us);
+        };
         let due_us = state.close_due_us(&tx);
         let ended = close_ended(due_us);
         if ended || (right.is_some() && due_us == CLOSE_UNTIMED) {
@@ -6831,18 +6865,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // held, by values the program keeps or by parts of other peers' batches, it reads into a scratch. A
     // turn's reads are bounded as `Self::read_peer`'s are.
     #[cfg(feature = "close-tells-peers")]
-    fn read_answer(&self, answer: &CloseAnswer) -> Option<PeerRead> {
+    fn read_answer(&self, tx: &TxHold<'_, C>, answer: &CloseAnswer) -> Option<PeerRead> {
         let state = self.stream()?;
         let mut reading = self.free_reading()?;
         let Reading { buf, right } = &mut *reading;
-        let tx = self.tx.hold();
-        let due_us = state.close_due_us(&tx);
+        let due_us = state.close_due_us(tx);
         if due_us == CLOSE_UNTIMED || close_ended(due_us) || self.unwritable() {
             return None;
         }
         let begun = state.close_marked(CloseMark::Scans);
-        state.mark_close(&tx, CloseMark::Scans);
-        drop(tx);
+        state.mark_close(tx, CloseMark::Scans);
         let mut scan = AnswerScan::at(self.rx.spent.get());
         let mut heard = false;
         if !begun {
@@ -6949,8 +6981,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if state.was_asked() {
             state.unask(&self.tx.hold());
         }
-        while self.close_turn_by(Some(right.lend()), None, None, clock.at(0), &mut false)
-            != CloseTurn::Ended
+        while self.close_turn_by(
+            None,
+            Some(right.lend()),
+            None,
+            None,
+            clock.at(0),
+            &mut false,
+        ) != CloseTurn::Ended
         {
             self.stream_socket()
                 .wait_readable_by(right.lend(), SERVICE_WAIT_MS);
@@ -14926,8 +14964,13 @@ mod tests {
 
     /// What a session asks the peer of a link, its bytes, and what it is answered by; `None` in a
     /// build that asks nothing, which has none of these to write.
-    #[cfg(feature = "close-tells-peers")]
-    fn question() -> Option<(CloseQuestion, Vec<u8>, CloseAnswer)> {
+    #[cfg(any(feature = "close-tells-peers", feature = "model"))]
+    fn question() -> Option<(
+        CloseQuestion,
+        Vec<u8>,
+        wz_session_core::close_confirm::CloseAnswer,
+    )> {
+        use wz_session_core::close_confirm::CloseAnswer;
         let answer = CloseAnswer::of(&[0xa1; 16]);
         // Made in the option: where a build asks nothing, neither type has a value.
         let question = answer.map(|answer| CloseQuestion::of(answer, 0))?;
@@ -14940,13 +14983,13 @@ mod tests {
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(any(feature = "close-tells-peers", feature = "model"))]
     fn waiting() -> Trying {
         waiting_over(buffer())
     }
 
     /// [`waiting`], its receive buffer `rx`.
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(any(feature = "close-tells-peers", feature = "model"))]
     fn waiting_over(rx: RxRegion<Cell<bool>>) -> Trying {
         let link: Trying = StreamFlow::over(Pipe::<true>::default(), rx, slots())
             .expect("the place holds the socket's type");
@@ -14957,7 +15000,7 @@ mod tests {
         link
     }
 
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(any(feature = "close-tells-peers", feature = "model"))]
     const CLOSE: [u8; CLOSE_BYTES] = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
 
     /// A link asked and told its end reads its peer until the peer answers, past what the peer sent
@@ -18154,7 +18197,6 @@ mod tests {
         /// of them that waits for the half (`TxHalf::hold` in `StreamFlow::silent_for`,
         /// `StreamFlow::asking_turn` or `StreamFlow::close_turn_by`), or a turn of the reader that
         /// reads the peer under no hold.
-        #[cfg(feature = "close-tells-peers")]
         #[test]
         fn a_close_waits_for_no_thread_that_holds_a_links_send_half() {
             use crate::session_drive::CLOSE_OVER_US;
