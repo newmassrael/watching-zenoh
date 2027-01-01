@@ -2919,7 +2919,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let named = self.sender();
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
-            let member = named.as_ref().map(|zid| zid.as_slice());
+            let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
             tables_mut(&mut core.app).miss_replies(at, member, sender);

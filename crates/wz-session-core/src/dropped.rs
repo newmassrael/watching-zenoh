@@ -213,10 +213,7 @@ impl core::fmt::Display for Dropped {
                  error"
             ),
             Self::Member { zid, .. } => {
-                let mut id = [0u8; 16];
-                for (byte, of) in id.iter_mut().zip(zid.as_slice()) {
-                    *byte = *of;
-                }
+                let id = zid.to_padded();
                 let mut nibbles = [b'0'; 32];
                 write!(
                     f,

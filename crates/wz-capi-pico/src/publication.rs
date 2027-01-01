@@ -1465,7 +1465,7 @@ impl WriteStatements {
                     return Ok(());
                 }
                 wz_session_core::peer_target::admit_publication_by(
-                    Some(node.zid.as_slice()),
+                    Some(node.zid.as_slice_apart()),
                     policy,
                 )
                 .map_err(target_refusal)?;

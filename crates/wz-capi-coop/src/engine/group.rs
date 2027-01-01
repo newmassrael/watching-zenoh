@@ -7203,7 +7203,7 @@ impl<
             let mut beside = core::iter::successors(next(None), |after| next(Some(*after)));
             let first = beside.clone().all(|other| other > row);
             let mut owes = core::iter::once(row).chain(beside.by_ref()).filter(|at| {
-                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice()))
+                member_tag(*at).is_some_and(|sender| !over(sender, node.zid.as_slice_apart()))
             });
             (first && owes.next().is_some()).then_some(())
         };

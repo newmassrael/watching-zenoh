@@ -1106,7 +1106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .joins()
             .find(|group| group.at() == at && !group.has_ended());
         let owes = |row: usize, zid: &SessionZid| {
-            taken.owes_member(at, group::member_tag(row)?, zid.as_slice())
+            taken.owes_member(at, group::member_tag(row)?, zid.as_slice_apart())
         };
         let mut unclear = false;
         for (row, member) in group.iter().flat_map(|group| group.members()) {

@@ -406,7 +406,7 @@ fn init_message<'p, P, M>(
     } else {
         None
     };
-    let zid = params.zid.as_slice();
+    let zid = params.zid.as_slice_apart();
     if !(1..=16).contains(&zid.len()) || cookie.is_some_and(|c| u16::try_from(c.len()).is_err()) {
         return Err(CodecError::LengthOutOfRange);
     }

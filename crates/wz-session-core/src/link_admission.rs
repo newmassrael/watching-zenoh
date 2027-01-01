@@ -544,7 +544,7 @@ impl LinkLease {
     pub fn arrives(&self, remote_zid: &crate::session_zid::SessionZid, joining: bool) -> bool {
         self.authority.asked(LeaseAsk::Arrives(
             self.token,
-            remote_zid.as_slice(),
+            remote_zid.as_slice_apart(),
             joining,
         )) != 0
     }
