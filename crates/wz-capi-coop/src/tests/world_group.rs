@@ -1751,6 +1751,7 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
 
     use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    use wz_session_core::policy::TokenEndOnLinkLoss;
 
     use super::sim::{each_seed, SESSION_HOST};
 
@@ -1778,7 +1779,13 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
-            let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+            // By the default policy the end of a half is told of by no listener.
+            let at_once = |policy: &mut SessionPolicy| {
+                policy
+                    .select_token_end_on_link_loss(TokenEndOnLinkLoss::AtOnce)
+                    .expect("a build that holds groups admits it");
+            };
+            let member = open_member_on(&sim, groups, 0xb6, |_| {}, at_once);
             let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
             let peer = open_member(&sim, other, 0xa1, |_| {});
             let turn = |ms| {

@@ -771,12 +771,14 @@ mod of_a_group {
         });
     }
 
-    /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
-    /// until its next JOIN, whichever node came meanwhile, as is that of a node not met yet. Turned red
-    /// by frames counted of a node the table turned away alone
+    /// Each frame of a node not met yet is counted until its first JOIN, whichever node came meanwhile. The
+    /// next reliable one of a node let go of as its lease ran out is read, as is what follows it: the node is
+    /// back by it, and a best-effort one, which brings none back, is counted. Turned red by a frame counted
+    /// of a node that goes on, or by a node back by a best-effort one (`MulticastDispatcher::judge_head`), by
+    /// frames counted of a node the table turned away alone, or by one counted that is missed too
     /// (`MulticastDispatcher::turned_away_head`).
     #[test]
-    fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
+    fn a_frame_of_a_node_let_go_of_by_its_lease_is_read_and_one_of_a_node_not_met_is_counted() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let member = member(&sim, GroupJoinRule::Pico, 2);
@@ -785,39 +787,45 @@ mod of_a_group {
                 node.sends(&sim, &member, datagram);
                 assert_eq!(unread(&member), (0, refused), "{what} (seed {seed:#x})");
             };
+            let goes = || {
+                sim.advance_ms(params(7).lease_ms + 1_000);
+                sim.rest(&member);
+                assert_eq!(
+                    member.group_member_zids().len(),
+                    0,
+                    "CONTROL: each is let go of"
+                );
+            };
             let part = build_fragment_wire(2, b"a part", true, true, true, false, None);
             let join = silent.join(0, 0);
             says(&mut silent, &join, 0, "a node with a row");
             says(&mut silent, &frame(0, true), 0, "its frame");
-            sim.advance_ms(params(7).lease_ms + 1_000);
-            sim.rest(&member);
-            assert_eq!(
-                member.group_member_zids().len(),
-                0,
-                "CONTROL: it is let go of"
-            );
-            says(&mut silent, &frame(1, true), 1, "its frame");
-            says(&mut silent, &part, 2, "its fragment");
-            says(&mut other, &frame(0, true), 3, "one not met yet");
-            let join = other.join(0, 0);
-            says(&mut other, &join, 3, "another node takes a row");
-            says(&mut silent, &frame(3, true), 4, "one more of its frames");
-            let join = silent.join(4, 0);
-            says(&mut silent, &join, 4, "it is back");
-            says(&mut silent, &frame(4, true), 4, "its frame is read");
+            goes();
+            says(&mut silent, &frame(1, true), 0, "its frame, back by it");
+            assert_eq!(member.group_member_zids().len(), 1, "back");
+            says(&mut silent, &part, 0, "its fragment");
+            goes();
+            says(&mut silent, &frame(0, false), 1, "its best-effort frame");
+            assert_eq!(member.group_member_zids().len(), 0, "not back by that");
+            says(&mut other, &frame(0, true), 2, "one not met yet");
+            let join = other.join(1, 0);
+            says(&mut other, &join, 2, "another node takes a row");
+            says(&mut silent, &frame(1, false), 3, "one more of those");
+            says(&mut silent, &frame(3, true), 3, "its reliable one is read");
+            says(&mut silent, &frame(2, false), 3, "as is a best-effort one");
+            assert_eq!(member.group_member_zids().len(), 2, "both there");
             SessionDrive::close(&*member);
         });
     }
 
-    /// The frames of a node that its lease ran out for, lost while it was let go of, are counted once by
-    /// the JOIN it is back by, under either rule, and those that arrived meanwhile are none of them:
-    /// each number it sent is read, refused or missed. The CONTROLs are one back that lost nothing, and
-    /// one that began again. Turned red by numbers that go with the member let go of
-    /// (`PeerCommon::remember`), by frames refused that are counted missed too
-    /// (`PeerCommon::turn_away`), or by numbers of a former life
+    /// The frames of a node that its lease ran out for, lost while it was let go of, are counted once, by
+    /// the frame it is back by or the JOIN, under either rule. The CONTROLs are one back that lost
+    /// nothing, and one that began again. Turned red by numbers that go with the member let go of
+    /// (`PeerCommon::clear`), by frames the node is back by that count none before them
+    /// (`MulticastDispatcher::judge_head`), or by numbers of a former life
     /// (`MulticastDispatcher::frames_missed_by`).
     #[test]
-    fn each_frame_lost_of_a_node_let_go_of_by_its_lease_is_counted_by_its_join() {
+    fn each_frame_lost_of_a_node_let_go_of_by_its_lease_is_counted_as_it_is_back() {
         each_seed(|seed| {
             for rule in rules() {
                 let sim = Sim::new(seed);
@@ -826,36 +834,38 @@ mod of_a_group {
                 let left_out = build_fragment_wire(4, &[], true, false, false, true, None);
                 let lives = [
                     vec![
-                        ("its first JOIN", node.join(0, 0), (0, 0)),
-                        ("its frame", frame(0, true), (0, 0)),
+                        ("its first JOIN", node.join(0, 0), 0),
+                        ("its frame", frame(0, true), 0),
                     ],
                     vec![
-                        ("one, behind one lost", frame(2, true), (0, 1)),
-                        ("one that says one was left out", left_out, (0, 2)),
+                        ("back by a frame, behind one lost", frame(2, true), 1),
                         (
-                            "a best-effort one, behind one lost",
-                            frame(1, false),
-                            (0, 3),
+                            "one that says one was left out, behind one lost",
+                            left_out,
+                            2,
                         ),
-                        ("one it sent before, come again", frame(0, true), (0, 4)),
-                        ("back, two and one lost since", node.join(7, 3), (5, 4)),
-                        ("its frame", frame(7, true), (5, 4)),
-                        ("a JOIN that shows none", node.join(8, 3), (5, 4)),
+                        ("a best-effort one, behind one lost", frame(1, false), 3),
+                        ("one it sent before, come again", frame(0, true), 3),
                     ],
                     vec![
-                        ("CONTROL: back, none lost", node.join(8, 3), (5, 4)),
-                        ("its frame", frame(8, true), (5, 4)),
+                        ("back by a JOIN, three lost", node.join(7, 3), 6),
+                        ("its frame", frame(7, true), 6),
+                        ("a JOIN that shows none", node.join(8, 3), 6),
                     ],
                     vec![
-                        ("CONTROL: one that began again", node.join(0, 0), (5, 4)),
-                        ("its first frame again", frame(0, true), (5, 4)),
+                        ("CONTROL: back, none lost", node.join(8, 3), 6),
+                        ("its frame", frame(8, true), 6),
+                    ],
+                    vec![
+                        ("CONTROL: one that began again", node.join(0, 0), 6),
+                        ("its first frame again", frame(0, true), 6),
                     ],
                 ];
                 for (life, steps) in lives.into_iter().enumerate() {
-                    for (what, datagram, counts) in steps {
+                    for (what, datagram, missed) in steps {
                         node.sends(&sim, &member, &datagram);
                         let what = format!("{what}, {rule:?}, life {life} (seed {seed:#x})");
-                        assert_eq!(unread(&member), counts, "{what}");
+                        assert_eq!(unread(&member), (missed, 0), "{what}");
                     }
                     sim.advance_ms(params(7).lease_ms + 1_000);
                     sim.rest(&member);
