@@ -708,6 +708,15 @@ impl<'w> Endpoint<'_, 'w> {
         None
     }
 
+    /// Whether a piece is owed now of any message, asked without taking the turn of any.
+    pub(super) fn owes_pieces(&self) -> bool {
+        let Some(row) = self.plan.class(Class::Piece) else {
+            return false;
+        };
+        let to_node = row.to == To::Node;
+        (0..self.messages.len()).any(|at| !matches!(self.next_of(at, to_node), Next::Nothing))
+    }
+
     /// What the pieces of the message at `at` come to, put `to_node` or to the key.
     #[inline]
     fn next_of(&self, at: usize, to_node: bool) -> Next {
@@ -1214,6 +1223,18 @@ impl<'w> Endpoint<'_, 'w> {
 
     /// What came of a message sent, that the program was not told.
     #[inline]
+    /// Whether [`Self::message_event`] has something to tell.
+    pub(super) fn tells_of_messages(&self) -> bool {
+        let ended = |slot: &Option<ReceiverSlot>| {
+            slot.as_ref().is_some_and(|r| !r.told && r.peer.is_over())
+        };
+        let over = |slot: &Option<MessageSlot<'_>>| {
+            slot.as_ref()
+                .is_some_and(|m| m.sending.state() == SendingState::Over)
+        };
+        self.receivers.iter().any(ended) || self.messages.iter().any(over)
+    }
+
     pub(super) fn message_event(&mut self) -> Option<Event> {
         let ended = |slot: &Option<ReceiverSlot>| {
             slot.as_ref().is_some_and(|r| !r.told && r.peer.is_over())

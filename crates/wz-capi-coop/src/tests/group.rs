@@ -440,6 +440,41 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
     });
 }
 
+/// A KeepAlive a program sends its session's links reaches the group it joined too, in the call and with
+/// no step of the session, as zenoh-pico's `zp_send_keep_alive` writes one on its multicast transport. A
+/// session that closed sends none, and says so. The CONTROLs are that none left ahead of the call and that
+/// no JOIN left for it. Turned red by a send that walks the links alone (`Session::send_keep_alive`), or by
+/// one left to a step. Run under each seed of `SEEDS`.
+#[test]
+fn a_keep_alive_a_program_sends_reaches_its_group_in_the_call() {
+    use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(OPENING_MS);
+        let kept = || {
+            let datagrams = network.datagrams.lock().unwrap();
+            (datagrams.iter())
+                .filter(|(_, datagram)| datagram.as_slice() == [T_MID_KEEP_ALIVE])
+                .count()
+        };
+        assert_eq!(kept(), 0, "CONTROL: none is due yet");
+        for sent in 1..=2 {
+            assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+            assert_eq!(kept(), sent, "one for each call");
+        }
+        assert_eq!(network.beacons_of(1), OPENING_JOINS, "CONTROL: no JOIN");
+
+        SessionDrive::close(&*member);
+        assert!(SessionDrive::send_keep_alive(&*member).is_err());
+        assert_eq!(kept(), 2, "none from a closed session");
+    });
+}
+
 /// The open returns once each group it joins has sent its first JOIN, as zenoh-pico's open of a
 /// group writes its JOIN before it returns: a group joined as it is asked, and one the stack
 /// refuses first and joins at the open's next try, have each sent it as the open returns, with no
@@ -7338,7 +7373,7 @@ mod alive {
     /// JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
     /// declared, made in each case. Turned red by an ask for tokens in another form
-    /// (`GroupAsk::Tokens`), by one held back beside a node that said nothing it holds
+    /// (`GroupAsk::Keyed`), by one held back beside a node that said nothing it holds
     /// (`MulticastDispatcher::asks_tokens_again`), or by one made of a member in another life than the one
     /// it was let go of in (`NodeDebt::says_again`). Run under each seed of `SEEDS`.
     #[test]
@@ -7559,7 +7594,7 @@ mod alive {
     /// in the one form such a node stays for, and so it is for a member that sent nothing since or that
     /// declared nothing. The CONTROL is the token told alive and gone. Turned red by an ask held back
     /// beside such a node (`MulticastDispatcher::asks_tokens_again`), or by one in another form
-    /// (`GroupAsk::Tokens`). Run under each seed of `SEEDS`.
+    /// (`GroupAsk::Keyed`). Run under each seed of `SEEDS`.
     #[test]
     fn a_node_gone_for_good_holds_back_no_lost_members_token() {
         use LivelinessSampleKind::{Delete, Put};
@@ -10314,7 +10349,7 @@ mod mapped {
             // The second's first datagram that is no beacon is the ask it sends as it comes up.
             let ask = sent
                 .iter()
-                .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+                .position(|(from, datagram)| *from == 2 && !crate::tests::is_beacon(datagram))
                 .expect("the second asked");
             let answer = sent
                 .iter()
@@ -11313,10 +11348,12 @@ mod cut {
             let Some(join) = decode_join(datagram) else {
                 continue;
             };
-            if let Some(next) = wire[at + 1..]
-                .iter()
-                .find_map(|later| reliable_sn(later.as_slice()))
-            {
+            // An ask for what stands lies behind a JOIN in one datagram.
+            let behind = |sent: &Vec<u8>| {
+                let join = wz_session_core::join_decode::read_join(sent);
+                reliable_sn(&sent[join.map_or(0, |(_, len)| len)..])
+            };
+            if let Some(next) = wire[at..].iter().find_map(behind) {
                 assert_eq!(
                     join.next_sn_reliable, next,
                     "the JOIN at {at} advertises the next reliable datagram written"
@@ -14527,10 +14564,9 @@ mod member_interest {
         let _asked = subscribe(&session, "demo/answer/a");
         turns.for_ms(OPENING_MS);
         let joins = |since: usize| {
-            said(&network, since, None)
-                .iter()
-                .filter(|said| **said == Said::Join)
-                .count()
+            let sent = network.datagrams.lock().unwrap();
+            let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
+            sent[since..].iter().filter(joins).count()
         };
         let reads = || turns.for_ms(40);
         let since = network.datagrams.lock().unwrap().len();

@@ -146,6 +146,11 @@ use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 pub(super) const STAND_IN_AT: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 7447);
 
+/// A second router's place, beside [`STAND_IN_AT`].
+#[cfg(all(wz_beats_wait, wz_face_places, feature = "listen", feature = "push"))]
+pub(super) const BESIDE_STAND_IN_AT: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 7447);
+
 /// The host the session under test opens its links on.
 pub(super) const SESSION_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
 

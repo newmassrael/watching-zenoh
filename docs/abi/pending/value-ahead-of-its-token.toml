@@ -1,0 +1,11 @@
+summary = '''
+An advanced subscriber that detects late publishers holds a live sample that comes ahead of its publisher's token
+while the node it came from may still tell of what it declared, and asks that node's history at once. Before, the
+sample went on, and every older one of the history was late behind it: dropped, and counted. What no history stands
+behind is delivered about one round trip later than before, and by `query_timeout_ms` where the node says nothing.
+The token that follows asks nothing more. A sample of a node that told all it declared, or that came over another
+link, waits for none of it.
+'''
+change = "meaning"
+reason = '''a history is asked for to be heard ahead of what is live, whichever of the two words of its publisher comes first; decided under the owner's standing instruction of 2026-12-31.'''
+approved_by = "the owner's delegate, 2027-01-01"

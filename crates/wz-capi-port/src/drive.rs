@@ -188,7 +188,7 @@ pub trait SessionDrive: Send + Sync + 'static {
     /// (one built without threads).
     fn read(&self, single: bool) -> Result<(), SessionClosed>;
 
-    /// Send a keep-alive on each link now (zenoh-pico `zp_send_keep_alive`).
+    /// Send a keep-alive on each link and in each group now (zenoh-pico `zp_send_keep_alive`).
     fn send_keep_alive(&self) -> Result<(), SessionClosed>;
 
     /// Run one turn of the session's work, reading, keeping alive and serving what is due

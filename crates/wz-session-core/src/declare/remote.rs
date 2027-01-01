@@ -995,8 +995,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
-    /// Mark what a group's members declared unheard, as they are asked for all of it, their tokens by keys
-    /// of which one meets that of a token `asked` answers with `true` of ([`RowSaid::apart`]).
+    /// Mark each row `asks` names, by its kind and its key, unheard, as a group is asked for what its
+    /// members declared on keys of which one meets its own; `asks` is asked of a kind with no key whether
+    /// any of it was asked for. A subscriber or a queryable on no such key keeps the mark it has: nothing
+    /// is said of it by an answer that leaves it out. A token is marked apart then ([`RowSaid::apart`]), as
+    /// an answer of another form may say it.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -1006,16 +1009,28 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    fn mark_asked(&mut self, keys: &P::Keys, asked: Consult<'_, str>) {
+    fn mark_asked(&mut self, keys: &P::Keys, mut asks: AsksKey<'_>) {
         use crate::id_map::IdMap;
-        self.mark_unheard(keys, AsksKey::new(&mut |_, _| true));
-        let slot = PeerSlot::Declarations;
-        // SAFETY: as `declared_ref`'s.
-        let mut tokens =
-            unsafe { PeerIds::lend(self.declared.of_mut(DeclKind::Token), keys, slot) };
-        tokens.change_each(|row| {
-            row.said = row.said.asked_for(asked.call(row.keyexpr.as_ref()));
-        });
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            if !asks.call(kind, None) {
+                continue;
+            }
+            let slot = PeerSlot::Declarations;
+            // SAFETY: as `declared_ref`'s.
+            let mut rows = unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, slot) };
+            rows.change_each(|row| {
+                let asked = asks.call(kind, Some(row.keyexpr.as_ref()));
+                if kind == DeclKind::Token {
+                    row.said = row.said.asked_for(asked);
+                } else if asked {
+                    row.said = row.said.marked(true);
+                }
+            });
+            let missing = self.missing.of_mut(kind);
+            if *missing != Missing::Nothing {
+                *missing = Missing::Asked;
+            }
+        }
     }
 
     /// [`Self::mark_member_unheard`] of one `kind`.
@@ -1906,9 +1921,10 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     #[inline(always)]
     pub fn mark_unheard(&mut self, _asks: AsksKey<'_>) {}
 
-    /// Mark what the members of a group declared unheard, as the group is asked for all of it, their tokens
-    /// on keys one of which meets that of each token `asked` answers with `true` of: of the others nothing
-    /// is said by an answer that leaves them out, but one to an ask for each member's own.
+    /// Mark what the members of a group declared unheard, as the group is asked for it, where `asks`
+    /// answers with `true` of its kind and its key: of the others nothing is said by an answer that leaves
+    /// them out, but, of a token, one to an ask for each member's own. `asks` is asked of a kind with no
+    /// key whether the group was asked for any of it: what it was not asked for stays as it is marked.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -1920,9 +1936,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     ))]
     #[cold]
     #[inline(never)]
-    pub fn mark_asked(&mut self, asked: Consult<'_, str>) {
+    pub fn mark_asked(&mut self, asks: AsksKey<'_>) {
         let (peer, keys) = self.parts();
-        peer.mark_asked(keys, asked);
+        peer.mark_asked(keys, asks);
     }
 
     /// Whether what the peer declared of `kind` under `id` is held as said unasked: what it says in
@@ -1988,21 +2004,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     pub fn doubt_token(&mut self, id: u64) {
         let (peer, keys) = self.parts();
         peer.marks(keys, DeclKind::Token, id, RowSaid::doubted);
-    }
-
-    /// [`Self::mark_unheard`] of every subscriber and queryable, as the peer is asked for those alone:
-    /// a token an ask made before is still to be answered of stays marked by it.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub fn mark_entities_unheard(&mut self) {
-        let (peer, keys) = self.parts();
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
-            peer.mark_unheard_of(keys, kind, AsksKey::new(&mut |_, _| true));
-        }
     }
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as

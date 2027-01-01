@@ -661,10 +661,10 @@ fn beaten_as_the_world_changes(
     [usize; 2],
     usize,
 ) {
-    use super::sim::STAND_IN_AT;
+    use super::sim::{BESIDE_STAND_IN_AT, STAND_IN_AT};
 
     const PERIOD_MS: u64 = 60;
-    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let beside = BESIDE_STAND_IN_AT;
     let sim = Sim::new(SEED);
     let first = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
     let second = sim.tcp_stand_in(beside, 0xc9, CatchAll::Held);

@@ -273,8 +273,8 @@ fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
 /// say the JOIN a member opens with, one for each that opens after it at the most and those close behind,
-/// and never one for each ask; at rest the beats alone, however many
-/// the members. One member asks again at the next beat of one that opened after it asked, which heard
+/// and never one for each ask but the one that leaves with it in its datagram (`super::is_beacon`); at rest
+/// the beats alone, however many the members. One member asks again at the next beat of one that opened after it asked, which heard
 /// nothing of that ask, and those that hear it ask take the ask as their own, where each answers its own
 /// ask too (`GroupFace::asks_for_all`); in any other build each asks again for itself. The CONTROL is every member's token told to
 /// each member. Turned red by a JOIN ahead of every answer (`DirectSink::answer_member`), for every
@@ -352,9 +352,10 @@ fn members_that_open_together_say_no_join_for_each_ask() {
 }
 
 /// A session says one JOIN for the first of a node and those close behind it, 200, 600 and 1,400 ms on,
-/// none for the next, and none for each ask of a node that answers none, which it asks on and on; and members that open together say what they do as they
+/// none for the next, and none apart for each ask of a node that answers none, which it asks on and on, each
+/// with the one in its datagram (`super::is_beacon`); and members that open together say what they do as they
 /// open and none for asking one another again. The groups' own beats lie past what the test reads. The
-/// CONTROLs are the asks. Turned red by a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
+/// CONTROLs are the asks. Turned red by a datagram of a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
 /// `MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
 #[test]
 fn an_ask_made_again_takes_no_join_ahead() {
@@ -1179,11 +1180,12 @@ impl Stock {
     fn reads(&mut self, network: &Network) {
         let datagrams = network.datagrams.lock().unwrap();
         for (from, datagram) in &datagrams[self.at..] {
-            if let Some((join, _)) = read_join(datagram) {
+            let mut datagram = datagram.as_slice();
+            if let Some((join, len)) = read_join(datagram) {
                 if self.reseeds || !self.known.contains_key(from) {
                     self.known.insert(*from, join.body.next_sn_reliable);
                 }
-                continue;
+                datagram = &datagram[len..];
             }
             let Some(next) = self.known.get_mut(from) else {
                 continue;
@@ -1421,16 +1423,22 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 let mut behind: Vec<Vec<NetworkMessage>> = Vec::new();
                 for (from, datagram) in &network.datagrams.lock().unwrap()[begins..] {
                     if *from == 1 {
-                        walk_datagram(datagram, |said| match (said, behind.last_mut()) {
-                            (None, _) => behind.push(Vec::new()),
-                            (Some(said), Some(behind)) => behind.push(said),
-                            (Some(_), None) => {}
+                        if super::is_beacon(datagram) {
+                            behind.push(Vec::new());
+                        }
+                        walk_datagram(datagram, |said| {
+                            if let Some((said, behind)) = said.zip(behind.last_mut()) {
+                                behind.push(said);
+                            }
                         });
                     }
                 }
                 assert_eq!(behind.len(), left_ms.len(), "CONTROL: each JOIN");
                 for (nth, apart) in apart.iter().enumerate().skip(widens) {
-                    let asks = behind[nth + 1].first();
+                    // Ahead of an ask its key.
+                    let declares =
+                        |said: &&NetworkMessage| matches!(said, NetworkMessage::Declare(_));
+                    let asks = behind[nth + 1].iter().find(|said| !declares(said));
                     assert!(
                         *apart >= JOIN_APART_MS
                             || matches!(asks, Some(NetworkMessage::Interest(_))),
@@ -1857,7 +1865,7 @@ fn a_member_met_again_is_asked_for_its_tokens_where_it_may_have_said_some() {
 /// going on with nothing sent. One that goes on in its life has its token told again with its first
 /// JOIN, as it stands until that life takes it back (row 2). The CONTROLs are the ask for the rest at
 /// each return, and the token told gone at the lease. Turned red by an ask that waits for what a member
-/// shows (`GroupFace::asks_tokens`), by one that names the key by its text (`group_ask::TokenAsk`), or by
+/// shows (`GroupFace::asks_tokens`), by one that names the key by its text (`group_ask::KeyedAsk`), or by
 /// a token that waits for the answer (`DirectSink::tell_held_back`). Run under each seed of `SEEDS`.
 #[test]
 fn a_return_beside_a_node_that_listens_is_asked_for_in_the_form_that_ends_none() {
@@ -3077,6 +3085,521 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "{case}");
             assert_eq!(joins(), 2, "{case}");
             for session in &opened {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A zenoh-pico node that lost what it opened with: its frames name an address no session knows.
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+struct Unmet {
+    /// Whose id it has, and the address it sends from.
+    id: u8,
+    from: String,
+    /// The next number of its reliable channel.
+    next: u8,
+    /// The sessions it heard a JOIN of, before which it drops what one sends
+    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `_Z_INFO("Dropping _Z_FRAME from unknown peer");`).
+    knows: Vec<u8>,
+    /// Up to where of the group's datagrams it read.
+    at: usize,
+}
+
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+impl Unmet {
+    /// The key of its queryable, and what it answers.
+    const ASKED: &'static str = "demo/asked";
+    const ANSWER: &'static [u8] = b"answer";
+
+    /// Node `id` as it opens at `from`, which hears the group from here on.
+    fn opens(network: &Network, id: u8, from: String) -> Self {
+        Self {
+            id,
+            from,
+            next: 2,
+            knows: Vec::new(),
+            at: network.datagrams.lock().unwrap().len(),
+        }
+    }
+
+    /// Hand `datagram` to each session.
+    fn hands(&self, network: &Network, datagram: &[u8]) {
+        let joined = network.joined.lock().unwrap();
+        let sessions: Vec<_> = joined.iter().map(|joined| joined.member).collect();
+        drop(joined);
+        for session in sessions {
+            hand_in_from(network, session, &self.from, datagram);
+        }
+    }
+
+    /// Say `said` in the frame that is its next.
+    fn says(&mut self, network: &Network, said: impl FnOnce(u64) -> Vec<u8>) {
+        self.hands(network, &said(u64::from(self.next)));
+        self.next += 1;
+    }
+
+    /// Take what the sessions sent since and answer it: an Interest by a JOIN ahead of what it declares
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`), and a
+    /// query by its answer, which names no JOIN.
+    fn turn(&mut self, network: &Network) {
+        use wz_session_core::frame_encode::{
+            encode_frame_with_declare, encode_frame_with_response, encode_frame_with_response_final,
+        };
+        use wz_session_core_test_support as fx;
+        let (mut interests, mut queries) = (Vec::new(), Vec::new());
+        {
+            let datagrams = network.datagrams.lock().unwrap();
+            for (from, datagram) in &datagrams[self.at..] {
+                walk_datagram(datagram, |message| match message {
+                    None => self.knows.push(*from),
+                    Some(_) if !self.knows.contains(from) => {}
+                    Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => {
+                        interests.push(asked.interest_id);
+                    }
+                    Some(NetworkMessage::Request(asked)) => queries.push(asked.rid),
+                    Some(_) => {}
+                });
+            }
+            self.at = datagrams.len();
+        }
+        for id in interests {
+            self.hands(network, &beacon_at(self.id, self.next));
+            let queryable = fx::decl_queryable(1, 0, Some(Self::ASKED));
+            let declares = fx::declare_envelope_decl_queryable(queryable);
+            self.says(network, |sn| encode_frame_with_declare(sn, declares, true));
+            let ends = fx::declare_envelope_decl_final_with_interest(id);
+            self.says(network, |sn| encode_frame_with_declare(sn, ends, true));
+        }
+        for id in queries {
+            let key = wz_session_core::wire_key::WireKey::literal(Self::ASKED).expect("a key");
+            let reply =
+                wz_session_core::response_build::ResponseReplyBuilder::new(id, key, Self::ANSWER)
+                    .build()
+                    .expect("a reply");
+            self.says(network, |sn| encode_frame_with_response(sn, reply, true));
+            let ends = wz_session_core::query::response_final_for(id);
+            self.says(network, |sn| {
+                encode_frame_with_response_final(sn, ends, true)
+            });
+        }
+    }
+}
+
+/// A node of zenoh-pico whose first JOIN and declarations a network lost answers what a session asks
+/// its group, where another member stands, from an address the session holds no member at, and its next
+/// JOIN is an interval of 2,500 ms behind the first. Its frames have the session ask the group again,
+/// behind a JOIN of its own, and the node answers any Interest by a JOIN first: it is a member, and each
+/// get it is asked is answered, soon after its first frame, whenever the session's own beacon falls. The
+/// CONTROLs are that the session knows the other member alone before that frame, and how often one came
+/// well ahead of the node's next JOIN. Turned red by a frame of no member dropped with nothing asked
+/// (`MulticastDispatcher::admit_head_of`), or by an ask the group is not asked as no member owes one
+/// (`MulticastDispatcher::takes_ask`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+#[test]
+fn a_node_whose_join_was_lost_is_drawn_out_by_the_frames_it_sends() {
+    is_drawn_out(None);
+}
+
+/// [`a_node_whose_join_was_lost_is_drawn_out_by_the_frames_it_sends`] of a node that was a member until
+/// its network was cut for 300 ms, beside no other: it opens again at another address while its row of
+/// before stands, by the id it had and, as zenoh-pico does where no id is set, by another.
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+#[test]
+fn a_member_that_returns_with_its_join_lost_is_drawn_out_by_the_frames_it_sends() {
+    is_drawn_out(Some(STOCK));
+    is_drawn_out(Some(STOCK - 1));
+}
+
+/// The node is met beside another member, or where `was`, the member of that id it was before, stands at
+/// the address it left.
+#[cfg(all(feature = "connectivity", feature = "query", feature = "queryable"))]
+fn is_drawn_out(was: Option<u8>) {
+    use wz_capi_port::{GetOf, PeerLists};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyKind;
+    const JOIN_MS: u64 = 2_500;
+    const CUT_MS: u64 = 300;
+    const LOST_MS: u64 = 200;
+    /// How long after the node's first frame it is a member.
+    const DRAWN_MS: u64 = 200;
+    /// How long a get waits, and up to when one is asked: it ends ahead of the node's next JOIN.
+    const GET_MS: u32 = 300;
+    const ASKS_UNTIL_MS: u64 = JOIN_MS - 100 - GET_MS as u64;
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        let mut came = 0;
+        for past_beacon_ms in (0..JOIN_MS).step_by(500) {
+            let case = format!("was {was:?}, {past_beacon_ms}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let count = if was.is_some() { 1 } else { 2 };
+            let members = (1..=count).map(|member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = JOIN_MS;
+                config.groups[0].profile.lease_ms = 4 * JOIN_MS;
+                turns.open(&network, member, config).expect("it joins")
+            });
+            let members: Vec<_> = members.collect();
+            let session = &members[0];
+            turns.for_ms(2 * JOIN_MS + past_beacon_ms);
+            if let Some(was) = was {
+                // It said all it holds, so nothing of it is asked for again.
+                let mut member = Unmet::opens(&network, was, "udp/192.0.3.1:7447".to_owned());
+                member.hands(&network, &beacon_at(was, member.next));
+                for _ in 0..2 * JOIN_MS {
+                    turns.turn_of(3, 1);
+                    member.turn(&network);
+                }
+                turns.for_ms(CUT_MS);
+            }
+            // What the node says before, and what is said to it, is lost.
+            turns.for_ms(LOST_MS);
+            let mut node = Unmet::opens(&network, STOCK, super::group_stack::source(STOCK));
+            let mut ask = QueryOptions::get();
+            ask.allowed_destination = Locality::Remote;
+            ask.timeout_ms = GET_MS;
+            // One that returned by its id is the node that was there.
+            let known = if was == Some(STOCK) { 1 } else { 2 };
+            let mut first = None;
+            let mut gets = Vec::new();
+            for ms in LOST_MS..JOIN_MS - 100 {
+                if ms % 50 == 0 && ms < ASKS_UNTIL_MS {
+                    let of = GetOf::Query(ask.ask());
+                    gets.push((ms, get(session, Unmet::ASKED, of)));
+                }
+                turns.turn_of(3, 1);
+                let was = node.next;
+                node.turn(&network);
+                if was == 2 && node.next != 2 {
+                    first = Some(ms);
+                    let knows = session.group_member_zids().len();
+                    assert_eq!(knows, 1, "CONTROL: {case}");
+                }
+                if first.is_some_and(|first| ms == first + DRAWN_MS)
+                    && session.group_member_zids().len() != known
+                {
+                    wrong.push(format!("no member: {case}"));
+                }
+            }
+            turns.turn_of(3, 1);
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+            let Some(first) = first.filter(|first| first + DRAWN_MS < ASKS_UNTIL_MS) else {
+                continue;
+            };
+            came += 1;
+            // What a get heard stays as its session closed.
+            for (ms, heard) in gets.iter().filter(|(ms, _)| *ms > first + DRAWN_MS) {
+                let heard = heard.lock().unwrap().0.clone();
+                // By another id the member it was stands for its lease, and answers nothing in the time.
+                let mut all = vec![(ReplyKind::Put, Unmet::ANSWER.to_vec())];
+                if was.is_some_and(|was| was != STOCK) {
+                    all.push((ReplyKind::Err, b"Timeout".to_vec()));
+                }
+                if heard != all {
+                    wrong.push(format!("{ms}, first {first}, {heard:?}: {case}"));
+                }
+            }
+        }
+        assert!(came >= 3, "CONTROL: {came}, seed {seed:#x}");
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// What a node no member is at says of a get the group was asked.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Unheard {
+    /// A reply, in a frame of the reliable channel or of the other, behind another message of its
+    /// frame or another frame of its datagram, or in fragments.
+    Reply,
+    BestEffort,
+    Behind,
+    InTheNext,
+    InParts,
+    /// A token, of a liveliness get.
+    #[cfg(feature = "liveliness-get")]
+    Token,
+    /// That it holds none, or none that answers.
+    #[cfg(feature = "liveliness-get")]
+    NoToken,
+    NoReply,
+    /// A reply to another member's get.
+    OfAnother,
+    /// A reply to a get asked of the member that stands alone.
+    #[cfg(feature = "get-to-peer")]
+    Addressed,
+}
+
+#[cfg(all(feature = "query", feature = "queryable"))]
+impl Unheard {
+    const ALL: &'static [Self] = &[
+        Self::Reply,
+        Self::BestEffort,
+        Self::Behind,
+        Self::InTheNext,
+        Self::InParts,
+        #[cfg(feature = "liveliness-get")]
+        Self::Token,
+        #[cfg(feature = "liveliness-get")]
+        Self::NoToken,
+        Self::NoReply,
+        Self::OfAnother,
+        #[cfg(feature = "get-to-peer")]
+        Self::Addressed,
+    ];
+
+    fn of_tokens(self) -> bool {
+        #[cfg(feature = "liveliness-get")]
+        return matches!(self, Self::Token | Self::NoToken);
+        #[cfg(not(feature = "liveliness-get"))]
+        false
+    }
+
+    fn loses_a_reply(self) -> bool {
+        #[cfg(feature = "liveliness-get")]
+        if self == Self::Token {
+            return true;
+        }
+        matches!(
+            self,
+            Self::Reply | Self::BestEffort | Self::Behind | Self::InTheNext | Self::InParts
+        )
+    }
+
+    /// The datagrams it sends, the get naming itself `asked`.
+    fn datagrams(self, asked: u32) -> Vec<Vec<u8>> {
+        use wz_session_core::frame_encode::{
+            encode_frame_with_declare, encode_frame_with_response, encode_frame_with_response_final,
+        };
+        use wz_session_core_test_support as fx;
+        /// What a frame of a number in one byte begins with, its records behind.
+        const HEAD: usize = 2;
+        let of = if self == Self::OfAnother {
+            !asked
+        } else {
+            asked
+        };
+        let key = wz_session_core::wire_key::WireKey::literal("demo/asked").expect("a key");
+        let reply = wz_session_core::response_build::ResponseReplyBuilder::new(of, key, b"answer")
+            .build()
+            .expect("a reply");
+        let reply = encode_frame_with_response(2, reply, self != Self::BestEffort);
+        match self {
+            Self::Reply | Self::BestEffort | Self::OfAnother => vec![reply],
+            #[cfg(feature = "get-to-peer")]
+            Self::Addressed => vec![reply],
+            Self::Behind | Self::InTheNext => {
+                let declares = fx::declare_envelope_decl_queryable(fx::decl_queryable(
+                    1,
+                    0,
+                    Some("demo/asked"),
+                ));
+                let ahead = encode_frame_with_declare(2, declares, true);
+                let behind = if self == Self::Behind { HEAD } else { 0 };
+                vec![[&ahead[..], &reply[behind..]].concat()]
+            }
+            Self::InParts => {
+                // Fragment, reliable: with more to come and the extension that says it is the first,
+                // then the last.
+                let (first, last) = reply[HEAD..].split_at(8);
+                vec![
+                    [&[0x06 | 0x20 | 0x40 | 0x80, 2, 0x02][..], first].concat(),
+                    [&[0x06 | 0x20, 3][..], last].concat(),
+                ]
+            }
+            Self::NoReply => {
+                let ends = wz_session_core::query::response_final_for(asked);
+                vec![encode_frame_with_response_final(2, ends, true)]
+            }
+            #[cfg(feature = "liveliness-get")]
+            Self::Token => {
+                let token = fx::decl_token(1, 0, Some("demo/asked"));
+                let says = fx::declare_envelope_decl_token_with_interest(token, asked.into());
+                vec![encode_frame_with_declare(2, says, true)]
+            }
+            #[cfg(feature = "liveliness-get")]
+            Self::NoToken => {
+                let ends = fx::declare_envelope_decl_final_with_interest(asked.into());
+                vec![encode_frame_with_declare(2, ends, true)]
+            }
+        }
+    }
+}
+
+/// An answer that comes from an address no member is at is read by nobody, and who asked is told that
+/// one was lost, once, before the get ends with the Final of the member that stands: so of a query and of
+/// a liveliness get, whichever channel it came by, behind another message, and in fragments. The
+/// CONTROLs are a node there that ends its answer and had none, one that answers another member's get,
+/// and one that answers a get asked of the member alone, whose frame was the last read, of which nothing
+/// is told, and the get before the member's Final, which stands. Turned red by an
+/// answer let go of with its frame (`multicast_rx::member_frame_in_place`), or with its fragment
+/// (`multicast_dispatch::ingest_multicast_fragment_in_place`), or
+/// by the member last read taken for who sent it (`DirectSink::of_answered`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn an_answer_from_an_address_of_no_member_is_told_lost_to_who_asked() {
+    use wz_capi_port::GetOf;
+    use wz_session_core::frame_encode::{
+        encode_frame_with_declare, encode_frame_with_response_final,
+    };
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyKind;
+    use wz_session_core_test_support as fx;
+    const MEMBER: u8 = 2;
+    /// Longer than the scene takes, so no get ends by its time.
+    const GET_MS: u32 = 5_000;
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        for &says in Unheard::ALL {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP);
+            let asker = turns.open(&network, 1, config).expect("it joins");
+            turns.for_ms(OPENING_MS);
+            hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 0));
+            turns.for_ms(OPENING_MS);
+            let since = network.datagrams.lock().unwrap().len();
+            let mut ask = QueryOptions::get();
+            #[cfg(feature = "get-to-peer")]
+            if says == Unheard::Addressed {
+                ask = ask
+                    .with_target_peer([MEMBER; 4])
+                    .with_node_fallback(wz_session_core::peer_target::NodeFallback::Groups);
+            }
+            ask.allowed_destination = wz_session_core::locality::Locality::Remote;
+            ask.timeout_ms = GET_MS;
+            let of = if says.of_tokens() {
+                #[cfg(feature = "liveliness-get")]
+                {
+                    GetOf::tokens(GET_MS)
+                }
+                #[cfg(not(feature = "liveliness-get"))]
+                unreachable!("a get of a build that has none")
+            } else {
+                GetOf::Query(ask.ask())
+            };
+            let heard = get(&asker, "demo/asked", of);
+            turns.for_ms(5);
+            let mut asked = None;
+            for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
+                walk_datagram(datagram, |message| match message {
+                    Some(NetworkMessage::Request(request)) if !says.of_tokens() => {
+                        asked = Some(request.rid);
+                    }
+                    Some(NetworkMessage::Interest(interest)) if says.of_tokens() => {
+                        asked = Some(u32::try_from(interest.interest_id).expect("an id"));
+                    }
+                    _ => {}
+                });
+            }
+            let asked = asked.expect("the get left");
+            // The last read of a member is of this one, which has not ended its answer.
+            let other = wz_session_core::query::response_final_for(!asked);
+            let other = encode_frame_with_response_final(0, other, true);
+            hand_in(&network, 1, MEMBER, &other);
+            turns.for_ms(1);
+            for datagram in says.datagrams(asked) {
+                hand_in(&network, 1, STOCK, &datagram);
+                turns.for_ms(1);
+            }
+            assert!(!heard.lock().unwrap().1, "CONTROL: {says:?}: owed yet");
+            let ends = if says.of_tokens() {
+                let ends = fx::declare_envelope_decl_final_with_interest(asked.into());
+                encode_frame_with_declare(1, ends, true)
+            } else {
+                let ends = wz_session_core::query::response_final_for(asked);
+                encode_frame_with_response_final(1, ends, true)
+            };
+            hand_in(&network, 1, MEMBER, &ends);
+            turns.for_ms(5);
+            let told = wz_session_core::policy::SessionPolicy::defaults().get_tells_cut_short();
+            let lost = told && says.loses_a_reply();
+            let all = vec![(ReplyKind::Err, b"Reply lost".to_vec()); usize::from(lost)];
+            let heard = heard.lock().unwrap().clone();
+            if heard != (all, true) {
+                wrong.push(format!("{says:?}, seed {seed:#x}: {heard:?}"));
+            }
+            SessionDrive::close(&*asker);
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// Frames that come all the while from an address no member is at, or each from another, as of nodes the
+/// group refuses or of none, have a session ask its group a few times and then once in a lease at the
+/// most, each time behind one JOIN, however many the frames and the addresses; and eight members that hear
+/// them all ask together no more than twice that, as the others take the first ask for theirs but for one
+/// that drew the same time. Each ask has every member say what it declares. The CONTROL is that they ask
+/// at all, and that without such a frame none does. Turned red by an ask for each address or frame, by a
+/// pause that widens no further (`MulticastDispatcher::takes_ask`), or by an ask of another member's that
+/// leaves this one wanted (`MulticastDispatcher::takes_anothers`). Run under each seed of `SEEDS`.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn frames_of_no_member_have_a_group_asked_once_in_a_lease_at_the_most() {
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core_test_support as fx;
+    const LEASE_MS: u64 = 4_000;
+    const LEASES: u64 = 6;
+    /// The first, and those a part of a lease apart.
+    const SOON: usize = 3;
+    each_seed(|seed| {
+        for (count, addresses) in [(1, 0), (1, 1), (1, 200), (8, 1), (8, 200)] {
+            let case = format!("{count} members, {addresses} addresses, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            // No beat of a member's own falls in what the test reads.
+            let members = (1..=count)
+                .map(|member| {
+                    let mut config = member_config(member, GROUP);
+                    config.groups[0].profile.join_interval_ms = 20 * LEASE_MS;
+                    config.groups[0].profile.lease_ms = LEASE_MS;
+                    turns.open(&network, member, config).expect("it joins")
+                })
+                .collect::<Vec<_>>();
+            turns.for_ms(OPENING_MS + LEASE_MS);
+            let told = || {
+                let each = 1..=count;
+                let asks: usize = each.clone().map(|member| asks_of(&network, member)).sum();
+                let joins: usize = each.map(|member| network.beacons_of(member)).sum();
+                [asks, joins]
+            };
+            let before = told();
+            for turn in 0..LEASES * LEASE_MS / TURN_MS {
+                if let Some(nth) = turn.checked_rem(addresses) {
+                    let from = format!("udp/192.0.3.{}:7447", nth + 1);
+                    let frame = encode_frame_with_declare(
+                        turn % 100,
+                        fx::declare_envelope_decl_subscriber(fx::decl_subscriber(
+                            1,
+                            0,
+                            Some("demo/of-none"),
+                        )),
+                        true,
+                    );
+                    for member in 1..=count {
+                        hand_in_from(&network, member, &from, &frame);
+                    }
+                }
+                turns.turn();
+            }
+            let now = told();
+            let [asks, joins] = [now[0] - before[0], now[1] - before[1]];
+            let case = format!("{asks} asks, {joins} JOINs, {case}");
+            let most = if addresses == 0 {
+                0
+            } else {
+                (SOON + LEASES as usize) * if count == 1 { 1 } else { 2 }
+            };
+            assert!(asks <= most, "{case}");
+            assert!(joins <= most, "{case}");
+            assert!(asks >= most.min(SOON), "CONTROL: {case}");
+            for session in &members {
                 SessionDrive::close(&**session);
             }
         }
@@ -4485,12 +5008,12 @@ fn what_a_node_said_before_it_was_met_is_read_in_its_order() {
 /// it had, as zenoh-pico does at each declaration that names a key by a number it was not told
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `_Z_ERROR_RETURN(_Z_ERR_KEYEXPR_UNKNOWN);`), hears
 /// each value put and each query while it stands, and is answered each time it asks: what is said to it
-/// goes behind a JOIN, however lately the last left. The JOINs are no more than its openings; those of
-/// a member that says nothing lie [`JOIN_APART_MS`] apart but for the node's asks; and none leaves once
-/// the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each interval of
-/// a member that says nothing. Turned red by a message that takes no JOIN ahead
+/// goes behind a JOIN, however lately the last left. Each member's JOINs are no more than the node's
+/// openings and its asks, a silent member's too, each opening being at a new address; and none leaves
+/// once the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each
+/// interval of a member that says nothing. Turned red by a message that takes no JOIN ahead
 /// (`MulticastDispatcher::tells_owed_join`), by an answer kept for the JOIN's time
-/// (`DirectSink::answer_member`), or by a JOIN at once for each opening (`JoinDebt::owe`). Run under
+/// (`DirectSink::answer_member`), or by more JOINs than one for each opening and ask. Run under
 /// each seed of `SEEDS`.
 #[cfg(all(
     feature = "interest-answer",
@@ -4575,9 +5098,9 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
                 }
             }
             let said = [0, 1].map(|at| joins()[at] - before[at]);
-            let most = [if says { OPENINGS.into() } else { apart }, apart + asked];
+            let most = usize::from(OPENINGS) + asked;
             assert!(
-                said[0] <= most[0] && said[1] <= most[1],
+                said[0] <= most && said[1] <= most,
                 "{said:?}, says {says}, seed {seed:#x}"
             );
             assert!(said[1] >= apart / 2, "CONTROL: {said:?}, seed {seed:#x}");
@@ -4590,6 +5113,186 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         for session in &members {
             SessionDrive::close(&**session);
         }
+    });
+}
+
+/// Member `member`, whose group names keys by a list where `lists` says so, and which says no JOIN of
+/// its own while the test runs.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+fn open_naming(
+    turns: &Turns,
+    network: &Arc<Network>,
+    member: u8,
+    lists: bool,
+) -> EngineHold<WorldMember> {
+    use wz_session_core::policy::GroupKeyForm;
+    use wz_session_core::shared_key_ids::KeyIds;
+    let mut config = member_config(member, GROUP);
+    config.groups[0].profile.join_interval_ms = 60_000;
+    config.groups[0].profile.lease_ms = 240_000;
+    let mut policy = crate::engine::resolve_policy(&config);
+    let (form, ids) = if lists {
+        let ids = KeyIds::new([(1, "demo/listed")]).expect("a valid list");
+        (GroupKeyForm::Shared, crate::OpenKeyIds::shared(ids))
+    } else {
+        (GroupKeyForm::Whole, crate::OpenKeyIds::none())
+    };
+    policy
+        .select_group_key_form(form)
+        .expect("the test build's domain holds both");
+    turns
+        .open_holding_under(network, member, config, policy, ids)
+        .expect("the member joins")
+}
+
+/// The datagrams `session` sends the group by a put of `payload` on `demo/said`.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+fn datagrams_of_a_put(network: &Network, session: &WorldMember, payload: &[u8]) -> Vec<Vec<u8>> {
+    let options = wz_session_core::publish_options::PublishOptions::put()
+        .with_locality(wz_session_core::locality::Locality::Remote);
+    let before = network.datagrams.lock().unwrap().len();
+    session
+        .publish_on_wire_all("demo/said", &WireKey::literal(), payload, &options)
+        .expect("a put the group carries");
+    let datagrams = network.datagrams.lock().unwrap();
+    (datagrams[before..].iter())
+        .map(|(_, datagram)| datagram.clone())
+        .collect()
+}
+
+/// Whether a node that hears `datagram` and nothing before it takes the value in it: behind a JOIN that
+/// states the number of its frame.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+fn is_heard_alone(datagram: &[u8]) -> bool {
+    let Some((join, len)) = read_join(datagram) else {
+        return false;
+    };
+    let frame = parse_inbound_consuming(&datagram[len..]);
+    let Ok((InboundFrame::Frame { sn, .. }, _)) = frame else {
+        return false;
+    };
+    let mut puts = 0;
+    walk_datagram(datagram, |message| {
+        puts += usize::from(matches!(message, Some(NetworkMessage::Push(_))));
+    });
+    join.body.next_sn_reliable == sn && puts == 1
+}
+
+/// A node beside one that holds the group's list, which opens its transport anew over and over, hears
+/// each value a session that names keys by that list puts within [`JOIN_APART_MS`] of the JOIN that
+/// answered it, wherever between two of them its socket opened: each leaves in one datagram with a JOIN
+/// that states its number. A node that stood all the while hears each once, and so does a member of
+/// this engine. A value put later goes alone, whatever JOIN left meanwhile, and so does each of a session
+/// that holds no list. Turned red by a value that leaves apart from the JOIN ahead of it
+/// (`GroupTx::lays_join`), by a JOIN asked for meanwhile that keeps the values at it
+/// (`GroupTx::join_at_once`), or by a JOIN that states another number than its frame's. Run under each
+/// seed of `SEEDS`.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+#[test]
+fn a_value_put_behind_a_node_that_opened_anew_is_heard_wherever_its_socket_opens() {
+    use wz_session_core::sink::SampleRef;
+    /// How long after the node opened a value is put for certain within the time, or past it.
+    const WITHIN_MS: u64 = JOIN_APART_MS - 2 * TURN_MS;
+    each_seed(|seed| {
+        for lists in [true, false] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let opened = [1, 2].map(|member| open_naming(&turns, &network, member, lists));
+            let [says, hears] = &opened;
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            let any = wz_session_core::locality::Locality::Any;
+            hears
+                .declare_entity_on_wire(
+                    "demo/said",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(any, sink),
+                )
+                .expect("a session with ids left declares");
+            turns.for_ms(1_000);
+            let mut stood = Stock::opens(&network, false);
+            stood.at = 0;
+            let mut said = Vec::new();
+            let mut alone = |within: bool, what: &str| {
+                said.push(said.len() as u8);
+                let value = &said[said.len() - 1..];
+                let sent = datagrams_of_a_put(&network, says, value);
+                let is_heard = sent.iter().any(|datagram| is_heard_alone(datagram));
+                let goes_with_one = lists && within;
+                assert_eq!(
+                    is_heard, goes_with_one,
+                    "{what}, lists {lists}, seed {seed:#x}"
+                );
+                assert!(!sent.is_empty(), "CONTROL: it left, {what}, seed {seed:#x}");
+            };
+            alone(false, "before the node opened");
+            for opening in 0..4 {
+                let from = format!("udp/192.0.2.{STOCK}:{}", 10_000 + opening);
+                hand_in_from(&network, 1, &from, &beacon(STOCK));
+                // The session reads the JOIN, and the value, the first thing it says, takes its own ahead.
+                turns.turn_of(1, 0);
+                for _ in 0..WITHIN_MS / TURN_MS {
+                    alone(true, "while the node opens anew");
+                    turns.turn();
+                }
+                if opening == 2 {
+                    says.send_join_on_groups().expect("the group takes a JOIN");
+                }
+                turns.for_ms(4 * TURN_MS);
+                alone(false, "once the node stays");
+                turns.for_ms(JOIN_APART_MS);
+            }
+            turns.for_ms(200);
+            stood.reads(&network);
+            assert_eq!(stood.puts, said.len(), "a node that stood, seed {seed:#x}");
+            assert_eq!(*heard.lock().unwrap(), said, "a member, seed {seed:#x}");
+            for session in &opened {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// What a value takes of the group's link is the same while a node opens anew as before: one whose frame
+/// leaves no room for the JOIN goes alone, and one past a frame in as many fragments. Turned red by a
+/// JOIN that has the message behind it cut or lost (`PlaceState::push_behind`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "group-key-form", feature = "push"))]
+#[test]
+fn a_value_with_no_room_for_the_join_is_sent_as_it_was() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, Ordering::SeqCst);
+        let session = open_naming(&turns, &network, 1, true);
+        turns.for_ms(1_000);
+        let put = |len: usize| datagrams_of_a_put(&network, &session, &vec![0x5a; len]);
+        // The longest value whose frame is one datagram of the group.
+        let whole = (1_000..8_000).find(|len| put(len + 1).len() != 1);
+        let whole = whole.expect("a value past a datagram goes in fragments");
+        let lengths = [whole, whole - 1, whole + 1, 3 * whole];
+        let sent = || lengths.map(|len| put(len).iter().map(Vec::len).collect::<Vec<_>>());
+        let before = sent();
+        assert_eq!(before[0].len(), 1, "CONTROL: it fills one, seed {seed:#x}");
+        assert_eq!(
+            before[2].len(),
+            2,
+            "CONTROL: it goes in two, seed {seed:#x}"
+        );
+        let from = format!("udp/192.0.2.{STOCK}:10000");
+        hand_in_from(&network, 1, &from, &beacon(STOCK));
+        turns.turn_of(1, 0);
+        assert!(
+            put(100).iter().any(|datagram| is_heard_alone(datagram)),
+            "CONTROL: a shorter one goes with the JOIN, seed {seed:#x}"
+        );
+        assert_eq!(sent(), before, "seed {seed:#x}");
+        SessionDrive::close(&*session);
     });
 }
 

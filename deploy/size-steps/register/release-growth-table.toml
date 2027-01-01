@@ -1,0 +1,9 @@
+title = "the open table: fewer bodies for the settings it writes, reads and prints"
+design = "docs/size/steps/release-growth.md"
+section = "4"
+status = "not-started"
+families = ["open-close","text"]
+cases = ["*"]
+owner = "size-030"
+# Part R1 of the note. No estimate: the settings already have one list, and what still folds is unread.
+deletes = ["state_config","state_row","state_path","state_group","state_link","state_device","tell_row"]

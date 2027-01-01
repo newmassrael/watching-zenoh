@@ -3565,11 +3565,12 @@ mod tests {
     }
 
     /// Of what a member did not say again as its group was asked, a walk takes the subscribers and the
-    /// queryables whatever its answer said of its tokens, and of those the ones on a key it was asked for on
-    /// where it said such, every one where it said all, and none where nothing says that it did. The
-    /// CONTROLs are a token said again and another member's. Turned red by a mark that reads no key
-    /// (`RemoteDeclPeer::mark_asked`), or by a walk that takes what no ask was for
-    /// (`MemberRows::next_in`).
+    /// queryables on a key it was asked for on whatever its answer said of its tokens, and of those the ones
+    /// on such a key where it said such, every one where it said all, and none where nothing says that it
+    /// did. An entity on no key it was asked for on stands, but for one that was unheard before, as of a
+    /// member that began again. The CONTROLs are a token said again and another member's. Turned red by a
+    /// mark that reads no key or takes one back (`RemoteDeclPeer::mark_asked`), or by a walk that takes what
+    /// no ask was for (`MemberRows::next_in`).
     #[cfg(all(
         feature = "alloc",
         feature = "rx-control",
@@ -3585,10 +3586,50 @@ mod tests {
     ))]
     #[test]
     fn an_answer_lets_go_of_the_tokens_it_was_the_end_of_alone() {
+        use crate::declare::remote::{AsksKey, DeclKind};
         use crate::multicast_dispatch::TokensTold;
         use crate::multicast_member_scope::MemberRows;
         let token = |id, key| fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
         let id = |id: u64| (1 << 32) | id;
+        for (began_again, entities) in [
+            (
+                false,
+                &[("subscriber", id(1), 1), ("queryable", id(2), 1)][..],
+            ),
+            (
+                true,
+                &[
+                    ("subscriber", id(1), 1),
+                    ("subscriber", id(6), 1),
+                    ("queryable", id(2), 1),
+                ],
+            ),
+        ] {
+            let mut f = fixture(false);
+            for (id, key) in [(1, "home/sub"), (6, "home/@one/sub")] {
+                let declare = fx::stamped(fx::declare(fx::decl_subscriber(id, 0, Some(key))));
+                take_from_member(&mut f, 1, &declare);
+            }
+            for (id, key) in [(2, "home/ask"), (7, "home/ask/again")] {
+                let declare = fx::stamped(fx::declare(fx::decl_queryable(id, 0, Some(key))));
+                take_from_member(&mut f, 1, &declare);
+            }
+            let mut remote = f.peers.remote_mut();
+            if began_again {
+                remote.mark_unheard(AsksKey::new(&mut |_, _| true));
+            }
+            remote.mark_asked(AsksKey::new(&mut |kind, key| {
+                kind != DeclKind::Token && key.is_none_or(|key| !key.contains('@'))
+            }));
+            let again = fx::stamped(fx::declare(fx::decl_queryable(
+                7,
+                0,
+                Some("home/ask/again"),
+            )));
+            take_from_member(&mut f, 1, &again);
+            let gone = retract(&mut f, MemberRows::unheard_of(1, TokensTold::Unknown));
+            assert_eq!(gone, entities, "{began_again}");
+        }
         let entities = [("subscriber", id(1), 1), ("queryable", id(2), 1)];
         for (told, tokens) in [
             (TokensTold::Unknown, &[][..]),
@@ -3600,7 +3641,7 @@ mod tests {
         ] {
             let mut f = fixture(false);
             for declare in [
-                fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("@home/sub")))),
+                fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("home/sub")))),
                 fx::stamped(fx::declare(fx::decl_queryable(2, 0, Some("home/ask")))),
                 token(3, "home/alive"),
                 token(4, "home/@one/alive"),
@@ -3609,11 +3650,9 @@ mod tests {
                 take_from_member(&mut f, 1, &declare);
             }
             take_from_member(&mut f, 2, &token(3, "home/alive"));
-            f.peers
-                .remote_mut()
-                .mark_asked(crate::thin_call::Consult::new(&|key: &str| {
-                    !key.contains('@')
-                }));
+            f.peers.remote_mut().mark_asked(AsksKey::new(&mut |_, key| {
+                key.is_none_or(|key| !key.contains('@'))
+            }));
             take_from_member(&mut f, 1, &token(5, "home/again"));
             let gone = retract(&mut f, MemberRows::unheard_of(1, told));
             assert_eq!(gone, [&entities[..], tokens].concat(), "{told:?}");
