@@ -1897,6 +1897,10 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// Whether the records handed are retractions no member said (`DirectSink::retract_rows`), of one
     /// that left or that said again all it declares without them.
     left: bool,
+    /// Whether the frame being handed kept an Interest for its end to answer
+    /// (`DirectSink::answer_member`).
+    #[cfg(feature = "interest-answer")]
+    keeps: core::cell::Cell<bool>,
     /// The last entity id handed out as the records being handed came (`EventSink::came_after`).
     #[cfg(feature = "liveliness")]
     given: wz_session_core::wire_id::EntityId,
@@ -2118,6 +2122,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group: Some(GroupHold {
                 notes: super::group::GroupNotes::of(records.actions),
                 left: false,
+                #[cfg(feature = "interest-answer")]
+                keeps: core::cell::Cell::new(false),
                 #[cfg(feature = "liveliness")]
                 given: wz_session_core::wire_id::EntityId::MAX,
                 #[cfg(feature = "liveliness")]
@@ -4090,7 +4096,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if awaits || current && !once {
             let mut turn = self.engine.place_turn();
             let (key, mut session) = turn.split();
-            let mut waits = true;
+            let (mut waits, mut kept) = (true, false);
             let ahead = core::mem::take(&mut joins);
             let _lent = notes.read_row(
                 key,
@@ -4107,10 +4113,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                             return;
                         }
                         if held.0.hand().owe_member_ask(face, record) {
-                            waits = true;
+                            // With the others of its frame, whose asker takes one answer to them all
+                            // for as good as one to each.
+                            (waits, kept) = (true, !waits);
                             notes.keep_asked();
-                            notes.answers_kept(tx, false);
-                            answer_awaited(&mut held.0, notes, tx, true);
                         } else if !waits {
                             // Those that took the room are answered ahead of it.
                             notes.answers_kept(tx, true);
@@ -4131,6 +4137,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if !_lent {
                 self.leave_answer(record, ahead);
                 return false;
+            }
+            if kept {
+                group.keeps.set(true);
             }
             if waits {
                 return false;
@@ -5883,6 +5892,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "interest-answer", feature = "group"))]
         if super::replay::ANSWER_ONCE_ALLOWED {
             self.answer_put_off();
+        }
+        #[cfg(all(feature = "group", feature = "interest-answer"))]
+        if (self.group.as_ref()).is_some_and(|group| group.keeps.take()) {
+            self.answer_members_put_off();
         }
         // A walk that left a Query ends at it, so what ended the run of Pushes before it is a
         // record of their frame.

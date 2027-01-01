@@ -757,6 +757,61 @@ fn holds(crowd: Crowd, carried: &Carried) {
     assert_eq!(carried.values, members, "CONTROL: {crowd:?}: {carried:?}");
 }
 
+/// What a session asks its group for in one frame, as it does for the keys, the tokens and the rest as it
+/// joins, a member answers in one datagram, which ends each of those Interests. The CONTROL is a frame that
+/// asks for more than one thing. Turned red by an Interest answered as it is read
+/// (`DirectSink::answer_member`), ahead of the others of its frame. Run under each seed of `SEEDS`.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn what_one_frame_asks_is_answered_in_one_datagram() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, Ordering::SeqCst);
+        let members = open_members(&turns, &network, 1, 0, 600_000);
+        turns.for_ms(1_000);
+        let since = network.datagrams.lock().unwrap().len();
+        let asker = turns
+            .open(&network, 2, member_config(2, GROUP))
+            .expect("it joins");
+        let _heard = watch(&asker);
+        turns.for_ms(1_000);
+        let (mut asks, mut ends) = (Vec::new(), Vec::new());
+        for (from, datagram) in &network.datagrams.lock().unwrap()[since..] {
+            let mut ids = Vec::new();
+            walk_datagram(datagram, |message| match message {
+                Some(NetworkMessage::Interest(asked)) if *from == 2 && asked.c() => {
+                    ids.push(asked.interest_id);
+                }
+                Some(NetworkMessage::Declare(declare))
+                    if *from == 1
+                        && matches!(&declare.body, DeclareVariantIn::CodecZenohDeclFinal(_)) =>
+                {
+                    ids.extend(declare.interest_id.as_option().copied());
+                }
+                _ => {}
+            });
+            let all = if *from == 2 { &mut asks } else { &mut ends };
+            all.extend(Some(ids).filter(|ids| !ids.is_empty()));
+        }
+        assert!(
+            asks.iter().any(|ids| ids.len() > 1),
+            "CONTROL: {asks:?}, seed {seed:#x}"
+        );
+        for asked in &asks {
+            let of = |ids: &&Vec<u64>| ids.iter().any(|id| asked.contains(id));
+            let answers: Vec<_> = ends.iter().filter(of).collect();
+            assert!(
+                matches!(answers[..], [one] if asked.iter().all(|id| one.contains(id))),
+                "{asked:?} by {answers:?}, seed {seed:#x}"
+            );
+        }
+        for session in members.iter().chain([&asker]) {
+            SessionDrive::close(&**session);
+        }
+    });
+}
+
 /// Nodes that ask a group on and on, whatever the others ask, as a zenoh-pico peer does, are each
 /// answered by its end, and a member says what stands to those that ask at one time in two datagrams,
 /// to the first and to all the others. The CONTROL is each node's ends. Turned red by an answer that

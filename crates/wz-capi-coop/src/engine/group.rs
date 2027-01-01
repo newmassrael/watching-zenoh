@@ -8373,7 +8373,8 @@ impl<
 
     /// Keep the Interest of a member just owed (`Dispatch::owe_member_ask`) for the answer to all
     /// that wait, which are told what stands together: behind the JOIN a member met waits for, and
-    /// [`Self::answers_apart_ms`] from the last answer. So one that asks alone is answered at once.
+    /// [`Self::answers_apart_ms`] from the last answer. So one that asks alone is answered at the end of
+    /// its frame (`DirectSink::end_records`), with all that frame asks.
     #[cfg(feature = "interest-answer")]
     pub(super) fn keep_asked(&self) {
         self.await_join(AWAITS_ASKS);
