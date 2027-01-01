@@ -213,7 +213,7 @@ use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
 #[cfg(any(feature = "listen", feature = "group"))]
-use wz_runtime_coop::faces::CloseDrain;
+use wz_runtime_coop::faces::{CloseDrain, DrainRest, DrainTurn, OwingWaits};
 use wz_runtime_coop::faces::{
     FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent, WaitRows,
     DIAL_LOOK_MS,
@@ -8015,11 +8015,7 @@ impl<W: LinkWaits> LinkRooms<W> {
         } else {
             bound_us.min(wz_runtime_coop::session_drive::LOOK_US)
         };
-        #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
-        let found = passed_in_the_world(&self.waits, on, bound_us)
-            .unwrap_or_else(|| self.waits.wait_ready(on, bound_us) != 0);
-        #[cfg(not(all(test, feature = "std", feature = "app-transport", feature = "group")))]
-        let found = self.waits.wait_ready(on, bound_us) != 0;
+        let found = InStack(&self.waits).wait_ready(on, bound_us) != 0;
         let Some(mut rooms) = self.table() else {
             // The holder rings the others; the bell this wait took from them is rung again for them.
             self.ring_bell();
@@ -12549,6 +12545,69 @@ fn sleep_idle(us: u64) {
         return;
     }
     sleep_us(us);
+}
+
+/// The host's time in microseconds, where it tells one: what the rests of a close are counted by while
+/// the session's clock stands still (`RestClock`). In a simulated world that world's, which tells none
+/// but where a test moves it.
+fn host_us() -> Option<u64> {
+    #[cfg(all(test, feature = "std"))]
+    if let Some(told) = crate::tests::host_of_the_world() {
+        return told;
+    }
+    #[cfg(any(unix, windows))]
+    {
+        Some(wz_host_sync::monotonic_ns() / 1_000)
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
+}
+
+/// The waits of a session's stack as a thread that holds nothing of the session sleeps in them for what
+/// its links are owed: a send, and a close. In a simulated world those on the program's links are the
+/// world's (`passed_in_the_world`).
+#[cfg(any(
+    feature = "listen",
+    feature = "group",
+    wz_behind_waiters,
+    wz_window_waits
+))]
+pub(crate) struct InStack<'a, W: ?Sized>(pub(crate) &'a W);
+
+#[cfg(any(
+    feature = "listen",
+    feature = "group",
+    wz_behind_waiters,
+    wz_window_waits
+))]
+impl<W: LinkWaits + ?Sized> LinkWaits for InStack<'_, W> {
+    type Wake = W::Wake;
+
+    fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_us: u64) {
+        self.0.wait(on, timeout_us);
+    }
+
+    #[inline(always)]
+    fn wait_ready(
+        &self,
+        on: &mut [wz_runtime_coop::session_drive::LinkWait],
+        timeout_us: u64,
+    ) -> usize {
+        #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+        if let Some(came) = passed_in_the_world(self.0, on, timeout_us) {
+            return usize::from(came);
+        }
+        self.0.wait_ready(on, timeout_us)
+    }
+
+    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        self.0.wait_room(on, timeout_us)
+    }
+
+    #[inline(always)]
+    fn parks_for_room(&self, on: WaitOn, apart: bool) -> bool {
+        self.0.parks_for_room(on, apart)
+    }
 }
 
 /// A wait of `us` on `on` that names a link of the program's, made in a simulated world, whose clock
@@ -35417,7 +35476,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the writes before left of the close's wait for them, `left_us`: one that owes still once that is
     /// over is ended. How long, in microseconds, the links left owing and those whose peers are still to
     /// be read out are given for it, of what is left then.
+    // Out of line: the drain's clock lies in this frame, which is gone before the rows are closed.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn drain_links(&self, left_us: u64, wait: &mut direct::HoldersWait) -> u64 {
         // Links that linger for nothing are each held to a wait of their own, where the close has time.
         let left_us = if wz_session_core::caps::LINK_CLOSE_LINGER_US == 0 {
@@ -35431,48 +35492,75 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_silences(wait);
         let mut sleep = sleep_us;
         let drain = CloseDrain {
-            waits: self.rooms.waits(),
+            waits: &InStack(self.rooms.waits()),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
-            clock: wz_runtime_coop::session_drive::CloseClock::begun_at(self.due.now_us()),
+            clock: wz_runtime_coop::session_drive::RestClock::begun_at(self.due.now_us(), host_us),
         };
         let mut spent_us = 0;
-        let read_us = wz_runtime_coop::faces::drain_closes(drain, |clock, on| {
+        let read_us = wz_runtime_coop::faces::drain_closes(drain, |clock, on, rest| {
             let now = clock.at(self.due.now_us());
             spent_us = now;
-            let turn = {
-                #[cfg(all(wz_send_lock, wz_in_place))]
-                let _send = self.send_held();
-                let Some(held) = self.lock_by(wait) else {
-                    // Left to the thread that holds the session, with the rest of the close.
-                    return wz_runtime_coop::faces::DrainTurn::Drained { read_us: 1 };
-                };
-                let core = &held.0;
-                core.engine.transport.links.close_turn(
-                    &core.faces,
-                    now,
-                    on,
-                    // The room of a link the program carries comes of the program's own calls after
-                    // this one, where its steps drive the session: its close offers it what it holds
-                    // once.
-                    |by_the_program| now >= left_us || (by_the_program && self.program_drives()),
-                    #[cfg(wz_reads_out_beside)]
-                    &LeftToSteps(&self.reading_out),
-                    #[cfg(not(wz_reads_out_beside))]
-                    &wz_runtime_coop::faces::WaitsForEach,
-                )
-            };
-            if matches!(turn, wz_runtime_coop::faces::DrainTurn::Owes { .. }) {
-                #[cfg(all(test, feature = "std"))]
-                self.takes.drain_waits.fetch_add(1, Ordering::Relaxed);
-                self.read_out_beside_the_drain(now, wait);
+            let turn = self.turn_closes(now, left_us, wait, on, rest);
+            if !matches!(turn, DrainTurn::Owes { .. }) {
+                return turn;
             }
-            turn
+            #[cfg(all(test, feature = "std"))]
+            self.takes.drain_waits.fetch_add(1, Ordering::Relaxed);
+            // The peers are read ahead of the turn whose waits the drain sleeps in: a read may end a
+            // link, and say when its peer spoke.
+            let hears = self.read_out_beside_the_drain(now, wait);
+            on.clear();
+            *rest = DrainRest::of(hears, hears || !cfg!(feature = "threads"));
+            // A session of this thread that stands closed beside this one is read by its turns alone.
+            #[cfg(wz_reads_out_beside)]
+            if wz_runtime_coop::reading_out::any() {
+                rest.look();
+            }
+            match self.turn_closes(now, left_us, wait, on, rest) {
+                DrainTurn::Owes { left_us: first } => DrainTurn::Owes {
+                    left_us: first.min(left_us.saturating_sub(now)),
+                },
+                drained => drained,
+            }
         });
         if read_us == 0 {
             return 0;
         }
         // Naught would leave each link a due of its own.
         read_us.min(left_us.saturating_sub(spent_us)).max(1)
+    }
+
+    /// One turn of the closes of the session's links at `now` of the drain that ends after `left_us`,
+    /// under the session's lock: what the links wait for is left in `on`.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn turn_closes(
+        &self,
+        now: u64,
+        left_us: u64,
+        wait: &mut direct::HoldersWait,
+        on: &mut OwingWaits,
+        rest: &mut DrainRest,
+    ) -> DrainTurn {
+        #[cfg(all(wz_send_lock, wz_in_place))]
+        let _send = self.send_held();
+        let Some(held) = self.lock_by(wait) else {
+            // Left to the thread that holds the session, with the rest of the close.
+            return DrainTurn::Drained { read_us: 1 };
+        };
+        let core = &held.0;
+        core.engine.transport.links.close_turn(
+            &core.faces,
+            now,
+            on,
+            rest,
+            // The room of a link the program carries comes of the program's own calls after this
+            // one, where its steps drive the session: its close offers it what it holds once.
+            |by_the_program| now >= left_us || (by_the_program && self.program_drives()),
+            #[cfg(wz_reads_out_beside)]
+            &LeftToSteps(&self.reading_out),
+            #[cfg(not(wz_reads_out_beside))]
+            &wz_runtime_coop::faces::WaitsForEach,
+        )
     }
 
     /// Whether the session's close released it (`Standing::RELEASED`): its links' closes written and
