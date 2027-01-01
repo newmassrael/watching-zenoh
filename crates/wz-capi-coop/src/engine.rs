@@ -34053,8 +34053,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
-        // On one thread a close after this one, one from a callback let go of below among them, has
-        // no call to wait for, and what this one leaves is a read's, whose frame lies below it.
+        // On one thread a close after this one has no call to wait for, and what this one leaves is a
+        // read's, whose frame lies below it.
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::OVER);
         // The sends that waited in their links beside this close had their part of its time.

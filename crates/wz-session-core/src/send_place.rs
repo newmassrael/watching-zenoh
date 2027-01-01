@@ -2215,8 +2215,8 @@ impl PlaceState {
             return Batched::Done;
         }
         let ahead = own == 0 || self.holds_beside(own);
-        // One offer in the loop: a lender whose offer finds the socket full only where the batch is
-        // kept (a link's) has the offer inlined here, and the wait compiled out with it.
+        // One offer in the loop, inlined here for a lender that has one offer. The wait is entered
+        // where the lender's plain offer may find the socket full, or the batch is one it keeps.
         let offered = loop {
             let waits_again = until.wait_us != 0 && !io.wire.offers_wait();
             let may_keep = ahead && (!until.gives_up || waits_again);
