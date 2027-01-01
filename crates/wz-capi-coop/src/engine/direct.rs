@@ -24091,6 +24091,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that fills a link of its answers waits for, however many of them its buffers take first.
     #[cfg(all(
         test,
+        feature = "std",
         wz_owes_answers,
         any(all(feature = "grow-with-peers", not(wz_one_lock)), feature = "push")
     ))]
@@ -30923,6 +30924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place of the thread whose own wait it stands in.
     #[cfg(all(
         test,
+        feature = "std",
         wz_reads_on,
         feature = "listen",
         feature = "push",
