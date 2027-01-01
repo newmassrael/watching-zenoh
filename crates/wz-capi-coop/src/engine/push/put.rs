@@ -432,16 +432,17 @@ impl<'a> PutOn<'a> {
     /// The record of this put, which its take decided to send on `key` from `facts` to the faces
     /// `matching` asks (`Session::put_match`): `planned` the
     /// plan that names its key while it stands, and `plans` whether it plans its way
-    /// (`Session::decide_put`).
+    /// (`Session::decide_put`). It is made in `record`, where every leg reads it.
     #[inline(always)]
-    pub(in crate::engine) fn decided(
+    pub(in crate::engine) fn decided<'t>(
         &self,
+        record: &'t mut Option<Publication<'a>>,
         key: PutKey<'a>,
         matching: Option<FilterMatch<'a>>,
         facts: PutFacts<'a>,
         planned: Option<wz_session_core::session_tables::PlannedPut<'a>>,
         plans: bool,
-    ) -> Decided<'a> {
+    ) -> Decided<'a, 't> {
         let (kind, meta, send) = match facts {
             // A plain put carries its QoS and, of a publication's, what its body brings, and rides
             // as its facts say, whether its plan writes it or its key is named.
@@ -471,7 +472,7 @@ impl<'a> PutOn<'a> {
             )),
         };
         Decided {
-            put: Publication {
+            put: record.insert(Publication {
                 keyexpr: key.keyexpr,
                 wire: key.wire,
                 body: PutBody {
@@ -483,7 +484,7 @@ impl<'a> PutOn<'a> {
                     #[cfg(not(wz_face_places))]
                     reach,
                 },
-            },
+            }),
             #[cfg(not(wz_prepared_puts))]
             planned,
             plans,
@@ -629,14 +630,14 @@ impl<'p> Asked<'p> {
 }
 
 /// How the leg of a put that holds the session sends it (`Session::decide_put`).
-// A value of one put's decision, made and read on the sender's stack: the sent variant carries
-// the put's record, the other an answer, and clippy weighs that as a large difference.
+// A value of one put's decision, made and read on the sender's stack: clippy weighs what the sent
+// variant says of the put's reach as a large difference from an answer.
 // Boxing the sent variant would take the heap once per put, which the engine's sends never do.
 #[allow(clippy::large_enum_variant)]
-pub(in crate::engine) enum PutGoes<'r> {
+pub(in crate::engine) enum PutGoes<'r, 't> {
     /// Sent, as [`Decided`] says: its record made once, whichever way the put rides and whatever
     /// names its key.
-    Sent(Decided<'r>),
+    Sent(Decided<'r, 't>),
     /// Not sent, and answered so; a plain put whose destination admits no peer is answered as
     /// sent, to none.
     Unsent(Answer<'r>),
@@ -644,8 +645,10 @@ pub(in crate::engine) enum PutGoes<'r> {
 
 /// A put the leg that holds the session sends (`PutGoes::Sent`): its one record, which every leg
 /// borrows, and the two facts of the decision no leg reads.
-pub(in crate::engine) struct Decided<'r> {
-    pub(in crate::engine) put: Publication<'r>,
+pub(in crate::engine) struct Decided<'r, 't> {
+    /// The record, a put's largest value: made in the frame its legs are sent from (`'t`), and moved
+    /// nowhere from there.
+    pub(in crate::engine) put: &'t mut Publication<'r>,
     /// The plan the put is written from while it stands: its key as the plan names it, no link
     /// asked again. `None` for a put whose key is named in the session's tables; a build that
     /// keeps the put itself (`HeldPuts`) reads no plan.
@@ -661,19 +664,17 @@ pub(in crate::engine) struct Decided<'r> {
 }
 
 /// What the take of a put whose legs are each sent apart leaves to be done once the session is let
-/// go of (`Session::take_put`): all its sends need, and nothing it was decided in. The faces and the
-/// groups it goes to are read in the sender's frame (`'t`), and this names them there.
-// Made and read once on the sender's stack, as `PutGoes` is.
+/// go of (`Session::take_put`): all its sends need, and nothing it was decided in. Its record, and the
+/// faces and the groups it goes to, lie in the sender's frame (`'t`), and this names them there.
 #[cfg(wz_face_places)]
-#[allow(clippy::large_enum_variant)]
 enum LeftToSend<'p, 't> {
     /// Nothing: the put is answered so.
     Settled(Option<Answer<'p>>, Result<usize, FanoutError>),
     /// The put's sends to the groups' rows alone, those named or every one.
     #[cfg(feature = "group")]
-    ToGroups(Publication<'p>, Option<&'t filter_scope::GroupPlaces>),
+    ToGroups(&'t Publication<'p>, Option<&'t filter_scope::GroupPlaces>),
     /// The put's legs to its faces, and to the groups beside them.
-    ToFaces(Publication<'p>, FacesToSend<'p, 't>),
+    ToFaces(&'t Publication<'p>, FacesToSend<'p, 't>),
 }
 
 /// Where a put that goes to faces goes, as its take read it ([`LeftToSend::ToFaces`]).
@@ -1867,7 +1868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         core: &EngineState<L, C, Abi>,
         put: &PutOn<'_>,
-        goes: &mut PutGoes<'_>,
+        goes: &mut PutGoes<'_, '_>,
     ) {
         let Some(ways) = core.engine.two_ways.as_deref() else {
             return;
@@ -2961,6 +2962,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return self.closed_answer();
         };
+        let mut record = None;
         // Held until the answer is returned, as the take it was decided under.
         let goes = fresh.decide(|state| {
             #[cfg(feature = "router")]
@@ -2970,6 +2972,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                &mut record,
                 to_links,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
@@ -3144,10 +3147,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(), Ok(0));
             };
+            let mut record = None;
             let goes = fresh.decide(|state| {
                 Self::decide_put(
                     state,
                     put,
+                    &mut record,
                     remote,
                     #[cfg(feature = "publish-targets")]
                     self.own_node(),
@@ -3470,6 +3475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
+        let mut record = None;
         #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
         let mut goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
@@ -3480,6 +3486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                &mut record,
                 true,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
@@ -4272,12 +4279,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
         #[cfg(feature = "router")] routed: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+        let mut record = None;
         let mut reached = DroppedOn::none(0);
         #[cfg(feature = "group")]
         let mut groups_to = None;
         let taken = self.take_put(
             put,
             droppable,
+            &mut record,
             &mut reached,
             #[cfg(feature = "group")]
             &mut groups_to,
@@ -4376,6 +4385,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: &PutOn<'p>,
         droppable: bool,
+        record: &'t mut Option<Publication<'p>>,
         reached: &'t mut DroppedOn,
         #[cfg(feature = "group")] groups_at: &'t mut Option<filter_scope::GroupPlaces>,
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
@@ -4429,7 +4439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
-        let mut goes = fresh.decide(|state| {
+        let mut goes = fresh.decide(move |state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -4445,6 +4455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                record,
                 to_links,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
@@ -4455,9 +4466,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if joins_groups && faces_awake {
             self.number_both_ways(&core.0, put, &mut goes);
         }
-        let decided = match goes {
+        // The put's reach is kept beside its record, not in it: the take that decides the put reads
+        // the faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are
+        // read under the same take.
+        let (record, plans, reach): (&'t Publication<'p>, _, _) = match goes {
             PutGoes::Unsent(answer) => return LeftToSend::Settled(Some(answer), Ok(0)),
-            PutGoes::Sent(decided) => decided,
+            PutGoes::Sent(Decided {
+                put,
+                plans,
+                ref reach,
+            }) => (put, plans, reach),
         };
         // Named in the session's tables only for a face's leg (`Self::named_of`), a plain put is
         // counted for the tests.
@@ -4465,21 +4483,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) && faces_awake {
             self.takes.namings.fetch_add(1, Ordering::Relaxed);
         }
-        // The put's reach is kept beside its record, not in it: the take that decides the put reads
-        // the faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are
-        // read under the same take.
-        let Decided {
-            put: record,
-            plans,
-            reach,
-        } = decided;
         let keyexpr = record.keyexpr;
         // A session whose faces all rest sends the put to its groups' rows alone, after the take
         // that decided it, its key named nowhere in the session's tables. An empty key is no
         // group's: a plain put is left to the general publish, which refuses it on every leg alike,
         // and a put by options is refused here.
         #[cfg(feature = "group")]
-        let groups_to = core.0.groups_reached(&reach);
+        let groups_to = core.0.groups_reached(reach);
         #[cfg(feature = "group")]
         if !(faces_awake || put.by.reaches_all_or_none()) {
             if keyexpr.is_empty() {
@@ -4504,7 +4514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A bare put this take sends to every group is kept for the puts after it, which send
             // it with nothing taken.
             if groups_to.is_none() {
-                self.keep_group_put(&core.0, put, &record);
+                self.keep_group_put(&core.0, put, record);
             }
             #[cfg(wz_write_reports)]
             if let Some(report) = report {
@@ -4514,13 +4524,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return LeftToSend::ToGroups(record, groups_at.as_ref());
         }
         // An empty key names nothing a link carries.
-        let Some(named) = Self::named_of(&core.0, &record, &reach) else {
+        let Some(named) = Self::named_of(&core.0, record, reach) else {
             return LeftToSend::Settled(
                 Some(Answer::Through(keyexpr)),
                 Err(FanoutError::ExceedsCapacity),
             );
         };
-        *reached = self.faces_reached(&core.0, &reach);
+        *reached = self.faces_reached(&core.0, reach);
         let goes_to_all = self.goes_to(&core.0, put, reached);
         #[cfg(wz_write_reports)]
         if let Some(report) = report {
@@ -4556,7 +4566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let kept_for = whole.as_ref().unwrap_or(reached);
             #[cfg(not(wz_kept_lists))]
             let kept_for = &*reached;
-            self.keep_plan(&core.0, put, &record, named, kept_for, deciding);
+            self.keep_plan(&core.0, put, record, named, kept_for, deciding);
         }
         #[cfg(feature = "group")]
         {
@@ -4916,6 +4926,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (Some(self.closed_answer()), Ok(0));
         };
+        let mut record = None;
         #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
         let mut goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
@@ -4925,6 +4936,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::decide_put(
                 state,
                 put,
+                &mut record,
                 remote,
                 #[cfg(feature = "publish-targets")]
                 self.own_node(),
@@ -9140,7 +9152,15 @@ mod put_record_tests {
         opts.attachment = Some(b"at");
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Options(&opts));
-        let decided = put.decided(key(), None, PutFacts::Options(&opts), None, false);
+        let mut record = None;
+        let decided = put.decided(
+            &mut record,
+            key(),
+            None,
+            PutFacts::Options(&opts),
+            None,
+            false,
+        );
         let body = &decided.put.body;
         let meta = opts.push_metadata();
         assert_eq!(body.kind, SampleKind::Del);
@@ -9175,7 +9195,15 @@ mod put_record_tests {
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));
-        let decided = put.decided(key(), None, PutFacts::Plain(params), None, true);
+        let mut record = None;
+        let decided = put.decided(
+            &mut record,
+            key(),
+            None,
+            PutFacts::Plain(params),
+            None,
+            true,
+        );
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Put);
         assert_eq!(body.meta.qos, params.qos);
@@ -9219,7 +9247,15 @@ mod put_record_tests {
             ..WriteOwn::NONE
         };
         let put = put_on(&wire, PutBy::Bare(&facts, own));
-        let decided = put.decided(key(), None, PutFacts::Plain(params), None, true);
+        let mut record = None;
+        let decided = put.decided(
+            &mut record,
+            key(),
+            None,
+            PutFacts::Plain(params),
+            None,
+            true,
+        );
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Del);
         assert_eq!(body.meta.qos, params.qos);
