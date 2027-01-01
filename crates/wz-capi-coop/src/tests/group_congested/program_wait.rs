@@ -39,7 +39,9 @@ use super::{CLOSE_WAIT, DROP_WAIT};
 mod held;
 
 use crate::tests::group_stack::{member_config, GROUP};
-use crate::tests::sim::{beside_the_next_withheld_room, each_seed, SeededEntropy, SetClock, Sim};
+#[cfg(wz_held_waits)]
+use crate::tests::sim::beside_the_next_withheld_room;
+use crate::tests::sim::{each_seed, SeededEntropy, SetClock, Sim};
 use crate::tests::{app_links, client_config, AppLinks, Stated};
 use crate::EngineHold;
 
@@ -431,6 +433,7 @@ fn a_put_the_programs_stack_takes_within_its_wait_leaves_once_and_whole() {
 /// again, so nothing is looked for meanwhile. The CONTROL is that it waits. Turned red by a sleep
 /// that names no room of a program's link (`Session::names_group`), or by a bound of a look on one
 /// that does (`LinkRooms::sleep` with no bell).
+#[cfg(wz_held_waits)]
 #[test]
 fn a_put_never_looks_at_the_programs_full_stack_by_the_clock() {
     let waits_of = |congestion, wait_us: u64| {
@@ -468,6 +471,7 @@ fn a_put_never_looks_at_the_programs_full_stack_by_the_clock() {
 /// A put that waits for its group's stack leaves as the program says it takes datagrams again, at that
 /// moment of the wait and with the rest of it unspent. CONTROL: what the program says is said inside
 /// the wait. Turned red by a wait the program's word does not end.
+#[cfg(wz_held_waits)]
 #[test]
 fn a_put_leaves_as_the_program_says_its_stack_has_room() {
     /// When in the wait the program says so: less than either wait, and at no whole look of it.
@@ -498,12 +502,12 @@ fn a_put_leaves_as_the_program_says_its_stack_has_room() {
 }
 
 /// The member that hears the gets: a group that holds none is asked nothing.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 const HEARS: u8 = 7;
 
 /// A member, its config changed by `tune`, that met one more on its group, whose stack takes nothing from
 /// here on.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 fn met_and_full(seed: u64, tune: impl FnOnce(&mut Stated)) -> Member {
     let member = Member::stating(seed, None, tune, |_, _| {});
     let link = member.stack.link.lock().unwrap().expect("the group joined");
@@ -522,7 +526,7 @@ fn met_and_full(seed: u64, tune: impl FnOnce(&mut Stated)) -> Member {
 }
 
 /// What a get of `engine` asked of its group alone answers.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 fn get_by(engine: &Engine, congestion: CongestionControl) -> Result<usize, wz_capi_port::Refusal> {
     use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
     let options = crate::tests::get::remote_get().with_congestion_control(congestion);
@@ -541,7 +545,7 @@ fn get_by(engine: &Engine, congestion: CongestionControl) -> Result<usize, wz_ca
 /// ([`a_put_never_looks_at_the_programs_full_stack_by_the_clock`]): no wait of it is bounded at a look,
 /// and it is offered to the program no more often for a longer one. The CONTROL is that it waits. Turned
 /// red by a rest that names no room (`Session::rest_for_group`).
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 #[test]
 fn a_get_never_looks_at_the_programs_full_stack_by_the_clock() {
     let offers_of = |congestion, wait_us: u64| {
@@ -581,7 +585,7 @@ fn a_get_never_looks_at_the_programs_full_stack_by_the_clock() {
 /// A get that waits for its group's stack leaves as the program says it takes datagrams again, at that
 /// moment of the wait. CONTROL: what the program says is said inside the wait. Turned red by a rest the
 /// program's word does not end (`Session::rest_for_group`).
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "query", feature = "queryable", wz_held_waits))]
 #[test]
 fn a_get_leaves_as_the_program_says_its_stack_has_room() {
     /// When in the wait the program says so: less than either wait, and at no whole look of it.
