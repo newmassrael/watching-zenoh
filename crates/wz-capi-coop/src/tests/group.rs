@@ -2960,8 +2960,9 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 
 /// A put laid for a group whose place another thread holds, and whose join ends before that thread lets go,
 /// is counted lost once and heard by nobody, on the join made after it neither. The CONTROL is the put
-/// answered as sent. Turned red by a join let go of with what is laid for it uncounted (`let_go_laid`), or
-/// by one whose puts the next join sends (`GroupTx::send_laid`).
+/// answered as sent. The log's line of what never left counts the put's bytes with it. Turned red by a join
+/// let go of with what is laid for it uncounted (`let_go_laid`), by one that counts its messages and no byte
+/// of them (`retire_laid`), or by one whose puts the next join sends (`GroupTx::send_laid`).
 #[cfg(all(
     wz_lays_on_groups,
     not(wz_put_marks),
@@ -2972,8 +2973,11 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 ))]
 #[test]
 fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
+    use super::warnings;
     use wz_session_core::qos::CongestionControl;
 
+    warnings::keep();
+    drop(warnings::take_of_links());
     let network = Arc::new(Network::default());
     let member = quiet_member(&network);
     let engine: &Engine = &member;
@@ -2995,8 +2999,22 @@ fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
             })
             .expect("the group's row holds its send part");
     });
-    SessionDrive::start_read_task(engine).expect("the read task starts");
-    until("the group to be joined again", || network.joins_of(1) == 2);
+    // Stepped here, as the log's line is kept for the thread that says it.
+    until("the group to be joined again", || {
+        let _ = SessionDrive::step_once(engine, 0);
+        network.joins_of(1) == 2
+    });
+    let told = warnings::take_of_links();
+    let never_left = told.iter().find_map(|line| {
+        let (bytes, _) = line
+            .strip_prefix("1 messages of ")?
+            .split_once(" bytes, ")?;
+        bytes.parse::<usize>().ok()
+    });
+    assert!(
+        never_left.is_some_and(|bytes| bytes > b"laid-for-the-join".len()),
+        "{told:?}"
+    );
     put(engine, "demo/group/after", b"for-the-next-join");
     let heard = |payload: &[u8]| {
         let sent = network.datagrams.lock().unwrap();

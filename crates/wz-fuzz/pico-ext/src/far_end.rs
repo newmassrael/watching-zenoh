@@ -631,6 +631,7 @@ impl FarEnd {
                 declarations.as_mut_ptr()
             },
             count: declarations.len(),
+            report: core::ptr::null_mut(),
             on_failure: ZEXT_CLOSE_CONTINUE,
             pending: ZEXT_CLOSE_PENDING_END,
             timeout_ms: 0,

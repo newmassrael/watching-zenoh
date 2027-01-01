@@ -60,9 +60,6 @@ pub const WAKE_KEY: usize = usize::MAX;
 /// slot's address) and which no dequeue hands out.
 const TIMER_KEY: usize = usize::MAX - 1;
 
-/// The key of the bell's packet (`posted::Port`), which no socket's key is.
-pub const BELL_KEY: usize = usize::MAX - 2;
-
 /// How far from the instant a dequeue is to end at the timer may already be armed for and be left
 /// as it is: the half millisecond a timer of high resolution rings late by on the hosts measured,
 /// so a wait made again for the same due (a reader woken by input) arms nothing.
@@ -130,14 +127,88 @@ pub enum InPlace {
     Queued,
 }
 
+/// A kernel object of this module's, closed as it drops; null for one not made.
+pub(super) struct Object(pub(super) HANDLE);
+
+impl Drop for Object {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: a handle this module made, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// A packet an object's signal queues to a port, once for each time it is tied: Win32 has no call that
+/// ties an object to a port, so it is the I/O manager's.
+pub(super) struct WaitPacket(Object);
+
+impl WaitPacket {
+    /// A packet tied to nothing: the I/O manager's status where it makes none.
+    pub(super) fn new() -> Result<Self, u32> {
+        let mut made = Self(Object(core::ptr::null_mut()));
+        // SAFETY: a live handle the call writes; no attributes are named.
+        let status = unsafe { create_wait_packet(&mut made.0 .0, GENERIC_ALL, core::ptr::null()) };
+        if status < 0 {
+            return Err(status as u32);
+        }
+        Ok(made)
+    }
+
+    /// Have the signal of `object` queue the packet to `port` under `key`, at once where it is
+    /// signalled already: whether it is, `None` where the system refuses. `mark` is what the packet's
+    /// entry names in place of an operation. Made with no tie standing.
+    pub(super) fn tie(
+        &self,
+        port: &CompletionPort,
+        object: HANDLE,
+        key: usize,
+        mark: usize,
+    ) -> Option<bool> {
+        let mut signalled = 0u8;
+        // SAFETY: the packet, the port and the object are live for the call, and `signalled` is a live
+        // local it writes; the key and the mark are values the system hands back.
+        let tied = unsafe {
+            associate_wait_packet(
+                self.0 .0,
+                port.port.0,
+                object,
+                core::ptr::without_provenance_mut::<c_void>(key),
+                core::ptr::without_provenance_mut::<c_void>(mark),
+                STATUS_SUCCESS,
+                0,
+                &mut signalled,
+            )
+        };
+        (tied >= 0).then_some(signalled != 0)
+    }
+
+    /// Tie it to nothing, and take it off its port where it is queued: whether it is tied to nothing
+    /// now.
+    fn untie(&self) -> bool {
+        // SAFETY: the packet is live.
+        let cancelled = unsafe { cancel_wait_packet(self.0 .0, 1) };
+        cancelled == STATUS_SUCCESS || cancelled == STATUS_CANCELLED
+    }
+}
+
+impl Drop for WaitPacket {
+    fn drop(&mut self) {
+        if !self.0 .0.is_null() {
+            self.untie();
+        }
+    }
+}
+
 /// An I/O completion port: the one wait of a read task, over every socket associated with it and the
 /// wakes posted to it, and the timer that ends a dequeue at its instant.
 pub struct CompletionPort {
-    port: HANDLE,
+    /// The packet the timer's ring queues to the port while it is tied. Dropped first, then the timer
+    /// it is tied to.
+    packet: WaitPacket,
     /// A timer of high resolution, whose ring queues [`TIMER_KEY`] through `packet`.
-    timer: HANDLE,
-    /// The packet the timer's ring queues to the port while it is associated.
-    packet: HANDLE,
+    timer: Object,
+    port: Object,
     /// The instant on the host's monotonic clock the timer is armed for, [`UNARMED`] for none:
     /// read and written by the one thread that dequeues at a time.
     armed_for: AtomicU64,
@@ -164,54 +235,46 @@ impl CompletionPort {
     /// where it made no packet.
     pub fn new() -> Result<Self, u32> {
         // SAFETY: no file and no port are named; the call makes a port.
-        let port = unsafe {
+        let port = Object(unsafe {
             CreateIoCompletionPort(
                 INVALID_HANDLE_VALUE,
                 core::ptr::null_mut(),
                 0,
                 RUNNING_THREADS,
             )
-        };
-        if port.is_null() {
+        });
+        if port.0.is_null() {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
         }
-        // Whatever is made from here on is closed by the drop of what is returned or refused, a
-        // handle not made being null.
-        let mut made = Self {
-            port,
-            timer: core::ptr::null_mut(),
-            packet: core::ptr::null_mut(),
-            armed_for: AtomicU64::new(UNARMED),
-        };
         // SAFETY: no attributes and no name; a refusal is a null handle.
-        made.timer = unsafe {
+        let timer = Object(unsafe {
             CreateWaitableTimerExW(
                 core::ptr::null(),
                 core::ptr::null(),
                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                 TIMER_ALL_ACCESS,
             )
-        };
-        if made.timer.is_null() {
+        });
+        if timer.0.is_null() {
             // SAFETY: reads the calling thread's own error slot, before the drop closes the port.
             return Err(unsafe { GetLastError() });
         }
-        // SAFETY: `packet` is a live handle the call writes; no attributes are named.
-        let status =
-            unsafe { create_wait_packet(&mut made.packet, GENERIC_ALL, core::ptr::null()) };
-        if status < 0 {
-            return Err(status as u32);
-        }
+        let made = Self {
+            packet: WaitPacket::new()?,
+            timer,
+            port,
+            armed_for: AtomicU64::new(UNARMED),
+        };
         // Told as a socket's opening is (`super::open_socket`): a socket's handle and these are of
         // one table, whose closed values the system gives again, so a close of a value is read
         // off these records whatever it was made as.
         wz_session_core::diag_debug!(
             target: wz_session_core::diag::LINK_TARGET,
             "a port {:p} made with timer {:p} and packet {:p} on thread {}",
-            made.port,
-            made.timer,
-            made.packet,
+            made.port.0,
+            made.timer.0,
+            made.packet.0 .0,
             super::thread_id()
         );
         Ok(made)
@@ -231,7 +294,7 @@ impl CompletionPort {
         skip: bool,
     ) -> Result<InPlace, u32> {
         // SAFETY: a socket is a kernel handle the call takes by value, and the port is live.
-        let joined = unsafe { CreateIoCompletionPort(socket as HANDLE, self.port, key, 0) };
+        let joined = unsafe { CreateIoCompletionPort(socket as HANDLE, self.port.0, key, 0) };
         if joined.is_null() {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
@@ -253,7 +316,7 @@ impl CompletionPort {
     #[cfg(feature = "owner-ports")]
     pub fn take_over(&self, socket: ws::SOCKET, key: usize, was: InPlace) -> Result<InPlace, i32> {
         let moved = FILE_COMPLETION_INFORMATION {
-            Port: self.port,
+            Port: self.port.0,
             Key: key as *mut core::ffi::c_void,
         };
         let mut status = IO_STATUS_BLOCK::default();
@@ -284,7 +347,7 @@ impl CompletionPort {
     /// takes it as a completion of that key. `false` when the system refuses the packet.
     pub fn post(&self, key: usize) -> bool {
         // SAFETY: a packet with no `OVERLAPPED`, posted to a live port.
-        unsafe { PostQueuedCompletionStatus(self.port, 0, key, core::ptr::null()) != 0 }
+        unsafe { PostQueuedCompletionStatus(self.port.0, 0, key, core::ptr::null()) != 0 }
     }
 
     /// Take every completion and wake that is ready, up to the length of `into`, in one call,
@@ -306,7 +369,7 @@ impl CompletionPort {
         // SAFETY: `into` is live and writable for `asked` entries, and `removed` is a live `u32`
         // the call writes.
         let taken = unsafe {
-            GetQueuedCompletionStatusEx(self.port, room, asked, &mut removed, timeout_ms, 0)
+            GetQueuedCompletionStatusEx(self.port.0, room, asked, &mut removed, timeout_ms, 0)
         };
         if taken == 0 {
             return &[];
@@ -362,10 +425,7 @@ impl CompletionPort {
             return false;
         }
         self.armed_for.store(UNARMED, Ordering::Relaxed);
-        // SAFETY: the port's own packet; a packet queued for an association before is taken off
-        // the port with it.
-        let cancelled = unsafe { cancel_wait_packet(self.packet, 1) };
-        if cancelled != STATUS_SUCCESS && cancelled != STATUS_CANCELLED {
+        if !self.packet.untie() {
             return false;
         }
         // Hundreds of nanoseconds, below zero for a time from now, rounded up so it never rings
@@ -374,32 +434,17 @@ impl CompletionPort {
         #[cfg(test)]
         ARMED.with(|armed| armed.borrow_mut().push(due.unsigned_abs()));
         // SAFETY: the port's own timer, and `due` a live local; no routine is queued.
-        if unsafe { SetWaitableTimer(self.timer, &due, 0, None, core::ptr::null(), 0) } == 0 {
+        if unsafe { SetWaitableTimer(self.timer.0, &due, 0, None, core::ptr::null(), 0) } == 0 {
             return false;
         }
-        let mut rang = 0u8;
-        // SAFETY: the port's own packet, port and timer, all live while the port is; `rang` is a
-        // live local the call writes.
-        let associated = unsafe {
-            associate_wait_packet(
-                self.packet,
-                self.port,
-                self.timer,
-                core::ptr::without_provenance_mut::<c_void>(TIMER_KEY),
-                core::ptr::null_mut(),
-                STATUS_SUCCESS,
-                0,
-                &mut rang,
-            )
-        };
-        if associated < 0 {
-            return false;
+        match self.packet.tie(self, self.timer.0, TIMER_KEY, 0) {
+            None => false,
+            Some(true) => true,
+            Some(false) => {
+                self.armed_for.store(deadline_ns, Ordering::Relaxed);
+                false
+            }
         }
-        if rang != 0 {
-            return true;
-        }
-        self.armed_for.store(deadline_ns, Ordering::Relaxed);
-        false
     }
 }
 
@@ -408,23 +453,11 @@ impl Drop for CompletionPort {
         wz_session_core::diag_debug!(
             target: wz_session_core::diag::LINK_TARGET,
             "a port {:p} closed with timer {:p} and packet {:p} on thread {}",
-            self.port,
-            self.timer,
-            self.packet,
+            self.port.0,
+            self.timer.0,
+            self.packet.0 .0,
             super::thread_id()
         );
-        // SAFETY: the port's own packet, timer and port, those of them made (a handle not made is
-        // null and is not closed), the association ended first and each handle closed once.
-        unsafe {
-            if !self.packet.is_null() {
-                cancel_wait_packet(self.packet, 1);
-                CloseHandle(self.packet);
-            }
-            if !self.timer.is_null() {
-                CloseHandle(self.timer);
-            }
-            CloseHandle(self.port);
-        }
     }
 }
 

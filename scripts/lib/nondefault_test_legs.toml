@@ -9110,6 +9110,16 @@
 "wz-capi-pico:files::open_declared_sessions:::06d64013 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::06d64013 time-base" = ""
 
+# What a close tells in its report (`link-facts`), which every other leg of these has refused.
+"wz-capi-pico:files::open_declared_sessions:::239beac8" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::239beac8 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 link-facts" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::239beac8 time-base" = ""
+
 # A session read prepared until its start and a close left closing at a failed step
 # (`session-state`, `files::open_declared_sessions::`), beside the doors it reads.
 "wz-capi-pico:files::open_declared_sessions:::416211b0" = "wz-capi-pico|hook|files::open_declared_sessions::|"
@@ -9929,6 +9939,11 @@
 "wz-capi-pico:object_slot:::a031b592 object-pool" = ""
 "wz-capi-pico:open_declared:::0c666147" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::0c666147 open-declared" = ""
+
+# What the engine tells of a close, by the members of its report (`link-facts`).
+"wz-capi-pico:open_declared:::685bfffd" = "wz-capi-pico|hook|open_declared::|"
+"wz-capi-pico:open_declared:::685bfffd link-facts" = ""
+"wz-capi-pico:open_declared:::685bfffd open-declared" = ""
 
 # The close way that leaves a session closing, named in the build that reads its state
 # (`session-state`, `open_declared::`).
@@ -11396,10 +11411,6 @@
 # link, is compiled only with it, and so is the test stream that holds some
 # (`stream_link::tests`). NOT YET MEASURED.
 #
-# `posted-writes` joins: a write a stream leaves standing on its stack from the record of its
-# link's ring, taken from there once it completes, is compiled only with it, and so is the test
-# stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
-#
 # `sends-wait` joins: a host's links wait for room without it (the cfg `wz_sends_wait`), so here it
 # adds no code; the wait's tests (`udp_link::tests`) run with it named, as a stack names it.
 # NOT YET MEASURED.
@@ -11439,7 +11450,6 @@
 "wz-runtime-coop:*:d530eef8 peer-cert-names" = ""
 "wz-runtime-coop:*:d530eef8 placed-reads" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
-"wz-runtime-coop:*:d530eef8 posted-writes" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""
 "wz-runtime-coop:*:d530eef8 reassembly-slots" = ""
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
@@ -14107,6 +14117,11 @@
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone|"
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_sent_as_told_is_never_left_only_where_its_link_is_gone:9102cf10 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame|"
 "wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 link-loss-count" = ""

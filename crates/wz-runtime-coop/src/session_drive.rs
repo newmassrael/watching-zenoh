@@ -1368,6 +1368,12 @@ const fn face_tag(row: usize) -> u16 {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub const LOOK_US: u64 = 1_000;
 
+/// Whether a link of this build may be left owing its stack the rest of what it was handed, so that a
+/// wait of the session's may ask for its room ([`LinkWait::room`]): a stack that keeps something of its own
+/// to tell of room keeps it only where this says so.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LINKS_OWE: bool = cfg!(wz_link_owes);
+
 /// A wait's bound in microseconds ([`LinkWaits::wait`]) as the whole milliseconds a platform's
 /// wait takes: rounded up, so the wait never ends short of the due it was read off and a bound
 /// under a millisecond is no look of no time; past what a `u32` holds, its most.
@@ -6293,9 +6299,12 @@ impl<
                         // Before the stamp, which the part is read by.
                         #[cfg(feature = "hears-parts")]
                         if on_event.hears_parts() {
-                            if let Some(part) = self.link.held_part() {
+                            match self.link.held_part() {
                                 // SAFETY: the link stands, and receives nothing before this returns.
-                                turn.hear_part(unsafe { part.bytes() }, actions, on_event);
+                                Some(part) => {
+                                    turn.hear_part(unsafe { part.bytes() }, actions, on_event);
+                                }
+                                None => on_event.event(IterationEvent::PartComes),
                             }
                         }
                         // At an instant of its own: a callback may have run since the walk's.
@@ -9496,7 +9505,7 @@ mod wake_budget_tests {
             #[cfg(feature = "hears-parts")]
             fn held_part(&self) -> Option<HeldUnit> {
                 // SAFETY: as above.
-                Some(unsafe { HeldUnit::at(&self.unit, 0) })
+                (!self.shut.get()).then(|| unsafe { HeldUnit::at(&self.unit, 0) })
             }
 
             fn holds_input(&self) -> bool {
@@ -9787,8 +9796,9 @@ mod wake_budget_tests {
         }
 
         /// A take that finds a part of an answer tells a sink that hears parts of it, and no other sink;
-        /// one that no part came to tells nothing. Turned red by a part told to a sink that hears none,
-        /// or by what the link held before told again.
+        /// one that no part came to tells nothing. Of a part its link cannot lend, that it came is told.
+        /// Turned red by a part told to a sink that hears none, by what the link held before told again,
+        /// or by a part that is not lent passed over.
         #[cfg(feature = "hears-parts")]
         #[test]
         fn a_part_of_an_answer_is_told_to_a_sink_that_hears_parts() {
@@ -9797,13 +9807,15 @@ mod wake_budget_tests {
 
             struct Hearing {
                 hears: bool,
-                told: Vec<Answered>,
+                told: Vec<Option<Answered>>,
             }
 
             impl EventSink for Hearing {
                 fn event(&mut self, event: IterationEvent<'_, '_>) {
-                    if let IterationEvent::AnswerComes(answered) = event {
-                        self.told.push(answered);
+                    match event {
+                        IterationEvent::AnswerComes(answered) => self.told.push(Some(answered)),
+                        IterationEvent::PartComes => self.told.push(None),
+                        _ => {}
                     }
                 }
 
@@ -9816,14 +9828,16 @@ mod wake_budget_tests {
 
             // The answer's head alone: its key and its value are still to come.
             let part = alloc::vec![T_MID_FRAME | FLAG_T_FRAME_R, 0, N_MID_RESPONSE | 0x20, 9];
-            let answered = alloc::vec![Answered::Request(9)];
-            for (hears, came, told) in [
-                (true, true, answered),
-                (false, true, Vec::new()),
-                (true, false, Vec::new()),
+            let answered = alloc::vec![Some(Answered::Request(9))];
+            for (hears, came, lent, told) in [
+                (true, true, true, answered),
+                (true, true, false, alloc::vec![None]),
+                (false, true, true, Vec::new()),
+                (true, false, true, Vec::new()),
             ] {
                 let link = Whole::of_unit(0, part.clone());
                 link.part.set(came);
+                link.shut.set(!lent);
                 over(&link, |SessionPump { record, peer, .. }| {
                     let mut sink = Hearing {
                         hears,
@@ -9838,7 +9852,7 @@ mod wake_budget_tests {
                     for _ in 0..2 {
                         read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
                     }
-                    assert_eq!(sink.told, told, "hears {hears}, came {came}");
+                    assert_eq!(sink.told, told, "hears {hears}, came {came}, lent {lent}");
                 });
             }
         }

@@ -4629,7 +4629,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Send the puts laid for the group while another held its row's send place
     /// (`Session::laid_on_group`), in the order they were laid: the priorities whose first found no room,
     /// the rest of which stays laid behind it. One a group that carries nothing was to send, or made for
-    /// a join before, is counted dropped. Under the row's send place.
+    /// a join before, never leaves ([`Self::count_laid_gone`]). Under the row's send place.
     #[cfg(wz_lays_on_groups)]
     #[cold]
     #[inline(never)]
@@ -4638,7 +4638,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         while let Some(mut hand) = self.steps.wake.laid.first(past) {
             let put = hand.put();
             if put.generation != self.facts().generation || !self.is_live() {
-                self.cells().count_told_drop();
+                self.count_laid_gone(hand.bytes());
                 hand.sent();
                 continue;
             }
@@ -4646,9 +4646,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 break;
             }
             let named = (self.actions).set_chain_sender(super::room_wait::KEPT_PUTS);
-            let sent = (put.written).with_message(hand.bytes(), |message| {
-                self.leaving_open(|| self.write(message, ask))
-            });
+            let write = || {
+                (put.written).with_message(hand.bytes(), |message| {
+                    self.leaving_open(|| self.write(message, ask))
+                })
+            };
+            #[cfg(feature = "link-facts")]
+            let sent = self.actions.link.tx.sends_told(write);
+            #[cfg(not(feature = "link-facts"))]
+            let sent = write();
             self.actions.set_chain_sender(named);
             match sent {
                 // The link counts what it lost.
@@ -4665,6 +4671,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             hand.sent();
         }
         past
+    }
+
+    /// Count lost a put of `bytes` whose caller was told it went, and that never left as the group's
+    /// link went before it: by that link, whose end says it (`GroupFace::take_never_left`).
+    #[cfg(wz_lays_on_groups)]
+    fn count_laid_gone(&self, bytes: &[u8]) {
+        #[cfg(feature = "link-facts")]
+        (self.actions.link.tx).count_never_left(1, bytes.len() as u64);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = bytes;
     }
 
     /// Whether the group's link keeps a chain its sender goes on with, which nothing the group owes its
@@ -4947,25 +4963,31 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// The time now, where the group's members may have let go of this node by it
-    /// ([`RowSteps::let_go`]): read off the clock under the row's send place, and judged by what the
+    /// Whether the group's members may have let go of this node by now ([`RowSteps::let_go`]): read off the clock under the row's send place, and judged by what the
     /// own sends before those under way left, whose stamp would hide the silence they end.
     #[inline(always)]
-    fn let_go_by(&self) -> Option<u64> {
+    fn let_go_by(&self) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        self.steps.let_go.by(now_ms).then_some(now_ms)
+        self.steps.let_go.by(now_ms)
     }
 
-    /// Ask a JOIN of the message under way, by whose time, `now_ms`, the members may have let go of
-    /// this node, behind what the link keeps, whose numbers it states. The members it brings back hold
-    /// this node for a lease more; until it leaves, it stays asked ([`JOIN_ASKED`]).
+    /// The group's members may let go of this node at `let_go_ms` from here on, by its own sends made:
+    /// not where a JOIN of those waits for room yet, or the silence it is to end is forgotten.
+    fn goes_on(&self, let_go_ms: u64) {
+        if !self.cells().awaits(JOIN_ASKED) {
+            self.steps.let_go.set(let_go_ms);
+        }
+    }
+
+    /// Ask a JOIN of the message under way, by whose time the members may have let go of this node, behind what the link keeps, whose numbers it states. Until it leaves, it stays asked
+    /// ([`JOIN_ASKED`]), and the silence it ends goes on ([`Self::join_at_once`]).
     #[cold]
     #[inline(never)]
-    fn ask_past_the_lease(&self, now_ms: u64) {
-        self.drive_held();
-        self.cells().ask_join();
-        let lease_ms = self.row.params().lease_ms;
-        self.steps.let_go.set(now_ms.saturating_add(lease_ms));
+    fn ask_past_the_lease(&self) {
+        if !self.cells().awaits(JOIN_ASKED) {
+            self.drive_held();
+            self.cells().ask_join();
+        }
     }
 
     /// Send the JOIN a member met waits for, or one asked of the session, ahead of what the session says
@@ -4978,8 +5000,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// ([`Self::join_met`]).
     #[inline(always)]
     pub(super) fn join_if_awaited(&self) -> bool {
-        if let Some(now_ms) = self.let_go_by() {
-            self.ask_past_the_lease(now_ms);
+        if self.let_go_by() {
+            self.ask_past_the_lease();
         }
         !self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) || self.join_met()
     }
@@ -5665,7 +5687,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// tokens. None goes from an address that no life before had.
     ///
     /// Behind the first, whatever its address, the next few go sooner than the group's interval
-    /// ([`JOIN_BEGUN_MS`]): a member that lost the first knows nothing of this node until another.
+    /// ([`JOIN_BEGUN_MS`]): a member that lost the first knows nothing of this node until another. So do
+    /// those behind one that ends a silence by which the members may have let go of this node.
     fn join_at_once(&self) -> bool {
         let marks = self.cells().for_room.load(Ordering::Relaxed);
         let ends_former = marks & (BEGUN | NEW_PORT) == 0;
@@ -5699,10 +5722,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         let met = asked & !JOIN_ASKED;
         self.cells().note_joined(asked);
-        if met != 0 {
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        let silent = self.steps.let_go.by(now_ms);
+        if met != 0 || silent {
             self.cells().come_nearer(JOINS_ANSWERED + 1);
-            let clock = &self.actions.clock;
-            let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(clock);
+        }
+        // A step moves that time on for no JOIN that waits.
+        if silent || asked & JOIN_ASKED != 0 {
+            let lease_ms = self.row.params().lease_ms;
+            self.steps.let_go.set(now_ms.saturating_add(lease_ms));
+        }
+        if met != 0 {
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
@@ -5791,7 +5821,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 self.cells().ask_join();
             }
             // Kept from running between the look above and the KeepAlive.
-            if !join && !tick.refused && self.let_go_by().is_some() {
+            if !join && !tick.refused && self.let_go_by() {
                 let _ = self.join_or_owe();
             }
         }
@@ -5918,8 +5948,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             }
             kept.next.alive_ms = alive_ms;
             self.steps.dues.set(kept);
-            let let_go_ms = (kept.next).let_go_ms(self.row.params(), kept.interval_ms);
-            self.steps.let_go.set(let_go_ms);
+            self.goes_on(kept.next.let_go_ms(self.row.params(), kept.interval_ms));
         }
         kept.next.join_ms.min(kept.next.alive_ms)
     }
@@ -6927,7 +6956,7 @@ where
             return;
         };
         if let Some(let_go_ms) = let_go_ms {
-            tx.steps.let_go.set(let_go_ms);
+            tx.goes_on(let_go_ms);
         }
         #[cfg(wz_group_beside)]
         tx.steps.dues.set(KeptDues {

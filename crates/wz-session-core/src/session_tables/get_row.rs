@@ -35,7 +35,11 @@ pub struct GetsOwner(Owner);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     Place(usize),
-    Column { place: usize, patience_ms: u32 },
+    Column {
+        place: usize,
+        patience_ms: u32,
+        behind: AnswersBehind,
+    },
     Querier(usize),
     Filter(u32),
 }
@@ -62,6 +66,7 @@ impl GetsOwner {
         Self(Owner::Column {
             place: place.cast::<u8>() as usize,
             patience_ms,
+            behind: AnswersBehind::default(),
         })
     }
 
@@ -80,6 +85,14 @@ impl GetsOwner {
     pub(super) const fn patience_ms(self) -> Option<u32> {
         match self.0 {
             Owner::Column { patience_ms, .. } => Some(patience_ms),
+            _ => None,
+        }
+    }
+
+    /// What may hold up the next answer of a column's get.
+    pub(super) const fn behind(self) -> Option<AnswersBehind> {
+        match self.0 {
+            Owner::Column { behind, .. } => Some(behind),
             _ => None,
         }
     }
@@ -477,6 +490,63 @@ impl Judged {
     }
 }
 
+/// How a get whose owner counts its time from the last answer ([`GetsOwner::of_column`]) waits for one
+/// that may lie behind something else on its link: a link brings what its peer sent in the order it was
+/// sent, so an answer behind a message longer in coming than the get waits is late through no fault of
+/// whoever answers. Each wait in which a part of such a message came is given once more, and no more than
+/// `Self::WAITS` between two answers, as a peer that sends and never answers may send without end. A
+/// build that reads no part of a message gives none.
+///
+/// Kept beside the owner's patience, in bytes its name leaves free, and no part of the name: any two are
+/// equal.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AnswersBehind(#[cfg(feature = "reply-loss-marks")] u8);
+
+#[cfg(feature = "reply-loss-marks")]
+impl AnswersBehind {
+    /// The waits given after the first: ten in all, as long as an advanced subscriber holds live samples
+    /// for a history that does come.
+    const WAITS: u8 = 9;
+
+    /// A part of something else came since the last answer, or since the last wait given.
+    const CAME: u8 = 0x80;
+
+    /// A part of something else came.
+    pub(super) fn comes(&mut self) {
+        self.0 |= Self::CAME;
+    }
+
+    /// What stands once the wait that is over is given again: `None` where it is not.
+    pub(super) fn waits_on(self) -> Option<Self> {
+        let given = self.0 & !Self::CAME;
+        (self.0 != given && given < Self::WAITS).then_some(Self(given.saturating_add(1)))
+    }
+
+    /// What stands where an answer for a get asked before puts this one off.
+    pub(super) fn answered_ahead(self) -> Self {
+        Self(self.0 & Self::CAME)
+    }
+}
+
+impl PartialEq for AnswersBehind {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AnswersBehind {}
+
+#[cfg(not(feature = "reply-loss-marks"))]
+impl AnswersBehind {
+    pub(super) fn waits_on(self) -> Option<Self> {
+        None
+    }
+
+    pub(super) fn answered_ahead(self) -> Self {
+        self
+    }
+}
+
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
 /// it ends unanswered, how it stands, whether a reply is
@@ -586,6 +656,23 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     #[cfg(feature = "addressed-gets")]
     pub fn answered_only_by(self, answerer: Option<crate::session_zid::SessionZid>) -> Self {
         Self { answerer, ..self }
+    }
+
+    /// What may hold up the next answer of a get whose owner waits on its last; `None` of any other.
+    pub(super) fn behind_mut(&mut self) -> Option<&mut AnswersBehind> {
+        match &mut self.owner {
+            Some(GetsOwner(Owner::Column { behind, .. })) => Some(behind),
+            _ => None,
+        }
+    }
+
+    /// An answer came at the millisecond `at`.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn hear_answer(&mut self, at: u32) {
+        self.heard = at;
+        if let Some(behind) = self.behind_mut() {
+            *behind = AnswersBehind::default();
+        }
     }
 
     /// Whom the get was asked for; `None` for a get of no owner.

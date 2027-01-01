@@ -895,7 +895,7 @@ pub struct LinkTx<R: SessionRuntime> {
     #[cfg(feature = "link-loss-count")]
     never_left: [R::Word; 2],
     /// Whether what is sent on this half is counted as never left and goes nowhere
-    /// ([`Self::sends_nowhere`]).
+    /// ([`Self::sends_nowhere`]), or would be, was the link gone ([`Self::sends_told`]).
     #[cfg(feature = "link-loss-count")]
     nowhere: R::Flag,
 }
@@ -1337,14 +1337,16 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// Count `messages`, what a batch given up on this link lost. What a batch open as its link
-    /// ended held was answered as sent, and is told as never left ([`Self::count_never_left`]).
+    /// ended held was answered as sent, and is told as never left ([`Self::count_never_left`]), the one
+    /// whose send gave it up among it where its sender was told it went before ([`Self::sends_told`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
     pub(crate) fn count_lost_batch(&self, messages: crate::send_place::LostMessages) {
-        let answered = messages.all.saturating_sub(messages.own);
+        let own = if self.goes_nowhere() { 0 } else { messages.own };
+        let answered = messages.all.saturating_sub(own);
         if self.transport_available.is_open() || answered == 0 {
             self.count_lost_messages(u64::from(messages.all));
         } else {
-            self.count_lost_messages(u64::from(messages.own));
+            self.count_lost_messages(u64::from(own));
             self.count_never_left(answered, messages.bytes as u64);
         }
         #[cfg(feature = "link-loss-detail")]
@@ -1432,8 +1434,24 @@ impl<R: SessionRuntime> LinkTx<R> {
         FlagCell::store(&self.nowhere, false, Relaxed);
     }
 
-    /// Whether a message sent now goes nowhere ([`Self::sends_nowhere`]): asked of a half whose send
-    /// gate is closed.
+    /// Run `send`, of a message its session held for this half's link and told its maker went: sent as
+    /// any is while the link stands, and otherwise answered as sent and counted as never left
+    /// ([`Self::count_never_left`]), as the end of the link counts those it finds held. The caller holds
+    /// the link's send place, so no other thread sends in it.
+    #[cfg(feature = "link-loss-count")]
+    pub fn sends_told<T>(&self, send: impl FnOnce() -> T) -> T {
+        use crate::runtime_cell::FlagCell;
+        use core::sync::atomic::Ordering::Relaxed;
+
+        let before = FlagCell::load(&self.nowhere, Relaxed);
+        FlagCell::store(&self.nowhere, true, Relaxed);
+        let sent = send();
+        FlagCell::store(&self.nowhere, before, Relaxed);
+        sent
+    }
+
+    /// Whether a message its link cannot take now goes nowhere ([`Self::sends_nowhere`],
+    /// [`Self::sends_told`]), rather than being refused its sender.
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
     pub(crate) fn goes_nowhere(&self) -> bool {
         use crate::runtime_cell::FlagCell;
