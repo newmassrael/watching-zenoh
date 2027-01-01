@@ -4858,6 +4858,8 @@ mod tests {
     #[cfg(all(wz_room_let_go, feature = "transport-batching"))]
     #[test]
     fn a_windows_batch_waits_for_its_room_as_its_messages_do() {
+        use super::WindowSent;
+
         const DROP: u64 = 5;
         const BLOCK: u64 = 1_000_000;
         for (blocks, at_most, wait) in [
