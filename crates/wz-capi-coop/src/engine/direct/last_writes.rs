@@ -388,6 +388,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link whose stack failed takes no more, which the count of what it took says.
             let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
         }
+        // A build whose links are written by neither of these waits for no holder here.
+        let _ = by;
     }
 
     /// Rest between two looks until what waits for room has it, `most_us` at most: each link that is owed
