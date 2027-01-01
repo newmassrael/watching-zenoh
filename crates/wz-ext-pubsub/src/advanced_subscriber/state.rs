@@ -6483,72 +6483,66 @@ impl State {
         no_later(by_ms, state.owed_by)
     }
 
-    /// A get of the source `tag` names is about to be asked at `now_ms`, over at `by_ms`, of an
-    /// engine that came to reach `nodes` nodes so far and takes an answer for silent once it said
-    /// nothing for `silence_ms`, zero for one that takes none so: the instant it is over at, which
-    /// is the first get's for one that asks again.
+    /// A get of the source `of` names, or of every publisher's history for none, is about to be asked
+    /// at `now_ms`, over at `by_ms`, of an engine that came to reach `nodes` nodes so far (read for a
+    /// source alone) and takes an answer for silent once it said nothing for `silence_ms`, zero for one
+    /// that takes none so: the instant it is over at, which is the first get's for one that asks again.
     #[cfg(feature = "engine-host")]
     pub(super) fn note_asking(
         &mut self,
-        tag: SourceTag,
+        of: Option<SourceTag>,
         by_ms: u64,
         nodes: u32,
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
         self.silence_ms = silence_ms;
         self.note_get();
-        let Some((source, state)) = self.sources.tagged_mut(tag) else {
-            return by_ms;
+        // The instant the gets are over at, and how often they were asked.
+        let (by_ms, over, attempt) = match of {
+            Some(tag) => {
+                let Some((source, state)) = self.sources.tagged_mut(tag) else {
+                    return by_ms;
+                };
+                #[cfg(feature = "advanced-history")]
+                if matches!(source, SourceKey::Timestamped(_)) {
+                    state
+                        .went
+                        .set(SourceState::LONE_GET, state.noted().is_none());
+                }
+                let by_ms = if state.attempt.step() == 0 && !state.waited(source) {
+                    by_ms
+                } else {
+                    no_later(by_ms, state.owed_by)
+                };
+                (state.owed_by, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
+                // One more get of a source beside others that are out is no word of theirs.
+                if silence_ms == 0 || state.owed != Owes::Nothing {
+                    return by_ms;
+                }
+                state.owed = Owes::Answer;
+                state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
+                (by_ms, state.owed_by, state.attempt)
+            }
+            None => {
+                #[cfg(feature = "advanced-history")]
+                self.asks_anew();
+                if silence_ms == 0 {
+                    return by_ms;
+                }
+                let by_ms = if self.every_attempt.step() == 0 {
+                    by_ms
+                } else {
+                    no_later(by_ms, self.every_by.0)
+                };
+                let over = by_ms as u32;
+                let silent = silent_after(now_ms, silence_ms, self.every_attempt, over);
+                self.every_by = (over, silent);
+                self.marks.set(Self::WATCHED, true);
+                (by_ms, over, self.every_attempt)
+            }
         };
-        #[cfg(feature = "advanced-history")]
-        if matches!(source, SourceKey::Timestamped(_)) {
-            state
-                .went
-                .set(SourceState::LONE_GET, state.noted().is_none());
-        }
-        let by_ms = if state.attempt.step() == 0 && !state.waited(source) {
-            by_ms
-        } else {
-            no_later(by_ms, state.owed_by)
-        };
-        (state.owed_by, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
-        // One more get of a source beside others that are out is no word of theirs.
-        if silence_ms != 0 && state.owed == Owes::Nothing {
-            state.owed = Owes::Answer;
-            state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
-            // One that speaks may be silent sooner, and tells nobody of it.
-            let by = silent_after(now_ms, silence_ms, state.attempt.before(), state.owed_by);
-            self.note_owed(by);
-        }
-        by_ms
-    }
-
-    /// [`Self::note_asking`] of a get of every publisher's history.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn note_asking_every(
-        &mut self,
-        by_ms: u64,
-        (now_ms, silence_ms): (u64, u32),
-    ) -> u64 {
-        self.silence_ms = silence_ms;
-        self.note_get();
-        #[cfg(feature = "advanced-history")]
-        self.asks_anew();
-        if silence_ms == 0 {
-            return by_ms;
-        }
-        let by_ms = if self.every_attempt.step() == 0 {
-            by_ms
-        } else {
-            no_later(by_ms, self.every_by.0)
-        };
-        let over = by_ms as u32;
-        let silent = silent_after(now_ms, silence_ms, self.every_attempt, over);
-        self.every_by = (over, silent);
-        self.marks.set(Self::WATCHED, true);
-        // As a source's is ([`Self::note_asking`]).
-        let heard = self.every_attempt.before();
-        self.note_owed(silent_after(now_ms, silence_ms, heard, over));
+        // One that speaks may be silent sooner, and tells nobody of it.
+        self.note_owed(silent_after(now_ms, silence_ms, attempt.before(), over));
         by_ms
     }
 

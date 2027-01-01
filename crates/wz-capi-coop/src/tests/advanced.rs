@@ -2053,7 +2053,7 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 /// answers its newest question alone, from the first value on, and though the cache gives the same values
 /// over and over and never ends. Nothing is counted where the answer ends, and where it does not the history
 /// alone may be. The CONTROL is in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a
-/// get as short. Turned red by an answer taken for silent before a second (`State::note_asking_every`), which asks
+/// get as short. Turned red by an answer taken for silent before a second (`State::note_asking`), which asks
 /// such a cache for its first value again and again.
 #[cfg(all(
     feature = "std",
