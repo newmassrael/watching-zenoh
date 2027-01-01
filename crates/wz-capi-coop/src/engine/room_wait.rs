@@ -1100,7 +1100,15 @@ impl SendWait {
     /// How a take of the session made for the message waits for it: within its one wait where it may be
     /// dropped. Not one that goes on to the end of a chain begun, which nothing but the loss of its
     /// links ends.
-    #[cfg(wz_state_turns)]
+    #[cfg(all(
+        wz_state_turns,
+        any(
+            wz_send_waits,
+            wz_counts_refused,
+            wz_waits_find_lost,
+            wz_behind_waiters
+        )
+    ))]
     pub(super) fn turn(&self) -> StateTurn<'_> {
         #[cfg(wz_session_turns)]
         {

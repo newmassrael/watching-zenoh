@@ -2461,6 +2461,121 @@ fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
     });
 }
 
+/// Each value a member puts as its link goes and is laid again beneath its session, at another address,
+/// is handed to its peer, refused to the program, or counted by the peer among the frames it missed:
+/// those its socket took and no network carried too. The CONTROLs are a member that lost none, and that
+/// the peer meets it at the other address. Turned red by a count of what a JOIN passes over that is kept
+/// to the address the JOIN came from (`MulticastDispatcher::frames_missed_by`). Run under each seed of
+/// `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "session-counts",
+    feature = "udp-listen"
+))]
+#[test]
+fn each_value_put_as_a_link_is_laid_again_is_heard_refused_or_counted() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::Arc;
+
+    use wz_capi_port::{ListenerAsk, SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    use super::sim::{each_seed, Carried, SESSION_HOST};
+
+    const KEY: &str = "demo/told/each";
+
+    each_seed(|seed| {
+        for taken in [0, 1, 3] {
+            let case = format!("{taken} taken by the socket and lost, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+            let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let peer = open_member_on(&sim, WorldGroups::on(other, |_| {}), 0xa1, |_| {}, |_| {});
+            let turns = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.advance_ms(10);
+                    for session in [&member, &peer] {
+                        assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{case}");
+                    }
+                }
+            };
+            let heard = Arc::new(AtomicU64::new(0));
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                into.fetch_add(1, Relaxed);
+            });
+            peer.declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("the session declares the subscriber");
+            let away = Arc::new(AtomicBool::new(false));
+            let now = Arc::clone(&away);
+            sim.carry_by(move |from, _| {
+                if now.load(Relaxed) && from.ip() == SESSION_HOST {
+                    Carried::Lost
+                } else {
+                    Carried::Once
+                }
+            });
+            turns(2_000);
+            let (mut puts, mut refused) = (0_u64, 0_u64);
+            let mut put = || {
+                let put = member.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                puts += 1;
+                refused += u64::from(put.is_err());
+                turns(20);
+            };
+            for _ in 0..5 {
+                put();
+            }
+            assert_eq!(heard.load(Relaxed), 5, "CONTROL: heard, {case}");
+            away.store(true, Relaxed);
+            for _ in 0..taken {
+                put();
+            }
+            away.store(false, Relaxed);
+            lan.lays_again.store(true, Relaxed);
+            lan.moved.store(true, Relaxed);
+            sim.relay(SESSION_HOST, LAID_AGAIN_ON);
+            sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+            for _ in 0..50 {
+                put();
+            }
+            assert!(!lan.moved.load(Relaxed), "CONTROL: laid again, {case}");
+            turns(3_000);
+            let (heard, missed) = (
+                heard.load(Relaxed),
+                SessionApi::session_counts(&*peer)
+                    .expect("an open session")
+                    .frames_missed,
+            );
+            assert!(missed >= taken, "{missed} missed, {case}");
+            assert_eq!(
+                heard + refused + missed,
+                puts,
+                "{heard} heard, {refused} refused, {missed} missed, {case}"
+            );
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*peer);
+        }
+    });
+}
+
 /// A step that waited in its group's receive reads what the group holds by then, up to a step's
 /// bound, as one that waited beside the session's links does: a burst that came at once is handed out
 /// by the one step, and not a datagram a step. Turned red by a step whose one wait is read for one
