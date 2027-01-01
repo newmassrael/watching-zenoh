@@ -27,7 +27,7 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
-#[cfg(any(test, feature = "listen", feature = "group"))]
+#[cfg(any(test, wz_closes_by_turns))]
 use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::close_confirm::{CloseAnswer, CloseQuestion};
 use wz_session_core::close_reason::CloseReason;
@@ -707,7 +707,7 @@ pub trait FaceWire: FaceSession {
     /// One turn that reads the link's peer out, by the thread that reads the session's links
     /// (`SessionDatagramLink::read_out_turn`): what [`LinkSupervisor::read_out_turn`] gives each. The
     /// provided form reads nothing.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         let _ = now_us;
         CloseTurn::Held
@@ -899,7 +899,7 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        #[cfg(any(test, feature = "listen", feature = "group"))]
+        #[cfg(any(test, wz_closes_by_turns))]
         {
             self.session.tell_end();
             self.session.offer_kept();
@@ -908,9 +908,9 @@ impl<S: FaceSession> LentLink<'_, S> {
                 turn => turn,
             }
         }
-        // A build whose every table holds one face drains none beside another: the link's own end
-        // is its whole close (`FacePlaces::closes_side_by_side`).
-        #[cfg(not(any(test, feature = "listen", feature = "group")))]
+        // A build whose every table holds one face, closed by no turns: the link's own end is its
+        // whole close (`FacePlaces::closes_side_by_side`).
+        #[cfg(not(any(test, wz_closes_by_turns)))]
         {
             let _ = now_us;
             self.session.end();
@@ -919,7 +919,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     }
 
     /// [`FaceWire::read_out_turn`].
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         if !self.session.established() {
             return CloseTurn::Ended;
@@ -932,7 +932,7 @@ impl<S: FaceSession> LentLink<'_, S> {
 
     /// The turn of [`Self::close_turn`] that writes what the session asked through the link.
     // Out of line, as the one below: no close of a session that only waits comes here.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     #[cold]
     #[inline(never)]
     fn write_asked(&self, now_us: u64) -> CloseTurn {
@@ -945,7 +945,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     }
 
     /// The turn of [`Self::read_out_turn`] that hears the answer to it.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     #[cold]
     #[inline(never)]
     fn hear_asked(&self, now_us: u64) -> CloseTurn {
@@ -3715,7 +3715,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         }
     }
 
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         match on_written_link(self.row(), |link| link.read_out_turn(now_us)) {
             Lend::Lent(turn) => turn,
@@ -4692,11 +4692,13 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     }
 
     /// Whether ending the faces tells each peer apart and drains the closes side by side
-    /// (`LinkSupervisor::end_faces`): never in a table of one face, whose link's own end tells
-    /// its peer and drains the close.
+    /// (`LinkSupervisor::end_faces`), by turns its caller waits between with nothing held: every
+    /// table of more than one face, and one face's in a build whose session is closed beside other
+    /// threads (`closes-by-turns`). Elsewhere one face's link tells its peer and drains the close
+    /// in its own end.
     #[inline(always)]
     fn closes_side_by_side() -> bool {
-        Self::TAKES
+        Self::TAKES || cfg!(feature = "closes-by-turns")
     }
 
     /// How many places the table has, held or free.
@@ -6964,9 +6966,9 @@ impl<
     /// deletes the transport (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
     /// side ([`drain_closes`], a turn of each at a time, [`Self::close_turn`]), so the end waits for its slowest link and not for the sum of
-    /// them. A table of one face has no link beside its own to drain: its link's own end tells
-    /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
-    /// close takes there. Every link is ended here, so whatever its face's close does after waits
+    /// them. A table of one face that closes by no turns ([`FacePlaces::closes_side_by_side`]) has its
+    /// link's own end tell its peer and drain the close on the link's stream ([`FaceSession::end`]),
+    /// the one path a close takes there. Every link is ended here, so whatever its face's close does after waits
     /// for nothing and writes nothing. Each face's life is closed after, by its owner, which lets
     /// go of what the close asks ([`Self::put_link`]); the dial role's face stays, with no
     /// link and no redial, and the others go ([`FacePlaces::let_go_place`]).
@@ -6994,8 +6996,8 @@ impl<
     }
 
     /// End every link of `faces` told its end ([`Self::tell_end`]): what the last turn of the drain
-    /// of their closes does ([`Self::close_turn`]), or, in a table of the dial role's face alone,
-    /// whose link's own end drains its close, all there is to do. A link the drain ended is told
+    /// of their closes does ([`Self::close_turn`]), or, in a table of one face whose link's own end
+    /// drains its close, all there is to do. A link the drain ended is told
     /// nothing again.
     pub fn finish_end<P: FacePlaces<K, N>>(&self, faces: &P) {
         for face in faces.faces() {
@@ -7103,7 +7105,7 @@ impl<
     /// the links, inside a call that a read of one of them made, whose own row that read holds. The
     /// link whose unit that call was handed answers [`CloseTurn::Held`], its reader's to read on:
     /// whether none did.
-    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cfg(any(test, wz_closes_by_turns))]
     #[inline(never)]
     pub fn read_out_turn<P: FacePlaces<K, N>>(&self, faces: &P, now: u64) -> bool {
         let mut each = true;
