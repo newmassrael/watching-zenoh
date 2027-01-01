@@ -1053,8 +1053,9 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
+        use core::time::Duration;
         use std::io::Read as _;
-        use wz_host_test_support::stall::until;
+        use wz_host_test_support::stall::{lasted_at_least, until};
         use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
         /// A bound for a wait whose test says what ends it.
@@ -1194,23 +1195,29 @@ mod tests {
         }
 
         /// A wait for room on a full stream no session's port holds lasts its time though its peer ended
-        /// its half, which a poll tells of at once. CONTROL: once the peer read, it has room. Turned red,
-        /// as a hang, by a wait that ends with that poll, whose writer goes round for as long as the
-        /// peer reads nothing.
+        /// its half, which a poll tells of at once. CONTROL: once the peer read, it has room. Turned red
+        /// by a wait that ends with that poll, whose writer goes round for as long as the peer reads
+        /// nothing.
         #[test]
         fn a_wait_beside_no_port_lasts_past_a_peers_end() {
-            const WAIT_US: u64 = 50_000;
+            // Long beside what filling the stream takes, so a wait that ends with the poll ends short.
+            const WAIT_US: u64 = 200_000;
             let chunk = pattern();
             let (near, mut far) = pair();
             far.shutdown(std::net::Shutdown::Write).expect("its half ended");
             let mut sent = 0;
-            until("a wait for no room that lasts", || {
-                sent = fill(&near, &chunk, sent);
-                let before = wz_host_sync::monotonic_ns();
-                let room = super::super::wait_for_room(near.socket, WAIT_US);
-                // Half of it: the host's clocks may round a wait down, by less than that.
-                !room && wz_host_sync::monotonic_ns() - before >= WAIT_US * 500
-            });
+            // Half of it: the host's clocks may round a wait down, by less than that. The stacks move
+            // bytes on for a while after the stream was full, so a wait that finds room fills again.
+            lasted_at_least(
+                "a wait for no room",
+                Duration::from_micros(WAIT_US / 2),
+                || {
+                    until("a wait that finds no room", || {
+                        sent = fill(&near, &chunk, sent);
+                        (!super::super::wait_for_room(near.socket, WAIT_US)).then_some(())
+                    })
+                },
+            );
             assert!(drained(&mut far, 0, sent), "every byte, in order");
             assert!(super::super::wait_for_room(near.socket, HOUR_US), "read, so there is room");
         }

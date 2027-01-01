@@ -17,3 +17,6 @@ mod files;
 // The owner of a session a test opened, which every file of `files/` that opens one holds it in:
 // every build has one, `open_refusals` holding it on either engine.
 mod opened;
+
+// What `files/storage_of_the_programs` and its system twin open their sessions with.
+mod storage;

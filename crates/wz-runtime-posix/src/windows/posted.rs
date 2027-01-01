@@ -3017,6 +3017,312 @@ mod tests {
         assert!(posted.end());
         close(socket);
     }
+
+    use super::super::completion::dequeues;
+    use super::super::poll_writable;
+    use super::rooms::{deadline, slept_on, Asked, Sleeper};
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::windows::io::AsRawSocket as _;
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+    use wz_host_sync::Alarm;
+    use wz_host_test_support::stall::until;
+
+    // Room on the links of a session (`rooms`), on the ports and sockets of the tests above.
+
+    /// Whether `alarm` is due, which this look takes.
+    fn due(alarm: &Alarm) -> bool {
+        let on = alarm.handles();
+        // SAFETY: the alarm's two handles, live while it is lent, and a wait of no time.
+        unsafe { WaitForMultipleObjects(2, on.as_ptr(), 0, 0) != WAIT_TIMEOUT }
+    }
+
+    /// A wait for room on `socket`, or for the bell.
+    fn asking(socket: Option<ws::SOCKET>, bell: bool) -> Asked {
+        let mut asked = Asked::nothing();
+        if let Some(socket) = socket {
+            assert!(asked.room(socket), "a place for one");
+        }
+        if bell {
+            asked.bell();
+        }
+        asked
+    }
+
+    /// A send that names itself beside another clears the signal the other sleeps on, and the other
+    /// looks again: its alarm is due. The socket has room, so the system signals the event anew once
+    /// it is given. CONTROL: the first send's naming signals the event and rings nobody. Turned red
+    /// by a clear that rings no other, or by an event given to its socket once and not at each wait.
+    #[test]
+    fn a_send_that_clears_the_event_has_the_others_look_again() {
+        let (port, posted, socket) = held_datagram_socket();
+        let event = port.rooms.event.as_ref().expect("a test build has it");
+        let (one, other) = (Alarm::of_this_thread(), Alarm::of_this_thread());
+        let far = deadline(HOUR_US);
+        assert!(one.arm(far) && other.arm(far), "the timers are set");
+        let asked = asking(Some(socket), false);
+        let first = Sleeper::new(Some(&one), &asked);
+        let named = port.name(&first, &asked);
+        assert_eq!(named.given, 1, "CONTROL: the socket is given the event");
+        assert!(event.is_set(), "CONTROL: it has room");
+        assert!(!due(&one), "CONTROL: nobody rang");
+        let second = Sleeper::new(Some(&other), &asked);
+        let beside = port.name(&second, &asked);
+        assert!(due(&one), "the signal it slept on was cleared");
+        assert!(!due(&other), "the one that cleared looks after");
+        assert!(event.is_set(), "given anew, signalled anew");
+        drop(named);
+        drop(beside);
+        assert!(port.rooms.names.lock().first.is_null(), "both gone");
+        assert!(posted.end());
+        close(socket);
+    }
+
+    /// Room ends a send's wait beside the port, which takes nothing off it, and the reader's wait in
+    /// the port's dequeue, told through the port. Turned red by a send's wait that dequeues, or by a
+    /// reader whose event is not tied to its port.
+    #[test]
+    fn room_ends_a_sends_wait_beside_the_port_and_the_readers_in_its_dequeue() {
+        let (port, posted, socket) = held_datagram_socket();
+        let before = dequeues();
+        let mut asked = asking(Some(socket), false);
+        port.sleep_for(&mut asked, deadline(HOUR_US));
+        assert_eq!(asked.found(socket), Some(true), "told of room");
+        assert_eq!(dequeues(), before, "nothing taken off the port");
+        let mut asked = asking(Some(socket), false);
+        port.wait_beside(&mut asked, deadline(HOUR_US), &|_| false);
+        assert_eq!(
+            asked.found(socket),
+            Some(true),
+            "the reader is told as well"
+        );
+        assert!(dequeues() > before, "through the port");
+        assert!(posted.end());
+        close(socket);
+    }
+
+    /// A stream whose far end reads nothing, and the far end.
+    fn stream() -> (TcpStream, TcpStream, ws::SOCKET) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let near = TcpStream::connect(listener.local_addr().expect("its address"));
+        let near = near.expect("a connection");
+        near.set_nonblocking(true).expect("no write waits");
+        let (far, _) = listener.accept().expect("the far end");
+        let socket = near.as_raw_socket() as ws::SOCKET;
+        (near, far, socket)
+    }
+
+    /// A stream filled by writes none of which was refused is told to have room each time it is given the
+    /// event. A wait for its room, a send's or the reader's, whether the far end goes on or ended its
+    /// half, goes round for that once: it gives the event to the stream no more, looks at it each
+    /// millisecond, and ends once the far end read. CONTROL: a stream that refused a write is given the
+    /// event each time. Turned red, as a hang, by a wait that takes the event for the truth, which never
+    /// doubts it.
+    #[test]
+    fn a_full_stream_that_refused_no_write_is_looked_at_and_given_the_event_no_more() {
+        /// A wait for what it is handed on this port until this instant.
+        type Wait = fn(&Port, &mut Asked, u64);
+        let waits: [Wait; 2] = [
+            |port, asked, until| port.sleep_for(asked, until),
+            |port, asked, until| port.wait_beside(asked, until, &|_| false),
+        ];
+        for (ended, wait) in [false, true]
+            .into_iter()
+            .flat_map(|ended| waits.map(|wait| (ended, wait)))
+        {
+            let (mut near, mut far, socket) = stream();
+            let posted = Posted::stream(socket);
+            let port = port_keeping(4);
+            assert!(port.hold(socket), "the port holds the stream");
+            if ended {
+                far.shutdown(std::net::Shutdown::Write)
+                    .expect("its half ended");
+            }
+            let mut sent = 0;
+            let mut asked = asking(Some(socket), false);
+            // The stacks move bytes on for a while after the stream was full.
+            until("a wait in doubt of the event", || {
+                while poll_writable(socket, 0) {
+                    sent += near.write(&[0; 1000]).expect("it looked open");
+                }
+                wait(&port, &mut asked, deadline(1_000));
+                asked.doubted != 0
+            });
+            let alarm = Alarm::of_this_thread();
+            let sleeper = Sleeper::new(Some(&alarm), &asked);
+            let named = port.name(&sleeper, &asked);
+            assert_eq!((named.given, named.told), (0, false), "given it no more");
+            let named = [Some(named)];
+            assert_eq!(
+                slept_on(&alarm, &named).1,
+                2,
+                "the alarm alone ends its sleep, the event left set or not"
+            );
+            drop(named);
+            drop(alarm);
+            far.read_exact(&mut std::vec![0; sent]).expect("the bytes");
+            wait(&port, &mut asked, deadline(HOUR_US));
+            assert_eq!(asked.found(socket), Some(true), "read, so there is room");
+
+            until("CONTROL: a full stream the event tells nothing of", || {
+                while near.write(&[0; 65_536]).is_ok() {}
+                let mut asked = asking(Some(socket), false);
+                wait(&port, &mut asked, deadline(1_000));
+                asked.found(socket) == Some(false) && asked.doubted == 0
+            });
+            assert!(posted.end(), "nothing stands");
+        }
+    }
+
+    /// The bell's ring is kept for a wait that comes after it, taken by one wait and by no second,
+    /// whichever way the wait sleeps. Turned red by a ring only the waits under way hear, or by one
+    /// two waits take.
+    #[test]
+    fn the_bells_ring_is_taken_by_one_wait_of_either_kind() {
+        let port = port_keeping(1);
+        let sends = |within_us| {
+            let mut asked = asking(None, true);
+            port.sleep_for(&mut asked, deadline(within_us));
+            asked.heard()
+        };
+        let reads = |within_us| {
+            let mut asked = asking(None, true);
+            port.wait_beside(&mut asked, deadline(within_us), &|_| false);
+            asked.heard()
+        };
+        assert!(!sends(0) && !reads(0), "CONTROL: not rung");
+        port.ring_bell();
+        assert!(sends(HOUR_US), "a send hears it");
+        assert!(!sends(0) && !reads(0), "and took it");
+        port.ring_bell();
+        assert!(reads(HOUR_US), "the reader hears it");
+        assert!(!sends(0) && !reads(0), "and took it");
+    }
+
+    /// The rings that have every wait look again make each named send's alarm due and queue the
+    /// reader one packet, however many they are. Turned red by a ring that leaves a kind of wait out,
+    /// or queues a packet a ring.
+    #[test]
+    fn a_ring_for_all_reaches_the_sends_and_queues_the_reader_one_packet() {
+        let port = port_keeping(1);
+        let alarm = Alarm::of_this_thread();
+        assert!(alarm.arm(deadline(HOUR_US)), "the timer is set");
+        let asked = asking(None, false);
+        let send = Sleeper::new(Some(&alarm), &asked);
+        let reader = Sleeper::new(None, &asked);
+        let named = [port.name(&send, &asked), port.name(&reader, &asked)];
+        let seen = port.with_state(|state| state.rooms);
+        port.ring_rooms();
+        port.ring_rooms();
+        assert!(due(&alarm), "the send looks again");
+        until("the ring's packet", || {
+            port.wait_until(deadline(1_000), &|state| state.rooms != seen);
+            (port.with_state(|state| state.rooms) != seen).then_some(())
+        });
+        // What a second packet would add.
+        port.wait_until(deadline(0), &|_| false);
+        assert_eq!(
+            port.with_state(|state| state.rooms),
+            seen.wrapping_add(1),
+            "one packet"
+        );
+        drop(named);
+    }
+
+    /// A wait for a socket's room gives back the count of the session's port it took: at the end of its
+    /// time and at the room; and none is waited for where no port holds the socket. CONTROL: the waits
+    /// and the socket hold the port before. Turned red by a way out that keeps the count.
+    #[test]
+    fn a_wait_for_room_gives_its_count_of_the_port_back() {
+        let (port, posted, socket) = held_datagram_socket();
+        let holders = || Shared::holders(&port.0);
+        assert_eq!(holders(), 2, "CONTROL: the waits, the socket");
+        let (outside, _) = bound_datagram_socket();
+        assert_eq!(
+            Posted::wait_stack(outside, ws::POLLWRNORM, false, HOUR_US),
+            None,
+            "no port holds it"
+        );
+        close(outside);
+        assert_eq!(
+            Posted::wait_stack(socket, ws::POLLRDNORM, true, 1),
+            Some(0),
+            "nothing came"
+        );
+        assert_eq!(holders(), 2, "given back at the time");
+        let told = Posted::wait_stack(socket, ws::POLLWRNORM, false, HOUR_US);
+        assert_eq!(told, Some(ws::POLLWRNORM), "room");
+        assert_eq!(holders(), 2, "given back at the room");
+        assert!(posted.end(), "nothing stands");
+        close(socket);
+        assert_eq!(holders(), 1, "the waits alone");
+    }
+
+    /// A wait for a socket's room holds the port it sleeps beside past the socket's end, which has every
+    /// wait look again, and past its session's close. Turned red by a wait that reads the port through
+    /// the slot and takes no count of it, by an end that gives back more than the socket's own, or by
+    /// one that leaves the waits asleep.
+    #[test]
+    fn a_wait_for_room_holds_the_port_past_the_sockets_end_and_is_rung_by_it() {
+        let (port, posted, socket) = held_datagram_socket();
+        let held = home_of(socket).expect("a port holds it");
+        assert_eq!(
+            Shared::holders(&port.0),
+            3,
+            "the waits, the socket and the wait for room"
+        );
+        let alarm = Alarm::of_this_thread();
+        assert!(alarm.arm(deadline(HOUR_US)), "the timer is set");
+        let asked = asking(Some(socket), false);
+        let sleeper = Sleeper::new(Some(&alarm), &asked);
+        let named = held.name(&sleeper, &asked);
+        assert!(posted.end(), "nothing stands");
+        assert!(due(&alarm), "the end rang it");
+        assert_eq!(Shared::holders(&port.0), 2, "the socket's given back");
+        assert!(home_of(socket).is_none(), "found by its value no more");
+        close(socket);
+        drop(port);
+        assert_eq!(Shared::holders(&held.0), 1, "the wait for room alone");
+        drop(named);
+    }
+
+    /// A socket moved to an owner's port rings the sends that sleep on its room on the port it leaves,
+    /// and a send of its session's is then told by the owner's port. Turned red by a move that leaves
+    /// them asleep on an event the socket signals no more, or by a send that waits on its session's
+    /// port alone.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_move_rings_the_sends_of_the_port_left_and_they_wait_on_the_new_one() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (port, posted, socket, _bound, set) = session_with_a_set();
+        let alarm = Alarm::of_this_thread();
+        assert!(alarm.arm(deadline(HOUR_US)), "the timer is set");
+        let mut asked = asking(Some(socket), false);
+        let sleeper = Sleeper::new(Some(&alarm), &asked);
+        let named = port.name(&sleeper, &asked);
+        assert!(!due(&alarm), "CONTROL: nobody rang");
+        assert!(
+            set.hold(WaitOn::Socket(socket), 5, false),
+            "the set holds it"
+        );
+        assert!(due(&alarm), "the move rang it");
+        drop(named);
+        let ports = asked.ports(&port);
+        assert_eq!(
+            ports.iter().flatten().count(),
+            2,
+            "the session's and the owner's"
+        );
+        let named = port.name(&sleeper, &asked);
+        assert_eq!(named.given, 0, "its session's port tells of it no more");
+        drop(named);
+        port.sleep_for(&mut asked, deadline(HOUR_US));
+        assert_eq!(asked.found(socket), Some(true), "told by the owner's port");
+        set.let_go(WaitOn::Socket(socket));
+        assert!(posted.end());
+        close(socket);
+    }
 }
 
 /// What the system's completion port does with a socket's completions, on the host's own sockets:
