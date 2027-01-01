@@ -23,8 +23,9 @@
 //! preemptions.
 //!
 //! A build of one thread (`single-thread`) has neither the read tasks that answer a dial here while
-//! `z_open` waits for them nor a thread for the program's transport to tell from; the scenes of
-//! `src/sim_world.rs` step both sessions of a pair there, a stream's and a datagram's.
+//! `z_open` waits for them nor a thread for the program's transport to tell from. The sessions of a
+//! pair are stepped in turn there, over a stream and over datagrams, by
+//! `drive_mode::one_thread_world_tests`.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(feature = "link-udp")]
