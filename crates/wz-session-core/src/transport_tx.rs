@@ -2076,33 +2076,47 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         hand: Handover,
     ) -> Option<Took> {
+        #[cfg(feature = "carries-keep-alive-after-send")]
+        let leaves = self.send_time(link, reliability, priority);
         let took =
             (self.tx).emit_on_link(link, bytes, lent, reliability, priority, hand, self.group);
         #[cfg(feature = "carries-keep-alive-after-send")]
-        self.stamp_taken(link, took, reliability, priority);
+        Self::stamp_taken(link, took, leaves);
         took
     }
 
-    /// Stamp `link`'s last send now where the route keeps its clock (`keep-alive-pace`'s
-    /// `after-last-send`), the link `took` a frame and the frame is the line speaking
-    /// ([`LinkTx::speaks`]): upstream starts its keep-alive anew behind a write that ended well
+    /// The time of a frame about to be handed to `link`, where the route keeps its clock
+    /// (`keep-alive-pace`'s `after-last-send`) and the frame is the line speaking
+    /// ([`LinkTx::speaks`]). Read ahead of the hand-over: one read behind it is later than the
+    /// frame by however long the thread was kept from running, and a session silent past its lease
+    /// by then would take itself for heard.
+    #[cfg(all(
+        feature = "carries-keep-alive-after-send",
+        any(wz_emits_bytes, wz_ring_place)
+    ))]
+    #[inline]
+    fn send_time(
+        &self,
+        link: &LinkTx<R>,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<u64> {
+        self.clock
+            .filter(|_| link.speaks(reliability, priority))
+            .map(|clock| clock.call())
+    }
+
+    /// Stamp `link`'s last send with the time `leaves` ([`Self::send_time`]) where the link
+    /// `took` the frame: upstream starts its keep-alive anew behind a write that ended well
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
     #[cfg(all(
         feature = "carries-keep-alive-after-send",
         any(wz_emits_bytes, wz_ring_place)
     ))]
     #[inline]
-    fn stamp_taken(
-        &self,
-        link: &LinkTx<R>,
-        took: Option<Took>,
-        reliability: crate::reliability::Reliability,
-        priority: crate::qos::Priority,
-    ) {
-        if let (Some(clock), Some(Took::Sent)) = (self.clock, took) {
-            if link.speaks(reliability, priority) {
-                link.stamp_sent(clock.call());
-            }
+    fn stamp_taken(link: &LinkTx<R>, took: Option<Took>, leaves: Option<u64>) {
+        if let (Some(now_ms), Some(Took::Sent)) = (leaves, took) {
+            link.stamp_sent(now_ms);
         }
     }
 
@@ -3071,6 +3085,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Some(Took::Lost);
         }
+        // Ahead of the take, whose record this frame would keep across the clock's call.
+        #[cfg(feature = "carries-keep-alive-after-send")]
+        let leaves = claim
+            .is_some()
+            .then(|| self.send_time(link, reliability, priority))
+            .flatten();
         #[cfg(wz_ring_offers)]
         let (outcome, carried) = {
             let Some(record) = claim.as_ref() else {
@@ -3111,7 +3131,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
         let took = Some(link.lost_unless(took, carried));
         #[cfg(feature = "carries-keep-alive-after-send")]
-        self.stamp_taken(link, took, reliability, priority);
+        Self::stamp_taken(link, took, leaves);
         took
     }
 
