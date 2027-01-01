@@ -9304,24 +9304,6 @@ fn in_its_own_frame<U>(f: impl FnOnce() -> U) -> U {
     f()
 }
 
-/// Move the keys `made`, a write filter's declaration, found waiting to the wire where a peer
-/// declared what meets them ([`SessionTables::peers_meet`]): whether one did. None is asked where no
-/// peer is told the filter.
-// Out of line: the walk of what the peers declared would stand under every kind's declaration.
-#[inline(never)]
-fn key_met<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
-    core: &mut EngineState<L, C, Abi>,
-    made: &mut wz_session_core::session_tables::own_key::Made,
-    heard: bool,
-) -> bool {
-    let waits = made.waits.get();
-    let meets = waits && heard && tables(&core.app).peers_meet(made.entity.row, &core.peers());
-    if waits {
-        tables_mut(&mut core.app).tell_waiting(made, meets);
-    }
-    meets
-}
-
 /// Run `step` on the session's tables with what their one declaration reads of the session beside
 /// them ([`TakeSide`]).
 fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
@@ -18539,7 +18521,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .is_some()
     }
 
+    // Out of line: the walk of the faces' tokens would stand under the write of every kind's row.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
         #[cfg(feature = "liveliness-to-self")]
         if self.engine.config.liveliness_to_self.is_some() && !tables(&self.app).tokens().is_empty()
@@ -27415,11 +27399,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The answer that judges the filter tells its key: its row keeps it for the verdict the
             // first that asks for one has written (`Declarations::judge_first`).
             if tables(&core.app).holds_for_match() {
-                let meets = key_met(core, made, heard);
+                let waits = made.waits.get();
+                let meets = waits && heard && tables(&core.app).peers_meet(row, &core.peers());
+                if waits {
+                    tables_mut(&mut core.app).tell_waiting(made, meets);
+                }
                 #[cfg(not(wz_told_at_once))]
                 legs.judged(meets, !made.in_part.get());
-                #[cfg(wz_told_at_once)]
-                let _ = meets;
             }
             // The entity's own declaration told again is one of them: a client's link that refuses it
             // fails the declaration at its key.
