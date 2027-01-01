@@ -1176,10 +1176,20 @@ const BEACON_NEAR: u8 = 8;
 const BEACONS_NEAR: u8 = 7 * BEACON_NEAR;
 /// The join sends from a port the host chose at it (`JoinedGroup::is_sent_from_new_port`).
 const NEW_PORT: u8 = 64;
+/// A member that owes a liveliness get its answer came again, and is asked for it once more behind the
+/// next JOIN, by which it knows this session (`GroupNotes::ask_gets_again`).
+#[cfg(feature = "liveliness-get")]
+const GETS_AGAIN: u8 = 16;
+/// That JOIN left.
+#[cfg(feature = "liveliness-get")]
+const GETS_DUE: u8 = 32;
 /// The most asks of liveliness subscribers a row counts between two steps: past what the member table
 /// tells apart.
 #[cfg(feature = "liveliness")]
 const HISTORIES_MOST: u8 = 8;
+/// The bits that count them (`RowCells::histories`).
+#[cfg(feature = "liveliness")]
+const HISTORIES: u8 = 2 * HISTORIES_MOST - 1;
 /// How soon the group's row is turned again after what it owes was left to another holder of its send
 /// place, where nothing woke the thread that turns it: one of the read team, whom that holder's wake
 /// does not reach.
@@ -1445,7 +1455,8 @@ pub(super) struct RowCells {
     awaits: AtomicU8,
     /// How many liveliness subscribers asked the group for the tokens that stand since the session's
     /// last step, which tells its member table (`GroupHost::asked_beside`): counted by a holder of
-    /// the row's send place, up to [`HISTORIES_MOST`].
+    /// the row's send place, up to [`HISTORIES_MOST`]. Beside the count, whether a liveliness get is
+    /// asked once more behind the next JOIN ([`GETS_AGAIN`], [`GETS_DUE`]).
     #[cfg(feature = "liveliness")]
     histories: AtomicU8,
     /// Whether the group is named keys by the numbers of the session's list: every member that
@@ -1805,7 +1816,11 @@ impl RowCells {
     /// A JOIN left, `asked` for by what waited for it: what waited behind it goes at the session's next
     /// look, and the session's next step takes it for its beacon where one came due meanwhile.
     fn note_joined(&self, asked: u8) {
-        let left = if self.awaits(BEHIND_JOIN) {
+        #[cfg(feature = "liveliness-get")]
+        let gets = self.gets_fall_due();
+        #[cfg(not(feature = "liveliness-get"))]
+        let gets = false;
+        let left = if gets || self.awaits(BEHIND_JOIN) {
             JOIN_LEFT
         } else {
             0
@@ -1813,6 +1828,18 @@ impl RowCells {
         if asked | left != 0 {
             self.await_join(JOIN_UNTOLD | left);
         }
+    }
+
+    /// The gets asked once more behind a JOIN are due, one having left: whether there are any.
+    #[cfg(feature = "liveliness-get")]
+    fn gets_fall_due(&self) -> bool {
+        if self.histories.load(Ordering::SeqCst) & GETS_AGAIN == 0 {
+            return false;
+        }
+        // Due first: a mark made between the two is of a member met before that JOIN left.
+        self.histories.fetch_or(GETS_DUE, Ordering::SeqCst);
+        self.histories.fetch_and(!GETS_AGAIN, Ordering::SeqCst);
+        true
     }
 
     /// Whether the join was told a declaration it had no room to send, and has yet to
@@ -4827,7 +4854,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn note_history_asked(&self) {
         let histories = &self.cells().histories;
         // One holder of the send place adds at a time.
-        if histories.load(Ordering::Relaxed) < HISTORIES_MOST {
+        if histories.load(Ordering::Relaxed) & HISTORIES < HISTORIES_MOST {
             histories.fetch_add(1, Ordering::Relaxed);
         }
         self.arm_row();
@@ -6570,10 +6597,10 @@ where
     #[cfg(feature = "liveliness")]
     fn asked_beside(&mut self) -> u8 {
         let histories = &self.shared.histories;
-        if histories.load(Ordering::Relaxed) == 0 {
+        if histories.load(Ordering::Relaxed) & HISTORIES == 0 {
             return 0;
         }
-        histories.swap(0, Ordering::Relaxed)
+        histories.fetch_and(!HISTORIES, Ordering::Relaxed) & HISTORIES
     }
 
     // A row's place the step could not reach is another sender's: the beacon waits for a step that
@@ -7293,6 +7320,33 @@ impl<
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
+    }
+
+    /// A member that owes a liveliness get its answer came again: it is asked for it once more behind the
+    /// JOIN it is owed, or at once where it is owed none. Under the session's lock.
+    #[cfg(feature = "liveliness-get")]
+    #[cold]
+    pub(super) fn ask_gets_again(&self) {
+        let _ = self.awaits_join();
+        self.keep_gets_again();
+        // As in `Self::owe_newcomer`, another thread's send may have taken that JOIN ahead meanwhile.
+        if !self.cells().awaits(JOIN_AWAITED) && self.cells().gets_fall_due() {
+            self.await_join(JOIN_LEFT);
+        }
+    }
+
+    /// Ask the gets once more behind the next JOIN, whichever it is.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn keep_gets_again(&self) {
+        (self.cells().histories).fetch_or(GETS_AGAIN, Ordering::SeqCst);
+    }
+
+    /// Whether gets are to be asked once more now, taken. Under the row's send place.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn takes_gets_due(&self) -> bool {
+        let marks = &self.cells().histories;
+        marks.load(Ordering::SeqCst) & GETS_DUE != 0
+            && marks.fetch_and(!GETS_DUE, Ordering::SeqCst) & GETS_DUE != 0
     }
 
     /// Whether what waited for a JOIN may go, one having left ([`Self::take_awaited`]).
