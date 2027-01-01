@@ -256,10 +256,12 @@ pub(super) struct SendWait {
     #[cfg(wz_legs_said)]
     says: LegsSaid,
     /// The faces whose links refused the message while it goes on to others past this wait, which
-    /// are judged once it is over ([`Session::judged_at_its_end`]): `None` where each is judged as
-    /// the wait ends.
+    /// are judged once it is over, in the frame that judges them
+    /// ([`Session::judged_at_its_end`], which alone names it, for as long as it stands): `None`
+    /// where each is judged as the wait ends.
+    // A name of the set and not the set, which would lie in the frame of every message sent.
     #[cfg(wz_judges_later)]
-    refused: core::cell::Cell<Option<DroppedOn>>,
+    refused: core::cell::Cell<Option<JudgedLater>>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
         any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
@@ -281,6 +283,23 @@ pub(super) struct SendWait {
     /// Whether the message is an answer ([`Self::of_an_answer`]).
     #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     answer: bool,
+}
+
+/// The faces that refused a message, kept in the frame that judges them
+/// ([`Session::judged_at_its_end`]).
+#[cfg(wz_judges_later)]
+type JudgedLater = core::ptr::NonNull<core::cell::Cell<DroppedOn>>;
+
+/// The name a wait holds of the set its message is judged by, taken back as the frame the set lies in
+/// ends, however it does.
+#[cfg(wz_judges_later)]
+struct JudgedHere<'w>(&'w core::cell::Cell<Option<JudgedLater>>);
+
+#[cfg(wz_judges_later)]
+impl Drop for JudgedHere<'_> {
+    fn drop(&mut self) {
+        self.0.set(None);
+    }
 }
 
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
@@ -1929,13 +1948,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn lost_on(&self, wait: &SendWait, refused: &DroppedOn) {
         #[cfg(wz_judges_later)]
-        if let Some(mut kept) = wait.refused.get() {
+        if let Some(judged) = wait.refused.get() {
+            // SAFETY: named by a frame this one is called from, which takes the name back before the
+            // set goes (`JudgedHere`); the set is a cell, read and written by this thread alone.
+            let judged = unsafe { judged.as_ref() };
+            let mut kept = judged.get();
             let mut from = 0;
             while let Some(at) = refused.next_from(from) {
                 from = at.saturating_add(1);
                 kept.insert(at);
             }
-            wait.refused.set(Some(kept));
+            judged.set(kept);
             return;
         }
         if !self.keeps_refused(wait.settles_refused()) {
@@ -2004,15 +2027,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn judged_at_its_end<T>(&self, wait: &SendWait, send: impl FnOnce() -> T) -> T {
         // One made inside another's sends is judged with them.
         #[cfg(wz_judges_later)]
-        let first = wait.refused.get().is_none();
+        let refused = core::cell::Cell::new(DroppedOn::none(0));
         #[cfg(wz_judges_later)]
-        if first {
-            wait.refused.set(Some(DroppedOn::none(0)));
-        }
+        let judged_here = (wait.refused.get().is_none()).then(|| {
+            wait.refused.set(Some(core::ptr::NonNull::from(&refused)));
+            JudgedHere(&wait.refused)
+        });
         let sent = send();
         #[cfg(wz_judges_later)]
-        if let Some(refused) = first.then(|| wait.refused.take()).flatten() {
-            self.lost_on(wait, &refused);
+        if let Some(judged_here) = judged_here {
+            drop(judged_here);
+            self.lost_on(wait, &refused.get());
         }
         #[cfg(not(wz_judges_later))]
         let _ = wait;
