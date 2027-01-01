@@ -12885,8 +12885,9 @@ pub struct BatchStepped {
     pub took: usize,
     /// Whether what every window held left or leaves later: `true` for a start, which hands nothing,
     /// and where a link holds some of it past the step's wait, which it writes once its peer reads;
-    /// `false` where a link or a group refused what a window held, or had no room for it within the
-    /// wait its messages have, which then nobody hears and which is counted lost once.
+    /// `false` where a link or a group refused some of what a window held, or had no room for it within
+    /// the wait its messages have: that part is given up and counted lost once. Another link, or a batch
+    /// of the window that left before, may have been heard all the same.
     pub written: bool,
 }
 
@@ -33563,9 +33564,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
     /// What its link still holds then, or holds of a step that waits for no room
     /// (`Self::waits_for_no_room`), leaves late, and counts written: a program told that it failed
-    /// would send it again, and its peer hear it twice. zenoh-pico's failed flush leaves its batch in
-    /// its buffer, counted still, for the next flush to send again
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ztc->_batch_count = 0;`), which is not followed.
+    /// would send it again, and its peer hear it twice. What zenoh-pico's failed flush and stop do with
+    /// their batch is not followed (`docs/upstream-parity.md` section 7).
     pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
         #[cfg(any(wz_face_places, wz_send_lock))]
         let (took, written) = self.step_written(step, false).unwrap_or((0, false));
@@ -33637,8 +33637,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a client's link wrote what `stepped` handed it, or writes the rest of it past this
-    /// wait, late, or `None` once the link it left owing was waited for, within the wait of a message that may not be dropped
-    /// (`wait_within_lease_us`), its end fixed in `until_us` by the first wait: the links' debts are
+    /// wait, late, or `None` once the link it left owing was waited for, within the wait of a message
+    /// that may not be dropped (`wait_within_lease_us`), its end fixed in `until_us` by the first wait: the links' debts are
     /// then written again. A peer's links are not waited on, as zenoh-pico's peer writes to sockets
     /// that do not block
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
@@ -33852,8 +33852,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
     /// within the wait of a message that may not be dropped (`wait_within_lease_us`): whether it
-    /// wrote all while the session held its transport, or writes the rest past that wait, late. A peer's links are not waited on, as
-    /// zenoh-pico's peer writes to sockets that do not block
+    /// wrote all while the session held its transport, or writes the rest past that wait, late. A
+    /// peer's links are not waited on, as zenoh-pico's peer writes to sockets that do not block
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes

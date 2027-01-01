@@ -1246,7 +1246,7 @@ fn a_key_past_what_the_session_holds_tells_its_length() {
 /// Over a link whose peer reads nothing, a flush whose batch the link holds is late and no failure: it
 /// answers as sent once its wait is spent and leaves no cause. The put the link then has no room for is
 /// refused, and tells the want of room. The CONTROL is the flushes before. Turned red by a flush that
-/// answers as refused what its link writes later, or by a put refused for a cause unknown.
+/// answers as refused what its link writes later.
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 fn a_put_behind_a_late_flush_tells_the_room() {

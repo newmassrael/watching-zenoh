@@ -1326,9 +1326,10 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_sent_what_leaves_later() {
     }
 }
 
-/// What a flush or a stop answered sent as late and its link then never writes is counted lost, each put
-/// of it once: where the peer leaves before it reads, and where the session closes and the close's own
-/// wait ends with no room. CONTROL: nothing is counted as the step answers, and the router hears none.
+/// What a flush or a stop answered sent as late and its link then never writes is counted lost once:
+/// where the peer leaves before it reads, and where the session closes and the close's own wait ends with
+/// no room. The puts before it left in batches of their own, as the window filled, and are heard.
+/// CONTROL: nothing is counted as the step answers.
 #[cfg(all(feature = "listen", feature = "send-wait"))]
 #[test]
 fn a_late_window_that_never_leaves_is_counted_lost_once() {
@@ -1352,8 +1353,8 @@ fn a_late_window_that_never_leaves_is_counted_lost_once() {
                 }
                 SessionDrive::close(&*client);
                 sim.turns_to_rest();
-                assert_heard(&heard(&router), &[], &case);
-                assert_eq!(client.messages_lost(), Some(puts.len() as u64), "{case}");
+                assert_heard(&heard(&router), &puts[..2], &case);
+                assert_eq!(client.messages_lost(), Some(1), "{case}");
             });
         }
     }
