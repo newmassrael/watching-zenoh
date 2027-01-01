@@ -318,6 +318,28 @@ impl Watched {
         Self::over(world, node, (1, 0), |_| core::ptr::null(), callback)
     }
 
+    /// One of a single row whose closure counts in `drops` the runs of its drop.
+    fn counting(drops: &AtomicUsize) -> Self {
+        let world = World::new();
+        let node = world.listening();
+        let context = core::ptr::from_ref(drops).cast_mut().cast();
+        // SAFETY: a closure of a function that reads no context, whose drop reads the count.
+        let callback = unsafe {
+            let mut callback: zext_owned_closure_replay_sample_t = core::mem::zeroed();
+            assert_eq!(
+                zext_closure_replay_sample(
+                    &mut callback,
+                    Some(no_sample),
+                    Some(count_drop),
+                    context
+                ),
+                Z_OK
+            );
+            callback
+        };
+        Self::over(world, node, (1, 0), |_| core::ptr::null(), callback)
+    }
+
     fn over(
         world: Arc<World>,
         node: Node,
@@ -842,36 +864,87 @@ fn with_options<R>(world: &World, run: impl FnOnce(&zext_replay_subscriber_optio
     })
 }
 
-/// A callback of a query that runs as the subscriber is let go of reads its place after the drop
-/// returned, which waits for none: the place lies past the storage, which is the program's again by then,
-/// and stands until the callback let go of it. Turned red by the places laid in that storage.
-#[test]
-fn a_query_callback_reads_its_place_after_the_subscriber_went() {
-    let mut watched = Watched::listen(1);
-    let place = &watched.shared().places.0[0];
+/// Drop the subscriber `subscriber` points at.
+unsafe extern "C" fn drop_it(subscriber: *mut c_void) {
+    let subscriber = subscriber.cast::<zext_owned_replay_subscriber_t>();
+    zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut *subscriber));
+}
+
+/// A subscriber let go of by `drop_by` while a callback of its query runs: the place of that query lies
+/// in the program's storage, so the closure, whose drop gives the storage back, is kept until the
+/// callback let go, and the storage is written only after.
+fn the_closure_waits_for_the_querys_callback(drop_by: unsafe fn(*mut c_void)) {
+    let drops = AtomicUsize::new(0);
+    let mut watched = Watched::counting(&drops);
+    let place = &watched.shared().places.all()[0];
     let context = core::ptr::from_ref(place).cast_mut().cast::<c_void>();
     let share = share_out(watched.shared().clone());
     place.share.store(share, Ordering::Release);
     let (at, bytes) = (watched.storage.at().cast::<u8>(), watched.storage.bytes());
     let lent = at..at.wrapping_add(bytes);
-    assert!(!lent.contains(&context.cast()), "the place is not lent");
-    // SAFETY: a live subscriber, its storage the program's own once it went, and the callbacks of a query
-    // of its one row, which holds a share.
+    assert!(lent.contains(&context.cast()), "the place is lent");
+    // SAFETY: a live subscriber, and the callbacks of a query of its one row,
+    // which holds a share; the storage is written only once the closure's drop ran.
     unsafe {
-        zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut watched.subscriber));
-        at.write_bytes(0xff, bytes);
+        let subscriber = core::ptr::addr_of_mut!(watched.subscriber).cast::<c_void>();
+        drop_by(subscriber);
+        assert_eq!(
+            drops.load(Ordering::Relaxed),
+            0,
+            "a query's callback runs yet"
+        );
         on_reply_end(crate::get_end::ZEXT_GET_REFUSED, context);
         on_reply_drop(context);
+        assert_eq!(drops.load(Ordering::Relaxed), 1, "the last callback let go");
+        at.write_bytes(0xff, bytes);
     }
     watched.end([]);
 }
 
-/// What a subscriber's options take of the heap as it is made: for each publisher the place its query is
-/// asked from and nothing else, and nothing for a longer held sample, which is handed on from the
-/// program's storage. The CONTROL is that its making takes some, which the count sees. Turned red by a
-/// row, or the room a held sample is released through, taken from the heap.
+/// Each publisher's query has its place in the program's storage, and a subscriber dropped while a
+/// callback of that query runs keeps the program's closure until it let go: a program does not free the
+/// storage because the drop returned. Turned red by a place outside the storage, or a closure dropped with
+/// the subscriber.
 #[test]
-fn a_subscriber_takes_the_place_of_each_query_of_the_heap_and_no_more() {
+fn a_drop_while_a_querys_callback_runs_keeps_the_closure_until_it_let_go() {
+    // SAFETY: the subscriber the body makes.
+    the_closure_waits_for_the_querys_callback(|subscriber| unsafe { drop_it(subscriber) });
+}
+
+/// The same for a drop made inside a callback of the library.
+#[test]
+fn a_drop_inside_a_callback_keeps_the_closure_until_the_querys_callback_let_go() {
+    // SAFETY: as above.
+    the_closure_waits_for_the_querys_callback(|subscriber| unsafe {
+        assert_eq!(
+            zext_interface_run_in_callback(Some(drop_it), subscriber),
+            Z_OK
+        );
+    });
+}
+
+/// A subscriber dropped outside every callback, no callback of its queries running, has run the closure's
+/// drop as the drop returns, a query of it in flight too. Turned red by a closure kept past the drop for a
+/// query that only waits for its reply.
+#[test]
+fn a_drop_with_a_query_in_flight_has_run_the_closures_drop_as_it_returns() {
+    let drops = AtomicUsize::new(0);
+    let mut watched = Watched::counting(&drops);
+    let publisher = Publisher::dial_keeping(&watched.world);
+    assert_eq!(publisher.asked(), 1, "CONTROL: in flight");
+    watched.let_go();
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    watched.world.turns_to_rest();
+    publisher.finish(&watched.world);
+    watched.end([publisher]);
+}
+
+/// What a subscriber's options take of the heap as it is made is the same for any number of publishers, and
+/// for a longer held sample: the place of each publisher's query and its held samples are in the program's
+/// storage. The CONTROL is that its making takes some, which the count sees. Turned red by a row, a place,
+/// or the room a held sample is released through, taken from the heap.
+#[test]
+fn a_subscriber_takes_no_heap_for_its_publishers() {
     let world = World::new();
     let node = world.listening();
     let taken = |slot_count, held_cell| {
@@ -890,13 +963,7 @@ fn a_subscriber_takes_the_place_of_each_query_of_the_heap_and_no_more() {
     };
     let least = taken(1, 64);
     assert!(least > 0, "CONTROL: the count sees its making");
-    // As `zext/replay.h` tells the program.
-    assert_eq!(
-        core::mem::size_of::<RowQuery>(),
-        3 * core::mem::size_of::<usize>()
-    );
-    let places = 511 * core::mem::size_of::<RowQuery>();
-    assert_eq!(taken(512, 64), least + places, "of 512 publishers");
+    assert_eq!(taken(512, 64), least, "of 512 publishers");
     assert_eq!(taken(1, 4096), least, "of held samples of 4096 bytes");
     world.end([node]);
 }

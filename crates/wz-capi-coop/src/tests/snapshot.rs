@@ -1047,18 +1047,21 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
         sim.rest(&engine);
         // The peer stops reading and its link is filled, by puts that may be dropped: their wait is
         // no blocking message's, so the request after them is the first to wait for that peer.
+        let put = || {
+            engine.publish_on_wire_all(
+                "demo/fill",
+                &WireKey::literal(),
+                &[b'f'; 512],
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            )
+        };
         let fill = || {
             sim.withhold_room(STAND_IN_AT);
             let full = (0..FILLS).any(|_| {
                 let from_us = sim.clock().now_us();
-                let _ = engine.publish_on_wire_all(
-                    "demo/fill",
-                    &WireKey::literal(),
-                    &[b'f'; 512],
-                    &PublishOptions::put()
-                        .with_locality(Locality::Remote)
-                        .with_congestion_control(CongestionControl::Drop),
-                );
+                let _ = put();
                 sim.clock().now_us() != from_us
             });
             assert!(full, "CONTROL: {case}: a put waits for the full link");
@@ -1093,6 +1096,8 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
             answered.push(request());
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
+            // A link that owes its stream nothing learns of its room by what it takes next.
+            put().expect("the stream takes a put again");
             fill();
             answered.push(request());
         }
@@ -1103,8 +1108,14 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
             for &own in OWN {
                 let query = refused(seed, whatami, own, false);
                 let at_rest_us = if cfg!(wz_peer_progress) { 0 } else { WAIT_US };
-                let expected =
-                    [WAIT_US, at_rest_us, WAIT_US].map(|us| (Err(Refusal::Unavailable), us));
+                // Where each write ends in its call the link has one wait for a stream that takes
+                // nothing, whoever makes it, and the puts that filled it spent it.
+                let waited = if cfg!(wz_runtime_link_owes) {
+                    [WAIT_US, at_rest_us, WAIT_US]
+                } else {
+                    [0; 3]
+                };
+                let expected = waited.map(|us| (Err(Refusal::Unavailable), us));
                 assert_eq!(
                     query,
                     expected[..query.len()],

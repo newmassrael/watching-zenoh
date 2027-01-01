@@ -2246,7 +2246,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(wz_puts_let_go, not(any(wz_face_places, wz_send_lock))),
         all(
             feature = "group",
-            any(wz_face_places, wz_atomic_tx, feature = "multicast-beside-unicast")
+            any(
+                wz_face_places,
+                wz_atomic_tx,
+                all(
+                    feature = "multicast-beside-unicast",
+                    any(wz_send_lock, all(feature = "admission-retry", feature = "listen"))
+                ),
+                all(
+                    feature = "replay-cache",
+                    wz_owes_answers,
+                    any(
+                        feature = "router",
+                        all(feature = "multicast-beside-unicast", wz_send_waits)
+                    )
+                )
+            )
         )
     ))]
     pub(in crate::engine) fn put_went_before(&self) -> bool {
@@ -6450,6 +6465,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             NodesPass::Ended(Ok(_)) | NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Ended(sent) => match wait.answer(sent) {
                 Err(FanoutError::LinkLost) => lost,
+                // A link that goes with a chain begun fails no send, so its wait alone tells it.
+                Ok(_) if wait.gone_untaken() => lost,
                 sent => (Answer::Through(keyexpr), sent),
             },
             NodesPass::Short => {

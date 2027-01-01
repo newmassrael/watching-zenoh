@@ -916,7 +916,7 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
             sim.turn();
         }
         assert_eq!(sim.recorded_writes().len(), 1, "CONTROL: one stream wrote");
-        sim.keeps_alive(0, from, lease_ms);
+        sim.keeps_alive(0, from, lease_ms, 0);
         assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: it rests");
         let went = told.lock().unwrap().clone();
@@ -2085,7 +2085,7 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
         {
             let streams = sim.recorded_writes().len();
             assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
-            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms, 0);
         }
         sim.read_full_stack_at(Some(1));
         sim.steps_with_time(&engine, 1, "the answer to be read", || {
@@ -2619,7 +2619,7 @@ fn replies_made_outside_a_callback_wait_for_a_peer_that_reads_slowly() {
         {
             let streams = sim.recorded_writes().len();
             assert!(streams > 0, "the other link heard nothing, seed {seed:#x}");
-            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms);
+            sim.keeps_alive(streams - 1, began, super::client_config().lease_ms, 0);
         }
         engine.release_query(row);
         sim.read_full_stack_at(Some(1));

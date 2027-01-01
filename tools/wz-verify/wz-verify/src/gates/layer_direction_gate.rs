@@ -144,9 +144,10 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// of its refusal in through the core's own string doors (`refusal_slot`), the directory of the
 /// doors' headers, which their tests read (`zext_headers`), a judge's verdict as C
 /// reads it with its writer (`e2e_verdict`), memory a program lends with what hands it back
-/// (`lent`), and the puts of a message cut into pieces, each through the C door of the program's own
-/// publisher (`piece_put`).
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 11] = [
+/// (`lent`), the puts of a message cut into pieces, each through the C door of the program's own
+/// publisher (`piece_put`), and the word a kept query lends its one owner to line it up by, which
+/// nothing of the core reads while it is lent (`query_line`).
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 12] = [
     (
         "ffi",
         &["catch", "guarded", "step", "aside", "guard_val", "SendPtr"],
@@ -172,6 +173,7 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 11] = [
     ("zext_headers", &["include"]),
     ("lent", &["Lent", "Unfit", "GiveBack"]),
     ("piece_put", &["PiecePuts"]),
+    ("query_line", &["next_in_line"]),
     (
         "e2e_verdict",
         &[
@@ -198,7 +200,12 @@ const OWNED_VALUE_RULE: (&str, [&str; 4]) = (
 
 const LIBRARY_CRATES: [&str; 2] = ["wz_app_frame", "wz_host_sync"];
 const SESSION_CORE_IDENT: &str = "wz_session_core";
-const SESSION_CORE_LIBRARY: [&str; 9] = [
+const SESSION_CORE_LIBRARY: [&str; 12] = [
+    // The numbers of what runs after an answer, which the doors' own library links as constants.
+    "after_answer",
+    // The log every library writes to: the macro of a warning and the count that spaces it.
+    "diag",
+    "diag_warn",
     "keyexpr_canon",
     "limit_binding",
     "policy",
@@ -436,6 +443,20 @@ fn code(file: &SourceFile) -> Result<String, String> {
     file.stripped(Literals::Blank)
         .map(str::to_string)
         .map_err(|e| e.to_string())
+}
+
+/// `body` of `file` with each node only a test build compiles blanked, lines in place: what a door
+/// or the core links, which its tests are no part of.
+fn linked(file: &SourceFile, body: &str) -> Result<String, String> {
+    let mut linked = body.as_bytes().to_vec();
+    for span in file.syntax().map_err(|e| e.to_string())?.test_spans() {
+        for byte in &mut linked[span.clone()] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(linked).map_err(|e| e.to_string())
 }
 
 fn text(file: &SourceFile) -> Result<&str, String> {
@@ -1602,7 +1623,16 @@ fn grade_extension(
         doors.contains(stem).then(|| stem.to_string())
     };
     let mut parts: Vec<(&str, &SourceFile)> = Vec::new();
+    // The rules are of what a library links: a file only a test build compiles is no part of it.
+    let dir = src.rel.as_deref().unwrap_or("");
+    let test_only = tree
+        .corpus
+        .test_only_files(dir)
+        .map_err(|e| e.to_string())?;
     for file in tree.rust_files(src) {
+        if test_only.contains(file.path()) {
+            continue;
+        }
         if tree.below(src, file).contains('/') {
             if let Some(door) = door_of(file).and_then(|d| doors.get(d.as_str())) {
                 parts.push((door.as_str(), file));
@@ -1651,10 +1681,11 @@ fn grade_extension(
     let core_files: Vec<&SourceFile> = tree
         .rust_files(src)
         .into_iter()
-        .filter(|f| door_of(f).is_none())
+        .filter(|f| door_of(f).is_none() && !test_only.contains(f.path()))
         .collect();
     for file in &core_files {
-        for (i, line) in splitlines(text(file)?).into_iter().enumerate() {
+        let linked = linked(file, text(file)?)?;
+        for (i, line) in splitlines(&linked).into_iter().enumerate() {
             if let Some(hit) = door_path.search(line) {
                 findings.push(format!(
                     "{}/{}:{} names the extension door `{}`: the core never depends on the \
@@ -1671,7 +1702,7 @@ fn grade_extension(
     let mut codes: Vec<(&str, String, String)> = Vec::new();
     for (door, file) in present.iter().chain(&parts) {
         let rel = format!("{}/{}", src.name(), tree.below(src, file));
-        codes.push((door, rel, code(file)?));
+        codes.push((door, rel, linked(file, &code(file)?)?));
     }
     let mut own: BTreeSet<String> = BTreeSet::new();
     for (_, _, code) in &codes {
@@ -2625,6 +2656,10 @@ type ExtRow = (
 
 fn extension_rows() -> Vec<ExtRow> {
     let session_names_a_door = format!("{}use crate::e2e_sender::thing;\n", EXT_CORE[1].1);
+    let session_tests_name_a_door = format!(
+        "{}#[cfg(test)]\nmod tests {{\n    use crate::e2e_sender::thing;\n}}\n",
+        EXT_CORE[1].1
+    );
     let interface_names_a_door = format!("{}// read by crate::e2e\n", EXT_CORE[6].1);
     let facts_hold_state = EXT_CORE[0].1.replace(
         "    size: u16,",
@@ -2849,6 +2884,33 @@ fn extension_rows() -> Vec<ExtRow> {
             "e2e_sender/part.rs:1 names `crate::session::session_handle`",
         ),
         (
+            "a door's tests name the core's own",
+            "#[cfg(test)]\nmod tests {\n    use crate::session::session_handle;\n}\n",
+            vec![],
+            doors(),
+            false,
+            "",
+        ),
+        (
+            "a door's test module in a file of its own names the core's own",
+            "#[cfg(all(test, unix))]\n#[path = \"e2e_sender/part.rs\"]\nmod part;\n",
+            vec![(
+                "e2e_sender/part.rs",
+                Some("use crate::session::session_handle;\n".to_string()),
+            )],
+            doors(),
+            false,
+            "",
+        ),
+        (
+            "the core's tests name a door",
+            "",
+            vec![("session.rs", Some(session_tests_name_a_door))],
+            doors(),
+            false,
+            "",
+        ),
+        (
             "a listed door with no file",
             "",
             vec![],
@@ -3070,7 +3132,7 @@ mod tests {
     fn layer_direction_gate_extension_rows_hold() {
         let mut report = Report::default();
         assert_eq!(extension_selftest(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 40 + 2 + 2 + 1);
+        assert_eq!(report.stdout.lines().count(), 43 + 2 + 2 + 1);
     }
 
     #[test]

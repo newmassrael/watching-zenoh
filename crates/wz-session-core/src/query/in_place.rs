@@ -150,6 +150,10 @@ fn view_parameters<'f>(query: &QueryView<'f>) -> Option<&'f [u8]> {
 pub(crate) struct RequestAsk<'f> {
     /// The bytes the Request occupies in its frame, which it is read from again for its owned
     /// projection ([`Self::read_again`]) and kept from.
+    #[cfg(any(
+        wz_asked_requests,
+        all(feature = "alloc", not(feature = "rx-lent-only"))
+    ))]
     wire: &'f [u8],
     /// What its envelope says, the QoS the one the host's ingress gave the record, or else the one
     /// the Request's chain carries.
@@ -303,6 +307,10 @@ impl<'f> RequestAsk<'f> {
         let request = &read.view;
         let (target, carried) = read_envelope_extensions(request);
         Self {
+            #[cfg(any(
+                wz_asked_requests,
+                all(feature = "alloc", not(feature = "rx-lent-only"))
+            ))]
             wire: read.wire,
             envelope: RequestEnvelope {
                 rid: request.rid,

@@ -113,13 +113,13 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
 use crate::publication::zext_send_report_t;
 use crate::pubsub::z_loaned_publisher_t;
-#[cfg(not(wz_additional_library))]
-use crate::query::QueryMarshal;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
+#[cfg(not(wz_additional_library))]
+use crate::query_line::next_in_line;
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
@@ -158,8 +158,6 @@ pub const ZEXT_REPLAY_SERVING_IDLE: zext_replay_serving_phase_t = 0;
 pub const ZEXT_REPLAY_SERVING_ANSWERING: zext_replay_serving_phase_t = 1;
 /// The last answer ended and a link is owed frames still.
 pub const ZEXT_REPLAY_SERVING_RELEASING: zext_replay_serving_phase_t = 2;
-/// What `zext_replay_publisher_get_phase` answers for a null cache or the gravestone.
-pub const ZEXT_REPLAY_NO_CACHE: zext_replay_serving_phase_t = 255;
 
 /// How a cache is laid out.
 #[repr(C)]
@@ -611,13 +609,11 @@ impl Waits for Kept {
         let first = match last {
             // SAFETY: a kept query, copied as it came from the one its callback was lent, so this
             // line holds it alone; the new one is another such.
-            Some(last) => unsafe {
-                core::mem::replace(&mut *QueryMarshal::next_in_line(last.handle()), own)
-            },
+            Some(last) => unsafe { core::mem::replace(&mut *next_in_line(last.handle()), own) },
             None => own,
         };
         // SAFETY: as above.
-        unsafe { QueryMarshal::next_in_line(self.handle()).write(first) };
+        unsafe { next_in_line(self.handle()).write(first) };
         self
     }
 
@@ -625,13 +621,13 @@ impl Waits for Kept {
         // SAFETY: the last names the first, and that the second or, alone, itself: each of them lined up
         // by `behind`, so held by its line alone.
         unsafe {
-            let first = (*QueryMarshal::next_in_line(last.handle())).take();
+            let first = (*next_in_line(last.handle())).take();
             let Some(first) = first.filter(|first| first.as_ptr() != last.handle()) else {
                 return (last, None);
             };
             let first = Self::at(first);
-            let second = (*QueryMarshal::next_in_line(first.handle())).take();
-            QueryMarshal::next_in_line(last.handle()).write(second);
+            let second = (*next_in_line(first.handle())).take();
+            next_in_line(last.handle()).write(second);
             (first, Some(last))
         }
     }
@@ -2239,22 +2235,31 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
     })
 }
 
-/// Where the cache stands: `ZEXT_REPLAY_SERVING_IDLE`, `_ANSWERING` or `_RELEASING`, or
-/// `ZEXT_REPLAY_NO_CACHE` for a null cache or the gravestone.
+/// Where the cache stands, written to `out`: `ZEXT_REPLAY_SERVING_IDLE`, `_ANSWERING` or
+/// `_RELEASING`. `Z_ERR_NULL` for a null cache, the gravestone or a null `out`; `out` is 0 on an
+/// error.
 ///
 /// # Safety
-/// `this_` is null or a loaned cache.
+/// `this_` is null or a loaned cache; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_get_phase(
     this_: *const zext_loaned_replay_publisher_t,
-) -> zext_replay_serving_phase_t {
-    guard_val(|| {
+    out: *mut zext_replay_serving_phase_t,
+) -> ZResult {
+    guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
+        }
+        *out = 0;
         let Some(handle) = handle_of(this_) else {
-            return ZEXT_REPLAY_NO_CACHE;
+            return Z_ERR_NULL;
         };
         match locked(&handle.shared.cache).as_ref() {
-            Some(cache) => phase_code(cache.phase()),
-            None => ZEXT_REPLAY_NO_CACHE,
+            Some(cache) => {
+                *out = phase_code(cache.phase());
+                Z_OK
+            }
+            None => Z_ERR_NULL,
         }
     })
 }
@@ -3937,9 +3942,15 @@ mod tests {
                 Z_ERR_NULL
             );
             assert!(!zext_internal_replay_publisher_check(&this));
+            let mut phase = u8::MAX;
             assert_eq!(
-                zext_replay_publisher_get_phase(zext_replay_publisher_loan(&this)),
-                ZEXT_REPLAY_NO_CACHE
+                zext_replay_publisher_get_phase(zext_replay_publisher_loan(&this), &mut phase),
+                Z_ERR_NULL
+            );
+            assert_eq!(phase, 0);
+            assert_eq!(
+                zext_replay_publisher_get_phase(core::ptr::null(), core::ptr::null_mut()),
+                Z_ERR_NULL
             );
             assert_eq!(
                 zext_replay_publisher_record(

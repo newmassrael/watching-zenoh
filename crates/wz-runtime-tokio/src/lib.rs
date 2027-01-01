@@ -622,7 +622,7 @@ pub use wz_session_core::query_sink;
 /// binds the `session-close-ingress` seam names it beside `query_sink`; the
 /// directory over this runtime's face tables is
 /// `router_forward::RouterSessionDirectory`.
-#[cfg(feature = "session-close-ingress")]
+#[cfg(all(feature = "session-close-ingress", feature = "transport-unicast"))]
 pub use wz_session_core::lifecycle_query;
 
 // The grants a node's declaration states, the verifier of the sealed commands it is sent and the

@@ -248,7 +248,7 @@ mod host {
                     },
                 };
                 #[cfg(all(wz_face_places, wz_send_waits))]
-                if kept.get().is_none() && member.groups_keep_a_calls_chain() {
+                if kept.get().is_none() && member.keeps_a_calls_chain() {
                     kept.set(Some(nth));
                 }
                 said

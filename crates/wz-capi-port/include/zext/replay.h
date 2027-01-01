@@ -42,8 +42,6 @@ typedef uint8_t zext_replay_serving_phase_t;
 #define ZEXT_REPLAY_SERVING_IDLE ((zext_replay_serving_phase_t)0)
 #define ZEXT_REPLAY_SERVING_ANSWERING ((zext_replay_serving_phase_t)1)
 #define ZEXT_REPLAY_SERVING_RELEASING ((zext_replay_serving_phase_t)2)
-/* a NULL or dropped publisher */
-#define ZEXT_REPLAY_NO_CACHE ((zext_replay_serving_phase_t)255)
 
 /* Where a subscriber's round stands (zext_replay_subscriber_get_phase): its
  * numbers mean nothing of a publisher's cache. */
@@ -53,8 +51,6 @@ typedef uint8_t zext_replay_round_phase_t;
 #define ZEXT_REPLAY_ROUND_ANSWERING ((zext_replay_round_phase_t)2)
 #define ZEXT_REPLAY_ROUND_ABANDONED ((zext_replay_round_phase_t)3)
 #define ZEXT_REPLAY_ROUND_LIVE ((zext_replay_round_phase_t)4)
-/* a NULL or dropped subscriber */
-#define ZEXT_REPLAY_NO_SUBSCRIBER ((zext_replay_round_phase_t)255)
 
 /* How a session answers a replay query: its replay-reply-shape policy. */
 typedef uint8_t zext_replay_shape_kind_t;
@@ -299,9 +295,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_serve(
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
 
-/* ZEXT_REPLAY_SERVING_*, or ZEXT_REPLAY_NO_CACHE. */
-ZEXT_API zext_replay_serving_phase_t ZEXT_CALL
-zext_replay_publisher_get_phase(const zext_loaned_replay_publisher_t *this_);
+/* Where the cache stands, ZEXT_REPLAY_SERVING_*, written to out; out means
+ * something on Z_OK alone, and is 0 on an error. Z_OK; ZEXT_ERR_NULL for a NULL
+ * or dropped publisher or a NULL out. */
+ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_get_phase(
+    const zext_loaned_replay_publisher_t *this_,
+    zext_replay_serving_phase_t *out);
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_publisher_get_counts(const zext_loaned_replay_publisher_t *this_,
                                  zext_replay_publisher_counts_t *out);
@@ -334,13 +333,12 @@ typedef struct zext_replay_sample_t {
   size_t len;
   const zext_e2e_verdict_t *verdict; /* never NULL; zero but its struct_size
                                         when judged is false */
-  uint8_t zid[16];              /* its zenoh id in the layout of z_id_t, zero
-                                   past zid_len */
-  uint8_t zid_len;              /* the replying publisher; 0 when live */
+  z_id_t node;                  /* the node a reply came from, all zero where
+                                   it is not known, as for a live sample */
   bool from_replay;             /* a reply; false for a live sample */
   bool judged;                  /* false when stream is none the receiver
                                    has */
-  uint8_t reserved[sizeof(size_t) - 3]; /* zero */
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_replay_sample_t;
 
 /* The options of a subscriber, read by zext_replay_subscriber_storage_size and
@@ -427,20 +425,21 @@ zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
  * slot_count, held_count and held_cell, whatever the session's
  * replay-live-before-answer policy. *out is 0 on every error. Z_OK; Z_EINVAL
  * for a slot_count of 0; ZEXT_ERR_NULL; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a
- * size past what an object may take. Beside it zext_replay_subscriber_new_in
- * takes a place for each of slot_count of the library's memory, three pointers
- * long: the callback of a query under way as zext_replay_subscriber_drop
- * returns reads its place then, and the places go with the last of them.
- * Since revision @abi-revision(replay-subscriber-storage-told-its-length). */
+ * size past what an object may take. The storage holds a row and the place of
+ * its query for each of slot_count, and the held samples.
+ * Since revision @abi-revision(replay-subscriber-places-in-storage). */
 ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_storage_size(
     const zext_replay_subscriber_options_t *options, size_t *out);
 
 /* A replay subscriber of keyexpr on session, watching for keyexpr followed by
  * suffix, judging by receiver (taken), handing each sample to callback. It
  * lies in the len bytes at storage, which may start at any address and hold
- * anything, and are the program's again once the subscriber is dropped. The
- * receiver and the closure are taken on every path: on a refusal both are
- * dropped before this returns. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
+ * anything. The program keeps them as long as the subscriber's closure lives:
+ * they are its own again once the closure's drop has run, and not before (see
+ * zext_replay_subscriber_drop); a program that frees or gives them again does
+ * so in that drop or after it ran. The receiver and the closure are taken on
+ * every path, and a refusal drops both, the closure's drop then running as it
+ * does for zext_replay_subscriber_drop. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
  * one of no call, or a dropped time base); ZEXT_ERR_UNSUPPORTED for a time
  * base in a build without the time base's functions; ZEXT_ERR_SESSION_CLOSED;
  * Z_EINVAL (-75) for an option out of range, or a len short of what
@@ -472,9 +471,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new_in(
  * had no listener to spare then (declarations_lost). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_poll(const zext_loaned_replay_subscriber_t *this_);
-/* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */
-ZEXT_API zext_replay_round_phase_t ZEXT_CALL
-zext_replay_subscriber_get_phase(const zext_loaned_replay_subscriber_t *this_);
+/* Where the round stands, ZEXT_REPLAY_ROUND_*, written to out; out means
+ * something on Z_OK alone, and is 0 on an error. Z_OK; ZEXT_ERR_NULL for a NULL
+ * or dropped subscriber or a NULL out. */
+ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_get_phase(
+    const zext_loaned_replay_subscriber_t *this_,
+    zext_replay_round_phase_t *out);
 ZEXT_API z_result_t ZEXT_CALL
 zext_replay_subscriber_get_counts(const zext_loaned_replay_subscriber_t *this_,
                                   zext_replay_subscriber_counts_t *out);
@@ -483,8 +485,14 @@ ZEXT_API const zext_loaned_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_loan(const zext_owned_replay_subscriber_t *this_);
 ZEXT_API zext_moved_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
-/* Nothing is handed on after this returns; the closure's drop has run, and the
- * queries still in flight are ended. */
+/* Nothing is handed on after this returns, and the queries still in flight are
+ * ended. THE STORAGE MUST STAY ALIVE UNTIL THE CLOSURE'S DROP HAS RUN. This
+ * call does not wait for that: the drop may run after this returns, whenever a
+ * callback of the library's for this subscriber is still running then, on
+ * another thread too, as it also may be where this is called inside a callback.
+ * So do not free or reuse the storage because this returned: do it in the
+ * closure's drop, or after that ran. Give the closure a drop: without one,
+ * nothing tells when the storage is free. */
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -514,9 +522,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_serve_t)(
     const zext_loaned_replay_publisher_t *this_,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
-typedef zext_replay_serving_phase_t (
-    ZEXT_CALL *zext_pfn_replay_publisher_get_phase_t)(
-    const zext_loaned_replay_publisher_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_get_phase_t)(
+    const zext_loaned_replay_publisher_t *this_,
+    zext_replay_serving_phase_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_get_counts_t)(
     const zext_loaned_replay_publisher_t *this_,
     zext_replay_publisher_counts_t *out);
@@ -545,9 +553,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_new_in_t)(
     const zext_replay_subscriber_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_poll_t)(
     const zext_loaned_replay_subscriber_t *this_);
-typedef zext_replay_round_phase_t (
-    ZEXT_CALL *zext_pfn_replay_subscriber_get_phase_t)(
-    const zext_loaned_replay_subscriber_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_get_phase_t)(
+    const zext_loaned_replay_subscriber_t *this_,
+    zext_replay_round_phase_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_subscriber_get_counts_t)(
     const zext_loaned_replay_subscriber_t *this_,
     zext_replay_subscriber_counts_t *out);

@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use wz_capi_pico::replay_publisher::{
-    zext_replay_publisher_get_phase, zext_replay_publisher_loan, zext_replay_publisher_put,
-    ZEXT_REPLAY_DEFERRED, ZEXT_REPLAY_SEND_EVENT, ZEXT_REPLAY_SERVING_IDLE,
+    zext_replay_publisher_loan, zext_replay_publisher_put, ZEXT_REPLAY_DEFERRED,
+    ZEXT_REPLAY_SEND_EVENT, ZEXT_REPLAY_SERVING_IDLE,
 };
 use wz_capi_pico::Z_OK;
 
@@ -92,7 +92,7 @@ fn what_is_put_while_an_answer_runs_is_on_the_link_after_its_final() {
         assert_eq!(counters, [1, 2, 3, 4]);
         assert_eq!(replays(&got), [1, 2, 3]);
         assert_eq!(
-            zext_replay_publisher_get_phase(zext_replay_publisher_loan(&peer.cache)),
+            super::publisher_phase(zext_replay_publisher_loan(&peer.cache)),
             ZEXT_REPLAY_SERVING_IDLE,
             "what was held is sent"
         );
