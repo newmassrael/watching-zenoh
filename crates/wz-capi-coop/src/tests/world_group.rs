@@ -597,7 +597,7 @@ fn a_members_link_is_told_from_the_address_the_group_is_sent_to_from() {
 #[test]
 fn a_session_from_a_port_of_its_own_tells_its_group_no_close() {
     use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
-    use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_FRAME, T_MID_JOIN};
+    use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_FRAME};
 
     use super::sim::{each_seed, SESSION_HOST};
 
@@ -618,7 +618,7 @@ fn a_session_from_a_port_of_its_own_tells_its_group_no_close() {
                     ListenerAsk::token(()),
                 )
                 .expect("the engine has liveliness");
-            let mut heard = Vec::new();
+            let (mut heard, mut joins) = (Vec::new(), 0);
             for _ in 0..190 {
                 assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
                 sim.advance_ms(10);
@@ -626,10 +626,11 @@ fn a_session_from_a_port_of_its_own_tells_its_group_no_close() {
                 while let Ok(Some(got)) = ear.try_recv(&mut buf) {
                     assert!(got.len > 0, "a datagram says something");
                     heard.push(buf[0] & 0x1f);
+                    joins += usize::from(super::is_beacon(&buf[..got.len]));
                 }
             }
             let many = |kind: u8| heard.iter().filter(|heard| **heard == kind).count();
-            let told = (many(T_MID_CLOSE), many(T_MID_JOIN), many(T_MID_FRAME));
+            let told = (many(T_MID_CLOSE), joins, many(T_MID_FRAME));
             // Behind the Close and its JOIN one alone, then five, the last 1,550 ms on.
             let right = if port_again { (1, 6) } else { (0, 2) };
             assert_eq!((told.0, told.1), right, "{port_again}, {seed:#x}");

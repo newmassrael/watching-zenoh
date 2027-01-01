@@ -575,10 +575,7 @@ impl Group {
                 }
             });
             for node in self.nodes.iter_mut().filter(|node| node.at.is_some()) {
-                if read_join(datagram).is_some() {
-                    node.knows = true;
-                    continue;
-                }
+                node.knows |= read_join(datagram).is_some();
                 if !node.knows {
                     continue;
                 }

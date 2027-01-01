@@ -10266,7 +10266,7 @@ mod mapped {
             // The second's first datagram that is no beacon is the ask it sends as it comes up.
             let ask = sent
                 .iter()
-                .position(|(from, datagram)| *from == 2 && !is_join(datagram.as_slice()))
+                .position(|(from, datagram)| *from == 2 && !crate::tests::is_beacon(datagram))
                 .expect("the second asked");
             let answer = sent
                 .iter()
@@ -14477,10 +14477,9 @@ mod member_interest {
         let session = open_member(&network, 1, config).expect("the member joins");
         let _asked = subscribe(&session, "demo/answer/a");
         let joins = |since: usize| {
-            said(&network, since, None)
-                .iter()
-                .filter(|said| **said == Said::Join)
-                .count()
+            let sent = network.datagrams.lock().unwrap();
+            let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
+            sent[since..].iter().filter(joins).count()
         };
         let reads = || {
             for _ in 0..8 {

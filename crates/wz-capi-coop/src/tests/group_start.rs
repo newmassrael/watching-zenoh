@@ -1407,16 +1407,22 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 let mut behind: Vec<Vec<NetworkMessage>> = Vec::new();
                 for (from, datagram) in &network.datagrams.lock().unwrap()[begins..] {
                     if *from == 1 {
-                        walk_datagram(datagram, |said| match (said, behind.last_mut()) {
-                            (None, _) => behind.push(Vec::new()),
-                            (Some(said), Some(behind)) => behind.push(said),
-                            (Some(_), None) => {}
+                        if super::is_beacon(datagram) {
+                            behind.push(Vec::new());
+                        }
+                        walk_datagram(datagram, |said| {
+                            if let Some((said, behind)) = said.zip(behind.last_mut()) {
+                                behind.push(said);
+                            }
                         });
                     }
                 }
                 assert_eq!(behind.len(), left_ms.len(), "CONTROL: each JOIN");
                 for (nth, apart) in apart.iter().enumerate().skip(widens) {
-                    let asks = behind[nth + 1].first();
+                    // Ahead of an ask its key.
+                    let declares =
+                        |said: &&NetworkMessage| matches!(said, NetworkMessage::Declare(_));
+                    let asks = behind[nth + 1].iter().find(|said| !declares(said));
                     assert!(
                         *apart >= JOIN_APART_MS
                             || matches!(asks, Some(NetworkMessage::Interest(_))),
