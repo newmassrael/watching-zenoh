@@ -1458,6 +1458,13 @@ pub trait BoxedLinkDriver {
         let _ = lease_ms;
     }
 
+    /// The link's close listens for nothing of its peer once the peer's stack has every byte
+    /// ([`Self::set_lease`]): the link carried nothing its session's program would miss. Told before the
+    /// close begins, under the link's send place. A driver whose close listens to no peer has nothing to
+    /// leave out. A driver that WRAPS another must forward this.
+    #[cfg(feature = "alloc")]
+    fn listen_no_more(&self) {}
+
     /// How long, in milliseconds up to `now_ms` on the session's clock, the link has owed its
     /// stream bytes and seen it take none, counted from the first of these questions that found it
     /// so: naught where it owes nothing or the stream took some since the last. A session that

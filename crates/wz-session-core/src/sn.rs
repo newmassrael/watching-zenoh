@@ -438,6 +438,18 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
             .fold(0, |sum: Sn, count| sum.wrapping_add(*count))
     }
 
+    /// How far every channel's count is on in all from `origin`, where each began ([`Self::start_at`]).
+    #[cfg(wz_counts_own_frames)]
+    pub(crate) fn numbered_since(&self, origin: Sn) -> Sn {
+        self.counts
+            .as_ref()
+            .iter()
+            .flatten()
+            .fold(0, |sum: Sn, count| {
+                sum.wrapping_add(count.wrapping_sub(origin))
+            })
+    }
+
     /// The number the next frame of `(priority, reliable)` takes, read and not taken.
     #[inline(always)]
     pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
@@ -1082,35 +1094,6 @@ impl<W: WordCell> RxConduitWords<W> {
     /// one before its seed.
     pub fn last_reliable(&self) -> Option<Sn> {
         self.select(crate::qos::Priority::DEFAULT).row().reliable
-    }
-
-    /// Whether nothing was heard on a reliable channel since a JOIN stated that its member had sent
-    /// nothing on any.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-join",
-        feature = "codec-frame",
-        feature = "codec-close",
-        feature = "session-multicast"
-    ))]
-    pub(crate) fn heard_none_since_start(&self) -> bool {
-        let start = Some(decrement(self.ring(), 0));
-        let heard = self.last_reliable();
-        #[cfg(feature = "transport-qos")]
-        let rest = {
-            let stated = self.select(crate::qos::Priority::DEFAULT);
-            // A JOIN that states one pair holds each conduit it does not state at 0
-            // ([`Self::seed_join`]).
-            let all = |held: Option<Sn>| {
-                (self.conduits.iter())
-                    .filter(|conduit| !core::ptr::eq(*conduit, stated))
-                    .all(|conduit| conduit.row().reliable == held)
-            };
-            all(start) || all(Some(0))
-        };
-        #[cfg(not(feature = "transport-qos"))]
-        let rest = true;
-        heard == start && rest
     }
 
     /// Every channel back to having admitted nothing; the ring stays.

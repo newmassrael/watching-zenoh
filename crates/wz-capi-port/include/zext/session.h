@@ -886,7 +886,8 @@ zext_session_start(const z_loaned_session_t *session);
  * takes the whole limit even where the peer has read everything: the
  * close-confirm policy (zext_config_set_policy, "close-confirm") is "wait"
  * unless stated. With "query" the peer is asked, and the close returns as soon
- * as it answered; zext/config.h states which peers can be asked.
+ * as it answered; zext/config.h states which peers can be asked. A peer whose
+ * link carried none of the program's messages is not waited for.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the base,
  * a member no ZEXT_CLOSE_* of the build reads (in a build

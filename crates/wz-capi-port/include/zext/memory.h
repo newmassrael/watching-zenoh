@@ -1094,7 +1094,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * The queries of an advanced subscriber end once no answer came for
  * query_timeout_ms, counted from the last answer that did, or the last fragment
  * of one: a history or a recovery that goes on coming is heard whole, however
- * long it takes, but for one that keeps live samples waiting. Where the history
+ * long it takes, but for one that keeps live samples waiting. A message is heard
+ * once all of it is there, so where a link takes longer than query_timeout_ms to
+ * carry one, that is to be set longer. Where the history
  * of a source that is not sequenced takes longer than ten times
  * query_timeout_ms, the live samples are delivered first. The history of a
  * sequenced source is waited for as long as its samples come, each new one

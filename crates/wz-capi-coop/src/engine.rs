@@ -344,8 +344,6 @@ pub(crate) use table_rows::{FIRST_PREPARED, QUEUE_FRONT_BYTES};
 // What the program runs once the Final of an answer left.
 #[cfg(feature = "replay-cache")]
 mod answered;
-#[cfg(wz_put_rings)]
-mod laid;
 mod owed;
 #[cfg(all(feature = "group", wz_owes_answers))]
 pub(crate) mod owed_finals;
@@ -4117,7 +4115,7 @@ fn step_bound_us(most_ms: u32) -> u64 {
 /// crate's own tests.
 #[cfg(all(test, feature = "std", feature = "group"))]
 pub(crate) mod seams {
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
     use std::boxed::Box;
 
     /// A hook run with the config's row of a group.
@@ -4142,6 +4140,33 @@ pub(crate) mod seams {
                 hook(row);
             }
         });
+    }
+
+    std::thread_local! {
+        /// Whether the ports groups send from here may have been another session's ([`ports_again`]).
+        static PORTS_AGAIN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Have each group joined on this thread send from a port that a session before it may have had, as
+    /// its joiner says, until the returned guard drops. Every other group of a test is one whose port the
+    /// host chose, as nearly every session's is, so what it says of itself is what such a session does.
+    pub(crate) fn ports_again() -> PortsAgain {
+        PORTS_AGAIN.set(true);
+        PortsAgain
+    }
+
+    /// Whether a group joined on this thread sends from a port of its own whatever its joiner says.
+    pub(crate) fn ports_are_own() -> bool {
+        !PORTS_AGAIN.get()
+    }
+
+    /// Ends [`ports_again`] as it drops, the test's end by a panic included.
+    pub(crate) struct PortsAgain;
+
+    impl Drop for PortsAgain {
+        fn drop(&mut self) {
+            PORTS_AGAIN.set(false);
+        }
     }
 
     /// Takes the hook of `on_group_join_answered` off this thread as it drops, the test's end by
@@ -5684,7 +5709,7 @@ struct StateCell<T>(core::cell::UnsafeCell<core::mem::ManuallyDrop<T>>);
 // SAFETY: a `&StateCell` shared between threads reaches the value at two places alone, both in this
 // module: `CoreGuard`'s `Deref`/`DerefMut`, and `Session::dropping`. (1) A `CoreGuard` is made
 // only by `CoreGuard::taken`, from a guard of the lock beside this cell that `Session::take_hold`,
-// `Session::try_lock` or a wait on the lock's condition (`CoreGuard::wait`) hands it, which it
+// `Session::try_lock` or a wait on the lock's condition (`CoreGuard::wait`) hands it, whose hold it
 // keeps until its own drop or wait: so a reference the guard hands out lives no longer than a hold
 // of that lock, the lock lets one thread hold it at a time, and its release happens before the
 // next take (the lock's own ordering), so every access to the value by one hold happens before
@@ -5983,10 +6008,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// A hold of [`Session::lock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
-    /// The hold of the lock, let go of in this guard's own drop, so the release of the lock is in
-    /// that one body.
-    guard: core::mem::ManuallyDrop<SessionGuard<'a, ()>>,
-    /// The lock held: the state the hold reaches, and the session's due it writes as it lets go.
+    /// The session whose lock is held: the state the hold reaches, and the session's due it writes as
+    /// it lets go. The hold of the lock is named by it alone (`Self::release`), so a hold is one word,
+    /// which a call hands on in a register.
     lock: &'a Session<L, C, Abi>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
@@ -6041,8 +6065,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn let_go(&mut self, tells: bool) -> bool {
         let owed = self.letting_go(tells);
         // SAFETY: each caller calls this once and nothing reads the guard after.
-        unsafe { core::mem::ManuallyDrop::drop(&mut self.guard) };
+        drop(unsafe { self.release() });
         owed
+    }
+
+    /// The guard of the lock this hold is of, forgotten as the hold was made of it
+    /// (`Self::taken`): dropped, it lets the lock go.
+    ///
+    /// # Safety
+    /// Called once in a hold's life, and the hold is neither read nor dropped after.
+    #[inline(always)]
+    unsafe fn release(&self) -> SessionGuard<'a, ()> {
+        // SAFETY: the hold was made of a guard of this lock that was forgotten, and by the caller's
+        // contract no other is made of it.
+        unsafe { self.lock.lock.held_again() }
+    }
+
+    /// Whether another thread may be waiting for the session's lock.
+    #[cfg(all(feature = "declare", feature = "threads"))]
+    #[inline(always)]
+    fn is_awaited(&self) -> bool {
+        // SAFETY: the guard made here is not dropped, so the hold is still this one's to let go of.
+        let guard = core::mem::ManuallyDrop::new(unsafe { self.release() });
+        SessionGuard::is_awaited(&guard)
     }
 
     /// Let the lock go at the end of a hold whose thread tells the program what it moved with the
@@ -6084,7 +6129,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // alone; they are let go of in the order the guard's own drop lets them go.
         drop(unsafe {
             (
-                core::mem::ManuallyDrop::into_inner(core::ptr::read(&this.guard)),
+                this.release(),
                 core::ptr::read(&this._held),
                 core::ptr::read(&this._rank),
             )
@@ -6184,7 +6229,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // alone; the guard goes to the wait, which hands it back holding the lock again.
         let (guard, held, rank) = unsafe {
             (
-                core::mem::ManuallyDrop::into_inner(core::ptr::read(&this.guard)),
+                this.release(),
                 core::ptr::read(&this._held),
                 core::ptr::read(&this._rank),
             )
@@ -6208,8 +6253,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         held: wz_platform::sync::SessionHeld,
         rank: RankHeld,
     ) -> Self {
+        debug_assert!(
+            core::ptr::eq(SessionGuard::mutex(&guard), &lock.lock),
+            "a hold is of the lock of the session it names"
+        );
+        // Made again as the hold ends (`Self::release`).
+        core::mem::forget(guard);
         let this = Self {
-            guard: core::mem::ManuallyDrop::new(guard),
             lock,
             _held: held,
             _rank: rank,
@@ -9496,8 +9546,8 @@ impl Drop for SendHere {
 /// The session's state, held: what [`Session::live`] hands a caller that may act on it.
 struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
-    /// Let go in the hold's own drop, out of line, so that no caller holds a copy of the lock's
-    /// release beside the call to it.
+    /// Let go in the hold's own drop, out of line (`end_hold`), so that no caller holds a copy of the
+    /// lock's release beside the call to it.
     core: core::mem::ManuallyDrop<CoreGuard<'a, L, C, Abi>>,
     /// The send lock a send took before the session's lock, let go of after it, in the same drop:
     /// a field that dropped by itself would be looked at again at every site a hold ends.
@@ -9567,7 +9617,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
     fn is_awaited(&self) -> bool {
-        SessionGuard::is_awaited(&self.core.guard)
+        self.core.is_awaited()
     }
 
     /// The proof of the hold this is ([`CoreGuard::keys_locked`]).
@@ -9597,18 +9647,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
     for LiveCore<'_, L, C, Abi>
 {
-    // Out of line, as `Session::live` is: every operation lets the session go through it, the
-    // lock let go in this one body.
-    #[inline(never)]
+    #[inline(always)]
     fn drop(&mut self) {
-        // SAFETY: this is the hold's drop, so `core` is let go once and nothing reads it after.
-        unsafe { core::mem::ManuallyDrop::drop(&mut self.core) };
-        // SAFETY: as `core`, once and after it.
+        // SAFETY: this is the hold's drop, so each part is taken out once and nothing reads it after.
+        let core = unsafe { core::mem::ManuallyDrop::take(&mut self.core) };
         #[cfg(wz_send_lock)]
-        unsafe {
-            core::mem::ManuallyDrop::drop(&mut self.send)
-        };
+        // SAFETY: as `core`.
+        let send = unsafe { core::mem::ManuallyDrop::take(&mut self.send) };
+        end_hold(
+            core,
+            #[cfg(wz_send_lock)]
+            send,
+        );
     }
+}
+
+/// Let go of a hold of the session (`LiveCore`) and, after it, of the send lock taken before it.
+// Out of line, as `Session::live` is: every operation lets the session go through it, the lock let go
+// in this one body. By value, so that a hold is handed here in registers and lies in no frame.
+#[inline(never)]
+fn end_hold<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: CoreGuard<'_, L, C, Abi>,
+    #[cfg(wz_send_lock)] send: Option<SendHeld<'_>>,
+) {
+    drop(core);
+    #[cfg(wz_send_lock)]
+    drop(send);
 }
 
 /// How many threads the library's read task is made of where its reads lead and follow each other
@@ -16243,9 +16307,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
         {
             let mut held = tables(&self.app).tokens().iter();
-            if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
-                push.say_tokens();
-            }
+            push.say_tokens(
+                held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())),
+            );
         }
     }
 
@@ -34332,7 +34396,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = since;
         if since.is_none() {
-            return heard != Some(FaceHeard::InPart);
+            // What this session answers itself crosses no link that loses it.
+            let own = names_node(self.zid.as_slice(), node);
+            return heard != Some(FaceHeard::InPart) && (own || heard != Some(FaceHeard::Holed));
         }
         if heard == Some(FaceHeard::BehindACall) {
             core.engine.get_room.awaits_call();

@@ -41,12 +41,12 @@ use core::mem::MaybeUninit;
 #[cfg(wz_owes_answers)]
 use core::ptr::addr_of_mut;
 
-#[cfg(wz_lays_puts)]
-use super::laid::LaidRow;
-#[cfg(wz_put_rings)]
-use super::laid::{InHand, LaidPut, LaidPuts, Priorities, PutRoom};
 #[cfg(wz_put_rings)]
 use crate::atomic::portable::AtomicU32;
+#[cfg(wz_lays_puts)]
+use wz_session_core::laid_puts::LaidRow;
+#[cfg(wz_put_rings)]
+use wz_session_core::laid_puts::{InHand, LaidPut, LaidPuts, Priorities, PutRoom};
 #[cfg(wz_owes_answers)]
 use wz_session_core::query_plane::UnsentFinal;
 #[cfg(wz_owes_answers)]

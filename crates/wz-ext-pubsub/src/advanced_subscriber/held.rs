@@ -728,6 +728,31 @@ impl Held {
         all
     }
 
+    /// The time of the last record of `tree` up to which the answers said of each that nothing is missing
+    /// before it, or `None` where they did not of the first.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn joined_to(&self, tree: &Tree) -> Option<u64> {
+        let (mut last, mut joined) = (None, true);
+        self.each_held(tree, Order::Time, &mut |record| {
+            joined &= answered(record) == Answered::Linked;
+            if joined {
+                // SAFETY: a record of the hold-back's, kept while its tree names it.
+                last = Some(unsafe { Record::keys(record) }.1);
+            }
+        });
+        last
+    }
+
+    /// Whether an answer that begins with the sample of the time `time` says nothing of what lay before that:
+    /// some of `tree` an answer brought from the first on is older, and none said yet that nothing is
+    /// missing before this one.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn begins_past(&self, tree: &Tree, time: u64) -> bool {
+        self.first_answered(tree).is_some_and(|first| first < time)
+            && (self.place_of(tree, Order::Time, time))
+                .is_none_or(|(_, id)| answered(at(self.area, id)) != Answered::Linked)
+    }
+
     /// The time of the first record of `tree`, where an answer brought it and nothing is missing before it
     /// ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]

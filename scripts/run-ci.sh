@@ -5562,6 +5562,10 @@ layer_c0_test_discipline() {
     # The names the DLL's C calls, held to what defines them: the reader of the objects MSVC writes, on
     # objects the leg makes, and each finding and refusal.
     _runci_leg pico_windows_c_names.selftest -- python3 scripts/lib/pico_windows_c_names.py --selftest
+    # And the names a Windows host read of this tree's C, held so: a change of that C, of the runtime or
+    # of the Rust's declarations that leaves one undefined is found here, and not by the DLL's first
+    # link on Windows.
+    _runci_leg pico_windows_c_names.check --after pico_windows_c_names.selftest -- python3 scripts/lib/pico_windows_c_names.py --check
     # The Windows fuzz run of the all-doors DLL (L37 of docs/pico-windows-proof.md) runs on a
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
