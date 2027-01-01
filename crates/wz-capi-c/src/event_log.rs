@@ -25,7 +25,7 @@
 
 use wz_node_time::observation::events::{self, LogRefusal, Read};
 
-use crate::ffi::guarded;
+use crate::ffi::{guarded, value_into};
 use crate::result::{
     ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_OPEN, WZ_CAPI_C_E_RELEASED, Z_ENULL, Z_OK,
 };
@@ -231,12 +231,19 @@ pub extern "C" fn wz_capi_c_event_advance(upto: u64) -> ZResult {
     })
 }
 
-/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`, and `0`
-/// when there is no log, which refused nothing: the door has no code to answer, and the doors that
-/// have one say why there is none.
+/// Write to `out` how many events a full log refused under `drop-newest`, which stops at
+/// 4294967295; `0` under `overwrite-oldest`. `WZ_CAPI_C_E_NOT_OPEN` or `WZ_CAPI_C_E_RELEASED` when
+/// there is no log, `Z_ENULL` for a null `out`; zeroed on every error.
+///
+/// # Safety
+/// `out` is null or writable.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_event_get_dropped() -> u32 {
-    events::dropped().unwrap_or(0)
+pub unsafe extern "C" fn wz_capi_c_event_get_dropped(out: *mut u64) -> ZResult {
+    guarded(|| {
+        let dropped = events::dropped().map(u64::from).map_err(refused);
+        // SAFETY: the caller's contract.
+        unsafe { value_into(out, dropped) }
+    })
 }
 
 #[cfg(test)]
@@ -279,6 +286,13 @@ mod tests {
             wz_node_time::instruments::Standing::Open
         );
         assert_eq!(wz_capi_c_event_advance(0), Z_OK);
+        let mut dropped = 5u64;
+        // SAFETY: a writable count, and a null one, which is refused.
+        unsafe {
+            assert_eq!(wz_capi_c_event_get_dropped(&mut dropped), Z_OK);
+            assert_eq!(wz_capi_c_event_get_dropped(std::ptr::null_mut()), Z_ENULL);
+        }
+        assert_eq!(dropped, 0, "the log refused nothing");
     }
 
     #[test]

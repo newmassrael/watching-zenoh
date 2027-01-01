@@ -1110,10 +1110,11 @@ jobs:
   # A job of its own and not steps of `capi`, for the reason `capi-examples` is: that job's
   # budget is spent by what it gates, and a cooperative build is a second build of the library.
   # Observed, as each new program has started: the job is `continue-on-error` and so is every step
-  # but the teardown over tcp/, a GATE since two consecutive hosted runs read it green on all three
-  # hosts (Platform runs 49459499425 and 49922911600, from the job logs). A red teardown fails the
-  # job, and the run too once the job itself is a gate. For every other step the verdict line in
-  # the job summary is the reading, until two consecutive hosted runs read it green on its hosts.
+  # but three, each a GATE since two consecutive hosted runs read it green on its hosts, from the job
+  # logs: the teardown over tcp/ (Platform runs 49459499425 and 49922911600) and the two
+  # single-threaded C programs (52422261389 and 52723830954). A red one fails the job, and the run
+  # too once the job itself is a gate. For every other step the verdict line in the job summary is
+  # the reading, until two consecutive hosted runs read it green on its hosts.
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     needs: plan
@@ -1313,10 +1314,9 @@ jobs:
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict" >> "$GITHUB_STEP_SUMMARY"
           [ "$verdict" = PASS ]
 
-      - name: a single-threaded pico C program on the cooperative engine (observed)
+      - name: a single-threaded pico C program on the cooperative engine (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 25
-        continue-on-error: true
         shell: bash
         env:
           WZ_PICO_ENGINE: coop
@@ -1328,10 +1328,9 @@ jobs:
       # target directory of its own, so it replaces no library of the steps above. Not on macOS:
       # the library without `std` there is a form of its own (its profile's flags, a Darwin dynamic
       # library linked without `std`), which nothing in this repository has built yet.
-      - name: a single-threaded pico C program on the library without std (observed)
+      - name: a single-threaded pico C program on the library without std (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os != 'macOS' }}
         timeout-minutes: 30
-        continue-on-error: true
         shell: bash
         env:
           WZ_PICO_ENGINE: coop

@@ -18,10 +18,10 @@ use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender, Unm
 use crate::abi::z_owned_string_t;
 pub use crate::e2e::zext_e2e_cell_t;
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, read_cell, utf8_arg};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, value_into};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::refusal_slot::{refuse_document, tell_refusal};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// What a stream does after the frame that carried its counter's largest value.
 pub type zext_e2e_rollover_t = u8;
@@ -386,9 +386,9 @@ unsafe fn protect_door(
     }
 }
 
-/// The counter the stream's next frame carries. Returns `false`, and writes nothing, when the
-/// stream sent its largest value and does not wrap, for a stream the sender does not have, or for a
-/// null argument or the gravestone.
+/// The counter the stream's next frame carries, written to `out`. `ZEXT_ERR_NOT_FOUND` when the
+/// stream sent its largest value and does not wrap, `Z_EINVAL` for a stream the sender does not have,
+/// `Z_ERR_NULL` for a null argument or the gravestone; zeroed on every error.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
@@ -397,19 +397,17 @@ pub unsafe extern "C" fn zext_e2e_sender_get_next(
     this_: *const zext_loaned_e2e_sender_t,
     stream: usize,
     out: *mut u64,
-) -> bool {
-    guard_val(|| {
-        if out.is_null() {
-            return false;
-        }
-        let Some(sender) = behind::<StreamSender>(word(this_)) else {
-            return false;
-        };
-        let Ok(Some(next)) = locked(sender).next(stream) else {
-            return false;
-        };
-        *out = next;
-        true
+) -> ZResult {
+    guarded(|| {
+        value_into(
+            out,
+            behind::<StreamSender>(word(this_))
+                .ok_or(Z_ERR_NULL)
+                .and_then(|sender| match locked(sender).next(stream) {
+                    Ok(next) => next.ok_or(ZEXT_ERR_NOT_FOUND),
+                    Err(_) => Err(Z_EINVAL),
+                }),
+        )
     })
 }
 

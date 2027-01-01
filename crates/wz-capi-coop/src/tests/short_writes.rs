@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{BatchStep, ListenerAsk, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::caps::LINK_TX_BATCHES;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_session_core::link::{LinkCause, LostCause, UnitPart};
@@ -67,7 +68,7 @@ const CUTS: [usize; 4] = [1, 2, 194, PAYLOAD];
 const CHAIN: usize = 3_000;
 /// The most droppable puts made into a cut stream before one finds no room: the ring takes the
 /// first few behind the rest it owes, and a put after them asks for room it does not find.
-const FILL_AT_MOST: u8 = 8;
+const FILL_AT_MOST: u8 = 8 + RING_RECORDS as u8;
 /// How long a droppable put waits for room before it is dropped, and a blocking one before it is
 /// refused, in microseconds: short beside the lease, so the stand-in hears from the session within
 /// it whatever the test spends.
@@ -96,6 +97,12 @@ fn queue() -> TxQueueConf {
 /// none does, the call that sends a frame waits for the room of all of it, as zenoh-pico's send
 /// waits in its socket's write (`wz_runtime_coop`'s `keeps-rest`).
 const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
+
+/// Whether a flush whose wait ended with a batch begun and not written whole answers it sent: one that
+/// writes in its call and has no more of the window to write, as the batches a ring of several keeps
+/// are (`LINK_TX_BATCHES`), which the flush waits for and answers together.
+const FLUSH_ANSWERS_SENT: bool = !KEEPS_REST
+    && !(cfg!(feature = "tx-lend-only") && LINK_TX_BATCHES > 1 && RING_RECORDS == LINK_TX_BATCHES);
 
 /// A put that reaches the session's peers alone, under `congestion`.
 fn put(congestion: CongestionControl) -> PublishOptions<'static> {
@@ -1258,7 +1265,8 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
 /// answers that its link did not write the batch, once that wait is spent, and the rest is
 /// written whole once the peer reads again: the router hears every put of the window and keeps
 /// the session. A link that writes in its call answers the batch it began sent, as a put it began
-/// is, and the session's read writes the rest on. CONTROL: one write was cut.
+/// is, and the session's read writes the rest on, but for one whose ring keeps a window's batches
+/// (`FLUSH_ANSWERS_SENT`). CONTROL: one write was cut.
 /// Turned red by a flush that answers written before its link wrote all (`Session::batch_written`),
 /// or waits past the bound, or by a link that ends for a frame its peer read in part.
 #[test]
@@ -1293,7 +1301,7 @@ fn a_clients_flush_whose_peer_reads_nothing_answers_unwritten_after_the_blocking
         let took_us = clock.now_us() - started;
         assert_one_write_cut(&sim, 2);
         assert!(
-            stepped.written != KEEPS_REST && client.owes_write(),
+            stepped.written == FLUSH_ANSWERS_SENT && client.owes_write(),
             "the flush answered {stepped:?} with a rest of its batch left"
         );
         assert!(
@@ -1414,7 +1422,7 @@ fn a_clients_flush_on_a_stack_that_makes_no_room_waits_gives_up_at_the_blocking_
             "the flush asked a wait for room that ends at once"
         );
         assert!(
-            stepped.written != KEEPS_REST && client.owes_write(),
+            stepped.written == FLUSH_ANSWERS_SENT && client.owes_write(),
             "the flush answered {stepped:?} with a rest of its batch left"
         );
         assert!(
@@ -1681,22 +1689,33 @@ fn two_full_links(sim: &Sim) -> TwoFullLinks {
     sim.rest(&publisher);
     sim.withhold_room(STAND_IN_AT);
     sim.withhold_room(SECOND_AT);
-    let mut taken = Vec::new();
-    let refused = (0..FILL_AT_MOST).find_map(|n| {
-        let payload = payload(2, n, PAYLOAD);
-        let answer = timed_put(sim, &publisher, &payload, CongestionControl::Drop);
-        if answer.1 > 0 {
-            return Some(answer);
-        }
-        taken.push(payload);
-        None
-    });
+    let (taken, refused) = droppable_puts_until_one_waits(sim, &publisher);
     TwoFullLinks {
         peers,
         publisher,
         taken,
         refused,
     }
+}
+
+/// Put droppable messages into links that take nothing until one waits for room: those answered at
+/// once, and what the one that waited was answered, if one was made to (at most [`FILL_AT_MOST`]).
+#[cfg(feature = "listen")]
+fn droppable_puts_until_one_waits(
+    sim: &Sim,
+    publisher: &EngineHold<IpEngine>,
+) -> (Vec<Vec<u8>>, Option<(bool, u64)>) {
+    let mut taken = Vec::new();
+    let waited = (0..FILL_AT_MOST).find_map(|n| {
+        let payload = payload(2, n, PAYLOAD);
+        let answer = timed_put(sim, publisher, &payload, CongestionControl::Drop);
+        if answer.1 > 0 {
+            return Some(answer);
+        }
+        taken.push(payload);
+        None
+    });
+    (taken, waited)
 }
 
 /// Whether a put of `payload` under `congestion` is answered as sent, and how long it took on the
@@ -1729,6 +1748,105 @@ fn a_droppable_put_to_two_full_links_waits_once_in_all() {
             "a peer's session ended"
         );
         assert_eq!(full.publisher.faces_up(), 2, "a drop ends no link");
+    });
+}
+
+/// A droppable put that sends a window's batch to a stream that takes nothing waits its own wait alone,
+/// though the batch holds a put that may not be dropped: it is told it found no room, the batch stands
+/// whole, and the peer hears that one, and what was put after it, once it reads again. Alike where a
+/// droppable put joined the batch before. CONTROL: every put of the batch was answered at once. Turned
+/// red by a batch written within the wait of the put that opened it, or by one given up with the
+/// droppable put (`StreamFlow::let_wait`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_droppable_put_that_sends_a_blocking_puts_batch_waits_its_own_wait_alone() {
+    each_seed(|seed| {
+        for (len, joined) in [(PAYLOAD - 100, false), (PAYLOAD / 2 - 50, true)] {
+            let sim = Sim::new(seed);
+            let router = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let publisher = publisher(&sim);
+            sim.rest(&publisher);
+            assert_eq!(publisher.batch_all(BatchStep::Start), 1, "the window");
+            sim.withhold_room(STAND_IN_AT);
+            let mut batch = vec![payload(1, 0, len)];
+            let mut puts = vec![CongestionControl::Block];
+            if joined {
+                batch.push(payload(1, 1, len));
+                puts.push(CongestionControl::Drop);
+            }
+            for (payload, congestion) in batch.iter().zip(puts) {
+                let answer = timed_put(&sim, &publisher, payload, congestion);
+                assert_eq!(answer, (true, 0), "CONTROL: into the batch");
+            }
+            let (behind, refused) = droppable_puts_until_one_waits(&sim, &publisher);
+            assert_eq!(
+                refused,
+                Some((false, DROP_WAIT_US)),
+                "joined {joined}: its own wait, told"
+            );
+            batch.extend(behind);
+            room_again(STAND_IN_AT);
+            let after = payload(3, 0, PAYLOAD);
+            let answer = timed_put(&sim, &publisher, &after, CongestionControl::Block);
+            assert_eq!(answer, (true, 0), "joined {joined}: the next");
+            assert_eq!(publisher.batch_all(BatchStep::Stop), 1);
+            sim.rest(&publisher);
+            batch.push(after);
+            assert_heard(
+                &heard(&router),
+                &batch,
+                "the peer hears the batch and what was put after it",
+            );
+            assert_eq!(publisher.faces_up(), 1, "a drop ends no link");
+        }
+    });
+}
+
+/// The window a refused droppable put met a full stream with stays the window it was: a client's flush
+/// of it waits as the put in it that may not be dropped would. It comes back written once the peer
+/// reads again, which hears that put, or, where the peer reads nothing for that whole wait, comes back
+/// then, and not at once as a flush of an empty window does. CONTROL: the droppable put was refused
+/// once its own wait was spent. Turned red by a batch handed to a stream that takes none of it, as
+/// answered sent there, for the put that may be dropped (`StreamFlow::takes_now`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_flush_after_a_refused_droppable_put_waits_as_the_window_it_left_would() {
+    each_seed(|seed| {
+        for reads_again in [true, false] {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
+                whatami: WhatAmI::Client,
+                ..config
+            }));
+            sim.rest(&client);
+            assert_eq!(client.batch_all(BatchStep::Start), 1);
+            sim.withhold_room(STAND_IN_AT);
+            let mut window = vec![payload(1, 0, PAYLOAD - 100)];
+            let answer = timed_put(&sim, &client, &window[0], CongestionControl::Block);
+            assert_eq!(answer, (true, 0), "CONTROL: into the batch");
+            let (behind, refused) = droppable_puts_until_one_waits(&sim, &client);
+            assert_eq!(refused, Some((false, DROP_WAIT_US)), "CONTROL: refused");
+            window.extend(behind);
+            let started = sim.clock().now_us();
+            if reads_again {
+                sim.room_again_at(STAND_IN_AT, started + READS_AGAIN_US);
+            }
+            let stepped = client.batch_step(BatchStep::Flush);
+            let took_us = sim.clock().now_us() - started;
+            if reads_again {
+                assert!(stepped.written && !client.owes_write(), "{stepped:?}");
+                assert_eq!(took_us, READS_AGAIN_US, "as the peer read again");
+                sim.rest(&client);
+                assert_heard(&heard(&router), &window, "the puts in the window");
+            } else {
+                assert!(
+                    (CLOSE_WAIT_US..2 * CLOSE_WAIT_US).contains(&took_us),
+                    "the flush came back after {took_us} us"
+                );
+                assert!(!stepped.written, "{stepped:?}: the peer read nothing");
+            }
+        }
     });
 }
 

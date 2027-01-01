@@ -53,7 +53,7 @@ pub const Z_ID_SIZE: usize = 16;
 /// Crosses the boundary BY VALUE (`z_info_zid` returns one, `_z_id_len` takes
 /// one), so its size and its lack of padding are both load-bearing.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct z_id_t {
     pub id: [u8; Z_ID_SIZE],
 }

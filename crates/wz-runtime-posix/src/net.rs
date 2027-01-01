@@ -1000,8 +1000,8 @@ pub(crate) fn resolve(name: &NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
 /// reader (`inet_pton`), written into `at` in its family's form as the resolver writes an answer
 /// (an IPv4 address as a `sockaddr_in` at its front): its length. A text with a colon is read as
 /// an IPv6 address without a scope, any other as four decimal numbers of an IPv4 address, none
-/// written with a leading zero; `getaddrinfo` answers such a text with that one address of the
-/// stream kind, as it reads it by the same reader. Every other text, a name, a scope or a short or
+/// written with a leading zero ([`led_by_zero`]); `getaddrinfo` answers such a text with that one
+/// address of the stream kind, as it reads it by the same reader. Every other text, a name, a scope or a short or
 /// octal IPv4 form, is `None`, the resolver's to read by its own grammar. Kept out of line so the
 /// dial of each kind of link calls the one body.
 #[inline(never)]
@@ -1020,6 +1020,10 @@ fn numeric_address(text: &[u8], at: &mut libc::sockaddr_in6) -> Option<libc::soc
             size_of::<libc::sockaddr_in6>(),
         )
     } else {
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        if led_by_zero(text) {
+            return None;
+        }
         let sin = at.cast::<libc::sockaddr_in>();
         (
             libc::AF_INET,
@@ -1037,6 +1041,15 @@ fn numeric_address(text: &[u8], at: &mut libc::sockaddr_in6) -> Option<libc::soc
     // SAFETY: every socket address begins with the header that names its family, inside `at`.
     unsafe { (*at.cast::<libc::sockaddr>()).sa_family = family as libc::sa_family_t };
     Some(len as libc::socklen_t)
+}
+
+/// Whether a number of the dotted text `text` has a zero before its other digits. Darwin's strict
+/// reader takes such a number for a decimal one where its resolver takes it for an octal one, so the
+/// two answer two addresses; Linux's refuses it.
+#[cfg(any(test, not(any(target_os = "linux", target_os = "android"))))]
+fn led_by_zero(text: &[u8]) -> bool {
+    text.split(|byte| *byte == b'.')
+        .any(|number| matches!(number, [b'0', b'0'..=b'9', ..]))
 }
 
 /// The addresses of the resolver's answers from `first` on, each at `port`, written to the front
@@ -1885,6 +1898,19 @@ mod tests {
     #[test]
     fn a_posix_datagram_socket_names_no_completion() {
         const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    /// A number with a zero before its other digits is told apart from a zero alone and from one that
+    /// ends in zeros. Turned red by a text of `0.0.0.0` or `10.0.0.100` left to the resolver, and by
+    /// one of `010.0.0.1` read as `10.0.0.1` where the system's strict reader takes it.
+    #[test]
+    fn a_number_led_by_a_zero_is_told() {
+        for text in ["010.0.0.1", "10.0.0.01", "10.00.0.1"] {
+            assert!(led_by_zero(text.as_bytes()), "{text}");
+        }
+        for text in ["0.0.0.0", "10.0.0.100", "127.1", "localhost", ""] {
+            assert!(!led_by_zero(text.as_bytes()), "{text}");
+        }
     }
 
     /// A host written as an address in the strict form is read without the resolver, at the port

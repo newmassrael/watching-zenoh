@@ -478,6 +478,9 @@ pub use engine::read_team_width;
 /// How long those threads look for their faces' input awake before they sleep.
 #[cfg(feature = "read-team")]
 pub use engine::set_read_spin;
+/// What a session's close left, as a program reads it.
+#[cfg(feature = "link-facts")]
+pub use engine::CloseReport;
 /// A write filter's row lent to a change of what its entity sends with.
 #[cfg(any(test, feature = "filter-room"))]
 pub use engine::HeldWriteFilter;

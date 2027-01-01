@@ -133,14 +133,14 @@ int main(void) {
     CHECK(same(&c, 2, PIECE2, sizeof PIECE2), "piece 2");
 
     uint64_t next = 0;
-    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) && next == 6, "next is 6, got %llu",
+    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) == Z_OK && next == 6, "next is 6, got %llu",
           (unsigned long long)next);
 
     /* A refused message uses no number. */
     rc = wz_capi_c_segment_sender_split(loaned, NULL, 0, 3, collect, &c, &result, &refusal);
     take(&refusal, why, sizeof why);
     CHECK(rc == Z_EINVAL && strstr(why, "empty") != NULL, "an empty message: %d %s", rc, why);
-    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) && next == 6, "still 6");
+    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) == Z_OK && next == 6, "still 6");
 
     /* A callback that stops the split has used the number; its code comes back. */
     struct collected stop = {.count = 0, .stop_at = 1};
@@ -149,20 +149,20 @@ int main(void) {
     take(&refusal, why, sizeof why);
     CHECK(rc == -77, "the callback's code comes back, got %d", rc);
     CHECK(result.transfer == 6 && result.pieces == 3 && result.sent == 1, "stopped after one");
-    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) && next == 7, "the number is used");
+    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) == Z_OK && next == 7, "the number is used");
 
     /* The largest number, then back to the first: a restarting sender. */
     CHECK(wz_capi_c_segment_sender_set_next(loaned, 255) == Z_OK, "set");
     struct collected last = {.count = 0, .stop_at = 99};
     rc = wz_capi_c_segment_sender_split(loaned, message, 1, 3, collect, &last, &result, NULL);
     CHECK(rc == Z_OK && result.transfer == 255, "the largest number is sent");
-    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) && next == 5, "back to the first, 5");
+    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) == Z_OK && next == 5, "back to the first, 5");
 
     result.struct_size = sizeof result - 1;
     CHECK(wz_capi_c_segment_sender_split(loaned, message, 1, 3, collect, &last, &result, NULL) ==
               Z_EINVAL,
           "a result short of the base is refused");
-    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) && next == 5, "and uses no number");
+    CHECK(wz_capi_c_segment_sender_get_next(loaned, &next) == Z_OK && next == 5, "and uses no number");
 
     wz_capi_c_segment_put_options_t options = {.struct_size = sizeof options};
     options.timestamp = (const z_timestamp_t *)message;
@@ -175,7 +175,7 @@ int main(void) {
     wz_capi_c_segment_sender_drop((wz_capi_c_moved_segment_sender_t *)&sender);
     CHECK(!wz_capi_c_internal_segment_sender_check(&sender), "dropped");
     wz_capi_c_segment_sender_drop((wz_capi_c_moved_segment_sender_t *)&sender);
-    CHECK(!wz_capi_c_segment_sender_get_next(NULL, &next), "next(NULL) is false");
+    CHECK(wz_capi_c_segment_sender_get_next(NULL, &next) == Z_ENULL, "next(NULL) is Z_ENULL");
 
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);

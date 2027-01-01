@@ -799,7 +799,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/open_purpose.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/door.rs` | S7 | |
-| `crates/wz-capi-pico/src/open_table/format_1.rs` | excluded: test | Bytes of a test, compiled in its tests alone. |
+| `crates/wz-capi-pico/src/open_table/format_2.rs` | excluded: test | Bytes of a test, compiled in its tests alone. |
 | `crates/wz-capi-pico/src/open_table/frame.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/state.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/tests.rs` | excluded: test | Test-only file by its name. |
@@ -1392,6 +1392,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/windows/mod.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/net.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/posted.rs` | S9 | |
+| `crates/wz-runtime-posix/src/windows/posted/rooms.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/serial.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/ws.rs` | S9 | |
