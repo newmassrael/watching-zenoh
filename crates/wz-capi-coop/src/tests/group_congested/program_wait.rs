@@ -57,7 +57,6 @@ use crate::{CoopLinks, EngineHold};
 
 type Links = AppLinks<SeededEntropy>;
 type EngineOver<L> = crate::Session<L, SetClock>;
-type Engine = EngineOver<Links>;
 
 /// The stacks a member's session runs over, the program's among them.
 trait Stacks: CoopLinks + LinksEntropy<Source = SeededEntropy> + Sized + 'static {

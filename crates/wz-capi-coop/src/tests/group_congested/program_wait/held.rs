@@ -40,6 +40,8 @@ fn numbers_in(datagrams: &[Vec<u8>]) -> Vec<usize> {
     datagrams.iter().flat_map(of).collect()
 }
 
+type Engine = EngineOver<Links>;
+
 /// A message another thread sends: whether the session answers that it took the one of a number.
 type Sends<'a> = &'a dyn Fn(&Engine, usize) -> bool;
 
