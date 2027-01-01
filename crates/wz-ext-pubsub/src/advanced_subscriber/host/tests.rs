@@ -12108,11 +12108,14 @@ fn waits_for_an_answer(
         while !heard() && nth * every_ms < 20 * get_timeout() {
             nth += 1;
             script.time_comes(FROM + nth * every_ms);
-            // One with no end gives the same on and on: what is older than `live` has an end.
-            let old = ends_ms.map_or(1, |_| nth);
-            script.reply(0, 0, &old_answered(old));
+            // Each question is answered, one asked again beside the one before it.
+            for get in 0..script.get_count() {
+                script.reply(get, 0, &old_answered(nth));
+            }
             if ends_ms.is_some_and(|ends_ms| nth * every_ms >= ends_ms) {
-                script.answer_leg(0, 0);
+                for get in 0..script.get_count() {
+                    script.answer_leg(get, 0);
+                }
                 break;
             }
         }
@@ -12125,12 +12128,14 @@ fn waits_for_an_answer(
     went
 }
 
-/// A live sample waits for a history that is answered with the same on and on, for ten gets' times
-/// and no more, whether its publisher numbers it or not and whether an answer may fall silent or not;
-/// what was to come of its history is counted, or the late sample that came. Where the answer ends
+/// A live sample waits for a history that is answered with one more old sample on and on, for ten gets'
+/// times and no more, whether its publisher numbers it or not and whether an answer may fall silent or
+/// not, or is slower than that and asked for again beside itself; what was to come of its history is
+/// counted, or the late sample that came. Where the answer ends
 /// before, however long after a get's time, it goes on after all of it and nothing is lost. Turned red
 /// by a get's time counted from its last answer alone (`WAITS_GETS`), by a total one no longer than a
-/// get's, or by one that hands on and counts nothing (`SourceState::waited_out`).
+/// get's or begun anew by each older sample (`State::admit`), or by one that hands on and counts nothing
+/// (`SourceState::waited_out`).
 #[test]
 fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     let timed = {
@@ -12141,8 +12146,12 @@ fn a_live_sample_waits_for_an_answer_with_no_end_ten_gets_times() {
     };
     let limit = 10 * get_timeout();
     for (live, numbered) in [(sample(5, LIVE), true), (timed, false)] {
-        for (every_ms, silence) in [(get_timeout() / 4, 0), (500, SILENCE as u32)] {
-            let run = format!("numbered {numbered}, silence {silence}");
+        for (every_ms, silence) in [
+            (get_timeout() / 4, 0),
+            (500, SILENCE as u32),
+            (2 * SILENCE, SILENCE as u32),
+        ] {
+            let run = format!("numbered {numbered}, every {every_ms} ms, silence {silence}");
             let (waited, handed, lost) = waits_for_an_answer(&live, every_ms, silence, None);
             let most = limit + get_timeout() / 4 + every_ms;
             assert!((limit..=most).contains(&waited), "{run}: {waited} ms");
