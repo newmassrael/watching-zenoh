@@ -14802,29 +14802,27 @@ mod tests {
         }
     }
 
-    /// What a session asks the peer of a link, its bytes, and what it is answered by; `None` in a
-    /// build that asks nothing, which has none of these to write.
-    #[cfg(feature = "close-tells-peers")]
-    fn question() -> Option<(CloseQuestion, Vec<u8>, CloseAnswer)> {
-        let answer = CloseAnswer::of(&[0xa1; 16]);
-        // Made in the option: where a build asks nothing, neither type has a value.
-        let question = answer.map(|answer| CloseQuestion::of(answer, 0))?;
+    /// What a session asks the peer of a link, its bytes, and what it is answered by.
+    #[cfg(wz_close_asks)]
+    fn question() -> (CloseQuestion, Vec<u8>, CloseAnswer) {
+        let answer = CloseAnswer::of(&[0xa1; 16]).expect("a build that asks is answered");
+        let question = CloseQuestion::of(answer, 0);
         let mut room = [0; CloseQuestion::MAX_BYTES];
         let bytes = question
             .write(&mut room)
             .expect("the room holds it")
             .to_vec();
-        Some((question, bytes, answer?))
+        (question, bytes, answer)
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     fn waiting() -> Trying {
         waiting_over(buffer())
     }
 
     /// [`waiting`], its receive buffer `rx`.
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     fn waiting_over(rx: RxRegion<Cell<bool>>) -> Trying {
         let link: Trying = StreamFlow::over(Pipe::<true>::default(), rx, slots())
             .expect("the place holds the socket's type");
@@ -14835,7 +14833,7 @@ mod tests {
         link
     }
 
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     const CLOSE: [u8; CLOSE_BYTES] = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
 
     /// A link asked and told its end reads its peer until the peer answers, past what the peer sent
@@ -14843,12 +14841,10 @@ mod tests {
     /// CONTROLs are the turns before the answer, among them one that read the answer to another's
     /// question. Turned red by a reader's turn that hears no answer (`StreamFlow::read_answer`), or
     /// takes any for its own (`AnswerScan::reads`).
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     #[test]
     fn a_question_answered_ends_the_close() {
-        let Some((question, asked, hears)) = question() else {
-            return;
-        };
+        let (question, asked, hears) = question();
         let answer = hears.bytes().to_vec();
         let hears = CloseAsks::Hears(&hears);
         let link = waiting();
@@ -14884,13 +14880,11 @@ mod tests {
     /// turn that read the part, and the payload's bytes. Turned red by a close that reads its answer in a
     /// buffer of the pool alone, one that forgets the part (`StreamFlow::scan_held`), or one that keeps
     /// the buffer between two turns.
-    #[cfg(all(feature = "close-tells-peers", feature = "session-unicast-accept"))]
+    #[cfg(all(wz_close_asks, feature = "session-unicast-accept"))]
     #[test]
     fn a_question_is_answered_beside_a_pool_with_no_buffer_free() {
         use wz_session_core::byte_cells::CountCell;
-        let Some((question, asked, hears)) = question() else {
-            return;
-        };
+        let (question, asked, hears) = question();
         let answer = batch(&hears.bytes());
         let hears = CloseAsks::Hears(&hears);
         for cut in 0..answer.len() {
@@ -14926,12 +14920,10 @@ mod tests {
     /// nothing, whose turns read the same bytes and name none. Turned red by a reader's turn that passes
     /// over what the peer sends once it was asked (`StreamFlow::close_turn_by`), or a link that forgets
     /// it was (`StreamFlow::tx_last`).
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     #[test]
     fn a_readers_turn_says_that_it_needs_what_was_asked() {
-        let Some((_, asked, answer)) = question() else {
-            return;
-        };
+        let (_, asked, answer) = question();
         let reads = |turn| matches!(turn, CloseTurn::Reads { .. });
         for asks in [false, true] {
             let link = waiting();
@@ -14957,12 +14949,10 @@ mod tests {
     /// behind bytes that are no unit of the session's too, which end nothing themselves. The CONTROL is
     /// the turn that reads them. Turned red by a link that ends on what its closer reads and is no unit
     /// (`StreamFlow::read_answer`), with the peer still to read what it was sent.
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     #[test]
     fn a_question_unanswered_ends_with_the_peers_stream() {
-        let Some((question, asked, answer)) = question() else {
-            return;
-        };
+        let (question, asked, answer) = question();
         let hears = CloseAsks::Hears(&answer);
         for unreadable in [false, true] {
             let link = waiting();
@@ -14990,12 +14980,10 @@ mod tests {
     /// (`StreamFlow::tx_last`), writes the Close ahead of it, lets the Close go while the question
     /// holds a ring of one record, or lets go of the question in a reader's turn, which has none to
     /// write (`StreamFlow::write_kept_close`).
-    #[cfg(all(feature = "close-tells-peers", feature = "keeps-rest"))]
+    #[cfg(all(wz_close_asks, feature = "keeps-rest"))]
     #[test]
     fn a_question_a_full_ring_has_no_room_for_is_written_ahead_of_the_close() {
-        let Some((question, asked, answer)) = question() else {
-            return;
-        };
+        let (question, asked, answer) = question();
         let forms = closes()
             .into_iter()
             .flat_map(|close| [(close.clone(), None), (close, Some(3))]);
@@ -15041,12 +15029,10 @@ mod tests {
     /// frames before the question it kept and the Close behind it, and no question. The CONTROL is the
     /// turn that names it. Turned red by an end of the link's own that takes a session's turn
     /// (`StreamFlow::close`).
-    #[cfg(all(feature = "close-tells-peers", feature = "keeps-rest"))]
+    #[cfg(all(wz_close_asks, feature = "keeps-rest"))]
     #[test]
     fn a_link_that_ends_itself_waits_for_no_question() {
-        let Some((_, asked, _)) = question() else {
-            return;
-        };
+        let (_, asked, _) = question();
         let link = waiting();
         let mut written = Vec::new();
         link.pipe().takes.set(Some(0));
@@ -15067,12 +15053,10 @@ mod tests {
     /// A link whose close waits for nothing of its peer, its stream resetting nothing, writes no
     /// question: its peer is told the Close alone. The CONTROL is the Close. Turned red by a question
     /// written whatever the stream (`StreamFlow::close_waits_for_peer`).
-    #[cfg(feature = "close-tells-peers")]
+    #[cfg(wz_close_asks)]
     #[test]
     fn a_question_is_asked_over_no_stream_that_keeps_what_is_unread() {
-        let Some((_, asked, _)) = question() else {
-            return;
-        };
+        let (_, asked, _) = question();
         let link: Trying = StreamFlow::over(Pipe::<true, false>::default(), buffer(), slots())
             .expect("the place holds the socket's type");
         assert_eq!(link.tx_last(&asked), LinkSendOutcome::Sent);
@@ -17922,7 +17906,7 @@ mod tests {
         /// way, and from it on it is told what was asked. The CONTROL is the turn that says it, which
         /// hears the answer in every order. Turned red by a reader's turn that reads the link's mark
         /// ahead of the send half's hold and the close's due under it (`StreamFlow::close_turn_by`).
-        #[cfg(feature = "close-tells-peers")]
+        #[cfg(wz_close_asks)]
         #[test]
         fn a_reader_beside_the_question_passes_over_no_answer() {
             /// The link, handed to the thread that reads it.
@@ -17939,9 +17923,7 @@ mod tests {
             }
 
             check(|| {
-                let Some((_, asked, answer)) = question() else {
-                    return;
-                };
+                let (_, asked, answer) = question();
                 let link = waiting();
                 let turn = scope(|threads| {
                     let read = Read(&link);
