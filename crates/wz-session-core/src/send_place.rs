@@ -8995,17 +8995,58 @@ mod tests {
             chain.set_lost(lost);
             assert_eq!(chain.take_fragment(), None);
             for more in [true, false] {
-                chain.is_fragment(!more);
-                chain.is_fragment(more);
+                chain.is_fragment(!more, !more);
+                chain.is_fragment(more, more);
                 assert_eq!(chain.lost(), lost);
                 assert_eq!(chain.take_fragment(), Some(more));
                 assert_eq!(chain.take_fragment(), None);
                 assert_eq!(chain.lost(), lost);
             }
-            chain.is_fragment(true);
+            chain.is_fragment(true, true);
             chain.set_lost(!lost);
             assert_eq!((chain.take_fragment(), chain.lost()), (Some(true), !lost));
         }
+    }
+
+    /// A link is told of each fragment where it stands in its chain: the last is its message's, unless
+    /// the chain lost one before it, and a frame that holds no message, a chain's stop, is none. Turned
+    /// red by a first fragment told as one behind another, which the end of a cut chain is known by, or
+    /// by a last one told as its message where the place counts that lost.
+    #[cfg(all(feature = "link-loss-count", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_link_is_told_where_each_fragment_stands_in_its_chain() {
+        use crate::link::{Carried, ChainPlace};
+
+        let of = |place| Carried::fragment(place, Priority::DEFAULT);
+        #[cfg(feature = "link-loss-detail")]
+        let data = |carried: Carried| carried.of_data(1);
+        #[cfg(not(feature = "link-loss-detail"))]
+        let data = |carried: Carried| carried;
+        let mut loss = super::BatchLoss::default();
+        #[cfg(feature = "link-loss-detail")]
+        {
+            loss.writes_data = true;
+        }
+        let mut told = |first, more, lost| {
+            loss.fragment(first, more);
+            loss.chain.set_lost(lost);
+            loss.carries(0, Priority::DEFAULT)
+        };
+        assert_eq!(told(true, true, false), of(ChainPlace::First));
+        assert_eq!(told(false, true, false), of(ChainPlace::Later));
+        assert_eq!(told(false, false, false), data(of(ChainPlace::Last)));
+        assert_eq!(told(false, false, true), of(ChainPlace::Later));
+        assert_eq!(told(true, false, false), data(Carried::messages(1)));
+        loss.opened();
+        assert_eq!(
+            loss.carries(0, Priority::DEFAULT),
+            Carried::messages(0),
+            "a stop"
+        );
+        assert_eq!(
+            loss.carries(2, Priority::DEFAULT),
+            data(Carried::messages(2))
+        );
     }
 
     /// A message sent as a chain of fragments is lost once a fragment of it is, and counted once
