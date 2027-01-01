@@ -198,7 +198,6 @@ capabilities! {
     199 "group-interface-auto"
     200 "lost-declarations-asked"
     201 "open-table"
-    202 "open-table-tool"
     203 "send-wait"
 }
 
@@ -212,4 +211,5 @@ retired_capabilities! {
     159 "rest-puts"
     174 "congestion-control-check"
     175 "get-legs-by-face"
+    202 "open-table-tool"
 }

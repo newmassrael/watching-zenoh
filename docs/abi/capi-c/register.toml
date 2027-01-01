@@ -1015,6 +1015,26 @@ again.
 A break, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31
 '''
 
+[[revision]]
+revision = 50
+major = 2
+records = ["renamed-past-a-changed-answer-c", "transfer-endpoint-wake-c"]
+summary = '''
+`wz_capi_c_e2e_sender_get_next` is `wz_capi_c_e2e_sender_get_next_counter` and
+`wz_capi_c_segment_sender_get_next` is `wz_capi_c_segment_sender_get_next_number`, the names their pico ABI
+twins have after the prefix. What each takes and answers is as it was.
+A break, approved by the owner's delegate, 2027-01-01: each function of this header has the name its pico ABI twin has after the prefix. Decided by the owner's
+delegate on 2027-01-01.
+
+`wz_capi_c_transfer_binding_options_t` takes a wake of the endpoint's program: `wake`, `wake_drop` and
+`wake_context`, added after `time_base` and read as far as the program's `struct_size`. The wake, of
+type `wz_capi_c_transfer_wake_fn`, is called once until the next
+`wz_capi_c_transfer_endpoint_drive` when a sample or a closed transport leaves the endpoint something to
+put, an event to read or an earlier time to be driven at; `wake_drop` runs once when no wake is to come. A
+program built before states a struct that ends at `wake`, is bound as before and is told nothing; one
+that names no wake is bound the same way.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
@@ -2587,6 +2607,7 @@ since = 49
 [[symbol]]
 name = "wz_capi_c_e2e_sender_get_next"
 since = 49
+retired = 50
 
 [[symbol]]
 name = "wz_capi_c_e2e_sender_protect"
@@ -2687,6 +2708,7 @@ since = 49
 [[symbol]]
 name = "wz_capi_c_segment_sender_get_next"
 since = 49
+retired = 50
 
 [[symbol]]
 name = "wz_capi_c_segment_sender_set_next"
@@ -2739,3 +2761,11 @@ since = 49
 [[symbol]]
 name = "wz_capi_c_transfer_send_options_default"
 since = 49
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_get_next_counter"
+since = 50
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_get_next_number"
+since = 50

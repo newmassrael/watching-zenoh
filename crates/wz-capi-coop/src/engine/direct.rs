@@ -8211,8 +8211,8 @@ impl HoldersWait {
         core::mem::take(&mut self.passed)
     }
 
-    /// How long the session's lock is waited for now, in microseconds, naught for a try: `None` where it
-    /// is for as long as its holder has it.
+    /// How long the session's lock is waited for at `now_us`, in microseconds, naught for a try: `None`
+    /// where it is for as long as its holder has it.
     #[cfg(wz_close_hands_on)]
     pub(in crate::engine) fn lock_left_us(&mut self, now_us: u64) -> Option<u64> {
         self.gives_up.then(|| self.left_of_the_close_us(now_us))
