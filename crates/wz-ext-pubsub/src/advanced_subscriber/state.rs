@@ -1375,6 +1375,10 @@ impl SourceState {
     /// ([`State::count_owed`]). A mark of the timestamped sources' alone otherwise.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const TOLD_LIVE: Marks = Self::BRINGS_OLDER;
+    /// Words of an answer that brought nothing new of this sequenced source had its get wait past the time
+    /// it was asked for ([`State::note_asking`]). A mark of the timestamped sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const PUT_OFF: Marks = Self::LATE;
     /// A get of the source's history that a sample of it asked ahead of its token
     /// ([`State::first_source`]) is out: the token that follows asks for the same.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -3302,7 +3306,9 @@ fn late_notes_go(
         return false;
     };
     while let Some((_, source, state)) = sources.next_held(&mut slot) {
-        if state.asking.said.has(SourceState::LATE) && !state.waits(source, history_pending) {
+        let late =
+            matches!(source, SourceKey::Timestamped(_)) && state.asking.said.has(SourceState::LATE);
+        if late && !state.waits(source, history_pending) {
             state.gives_notes(held);
             gave = true;
         }
@@ -4293,7 +4299,10 @@ impl State {
         let (mut slot, mut waits) = (0, false);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             #[cfg(feature = "engine-host")]
-            if state.asking.said.has(SourceState::LATE) && state.let_go_from().is_none() {
+            let late = matches!(source, SourceKey::Timestamped(_))
+                && state.asking.said.has(SourceState::LATE);
+            #[cfg(feature = "engine-host")]
+            if late && state.let_go_from().is_none() {
                 if let (false, 0, Some(held)) = (history_pending, out, self.held.as_mut()) {
                     state.keeps_late(held);
                 } else {
@@ -4840,12 +4849,17 @@ impl State {
         }
         #[cfg(feature = "engine-host")]
         if !live && patient && state.asking.out != 0 {
-            state.asking.over = if silence_ms == 0 {
+            let over = if silence_ms == 0 {
                 waits_until as u32
             } else {
                 let until = speaks_until(state.asking.attempt, state.waited_past(&source, key));
                 no_sooner(until, state.asking.over)
             };
+            #[cfg(feature = "advanced-history")]
+            if matches!(source, SourceKey::Sequenced(_)) && over != state.asking.over {
+                state.asking.said.set(SourceState::PUT_OFF, true);
+            }
+            state.asking.over = over;
         }
         #[cfg(feature = "engine-host")]
         if !live && state.asking.owes() == Owes::ANSWER {
@@ -6466,6 +6480,10 @@ impl State {
                 state.asking.over = no_sooner(comes_by(state.asking.attempt), state.asking.over);
             } else if state.asking.out != 0 {
                 state.asking.over = by;
+                #[cfg(feature = "advanced-history")]
+                if matches!(source, SourceKey::Sequenced(_)) {
+                    state.asking.said.set(SourceState::PUT_OFF, false);
+                }
             }
             if state.asking.owes() == Owes::ANSWER {
                 state.asking.speak(now_ms, silence_ms);
@@ -6933,14 +6951,19 @@ impl State {
                     state.waits_anew(source, now_ms, self.patience_ms, again);
                 }
                 let waited = state.waited(source);
+                #[cfg(feature = "advanced-history")]
+                let put_off = matches!(source, SourceKey::Sequenced(_))
+                    && state.asking.said.take(SourceState::PUT_OFF);
+                #[cfg(not(feature = "advanced-history"))]
+                let put_off = true;
                 let by_ms = match state.asking.attempt.step() {
                     0 if !waited => by_ms,
                     // What the history's words that brought nothing new had it wait past that is
-                    // its own.
-                    0 => {
+                    // its own, but for a silence and, asked once more after it, twice that.
+                    0 if put_off => {
                         let by_ms = no_later(by_ms, state.asking.over);
-                        let silent = now_ms.saturating_add(u64::from(silence_ms));
-                        no_later(by_ms, no_sooner(silent, self.heard_by as u32))
+                        let twice = now_ms.saturating_add(3 * u64::from(silence_ms));
+                        no_later(by_ms, no_sooner(twice, self.heard_by as u32))
                     }
                     _ => no_later(by_ms, state.asking.over),
                 };

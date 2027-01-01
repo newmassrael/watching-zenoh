@@ -11881,11 +11881,11 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
     }
 }
 
-/// A hole behind a publisher's first samples, whose own history never ended, is asked for again where the
-/// answer lost some of it, at once and for what it still lacks, and so is one that opens while it is
-/// waited for: nothing is told missed that a cache holds. The CONTROL is what goes on as the history falls
-/// silent, all before the hole. Turned red by an answer with a hole left as it is once a get of the
-/// source's history was out (`State::takes_end`, `State::asks_holed`).
+/// A hole behind a publisher's first samples, whose own history never ended nor brought anything, is asked
+/// for again a silence after an answer that lost it, and one that opens meanwhile with it: nothing is told
+/// missed that a cache holds. The CONTROL is what goes on as the history falls silent, all before the
+/// hole. Turned red by a hole that has no more than a silence of its own where no answer was heard before
+/// it (`State::note_asking`).
 #[test]
 fn a_hole_behind_a_history_that_never_ended_is_asked_for_again() {
     let script = Script::new(1);
@@ -11909,6 +11909,7 @@ fn a_hole_behind_a_history_that_never_ended_is_asked_for_again() {
         script.callback(0)(&sample(sn.into(), sn).record());
     }
     script.hole_leg(2, 0);
+    silence_comes(&script, 2 * SILENCE);
     let asked = asked_past(&script, 3);
     assert!(
         asked.len() == 1 && asked[0].contains("_sn=2.."),
