@@ -1558,6 +1558,45 @@ fn a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame() {
     }
 }
 
+/// A message sent as told goes as any other while its link stands, and is answered as sent and counted
+/// as never left once the link's sends ended, once, with its bytes, as one sent nowhere is; the next
+/// plain one is refused again and lost alone. Inside sends that go nowhere the rest of them still do.
+/// Turned red by a told send that counts a standing link's (`LinkTx::sends_told`), or that puts back
+/// another word than the one it found there.
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
+#[test]
+fn a_message_sent_as_told_is_never_left_only_where_its_link_is_gone() {
+    let (actions, link) = bundle();
+    actions.enter_established();
+    let tx = &actions.link.tx;
+    let put = || actions.send_push_literal("a/b", b"x", true).is_ok();
+    let counted = || {
+        let left = tx.take_never_left();
+        (left.messages, left.bytes, tx.messages_lost_this_life())
+    };
+
+    assert!(tx.sends_told(put), "the link stands");
+    assert_eq!(link.written.load(Ordering::SeqCst), 1);
+    assert_eq!(counted(), (0, 0, 0));
+
+    tx.sends_nowhere(|| assert!(put(), "CONTROL: nowhere"));
+    let (messages, bytes, lost) = counted();
+    assert_eq!((messages, lost), (1, 1), "CONTROL: nowhere");
+    assert_ne!(bytes, 0, "CONTROL: nowhere");
+
+    assert!(tx.sends_told(put), "the link is gone");
+    assert_eq!(counted(), (1, bytes, 2));
+    assert!(!put(), "refused its sender");
+    assert_eq!(counted(), (0, 0, 3));
+
+    tx.sends_nowhere(|| {
+        assert!(tx.sends_told(put), "told inside");
+        assert!(put(), "after the told one");
+    });
+    assert_eq!(counted(), (2, 2 * bytes, 5));
+    assert_eq!(link.written.load(Ordering::SeqCst), 1, "none reached it");
+}
+
 /// A link that dropped a write because its writer is gone is closed to the session's data sends, as
 /// every later write would be dropped alike, and one that dropped it for any other cause stays
 /// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
