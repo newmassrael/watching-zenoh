@@ -4063,14 +4063,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .is_some_and(wz_session_core::interest_build::asks_what_stands);
         #[cfg(feature = "threads")]
         self.let_go();
-        let Some(group) = &self.group else {
-            return false;
-        };
-        let notes = &group.notes;
-        let face = self.records.face;
         #[cfg(feature = "interest-answer")]
         {
             use wz_session_core::pubsub::{OwedAsk, OwedBeside};
+            let Some(group) = &self.group else {
+                return false;
+            };
+            let notes = &group.notes;
+            let face = self.records.face;
             let beside = self.owed_beside();
             let once = beside == OwedBeside::OfOthers;
             // One that asks for nothing that stands has nothing to be answered: the JOIN its member is owed
