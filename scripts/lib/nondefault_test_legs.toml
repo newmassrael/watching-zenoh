@@ -6622,35 +6622,14 @@
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
 
-# The same wait and its searches where the session's reads lead and follow each other
-# (`concurrent-reads`): a step writes after it stood up. Scope `lane`: its tests ran 44 s (2027-01-01).
-"wz-capi-coop:tests::send_wait:::b608c154" = "wz-capi-coop|lane|tests::send_wait::|"
-"wz-capi-coop:tests::send_wait:::b608c154 app-transport" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 concurrent-reads" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 declare" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 group" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 host-pages" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 lease-beside-read" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 link-facts" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 listen" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 liveliness" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 model" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 multicast-beside-unicast" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 push" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 query" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 queryable" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 send-wait" = ""
-"wz-capi-coop:tests::send_wait:::b608c154 threads" = ""
-
 # A wait until what a program had its session send was written (`send-wait`), whose link that keeps
 # what its stack did not take needs `listen`.
 "wz-capi-coop:tests::send_wait:::c0f94748" = "wz-capi-coop|hook|tests::send_wait::|"
 "wz-capi-coop:tests::send_wait:::c0f94748 listen" = ""
 "wz-capi-coop:tests::send_wait:::c0f94748 send-wait" = ""
 
-# The same wait beside a read task that reads on, one another thread stops, and another thread's step,
-# searched in the build of the laid puts' leg, whose session has one reader. Scope `lane`: its tests ran
-# 46 s (2027-01-01).
+# The same wait beside a read task that reads on, one another thread stops, and another thread's steps,
+# searched in the build of the laid puts' leg. Scope `lane`: its tests ran 46 s (2027-01-01).
 "wz-capi-coop:tests::send_wait::searches:::2e0a9127" = "wz-capi-coop|lane|tests::send_wait::searches::|"
 "wz-capi-coop:tests::send_wait::searches:::2e0a9127 app-transport" = ""
 "wz-capi-coop:tests::send_wait::searches:::2e0a9127 declare" = ""

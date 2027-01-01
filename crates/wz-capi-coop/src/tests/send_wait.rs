@@ -40,11 +40,19 @@ const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
 /// A session of the world that dialled the stand-in over TCP, at rest after its open, and the
 /// stand-in. A lane of its links holds one batch, so each put is written behind the one before.
 fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
-    opened_as(sim, WhatAmI::Peer)
+    opened_as(sim, WhatAmI::Peer, false)
 }
 
-/// [`opened`], the session a `whatami`. Its reads lead and follow each other where the build has them do.
-fn opened_as(sim: &Sim, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
+/// Whether the reads of a scene's session lead and follow each other, each way a build has: what a step
+/// writes is written in the reader's seat where they do not, and after the step stood up where they do.
+const LEADS: &[bool] = if cfg!(wz_leaders) {
+    &[false, true]
+} else {
+    &[false]
+};
+
+/// [`opened`], the session a `whatami` whose reads lead and follow each other where `leads`.
+fn opened_as(sim: &Sim, whatami: WhatAmI, leads: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let config = sim
         .config()
@@ -57,15 +65,22 @@ fn opened_as(sim: &Sim, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
             ..config
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
-    #[cfg(not(wz_leaders))]
-    let engine = sim.open_ip(config);
     #[cfg(wz_leaders)]
     let engine = {
+        use wz_session_core::policy::ConcurrentReads;
         let mut policy = crate::engine::resolve_policy(&config);
         policy
-            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
-            .expect("a build carrying concurrent-reads admits it on");
+            .select_concurrent_reads(match leads {
+                true => ConcurrentReads::On,
+                false => ConcurrentReads::Off,
+            })
+            .expect("a build carrying concurrent-reads admits each way");
         sim.open_ip_under(config, policy)
+    };
+    #[cfg(not(wz_leaders))]
+    let engine = {
+        let _ = leads;
+        sim.open_ip(config)
     };
     sim.rest(&engine);
     // A wait that finds nothing passes the time it was made for, as a host's does.
@@ -211,27 +226,27 @@ fn a_wait_sleeps_in_no_step_once_another_pass_wrote_what_it_waits_for() {
         return;
     }
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim);
-        sim.withhold_room(STAND_IN_AT);
-        put(&engine);
-        sim.give_room(STAND_IN_AT);
-        let began_us = sim.clock().now_us();
-        let waited = engine.send_wait(GIVEN_MS, &|step| {
-            SessionDrive::step_once(&*engine, 0).expect("the pass of another thread");
-            // With something left to turn in the world, a wait of it ends at once whatever it is for.
+        for &leads in LEADS {
+            let case = format!("seed {seed:#x}, leading reads {leads}");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened_as(&sim, WhatAmI::Peer, leads);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.give_room(STAND_IN_AT);
+            let began_us = sim.clock().now_us();
+            let waited = engine.send_wait(GIVEN_MS, &|step| {
+                SessionDrive::step_once(&*engine, 0).expect("the pass of another thread");
+                // With something left to turn in the world, a wait of it ends at once whatever it is for.
+                sim.turns_to_rest();
+                engine.step_to_send(step)
+            });
+            assert_eq!(waited, Some(0), "{case}");
+            let took_us = sim.clock().now_us() - began_us;
             sim.turns_to_rest();
-            engine.step_to_send(step)
-        });
-        assert_eq!(waited, Some(0), "seed {seed:#x}");
-        let took_us = sim.clock().now_us() - began_us;
-        sim.turns_to_rest();
-        assert_eq!(heard(&router), 1, "CONTROL seed {seed:#x}");
-        assert_eq!(
-            took_us, 0,
-            "seed {seed:#x}: asleep with nothing left to write"
-        );
-        SessionDrive::close(&*engine);
+            assert_eq!(heard(&router), 1, "CONTROL {case}");
+            assert_eq!(took_us, 0, "{case}: asleep with nothing left to write");
+            SessionDrive::close(&*engine);
+        }
     });
 }
 
@@ -406,7 +421,7 @@ fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
         each_seed(|seed| {
             let case = format!("{step:?}, seed {seed:#x}");
             let sim = Sim::new(seed);
-            let (router, engine) = opened_as(&sim, WhatAmI::Client);
+            let (router, engine) = opened_as(&sim, WhatAmI::Client, false);
             let found = Arc::new(Mutex::new(Vec::new()));
             let (session, clock, at) = (
                 EngineHold::downgrade(&engine),
@@ -487,30 +502,32 @@ mod searches {
     /// Past every wait of the scene but the one told of nothing.
     const MINUTE_NS: u64 = 60_000_000_000;
 
-    /// A wait beside the session's read task, which keeps the reader's seat from one read to the next, ends
-    /// as the pass that found the link's room again wrote what it waits for: the wait is given the longest
-    /// there is, and the task is stopped by what comes after it. Turned red by a pass of a task that rings
-    /// no wait as it ends (`Session::pump`).
+    /// A wait beside the session's read task, which keeps the reader's seat from one read to the next where
+    /// the session has one reader, ends as the pass that found the link's room again wrote what it waits
+    /// for: the wait is given the longest there is, and the task is stopped by what comes after it. Turned
+    /// red by a pass of a task that rings no wait as it ends (`Session::pump`).
     #[test]
     fn a_wait_ends_with_the_pass_of_a_read_task_that_reads_on() {
-        every_schedule(|sim| {
-            let (_router, engine) = opened(sim);
-            sim.withhold_room(STAND_IN_AT);
-            put(&engine);
-            sim.waits_sleep();
-            engine.arm_program_reader().expect("no task runs");
-            sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
-            let began = now_ns();
-            scope(|threads| {
-                threads.spawn(|| {
-                    assert_eq!(waited(&engine, u32::MAX), Some(0));
-                    SessionDrive::stop_read_task(&*engine).expect("no callback calls it");
+        for &leads in LEADS {
+            every_schedule(move |sim| {
+                let (_router, engine) = opened_as(sim, WhatAmI::Peer, leads);
+                sim.withhold_room(STAND_IN_AT);
+                put(&engine);
+                sim.waits_sleep();
+                engine.arm_program_reader().expect("no task runs");
+                sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + READS_AGAIN_US);
+                let began = now_ns();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        assert_eq!(waited(&engine, u32::MAX), Some(0));
+                        SessionDrive::stop_read_task(&*engine).expect("no callback calls it");
+                    });
+                    engine.run_program_reader().expect("the task was armed");
                 });
-                engine.run_program_reader().expect("the task was armed");
+                assert!(now_ns() - began < MINUTE_NS, "asleep past the task's write");
+                SessionDrive::close(&*engine);
             });
-            assert!(now_ns() - began < MINUTE_NS, "asleep past the task's write");
-            SessionDrive::close(&*engine);
-        });
+        }
     }
 
     /// A wait whose step another thread's step refused steps the session itself once that one is over,
@@ -551,7 +568,7 @@ mod searches {
     fn a_wait_ends_as_a_step_gives_its_face_back_to_one_in_the_seat() {
         use wz_host_sync::Parker;
         every_schedule(|sim| {
-            let (router, engine) = opened(sim);
+            let (router, engine) = opened_as(sim, WhatAmI::Peer, true);
             let (in_call, let_on) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             let (entered, goes_on) = (Arc::clone(&in_call), Arc::clone(&let_on));
             let session = EngineHold::downgrade(&engine);
