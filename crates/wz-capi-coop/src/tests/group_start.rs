@@ -495,6 +495,10 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     let opens = |member: u8| {
         let mut config = member_config(member, GROUP);
         config.groups[0].profile.join_interval_ms = JOIN_MS;
+        // A table that grows holds the rows it was made with until its group states more.
+        if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS {
+            config.groups[0].profile.max_sessions = Some(usize::from(count));
+        }
         let session = turns.open(&network, member, config).expect("it joins");
         let declares = |key: &str, ask| {
             session

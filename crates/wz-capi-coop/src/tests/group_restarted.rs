@@ -1217,7 +1217,13 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
         let mut world = Hears::opens_deaf(PICO_LEASE_MS);
         world.passes(1_500);
         let crowd = scene.map_or(Crowd::Nobody, |scene| scene.crowd);
-        for nth in (0..CROWD).filter(|_| crowd != Crowd::Nobody) {
+        let openings = match crowd {
+            Crowd::Nobody => 0,
+            // More often than its group has rows.
+            Crowd::Itself => crate::arena::GROUP_MEMBERS as u16 + 100,
+            Crowd::Others => CROWD,
+        };
+        for nth in 0..openings {
             let at = format!("udp/198.51.100.8:{}", 41_000 + nth);
             let mut joins = params(NODE);
             if crowd == Crowd::Others {

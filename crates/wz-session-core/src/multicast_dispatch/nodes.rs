@@ -1487,9 +1487,11 @@ mod said_life_tests;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "alloc")]
+    use super::super::tests::running_growing;
     use super::super::tests::{
-        frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, SRC_C, ZID_A,
-        ZID_B, ZID_C,
+        frame_head, heard, running_with, sn0, HeldMark, MarkedRow, NO_LINK_DUTY, OPEN_LINK, SRC_A,
+        SRC_B, SRC_C, ZID_A, ZID_B, ZID_C,
     };
     use super::*;
     use crate::sn::RxAdmit;
@@ -2377,6 +2379,99 @@ mod tests {
         let tags =
             [SRC_A, at(last), SRC_B].map(|src| d.row_of(src).and_then(|row| d.node_tag(row)));
         assert_eq!(tags, [1, 1, 2].map(Some));
+    }
+
+    /// [`a_node_that_opens_anew_again_and_again_holds_a_few_rows`] of more openings than the table has rows,
+    /// in one that grows and in one that does not: each is met, by a row of an address the node left, and
+    /// another node is met past them. Turned red by a row such a node can not take again
+    /// (`MulticastDispatcher::free_row`).
+    #[test]
+    fn a_node_opens_anew_more_often_than_its_group_has_rows() {
+        fn opens<Grow: crate::table_growth::TableGrowth>(
+            mut d: MulticastDispatcher<{ 4 * ADDRESSES_OF_A_NODE }, Grow>,
+        ) {
+            let rows = 4 * ADDRESSES_OF_A_NODE;
+            let mut met = |zid, src, now_ms| {
+                d.meet_join(heard(zid, src, sn0(), false, now_ms), |_, _| {})
+                    .outcome
+            };
+            for nth in 0..4 * rows {
+                let src = SocketAddr::new(SRC_A.ip(), 40_100 + nth as u16);
+                let now_ms = 1_000 + nth as u64;
+                assert_eq!(met(ZID_A, src, now_ms), JoinOutcome::Admitted, "{nth}");
+            }
+            assert_eq!(met(ZID_B, SRC_B, 1_200), JoinOutcome::Admitted);
+            assert_eq!(d.active_peers(), 1 + ADDRESSES_OF_A_NODE);
+        }
+        opens(table());
+        #[cfg(feature = "alloc")]
+        opens(running_growing(
+            MulticastConfig::new(LEASE_MS).scoping_members(),
+        ));
+    }
+
+    /// The same where a row is kept from the member's arrival until its leave is told, as in a session whose
+    /// program hears of its members: the node holds so many rows and no more, each that it left another's
+    /// once told. In a full table it leaves an address for one that is to come only while it stands at a
+    /// second: with one alone it is refused and stands on. Turned red by an address that is let go of only
+    /// where its row is kept for nothing (`MulticastDispatcher::heard_first_at`), or by one let go of for no
+    /// room (`MulticastDispatcher::meet_node`).
+    #[test]
+    fn a_node_whose_rows_are_kept_until_told_holds_a_few_too() {
+        fn kept<const N: usize>() -> MulticastDispatcher<N, FixedTable, MarkedRow> {
+            let config = MulticastConfig::new(LEASE_MS).scoping_members();
+            let mut d = MulticastDispatcher::new(config);
+            assert_eq!(d.create(), OPEN_LINK);
+            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+            d
+        }
+        // The member's JOIN, its arrival noted in its row: what came of it, and the row it left.
+        fn meets<const N: usize>(
+            d: &mut MulticastDispatcher<N, FixedTable, MarkedRow>,
+            (zid, src): (SessionZid, SocketAddr),
+            now_ms: u64,
+        ) -> (JoinOutcome, Option<usize>) {
+            let met = d.meet_join(heard(zid, src, sn0(), false, now_ms), |_, _| {});
+            if met.outcome == JoinOutcome::Admitted {
+                let row = d.row_of(src).expect("it stands");
+                d.told_at(row).expect("its row").0.set(true);
+            }
+            (met.outcome, met.left.map(|lost| usize::from(lost.row)))
+        }
+        const ROWS: usize = 4 * ADDRESSES_OF_A_NODE;
+        let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
+        let tells = |told: Option<&HeldMark>| told.expect("a row").0.set(false);
+        let at = |nth: usize| SocketAddr::new(SRC_A.ip(), 40_100 + nth as u16);
+
+        let mut d = kept::<ROWS>();
+        for nth in 0..4 * ROWS {
+            let (outcome, left) = meets(&mut d, (ZID_A, at(nth)), 1_000 + nth as u64);
+            assert_eq!(outcome, JoinOutcome::Admitted, "{nth}");
+            assert_eq!(left.is_some(), nth >= ADDRESSES_OF_A_NODE, "{nth}");
+            if let Some(left) = left {
+                tells(d.told_at(left));
+            }
+        }
+        assert_eq!(d.active_peers(), ADDRESSES_OF_A_NODE);
+
+        let mut d = kept::<2>();
+        for of in [(ZID_A, SRC_A), (ZID_B, SRC_B)] {
+            assert_eq!(meets(&mut d, of, 1_000), (JoinOutcome::Admitted, None));
+        }
+        assert_eq!(meets(&mut d, (ZID_A, SRC_C), 1_100), (full, None));
+        assert!(d.row_of(SRC_A).is_some(), "it stands on");
+
+        let mut d = kept::<2>();
+        for of in [(ZID_A, SRC_A), (ZID_A, SRC_B)] {
+            assert_eq!(meets(&mut d, of, 1_000), (JoinOutcome::Admitted, None));
+        }
+        let (outcome, left) = meets(&mut d, (ZID_A, SRC_C), 1_100);
+        assert_eq!((outcome, d.active_peers()), (full, 1), "it stands at one");
+        tells(left.and_then(|left| d.told_at(left)));
+        assert_eq!(
+            meets(&mut d, (ZID_A, SRC_C), 1_200).0,
+            JoinOutcome::Admitted
+        );
     }
 
     /// The nodes that fell silent are remembered and counted no longer among those that stand: one met past

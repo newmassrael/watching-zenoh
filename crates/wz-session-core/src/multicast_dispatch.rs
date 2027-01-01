@@ -4632,7 +4632,7 @@ mod tests {
 
     /// A running dispatcher of `N` fixed rows that grows past them to the cap `config` states.
     #[cfg(feature = "alloc")]
-    fn running_growing<const N: usize>(
+    pub(super) fn running_growing<const N: usize>(
         config: MulticastConfig,
     ) -> MulticastDispatcher<N, GrowingTable> {
         running_table::<N, GrowingTable>(config, crate::table_hasher::TableHasher::from_seeds(1, 2))
@@ -5322,7 +5322,7 @@ mod tests {
     }
 
     /// A told column that keeps its row while its mark is set.
-    struct HeldMark(core::cell::Cell<bool>);
+    pub(super) struct HeldMark(pub(super) core::cell::Cell<bool>);
 
     impl MemberTold for HeldMark {
         const EMPTY: Self = Self(core::cell::Cell::new(false));
@@ -5333,7 +5333,8 @@ mod tests {
     }
 
     /// A row whose told column is a [`HeldMark`].
-    type MarkedRow = crate::member_row::RowWithChains<core::cell::Cell<u64>, (), HeldMark>;
+    pub(super) type MarkedRow =
+        crate::member_row::RowWithChains<core::cell::Cell<u64>, (), HeldMark>;
 
     /// A row whose member went is given to no new member while its told column keeps it, and to
     /// the next one once it lets it go; a table whose every row stands or is kept refuses the
