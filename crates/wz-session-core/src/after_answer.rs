@@ -676,6 +676,11 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 .any(|run| matches!(run.generation.get(), 0) || run.generation.get() == generation)
     }
 
+    /// Whether a run that goes on with an answer is under way, over any link.
+    pub fn is_going_on(&self) -> bool {
+        !self.going_on.is_null()
+    }
+
     /// Every run under way that goes on with an answer.
     fn runs_on(&self) -> impl Iterator<Item = &RoomRun> {
         // SAFETY: a run in the list stands until it is told to have ended (`Self::begin_room`).
@@ -1165,8 +1170,10 @@ mod tests {
         unsafe { waits.begin_room(&second) };
         waits.end_room(&second);
         assert!(waits.goes_on(2), "left to the run under way");
+        assert!(waits.is_going_on(), "one returned of two");
         waits.end_room(&first);
         assert!(!waits.goes_on(1) && !waits.goes_on(2));
+        assert!(!waits.is_going_on(), "both returned");
         assert!(take(&mut waits, 3).goes_on().is_none(), "of an end");
         assert!(waits.is_empty());
         // SAFETY: the node outlives the table.
