@@ -27562,7 +27562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "liveliness-get"))]
             wz_capi_port::GetOf::Tokens { .. } => return Err(Declined::NotBuilt),
         };
-        let (keyexpr, wire) = (order.keyexpr, order.wire);
+        let keyexpr = order.keyexpr;
         // Set where a hold of the issue ended a get, the asked one where no leg went out among them:
         // what the issue ended it hands out itself, with no lock held, once what the legs hold is let
         // go of.
@@ -28552,7 +28552,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if let Some(owed) = owed {
                             // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                             let literal = WireKey::literal();
-                            let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
+                            let sent = sent_wire(tables(&core.app), order.wire).unwrap_or(&literal);
                             let to = group
                                 .zip(place.as_mut().and_then(|place| place.tx()))
                                 .filter(|_| owed);
