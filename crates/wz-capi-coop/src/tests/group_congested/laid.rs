@@ -207,25 +207,30 @@ fn a_put_kept_out_of_its_groups_place_and_its_links_waits_once_in_all() {
     });
 }
 
-/// A droppable put that waits for the room of its group beside a link that took it, and finds the
-/// group's place held by a thread that runs no more once it comes back to it, is answered within what is
-/// left of its one wait. CONTROL: it waited for the room, and found the place held. Turned red by a pass
-/// after the first that waits for the place with no bound (`GroupsBehind::of`), which leaves the two
-/// threads waiting for each other.
+/// A droppable put that waits for the room of its group and of the link beside it, and finds the group's
+/// place held by a thread that runs no more once it comes back, is answered within what is left of its
+/// one wait, laid for the group. CONTROL: it waited for the room, and found the place held. Turned red by
+/// a pass after the first that waits for the place with no bound (`GroupsBehind::of`), which leaves the
+/// two threads waiting for each other.
 #[cfg(all(feature = "multicast-beside-unicast", wz_peer_progress))]
 #[test]
-fn a_put_back_from_a_wait_beside_its_link_waits_for_its_groups_place_in_what_is_left() {
+fn a_put_back_from_a_wait_waits_for_its_groups_place_in_what_is_left() {
     use core::sync::atomic::Ordering;
     use std::sync::Arc;
     use wz_host_sync::Parker;
 
-    drawn_schedules(|sim| {
+    let kept = super::one_limit::Scene::kept(wz_host_test_support::seeds::SEEDS[0], 1);
+    drawn_schedules(move |sim| {
         let (member, peers) = super::one_limit::member_beside(sim, 1, |_| {}, |_| {});
         let member: &MemberEngine = &member;
+        sim.withhold_room(peers[0].1);
+        for _ in 0..kept {
+            assert_eq!(put(member, 6, CongestionControl::Block), Ok(0));
+        }
         sim.fill_group_refusing(GROUP_AT, 0, FULL_FOR);
         let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
         let answered = Parker::new();
-        sim.beside_idle_wait(|| true, {
+        sim.beside_withheld_room({
             let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
             move || {
                 waits.unpark();
@@ -247,7 +252,7 @@ fn a_put_back_from_a_wait_beside_its_link_waits_for_its_groups_place_in_what_is_
             holder.join();
             own
         });
-        assert_eq!(own, Ok(0), "the link took it");
+        assert_eq!(own, Ok(0), "laid for the group");
         let found = member.takes.puts_found_held.load(Ordering::SeqCst);
         assert!(found > 0, "CONTROL: the place was held");
         let given_us = member.takes.turns_given_us.load(Ordering::SeqCst);

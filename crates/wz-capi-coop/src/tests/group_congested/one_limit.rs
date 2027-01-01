@@ -66,7 +66,7 @@ pub(super) fn member_beside(
 }
 
 /// The member, and a peer on each of its links.
-struct Scene {
+pub(super) struct Scene {
     sim: Sim,
     member: EngineHold<MemberEngine>,
     peers: Peers,
@@ -106,7 +106,7 @@ impl Scene {
     }
 
     /// How many puts the full links keep of their own.
-    fn kept(seed: u64, links: u8) -> usize {
+    pub(super) fn kept(seed: u64, links: u8) -> usize {
         let scene = Self::new(seed, links, true);
         scene.fill_links();
         (0..MOST)

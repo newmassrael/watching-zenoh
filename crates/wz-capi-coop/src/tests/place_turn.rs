@@ -564,6 +564,19 @@ mod searches {
         });
     }
 
+    /// The longest message the client's session rejoins, its key and headers counted.
+    #[cfg(wz_lays_puts)]
+    const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
+        wz_session_core::caps::PICO_FRAG_MAX_BYTES
+    } else {
+        20_000
+    };
+    #[cfg(wz_lays_puts)]
+    static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
+    /// Two of these, the link's room, hold a part of [`LONG`].
+    #[cfg(wz_lays_puts)]
+    const BATCH: usize = LONG.len() / 8;
+
     /// A put whose chain of fragments its full link keeps goes on as the link has room, ahead of the puts laid
     /// for the link meanwhile, which leave once it is whole. CONTROL: the put waited for the link's
     /// room. Turned red by a send that stands behind a put laid that the link refuses for that very
@@ -573,15 +586,6 @@ mod searches {
     fn a_long_put_under_way_goes_on_ahead_of_one_laid_beside_it() {
         use wz_runtime_coop::ClockSource;
 
-        /// The longest message the client's session rejoins, its key and headers counted.
-        const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
-            wz_session_core::caps::PICO_FRAG_MAX_BYTES
-        } else {
-            20_000
-        };
-        static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
-        /// Two of these, the link's room, hold a part of the put.
-        const BATCH: usize = LONG.len() / 8;
         drawn_schedules(|sim| {
             let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
                 config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
@@ -697,12 +701,10 @@ mod searches {
         use wz_runtime_coop::ClockSource;
 
         const WAIT_US: u64 = 10_000;
-        const BATCH: u16 = 2_048;
-        static LONG: [u8; 6 * BATCH as usize] = [b'l'; 6 * BATCH as usize];
-        for bytes in [usize::from(BATCH) / 2, LONG.len()] {
+        for bytes in [BATCH / 2, LONG.len()] {
             drawn_schedules(move |sim| {
                 let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
-                    config.batch_size = BATCH;
+                    config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
                     config.tx_queue.wait_before_drop_us = WAIT_US;
                     config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
                 });
@@ -750,16 +752,7 @@ mod searches {
                 let given_us = listener.takes.turns_given_us.load(Ordering::SeqCst);
                 assert!(given_us <= WAIT_US, "{bytes}: given {given_us} us more");
                 sim.turns_to_rest();
-                let first = order.lock().clone();
-                let lost = listener.messages_lost_on_the_books();
-                let again = put_of(listener, b"z", CongestionControl::Block);
-                sim.turns_to_rest();
-                let then = order.lock().clone();
-                assert_eq!(
-                    first,
-                    vec![(b'l', bytes); puts],
-                    "{bytes}: {lost} lost, {again:?}, {then:?}"
-                );
+                assert_eq!(*order.lock(), vec![(b'l', bytes); puts], "{bytes}");
             });
         }
     }
