@@ -47,7 +47,6 @@ use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
 use crate::member_row::MemberRow;
-#[cfg(wz_keeps_unmet)]
 use crate::multicast_dispatch::HeadIngest;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
