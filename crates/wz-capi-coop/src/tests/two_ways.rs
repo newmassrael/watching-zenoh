@@ -340,6 +340,25 @@ fn a_value_said_on_a_link_and_through_a_group_is_handed_once_whichever_comes_fir
     });
 }
 
+/// A session that keeps no numbers hears both copies of a numbered value and reads the number of
+/// neither; the CONTROL, one that keeps them, reads each copy's. Turned red by a number read where
+/// nothing is judged by it (`Way::of`).
+#[test]
+fn a_session_that_keeps_no_numbers_reads_none() {
+    use GroupLinkOnce::{Off, On};
+    for (hearing, copies, read) in [(On, 1, 6), (Off, 2, 0)] {
+        let sim = Sim::new(1);
+        let nodes = Nodes::open_hearing(&sim, On, |policy| select(policy, hearing));
+        let heard = subscribe(&nodes.hears, None);
+        sim.turns_to_rest();
+        (1..=3).for_each(|value| put(&nodes.says, &[value]));
+        sim.turns_to_rest();
+        assert_eq!(taken(&heard).len(), 3 * copies, "{hearing:?}");
+        assert_eq!(nodes.hears.numbers_read(), read, "{hearing:?}");
+        nodes.close();
+    }
+}
+
 /// A value one of whose copies never comes is handed once, as the other brings it: the group's lost
 /// by the network, the link's dropped for want of room by a put that may be dropped, and the link's
 /// taken by a link that breaks before it is read. Turned red by a value passed over whose first copy
