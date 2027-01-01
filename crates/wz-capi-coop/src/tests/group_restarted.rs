@@ -1782,7 +1782,7 @@ mod at_addresses {
             );
             for ask in out {
                 if let Some(held) = node.holds.filter(|_| ask.tokens) {
-                    sends(&world, &mut node, |sn| token(sn, held, ask.named()));
+                    sends(&world, &mut node, |sn| token(sn, held, Some(ask.id)));
                 }
                 sends(&world, &mut node, |sn| ends(sn, ask.id));
             }
