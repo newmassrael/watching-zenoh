@@ -195,7 +195,7 @@ pub(super) struct SendWait {
     #[cfg(wz_request_waits)]
     until_us: core::cell::Cell<u64>,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
-    #[cfg(all(feature = "push", wz_send_waits))]
+    #[cfg(any(all(feature = "push", wz_send_waits), wz_waits_in_turn))]
     began: DropWait,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
@@ -288,7 +288,7 @@ pub(super) struct SendWait {
 /// held send place, or on the send lock the faces share, is of it too (`Session::place_in_turn`,
 /// `Session::send_to_publish`), so all a put is held for is one wait.
 #[cfg(all(
-    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
     not(wz_one_link)
 ))]
 pub(super) struct DropWait {
@@ -303,7 +303,7 @@ pub(super) struct DropWait {
 pub(super) type Drops<'w> = Option<&'w DropWait>;
 
 #[cfg(all(
-    any(wz_face_writes, all(feature = "push", wz_send_waits)),
+    any(wz_face_writes, all(feature = "push", wz_send_waits), wz_waits_in_turn),
     not(wz_one_link)
 ))]
 impl DropWait {
@@ -330,14 +330,14 @@ impl DropWait {
     }
 
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(any(wz_behind_waiters, wz_waits_in_turn))]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
         whole_us.saturating_sub(now_us.saturating_sub(self.from_us(now_us)))
     }
 
     /// When the wait began, which it does at `now_us` where it had not: a wait for the links' room
     /// (`Spending`) goes on from there, and every turn and wait of the message after it from there too.
-    #[cfg(any(wz_behind_waiters, wz_send_waits))]
+    #[cfg(any(wz_behind_waiters, wz_send_waits, wz_waits_in_turn))]
     fn from_us(&self, now_us: u64) -> u64 {
         if self.began_us.get() == 0 {
             self.began_us.set(now_us.max(1));
@@ -517,7 +517,7 @@ impl SendWait {
             droppable: core::cell::Cell::new(droppable),
             #[cfg(wz_request_waits)]
             until_us: core::cell::Cell::new(u64::MAX),
-            #[cfg(all(feature = "push", wz_send_waits))]
+            #[cfg(any(all(feature = "push", wz_send_waits), wz_waits_in_turn))]
             began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
@@ -1122,6 +1122,14 @@ impl SendWait {
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
     fn left_by(&self, no_room: &DroppedOn) -> bool {
         self.legs.get() > no_room.len()
+    }
+
+    /// What the message has left of its one wait of `whole_us` at `now_us` for the link or group it is
+    /// sent on next, each waiting for its room in the send itself: the wait begins at the first. `None`
+    /// for one that may not be dropped, whose wait is each link's.
+    #[cfg(wz_waits_in_turn)]
+    pub(super) fn left_in_turn(&self, whole_us: u64, now_us: impl FnOnce() -> u64) -> Option<u64> {
+        (!self.owes).then(|| self.began.left_us(whole_us, now_us()))
     }
 
     /// What a face's link made of a send of the message that waited for its room in place

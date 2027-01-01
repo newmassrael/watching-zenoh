@@ -1803,8 +1803,9 @@ impl LinkLeg<'_> {
 /// Send `leg` to the peer of the face whose record holds `wire`, as `how` says: through the
 /// held face's wire in `tx` where `wire` lies in the face whose place the caller holds, taken
 /// before the session's lock (`Session::on_faces`), and by a
-/// try of the face's place otherwise ([`publish_on`]). `None` while the face's place holds no
-/// wire, or is not lent. A build that sends each face's leg alone sends no put under the session.
+/// try of the face's place otherwise ([`publish_on`]), its room waited for in its call for
+/// `left_us` at most where that is some (`SessionLinkActions::with_wait_left`). `None` while the
+/// face's place holds no wire, or is not lent. A build that sends each face's leg alone sends no put under the session.
 #[cfg(not(any(wz_face_places, wz_send_lock, wz_one_link)))]
 #[inline(always)]
 pub(in crate::engine) fn publish_through<
@@ -1817,10 +1818,15 @@ pub(in crate::engine) fn publish_through<
     leg: &LinkLeg<'_>,
     how: FaceSend,
     sender: u64,
+    left_us: Option<u64>,
 ) -> Option<LegSent> {
     match tx.held_wire(wire) {
-        Some(held) => held.map(|held| Leg::Taken(leg).send_to(&held.actions, how, sender)),
-        None => publish_on(wire, leg, how, sender),
+        Some(held) => held.map(|held| {
+            (held.actions).with_wait_left(left_us, || {
+                Leg::Taken(leg).send_to(&held.actions, how, sender)
+            })
+        }),
+        None => publish_on(wire, leg, how, sender, left_us),
     }
 }
 
@@ -1832,8 +1838,13 @@ pub(in crate::engine) fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSin
     leg: &LinkLeg<'_>,
     how: FaceSend,
     sender: u64,
+    left_us: Option<u64>,
 ) -> Option<LegSent> {
-    let lent = wire.try_session(|session| Leg::Taken(leg).send_to(&session.actions, how, sender));
+    let lent = wire.try_session(|session| {
+        (session.actions).with_wait_left(left_us, || {
+            Leg::Taken(leg).send_to(&session.actions, how, sender)
+        })
+    });
     found_held(&lent);
     match lent {
         Lend::Lent(sent) => Some(sent),
@@ -4073,7 +4084,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ))
         };
         #[cfg(wz_send_lock)]
-        let sent = self.answer_of_groups(self.put_on_group_rows_after_take(group_put, None));
+        let sent = self.answer_of_groups(self.put_on_group_rows_after_take(
+            group_put,
+            None,
+            #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+            Some(&SendWait::of(self.kept_drops(&kept, way))),
+        ));
         Some(sent)
     }
 
@@ -5079,6 +5095,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg.report,
                 ),
                 groups,
+                #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                Some(wait),
             ))
         };
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
@@ -6997,6 +7015,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ),
                     leg.put.reach,
                     None,
+                    #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                    Some(wait),
                 );
                 if sent.took {
                     passes.note(Offered::Took);
@@ -7472,6 +7492,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
                 leg.put.reach,
                 skip,
+                #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                wait,
             );
             // A put sent by passes answers a group's took through its wait, which reads its faces
             // too (`SendWait::beside`); the caller's own send has its groups alone to read.
@@ -7643,6 +7665,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
                 leg.put.reach,
                 None,
+                #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                None,
             )
             .answer();
         drop(core);
@@ -7730,7 +7754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-        let Some(sent) = publish_through(&wire, tx, leg, FaceSend::Send, 0) else {
+        let Some(sent) = publish_through(&wire, tx, leg, FaceSend::Send, 0, None) else {
             return Ok(0);
         };
         #[cfg(test)]
@@ -7867,8 +7891,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A send that waits in place leaves no chain for its sender to come back for.
             #[cfg(not(wz_send_waits))]
             let sender = 0;
+            // Each link's room is waited for in turn, a droppable put's for what its one wait has left.
+            #[cfg(wz_waits_in_turn)]
+            let left_us = fan
+                .wait
+                .and_then(|wait| wait.left_in_turn(self.wait_before_drop_us, || core.now_us()));
+            #[cfg(not(wz_waits_in_turn))]
+            let left_us = None;
             // A link not lent to the put skips it, as a link that is down does.
-            let Some(sent) = publish_through(&wire, tx, leg, fan.how, sender) else {
+            let Some(sent) = publish_through(&wire, tx, leg, fan.how, sender, left_us) else {
                 continue;
             };
             #[cfg(test)]

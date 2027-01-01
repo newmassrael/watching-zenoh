@@ -1042,9 +1042,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     pub clock: T,
     /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
     /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
-    /// is.
-    #[cfg(feature = "tx-kept-chain")]
-    chain_sender: R::Word,
+    /// is. In a session whose sends end in their call (`SessionRuntime::SENDS_END_IN_CALL`), which
+    /// names no sender, what the message being sent has left of its one wait for room, and one:
+    /// zero for its whole wait ([`SessionLinkActions::with_wait_left`]).
+    #[cfg(wz_sender_word)]
+    sender_word: R::Word,
     /// R239 — monotonic outbound `Request.request_id` allocator.
     /// Mirrors zenoh-pico's `_z_session_t._query_id` slot
     /// (`vendor/zenoh-pico/src/session/query.c:99` —
@@ -5549,8 +5551,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "link-report")]
                 drop_untold: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
-                #[cfg(feature = "tx-kept-chain")]
-                chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
+                #[cfg(wz_sender_word)]
+                sender_word: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
@@ -7979,8 +7981,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if R::SENDS_END_IN_CALL {
                 return 0;
             }
-            let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
-            crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+            let before = crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed);
+            crate::runtime_cell::WordCell::store(&self.sender_word, sender, Ordering::Relaxed);
             before
         }
         #[cfg(not(feature = "tx-kept-chain"))]
@@ -7988,6 +7990,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = sender;
             0
         }
+    }
+
+    /// Answer `send`, in which a message of the caller's that may be dropped waits for its link's room
+    /// for `left_us` at most, what its sender has left of the one wait it makes over all of its
+    /// links, and for its own whole wait where `None`. Only a session whose sends end in the call
+    /// that makes them waits in them (`SessionRuntime::SENDS_END_IN_CALL`); any other is told
+    /// nothing. Called under the lock the sends of the session are made under.
+    #[cfg(feature = "alloc")]
+    #[inline(always)]
+    pub fn with_wait_left<T>(&self, left_us: Option<u64>, send: impl FnOnce() -> T) -> T {
+        #[cfg(wz_sender_word)]
+        if R::SENDS_END_IN_CALL {
+            let say = |word| {
+                crate::runtime_cell::WordCell::store(&self.sender_word, word, Ordering::Relaxed);
+            };
+            if let Some(left_us) = left_us {
+                say(left_us.saturating_add(1));
+            }
+            let sent = send();
+            if left_us.is_some() {
+                say(0);
+            }
+            return sent;
+        }
+        let _ = left_us;
+        send()
     }
 
     /// Have a message of this session that may be dropped be dropped where its link has no room,
@@ -8166,7 +8194,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the network dispatch, so compiled where it is.
     #[cfg(all(feature = "tx-kept-chain", wz_data_send))]
     fn chain_sender(&self) -> u64 {
-        crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
+        if R::SENDS_END_IN_CALL {
+            return 0;
+        }
+        crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed)
     }
 
     /// The name a message sent at `stage` keeps a chain under: its session's sender
@@ -13849,7 +13880,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         // A message holds the link's KeepAlive behind its wait, whether it may be dropped or not: its
         // lease is read where it has a wait to make, so a probe reads none.
-        let deadline = deadline.within(!R::SENDS_END_IN_CALL, || self.lease_left_us());
+        let deadline = deadline.within(!R::SENDS_END_IN_CALL, || {
+            let bound_us = self.lease_left_us();
+            // What the message's sender has left for it over its links: no bound wraps to the longest.
+            #[cfg(wz_sender_word)]
+            if R::SENDS_END_IN_CALL && droppable {
+                let word =
+                    crate::runtime_cell::WordCell::load(&self.sender_word, Ordering::Relaxed);
+                return bound_us.min(word.wrapping_sub(1));
+            }
+            bound_us
+        });
         #[cfg(feature = "tx-kept-chain")]
         let deadline = if R::SENDS_END_IN_CALL {
             deadline

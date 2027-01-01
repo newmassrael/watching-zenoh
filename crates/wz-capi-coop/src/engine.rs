@@ -25214,7 +25214,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let one = reached.only();
         let mut next = one.or_else(|| reached.next_from(0));
         while let Some(at) = next {
-            self.write_face(leg, at, reached, wait, &mut outcome);
+            // A lane of one face leaves its put's whole wait to the link, and reads no clock.
+            #[cfg(wz_waits_in_turn)]
+            let left_us = if one.is_none() {
+                wait.left_in_turn(self.wait_before_drop_us, || self.due.now_us())
+            } else {
+                None
+            };
+            #[cfg(not(wz_waits_in_turn))]
+            let left_us = None;
+            self.write_face(leg, at, reached, (wait, left_us), &mut outcome);
             next = if one.is_some() {
                 None
             } else {
@@ -25227,7 +25236,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The face at place `at` of the lane `reached` written `leg` (`Self::write_lane`): its
     /// place held as every send after a take holds it, the face marked as the send's, its one send
-    /// waiting for its link's room within the message's deadline, and settled in the put's report
+    /// waiting for its link's room within the message's deadline, for `left_us` at most where it may
+    /// be dropped and goes to others too (`SendWait::left_in_turn`), and settled in the put's report
     /// where it states one (`LegAfterTake::send_on`). A failure is kept in `outcome`; a face whose
     /// place holds no link by now, or one its take did not find, is the leg's to answer.
     #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
@@ -25237,7 +25247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &dyn LegAfterTake<C, SinkOf<L>>,
         at: usize,
         reached: &DroppedOn,
-        wait: &SendWait,
+        (wait, left_us): (&SendWait, Option<u64>),
         outcome: &mut Result<usize, FanoutError>,
     ) {
         let step = |actions: &LinkHandle<C, SinkOf<L>>| {
@@ -25247,7 +25257,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(all(test, feature = "std", feature = "push"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-            leg.send_on(at, actions, wz_session_core::face_send::FaceSend::Send, 0)
+            actions.with_wait_left(left_us, || {
+                leg.send_on(at, actions, wz_session_core::face_send::FaceSend::Send, 0)
+            })
         };
         let Some(sent) = self
             .direct

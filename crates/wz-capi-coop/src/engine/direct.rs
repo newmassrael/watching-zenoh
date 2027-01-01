@@ -32018,6 +32018,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.publish_on_group(group, row, put, ask)
     }
 
+    /// What a put whose one wait is `wait` has left of it for the next group it is sent on, as for a
+    /// link (`SendWait::left_in_turn`): `None` for one that may not be dropped.
+    #[cfg(all(
+        wz_waits_in_turn,
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
+    fn left_for_a_group(&self, wait: Option<&super::room_wait::SendWait>) -> Option<u64> {
+        wait?.left_in_turn(self.wait_before_drop_us, || self.due.now_us())
+    }
+
     /// How a put on a group's row whose sends share a lock asks for the group's room, once: waiting
     /// for it under what it holds, but on a thread that waits for none
     /// (`Self::waits_for_no_room`).
@@ -32042,6 +32053,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         put: GroupPut<'_>,
         reached: Option<super::filter_scope::GroupPlaces>,
+        #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))] wait: Option<
+            &super::room_wait::SendWait,
+        >,
     ) -> GroupsSent {
         let mut sent = GroupsSent::NONE;
         #[cfg(feature = "multicast-beside-unicast")]
@@ -32056,13 +32070,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
+            #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+            let left_us = self.left_for_a_group(wait);
+            #[cfg(not(all(wz_waits_in_turn, feature = "multicast-beside-unicast")))]
+            let left_us = None;
             let leg = match row.site.hold_send(Waiter::Program) {
                 None => self.lost_group(row).unwrap_or(GroupsSent::MISSED),
                 Some(mut send) => match send.tx().and_then(|tx| tx.group()) {
                     None => GroupsSent::MISSED,
                     // An ask that waits, or whose wait is spent, is answered in its call.
-                    Some(group) => self
-                        .group_leg_held(group, row, at, &put, self.group_ask())
+                    Some(group) => group
+                        .with_wait_left(left_us, || {
+                            self.group_leg_held(group, row, at, &put, self.group_ask())
+                        })
                         .unwrap_or(GroupsSent::MISSED),
                 },
             };
@@ -32241,6 +32261,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
+        #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))] wait: Option<
+            &super::room_wait::SendWait,
+        >,
     ) -> GroupsSent {
         // A node's router sends its groups the session's puts once it holds them
         // (`Self::route_groups`).
@@ -32251,7 +32274,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sent = GroupsSent::NONE;
         let reached = core.groups_reached(&reach);
         for (at, row) in self.direct.group_rows() {
-            sent.and_row(self.group_row_held(core, row, at, put, reached, skip));
+            #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+            let left_us = self.left_for_a_group(wait);
+            #[cfg(not(all(wz_waits_in_turn, feature = "multicast-beside-unicast")))]
+            let left_us = None;
+            sent.and_row(self.group_row_held(core, row, at, put, (reached, skip), left_us));
         }
         sent
     }
@@ -32282,7 +32309,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(row) = self.direct.get(at) else {
             return GroupsSent::NONE;
         };
-        self.group_row_held(core, row, at, put, core.groups_reached(&reach), skip)
+        self.group_row_held(
+            core,
+            row,
+            at,
+            put,
+            (core.groups_reached(&reach), skip),
+            None,
+        )
     }
 
     /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
@@ -32311,8 +32345,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: &DirectFace<L, C, Abi>,
         at: usize,
         put: GroupPut<'_>,
-        reached: Option<super::filter_scope::GroupPlaces>,
-        skip: Option<&DroppedOn>,
+        (reached, skip): (Option<super::filter_scope::GroupPlaces>, Option<&DroppedOn>),
+        left_us: Option<u64>,
     ) -> GroupsSent {
         if reached.is_some_and(|reached| !reached.contains(at)) {
             return GroupsSent::NONE;
@@ -32331,7 +32365,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let group = parts.tx().group()?;
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            self.publish_on_group(group, row, &put, self.group_ask())
+            group.with_wait_left(left_us, || {
+                self.publish_on_group(group, row, &put, self.group_ask())
+            })
         });
         let sent = match lent {
             Lend::Lent(Some(sent)) => sent,
