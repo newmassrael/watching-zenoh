@@ -11265,11 +11265,12 @@ mod cut {
             let Some(join) = decode_join(datagram) else {
                 continue;
             };
-            // An ask for what stands lies behind its JOIN in one datagram.
-            let (_, len) = wz_session_core::join_decode::read_join(datagram).expect("a JOIN");
-            let later = wire[at + 1..].iter().map(Vec::as_slice);
-            let mut behind = core::iter::once(&datagram[len..]).chain(later);
-            if let Some(next) = behind.find_map(reliable_sn) {
+            // An ask for what stands lies behind a JOIN in one datagram.
+            let behind = |sent: &Vec<u8>| {
+                let join = wz_session_core::join_decode::read_join(sent);
+                reliable_sn(&sent[join.map_or(0, |(_, len)| len)..])
+            };
+            if let Some(next) = wire[at..].iter().find_map(behind) {
                 assert_eq!(
                     join.next_sn_reliable, next,
                     "the JOIN at {at} advertises the next reliable datagram written"
