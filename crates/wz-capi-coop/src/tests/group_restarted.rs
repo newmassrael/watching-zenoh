@@ -963,7 +963,7 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 /// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). It is so of one that said the token in answer
 /// to an ask before, which nothing says it hears the next of. The CONTROLs are its going, told as its
 /// lease ends, and that answer. Turned red by a member asked at its JOINs
-/// or a number of times alone (`member_due.scxml`), or by a loss that lets go of the rows (`TokenNews::keeps`).
+/// or a number of times alone (`member_due.scxml`), or by a loss that lets go of the rows (`Duty::Went`).
 #[test]
 fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
     let mut wrong = Vec::new();
@@ -1268,7 +1268,7 @@ enum Shown {
 /// its token, whose next answer without it, the retraction lost, tells it gone, the ask made in the
 /// hearing of each, and the node's own word, which ends its token whatever it answers. What it answers
 /// another member's ask is of that ask's form, and shows nothing of this one. Turned red by an answer's
-/// end that lets go of the tokens of a node that said none in one (`MulticastDispatcher::told_tokens`),
+/// end that lets go of the tokens of a node that said none in one (`answers` of `group_member.scxml`),
 /// or by a token of any answer read as one of the group's last ask (`TokenSaid::ours`).
 #[test]
 fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {

@@ -1111,9 +1111,9 @@ fn walks_every_way(kind: Kind) {
 /// datagram bore, the session is told what stands, never one gone that does, and owes
 /// nothing at rest. Turned red by a token taken for its
 /// node's last where another address or node holds the key (`registry::name_entity`), by what
-/// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
-/// did not say again kept (`MemberRows::unheard_of`), by what a loss told gone let go of
-/// (`TokenNews::keeps`), or by a node asked at its JOINs alone (`MulticastDispatcher::begins`).
+/// a node declared gone on with no ask for it (`known.skipped` of `group_member.scxml`), by what it
+/// did not say again kept (`MemberRows::asked_of`), by what a loss told gone let go of
+/// (`Duty::Went`), or by a node asked at its JOINs alone (`member_frame_schema.scxml`).
 #[test]
 fn every_way_of_two_nodes_is_told_as_they_stand() {
     walks_every_way(Kind::Answers);
@@ -1133,7 +1133,7 @@ fn every_way_of_two_nodes_that_say_a_life_begins_is_told_as_they_stand() {
 /// node that says its tokens by its own word alone answers the same, byte for byte, and holds them
 /// (`WholeKnown` of `docs/formal/group-tokens/GroupMemberKnowledge.tla`). Turned red as the walk beside it is, by a token
 /// said again at another address told anew (`pinned::said_by_node`), or by the answers of a node that
-/// showed it says its tokens let go of none (`MulticastDispatcher::told_tokens`).
+/// showed it says its tokens let go of none (`answers` of `group_member.scxml`).
 #[test]
 fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {
     walks_every_way(Kind::Pico);
