@@ -2996,8 +2996,7 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
 
 /// A member whose socket took nothing for longer than its lease, so that the others let go of it,
 /// says a JOIN ahead of the first value it has room for, made before the member steps again: every
-/// value is heard, behind the one JOIN, which is said again 200 ms on where the member let go of the
-/// others meanwhile too, its sends having waited, and met them anew. So where it kept putting all the while and where it did not,
+/// value is heard, behind the one JOIN, which is said again 200 ms on. So where it kept putting all the while and where it did not,
 /// where a beacon came due meanwhile and where the KeepAlives alone did. The CONTROL is the member
 /// let go of. Turned red by a JOIN the socket refused that waits for the next step
 /// (`GroupTx::join_if_awaited`), or by a KeepAlive refused that owes none (`GroupTx::own_sends`). Run
@@ -3076,7 +3075,7 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             assert_eq!(joins(), 1, "{case}");
             turns.for_ms(LEASE_MS / 8);
             assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "{case}");
-            assert_eq!(joins(), 1 + usize::from(puts_on), "{case}");
+            assert_eq!(joins(), 2, "{case}");
             for session in &opened {
                 SessionDrive::close(&**session);
             }
@@ -3173,7 +3172,7 @@ fn the_join_behind_a_members_silence_is_said_again_soon() {
 
 /// A member no thread ran for longer than its lease, so that the others let go of it, says a JOIN
 /// ahead of the first value it puts, made before the member steps again: every value is heard, behind
-/// one JOIN, and the step behind them sends no second. The CONTROL is the member let go of. Turned red
+/// one JOIN, and the steps behind them send no second for 200 ms. The CONTROL is the member let go of. Turned red
 /// by a put judged by no clock in the form whose sends share a lock (`GroupTx::join_if_awaited`), or
 /// by a step that judges the silence by its own dues alone (`GroupHost::let_go_ms`). Run under each
 /// seed of `SEEDS`.
@@ -3226,13 +3225,15 @@ fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
             said.publish_on_wire_all("demo/value", &WireKey::literal(), &[value], &options)
                 .expect("a put the group has room for");
         }
-        turns.for_ms(LEASE_MS / 8);
+        let joins = || {
+            let beacons = network.beacons.lock().unwrap();
+            beacons[since..].iter().filter(|of| **of == 1).count()
+        };
+        turns.for_ms(190);
         assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "seed {seed:#x}");
-        let joins = network.beacons.lock().unwrap()[since..]
-            .iter()
-            .filter(|of| **of == 1)
-            .count();
-        assert_eq!(joins, 1, "seed {seed:#x}");
+        assert_eq!(joins(), 1, "seed {seed:#x}");
+        turns.for_ms(LEASE_MS / 8 - 190);
+        assert_eq!(joins(), 2, "seed {seed:#x}");
         for session in &opened {
             SessionDrive::close(&**session);
         }
