@@ -46,6 +46,7 @@ static int from_proto_one(const char *key_pattern, const char *root_message,
                           const wz_dissect_proto_file *files, size_t file_count,
                           size_t root_file, char **out) {
     wz_dissect_proto_binding binding;
+    binding.struct_size = sizeof binding;
     binding.key_pattern = key_pattern;
     binding.root_message = root_message;
     return wz_dissect_declarations_from_proto(&binding, 1, files, file_count,
@@ -53,8 +54,10 @@ static int from_proto_one(const char *key_pattern, const char *root_message,
 }
 
 /* Path `1` of every message, and the path that names no field. */
-static const wz_dissect_value_question path_one[1] = {{"1", NULL}};
-static const wz_dissect_value_question path_empty[1] = {{"", NULL}};
+static const wz_dissect_value_question path_one[1] = {
+    {sizeof(wz_dissect_value_question), "1", NULL}};
+static const wz_dissect_value_question path_empty[1] = {
+    {sizeof(wz_dissect_value_question), "", NULL}};
 
 /* R2102 -- Ethernet + IPv4 + UDP carrying `payload`, built HERE in C.
  *
@@ -203,6 +206,7 @@ static int check_live_door(void) {
     unsigned char frame[64];
     size_t frame_len;
     wz_dissect_record records[8];
+    records[0].struct_size = sizeof records[0];
     size_t written = 999;
     size_t i;
     uint64_t datagram_list = 0;
@@ -213,20 +217,21 @@ static int check_live_door(void) {
      * to change the layout, which is the point -- this is the one output of
      * this library that is raw memory, so a field inserted or widened gives a
      * consumer plausible garbage with no error anywhere. */
-    CHECK(sizeof(wz_dissect_record) == 56,
-          "the record is %zu bytes, expected 56", sizeof(wz_dissect_record));
-    CHECK(offsetof(wz_dissect_record, ts_ns) == 0, "ts_ns offset");
-    CHECK(offsetof(wz_dissect_record, flow_id) == 8, "flow_id offset");
-    CHECK(offsetof(wz_dissect_record, list_id) == 16, "list_id offset");
-    CHECK(offsetof(wz_dissect_record, anchor) == 24, "anchor offset");
-    CHECK(offsetof(wz_dissect_record, unit_len) == 32, "unit_len offset");
-    CHECK(offsetof(wz_dissect_record, batch_index) == 40, "batch_index offset");
-    CHECK(offsetof(wz_dissect_record, unit_offset) == 44, "unit_offset offset");
-    CHECK(offsetof(wz_dissect_record, direction) == 48, "direction offset");
-    CHECK(offsetof(wz_dissect_record, anchor_space) == 49, "anchor_space offset");
-    CHECK(offsetof(wz_dissect_record, origin) == 50, "origin offset");
-    CHECK(offsetof(wz_dissect_record, kind) == 51, "kind offset");
-    CHECK(offsetof(wz_dissect_record, flags) == 52, "flags offset");
+    CHECK(sizeof(wz_dissect_record) == 64,
+          "the record is %zu bytes, expected 64", sizeof(wz_dissect_record));
+    CHECK(offsetof(wz_dissect_record, struct_size) == 0, "struct_size offset");
+    CHECK(offsetof(wz_dissect_record, ts_ns) == 8, "ts_ns offset");
+    CHECK(offsetof(wz_dissect_record, flow_id) == 16, "flow_id offset");
+    CHECK(offsetof(wz_dissect_record, list_id) == 24, "list_id offset");
+    CHECK(offsetof(wz_dissect_record, anchor) == 32, "anchor offset");
+    CHECK(offsetof(wz_dissect_record, unit_len) == 40, "unit_len offset");
+    CHECK(offsetof(wz_dissect_record, batch_index) == 48, "batch_index offset");
+    CHECK(offsetof(wz_dissect_record, unit_offset) == 52, "unit_offset offset");
+    CHECK(offsetof(wz_dissect_record, flags) == 56, "flags offset");
+    CHECK(offsetof(wz_dissect_record, direction) == 60, "direction offset");
+    CHECK(offsetof(wz_dissect_record, anchor_space) == 61, "anchor_space offset");
+    CHECK(offsetof(wz_dissect_record, origin) == 62, "origin offset");
+    CHECK(offsetof(wz_dissect_record, kind) == 63, "kind offset");
 
     /* An unknown preset is REFUSED. A consumer that believes it asked for a
      * ceiling must not be handed an unbounded read of a link that never ends. */
@@ -799,15 +804,16 @@ static int check_selected_packets_door(void) {
     unsigned char frame[64];
     size_t frame_len = udp_keepalive_frame(frame);
     wz_dissect_selected_packets s;
+    s.struct_size = sizeof s;
     size_t needed = 99;
     uint64_t packets[4] = {7, 7, 7, 7};
     int rc;
 
-    CHECK(sizeof(wz_dissect_selected_packets) == 80, "summary size %zu",
+    CHECK(sizeof(wz_dissect_selected_packets) == 88, "summary size %zu",
           sizeof(wz_dissect_selected_packets));
-    CHECK(offsetof(wz_dissect_selected_packets, rows_trimmed) == 32,
+    CHECK(offsetof(wz_dissect_selected_packets, rows_trimmed) == 40,
           "rows_trimmed offset");
-    CHECK(offsetof(wz_dissect_selected_packets, context_unplaced) == 72,
+    CHECK(offsetof(wz_dissect_selected_packets, context_unplaced) == 80,
           "context_unplaced offset");
 
     rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
@@ -862,15 +868,16 @@ static int check_packets_of_link_type_door(void) {
      * input is a header not yet all there, which is `partial` and not this. */
     static const unsigned char not_a_container[32] = {0xde, 0xad, 0xbe, 0xef};
     wz_dissect_raw_packet rows[2];
+    rows[0].struct_size = sizeof rows[0];
     size_t needed = 99;
     int partial = 99;
     int rc;
 
-    CHECK(sizeof(wz_dissect_raw_packet) == 48, "record size %zu",
+    CHECK(sizeof(wz_dissect_raw_packet) == 56, "record size %zu",
           sizeof(wz_dissect_raw_packet));
-    CHECK(offsetof(wz_dissect_raw_packet, len) == 24, "len offset");
-    CHECK(offsetof(wz_dissect_raw_packet, flags) == 36, "flags offset");
-    CHECK(offsetof(wz_dissect_raw_packet, has_flags) == 40, "has_flags offset");
+    CHECK(offsetof(wz_dissect_raw_packet, len) == 32, "len offset");
+    CHECK(offsetof(wz_dissect_raw_packet, flags) == 44, "flags offset");
+    CHECK(offsetof(wz_dissect_raw_packet, has_flags) == 48, "has_flags offset");
 
     rc = wz_dissect_pcap_packets_of_link_type(not_a_container,
                                               sizeof not_a_container, 147, rows, 2,
@@ -933,6 +940,7 @@ static int check_custom_options_container(const unsigned char *file,
                                          size_t file_len, const char *order,
                                          unsigned char want_big_endian) {
     wz_dissect_custom_option rows[2];
+    rows[0].struct_size = sizeof rows[0];
     size_t needed = 99;
     size_t malformed = 99;
     int partial = 99;
@@ -997,24 +1005,25 @@ static int check_custom_options_door(void) {
     /* A whole classic header long, with a magic no container has. */
     static const unsigned char not_a_container[32] = {0xde, 0xad, 0xbe, 0xef};
     wz_dissect_custom_option rows[1];
+    rows[0].struct_size = sizeof rows[0];
     size_t needed = 99;
     size_t malformed = 99;
     int partial = 99;
     int rc;
 
-    CHECK(sizeof(wz_dissect_custom_option) == 40, "record size %zu",
+    CHECK(sizeof(wz_dissect_custom_option) == 48, "record size %zu",
           sizeof(wz_dissect_custom_option));
-    CHECK(offsetof(wz_dissect_custom_option, offset) == 8, "offset offset");
-    CHECK(offsetof(wz_dissect_custom_option, len) == 16, "len offset");
-    CHECK(offsetof(wz_dissect_custom_option, organization) == 20,
+    CHECK(offsetof(wz_dissect_custom_option, offset) == 16, "offset offset");
+    CHECK(offsetof(wz_dissect_custom_option, len) == 24, "len offset");
+    CHECK(offsetof(wz_dissect_custom_option, organization) == 28,
           "organization offset");
-    CHECK(offsetof(wz_dissect_custom_option, index) == 24, "index offset");
-    CHECK(offsetof(wz_dissect_custom_option, code) == 28, "code offset");
-    CHECK(offsetof(wz_dissect_custom_option, copyable) == 30, "copyable offset");
-    CHECK(offsetof(wz_dissect_custom_option, text) == 31, "text offset");
-    CHECK(offsetof(wz_dissect_custom_option, big_endian) == 32,
+    CHECK(offsetof(wz_dissect_custom_option, index) == 32, "index offset");
+    CHECK(offsetof(wz_dissect_custom_option, code) == 36, "code offset");
+    CHECK(offsetof(wz_dissect_custom_option, copyable) == 38, "copyable offset");
+    CHECK(offsetof(wz_dissect_custom_option, text) == 39, "text offset");
+    CHECK(offsetof(wz_dissect_custom_option, big_endian) == 40,
           "big_endian offset");
-    CHECK(offsetof(wz_dissect_custom_option, reserved) == 33, "reserved offset");
+    CHECK(offsetof(wz_dissect_custom_option, reserved) == 41, "reserved offset");
 
     if (check_custom_options_container(custom_option_le, sizeof custom_option_le,
                                        "little-endian", 0) != 0) {
@@ -1082,6 +1091,7 @@ static int check_local_options_container(const unsigned char *file,
                                         size_t file_len, const char *order,
                                         unsigned char want_big_endian) {
     wz_dissect_local_option rows[2];
+    rows[0].struct_size = sizeof rows[0];
     size_t needed = 99;
     size_t malformed = 99;
     int partial = 99;
@@ -1156,19 +1166,20 @@ static int check_local_options_container(const unsigned char *file,
 static int check_local_options_door(void) {
     static const unsigned char not_a_container[32] = {0xde, 0xad, 0xbe, 0xef};
     wz_dissect_local_option rows[1];
+    rows[0].struct_size = sizeof rows[0];
     size_t needed = 99;
     size_t malformed = 99;
     int partial = 99;
     int rc;
 
-    CHECK(sizeof(wz_dissect_local_option) == 32, "record size %zu",
+    CHECK(sizeof(wz_dissect_local_option) == 40, "record size %zu",
           sizeof(wz_dissect_local_option));
-    CHECK(offsetof(wz_dissect_local_option, offset) == 8, "offset offset");
-    CHECK(offsetof(wz_dissect_local_option, len) == 16, "len offset");
-    CHECK(offsetof(wz_dissect_local_option, index) == 20, "index offset");
-    CHECK(offsetof(wz_dissect_local_option, code) == 24, "code offset");
-    CHECK(offsetof(wz_dissect_local_option, big_endian) == 26, "big_endian offset");
-    CHECK(offsetof(wz_dissect_local_option, reserved) == 27, "reserved offset");
+    CHECK(offsetof(wz_dissect_local_option, offset) == 16, "offset offset");
+    CHECK(offsetof(wz_dissect_local_option, len) == 24, "len offset");
+    CHECK(offsetof(wz_dissect_local_option, index) == 28, "index offset");
+    CHECK(offsetof(wz_dissect_local_option, code) == 32, "code offset");
+    CHECK(offsetof(wz_dissect_local_option, big_endian) == 34, "big_endian offset");
+    CHECK(offsetof(wz_dissect_local_option, reserved) == 35, "reserved offset");
 
     if (check_local_options_container(local_option_le, sizeof local_option_le,
                                       "little-endian", 0) != 0) {
@@ -1363,6 +1374,7 @@ static int check_follow_next_door(void) {
     unsigned char first[24 + 3 * (16 + 64)];
     unsigned char second[24 + 2 * (16 + 64)];
     wz_dissect_record buf[16];
+    buf[0].struct_size = sizeof buf[0];
     wz_dissect_live *h = NULL;
     size_t frame_len = udp_keepalive_frame(frame);
     size_t first_len = pcap_of_frames(first, frame, frame_len, 3);
@@ -1468,6 +1480,7 @@ static int check_message_bytes_door(void) {
     unsigned char buf[8];
     size_t frame_len;
     wz_dissect_record records[8];
+    records[0].struct_size = sizeof records[0];
     wz_dissect_record stream_rec;
     size_t written = 999;
     size_t needed = 999;
@@ -1696,7 +1709,9 @@ static int check_replay_door(void) {
     unsigned char file[24 + 3 * (16 + 64)];
     unsigned char truncated[8] = {0x0A, 0x0D, 0x0D, 0x0A, 0, 0, 0, 0};
     wz_dissect_record from_file[8];
+    from_file[0].struct_size = sizeof from_file[0];
     wz_dissect_record from_live[8];
+    from_live[0].struct_size = sizeof from_live[0];
     size_t frame_len;
     size_t file_len;
     size_t written = 999;
@@ -1833,7 +1848,9 @@ static int check_follow_door(void) {
     unsigned char frame[64];
     unsigned char file[24 + 3 * (16 + 64)];
     wz_dissect_record whole[8];
+    whole[0].struct_size = sizeof whole[0];
     wz_dissect_record part[8];
+    part[0].struct_size = sizeof part[0];
     size_t frame_len;
     size_t file_len;
     size_t written = 999;
@@ -2063,15 +2080,18 @@ static int check_follow_door(void) {
          * a path and a key expression that is none refused, a question without
          * a key taken, and the document at its revision. */
         {
-            static const wz_dissect_value_question ask[2] = {{"1", NULL},
-                                                             {"2", "demo/**"}};
-            static const wz_dissect_value_question no_path[1] = {{NULL, "demo/a"}};
-            static const wz_dissect_value_question bad_key[1] = {{"1", "demo//a"}};
-            CHECK(sizeof(wz_dissect_value_question) == 2 * sizeof(void *),
+            static const wz_dissect_value_question ask[2] = {
+                {sizeof(wz_dissect_value_question), "1", NULL},
+                {sizeof(wz_dissect_value_question), "2", "demo/**"}};
+            static const wz_dissect_value_question no_path[1] = {
+                {sizeof(wz_dissect_value_question), NULL, "demo/a"}};
+            static const wz_dissect_value_question bad_key[1] = {
+                {sizeof(wz_dissect_value_question), "1", "demo//a"}};
+            CHECK(sizeof(wz_dissect_value_question) == 3 * sizeof(void *),
                   "value_question is %zu bytes", sizeof(wz_dissect_value_question));
-            CHECK(offsetof(wz_dissect_value_question, path) == 0,
+            CHECK(offsetof(wz_dissect_value_question, path) == sizeof(void *),
                   "value_question path offset");
-            CHECK(offsetof(wz_dissect_value_question, keyexpr) == sizeof(void *),
+            CHECK(offsetof(wz_dissect_value_question, keyexpr) == 2 * sizeof(void *),
                   "value_question keyexpr offset");
             rc = wz_dissect_live_field_values_since(h, "", "", no_path, 1, 16,
                                                     0, 3, &doc);
@@ -2242,18 +2262,19 @@ static int check_follow_door(void) {
  * of the first use so the report is a named offset and not a crash. Pointer-
  * sized fields only, so these hold on a 32-bit target too. */
 static int check_proto_file_layout(void) {
-    CHECK(sizeof(wz_dissect_proto_file) == 3 * sizeof(void *),
+    CHECK(sizeof(wz_dissect_proto_file) == 4 * sizeof(void *),
           "proto_file is %zu bytes", sizeof(wz_dissect_proto_file));
-    CHECK(offsetof(wz_dissect_proto_file, name) == 0, "proto_file name offset");
-    CHECK(offsetof(wz_dissect_proto_file, text) == sizeof(void *),
+    CHECK(offsetof(wz_dissect_proto_file, struct_size) == 0, "proto_file size offset");
+    CHECK(offsetof(wz_dissect_proto_file, name) == sizeof(void *), "proto_file name offset");
+    CHECK(offsetof(wz_dissect_proto_file, text) == 2 * sizeof(void *),
           "proto_file text offset");
-    CHECK(offsetof(wz_dissect_proto_file, text_len) == 2 * sizeof(void *),
+    CHECK(offsetof(wz_dissect_proto_file, text_len) == 3 * sizeof(void *),
           "proto_file text_len offset");
-    CHECK(sizeof(wz_dissect_proto_binding) == 2 * sizeof(void *),
+    CHECK(sizeof(wz_dissect_proto_binding) == 3 * sizeof(void *),
           "proto_binding is %zu bytes", sizeof(wz_dissect_proto_binding));
-    CHECK(offsetof(wz_dissect_proto_binding, key_pattern) == 0,
+    CHECK(offsetof(wz_dissect_proto_binding, key_pattern) == sizeof(void *),
           "proto_binding key_pattern offset");
-    CHECK(offsetof(wz_dissect_proto_binding, root_message) == sizeof(void *),
+    CHECK(offsetof(wz_dissect_proto_binding, root_message) == 2 * sizeof(void *),
           "proto_binding root_message offset");
     return 0;
 }
@@ -2283,6 +2304,8 @@ static int check_proto_door(void) {
         "package common;\n"
         "message Stamp { int64 secs = 1; }\n";
     wz_dissect_proto_file files[2];
+    files[0].struct_size = sizeof files[0];
+    files[1].struct_size = sizeof files[1];
     files[0].name = "m/root.proto";
     files[0].text = (const unsigned char *)root_text;
     files[0].text_len = sizeof root_text - 1;
@@ -2345,6 +2368,7 @@ static int check_proto_door(void) {
         static const char loop_text[] =
             "syntax = \"proto3\";\nmessage Node { repeated Node kids = 1; }\n";
         wz_dissect_proto_file loop;
+        loop.struct_size = sizeof loop;
         loop.name = "loop.proto";
         loop.text = (const unsigned char *)loop_text;
         loop.text_len = sizeof loop_text - 1;
@@ -2361,9 +2385,9 @@ static int check_proto_door(void) {
      * files once, then each pair's lines, and the third pair a row. */
     {
         static const wz_dissect_proto_binding pairs[3] = {
-            {"demo/temp", "m.Root"},
-            {"demo/stamp", "common.Stamp"},
-            {"demo/none", "m.None"},
+            {sizeof(wz_dissect_proto_binding), "demo/temp", "m.Root"},
+            {sizeof(wz_dissect_proto_binding), "demo/stamp", "common.Stamp"},
+            {sizeof(wz_dissect_proto_binding), "demo/none", "m.None"},
         };
         doc = NULL;
         rc = wz_dissect_declarations_from_proto(pairs, 3, files, 2, 0, &doc);
@@ -2571,6 +2595,7 @@ static int check_relate_match_describe_doors(void) {
         "  oneof pick { string name = 4; uint32 code = 5; }\n"
         "}\n";
     wz_dissect_proto_file file;
+    file.struct_size = sizeof file;
     file.name = "m/root.proto";
     file.text = (const unsigned char *)schema_text;
     file.text_len = sizeof schema_text - 1;
@@ -2665,6 +2690,8 @@ static int check_proto_encode_door(void) {
         "package common;\n"
         "message Stamp { int64 secs = 1; }\n";
     wz_dissect_proto_file files[2];
+    files[0].struct_size = sizeof files[0];
+    files[1].struct_size = sizeof files[1];
     files[0].name = "m/root.proto";
     files[0].text = (const unsigned char *)root_text;
     files[0].text_len = sizeof root_text - 1;
@@ -2750,19 +2777,21 @@ static int check_proto_plan_doors(void) {
         "message Frame { int32 id = 1; bytes image = 2; }\n";
     static const unsigned char want[] = {0x08, 0x07, 0x12, 0x03, 'a', 'b', 'c'};
     wz_dissect_proto_file file;
+    file.struct_size = sizeof file;
     wz_dissect_proto_schema *schema = NULL;
     wz_dissect_proto_plan *plan = NULL;
     wz_dissect_bytes image;
+    image.struct_size = sizeof image;
     unsigned char out[sizeof want];
     char *refusal = NULL;
     size_t length = 0;
     size_t needed = 0;
     int rc;
 
-    CHECK(sizeof(wz_dissect_bytes) == 2 * sizeof(void *) &&
-              offsetof(wz_dissect_bytes, bytes) == 0 &&
-              offsetof(wz_dissect_bytes, len) == sizeof(void *),
-          "wz_dissect_bytes is not a pointer and a length");
+    CHECK(sizeof(wz_dissect_bytes) == 3 * sizeof(void *) &&
+              offsetof(wz_dissect_bytes, bytes) == sizeof(void *) &&
+              offsetof(wz_dissect_bytes, len) == 2 * sizeof(void *),
+          "wz_dissect_bytes is not its size, a pointer and a length");
 
     file.name = "frame.proto";
     file.text = (const unsigned char *)text;
@@ -3904,7 +3933,9 @@ static int lent_reads_as_handed(wz_dissect_live *lent_h,
                                 size_t expected) {
     wz_dissect_live *handed = NULL;
     wz_dissect_record want[8];
+    want[0].struct_size = sizeof want[0];
     wz_dissect_record got[8];
+    got[0].struct_size = sizeof got[0];
     unsigned char want_bytes[64];
     unsigned char got_bytes[64];
     size_t want_n = 999;
@@ -5259,6 +5290,7 @@ int main(void) {
     {
         static const char tiny[] = "syntax = \"proto3\"; message M { int32 a = 1; }";
         wz_dissect_proto_file one;
+        one.struct_size = sizeof one;
         one.name = "a.proto";
         one.text = (const unsigned char *)tiny;
         one.text_len = sizeof tiny - 1;
@@ -5298,6 +5330,7 @@ int main(void) {
     {
         static const char tiny[] = "syntax = \"proto3\"; message M { int32 a = 1; }";
         wz_dissect_proto_file one;
+        one.struct_size = sizeof one;
         one.name = "a.proto";
         one.text = (const unsigned char *)tiny;
         one.text_len = sizeof tiny - 1;
@@ -5402,6 +5435,7 @@ int main(void) {
         static const char one_text[] =
             "syntax = \"proto3\"; message M { int32 a = 1; }";
         wz_dissect_proto_file one;
+        one.struct_size = sizeof one;
         one.name = "a.proto";
         one.text = (const unsigned char *)one_text;
         one.text_len = sizeof one_text - 1;
@@ -5479,6 +5513,7 @@ int main(void) {
         static const char one_text[] =
             "syntax = \"proto3\"; message M { int32 a = 1; }";
         wz_dissect_proto_file one;
+        one.struct_size = sizeof one;
         one.name = "a.proto";
         one.text = (const unsigned char *)one_text;
         one.text_len = sizeof one_text - 1;
@@ -5766,6 +5801,9 @@ int main(void) {
             "syntax = \"proto2\"; package google.protobuf;\n"
             "message FieldOptions { optional bool deprecated = 3; }";
         wz_dissect_proto_file schema[3];
+        schema[0].struct_size = sizeof schema[0];
+        schema[1].struct_size = sizeof schema[1];
+        schema[2].struct_size = sizeof schema[2];
         char *listed = NULL;
         char *described = NULL;
         schema[0].name = "m.proto";

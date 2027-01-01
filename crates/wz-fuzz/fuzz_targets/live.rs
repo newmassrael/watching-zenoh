@@ -29,8 +29,8 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_dissect::live::{LiveDissection, WzDissectRecord};
 use wz_capi_dissect::*;
 use wz_fuzz::{
-    buffer_door, is_dissect_code, limits, link_type, string_door, OnFailure, Reader, DECLARATIONS,
-    SELECTORS,
+    buffer_door, is_dissect_code, limits, link_type, sized_buffer_door, string_door, OnFailure,
+    Reader, DECLARATIONS, SELECTORS,
 };
 
 /// How a handle is opened and fed.
@@ -169,7 +169,7 @@ fuzz_target!(|data: &[u8]| {
         }
         Feed::Push | Feed::PushBounded => {
             let mut partial = 0;
-            let packets = buffer_door::<WzDissectRawPacket>(
+            let packets = sized_buffer_door::<WzDissectRawPacket>(
                 "packets_of_link_type",
                 OnFailure::NeedsZero,
                 |out, cap, needed| unsafe {
@@ -265,10 +265,12 @@ fn question_everything(
         // of each value: the cut a decoder makes inside a value.
         let questions = [
             WzDissectValueQuestion {
+                struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
                 path: c"1".as_ptr(),
                 keyexpr: core::ptr::null(),
             },
             WzDissectValueQuestion {
+                struct_size: core::mem::size_of::<WzDissectValueQuestion>(),
                 path: c"$.x".as_ptr(),
                 keyexpr: c"demo/**".as_ptr(),
             },
@@ -358,6 +360,12 @@ fn drain(handle: *mut LiveDissection) {
     let mut batch = Vec::<WzDissectRecord>::with_capacity(64);
     for _ in 0..1024 {
         let mut written = usize::MAX;
+        // The drain strides its rows by the size the first one states.
+        // SAFETY: `batch` has capacity for at least one record.
+        unsafe {
+            core::ptr::addr_of_mut!((*batch.as_mut_ptr()).struct_size)
+                .write(core::mem::size_of::<WzDissectRecord>())
+        };
         let rc = unsafe {
             wz_dissect_live_drain(handle, batch.as_mut_ptr(), batch.capacity(), &mut written)
         };
@@ -374,6 +382,8 @@ fn drain(handle: *mut LiveDissection) {
         unsafe { batch.set_len(written) };
         for record in &batch {
             let moved = WzDissectRecord {
+                struct_size: core::mem::size_of::<WzDissectRecord>(),
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 unit_len: record.unit_len.wrapping_mul(3) ^ 0x55,
                 ..*record
             };

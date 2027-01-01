@@ -150,20 +150,21 @@ pub const NO_TIMESTAMP: u64 = u64::MAX;
 /// R2102 (open-debt item 524) — ONE decoded transport message, as the bytes a C
 /// consumer receives.
 ///
-/// 56 bytes, 8-aligned. `#[repr(C)]` with explicitly sized fields and the
-/// widest first, so the
-/// layout is the one the header declares on every ABI this library is built
-/// for. Its size is pinned on both sides of the boundary — see
+/// 64 bytes, 8-aligned. `#[repr(C)]` with explicitly sized fields and the
+/// widest first, so the layout is the one the header declares on every ABI this
+/// library is built for. Its size is pinned on both sides of the boundary — see
 /// `the_record_layout_is_the_one_the_header_declares` here and the matching
 /// `sizeof` assertion in `tests/c_abi_consumer.c`.
 ///
-/// The name carries a VERSION and that is the whole compatibility story for
-/// this type: field names are read from a header, not by name at runtime, so a
-/// layout change is a new struct and a new door rather than a silently
-/// different meaning for the same one.
+/// It states its size first (`struct_size`), so a field is added at its end and
+/// a drain strides by what the program states (`crate::sized`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WzDissectRecord {
+    /// The size of the struct, in bytes, which the program sets.
+    pub struct_size: usize,
+    /// Zero; with [`Self::struct_size`] it takes 8 bytes on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// When this message was CAPTURED, in nanoseconds: the instant of the packet
     /// that carried its first byte, or [`NO_TIMESTAMP`] if no clock was ever
     /// set.
@@ -218,6 +219,8 @@ pub struct WzDissectRecord {
     pub batch_index: u32,
     /// Byte offset of this message within its framing unit.
     pub unit_offset: u32,
+    /// `FLAG_*` bits. Zero for an ordinary message.
+    pub flags: u32,
     /// 0 = direction A, the half that travels from the flow's lower endpoint to
     /// its higher one; 1 = B, the other half. Not a role: the initiator's half
     /// is A or B according to which end sorts lower. The header states the rule
@@ -233,8 +236,6 @@ pub struct WzDissectRecord {
     /// The message kind: [`KIND_UNDECODABLE`], or
     /// `wz_session_core::inbound::InboundFrame::kind_code`.
     pub kind: u8,
-    /// `FLAG_*` bits. Zero for an ordinary message.
-    pub flags: u32,
 }
 
 /// R2102 — the number a record's `origin` field carries.
@@ -1036,6 +1037,16 @@ impl LiveDissection {
     /// Sorting here would mean holding messages back until it was known that
     /// nothing older could still arrive, which on a live link is never.
     pub fn drain(&mut self, out: &mut [WzDissectRecord]) -> usize {
+        self.drain_into(out.len(), &mut |at, record| out[at] = record)
+    }
+
+    /// [`Self::drain`] into rows the caller places, `cap` of them: `put` is handed each
+    /// record and its index, so a caller whose rows are not this struct's size writes them.
+    pub(crate) fn drain_into(
+        &mut self,
+        cap: usize,
+        put: &mut dyn FnMut(usize, WzDissectRecord),
+    ) -> usize {
         // Destructured so the walk over `dissection` and the bookkeeping in the
         // three maps are disjoint borrows rather than one borrow of `self`.
         let Self {
@@ -1083,9 +1094,9 @@ impl LiveDissection {
             // The rows not yet handed out, as many as the buffer has room for,
             // read as one run rather than looked up one position at a time.
             let start = (mark.drained - first_held) as usize;
-            let take = (produced.saturating_sub(mark.drained) as usize).min(out.len() - written);
+            let take = (produced.saturating_sub(mark.drained) as usize).min(cap - written);
             for frame in list.heads_from(start).take(take) {
-                out[written] = record_of(&frame, flow_id, list_id, origin);
+                put(written, record_of(&frame, flow_id, list_id, origin));
                 written += 1;
                 mark.drained += 1;
             }
@@ -1144,12 +1155,12 @@ impl LiveDissection {
                     *next_id += 1;
                     id
                 });
-            while mark.drained < produced && written < out.len() {
+            while mark.drained < produced && written < cap {
                 let idx = (mark.drained - first_held) as usize;
                 let Some(datagram) = list.get(idx) else {
                     break;
                 };
-                out[written] = record_of_scouting(&datagram, flow_id, list_id);
+                put(written, record_of_scouting(&datagram, flow_id, list_id));
                 written += 1;
                 mark.drained += 1;
             }
@@ -2318,6 +2329,8 @@ fn record_of(
         flags |= FLAG_AFTER_RESYNC;
     }
     WzDissectRecord {
+        struct_size: core::mem::size_of::<WzDissectRecord>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         ts_ns: match frame.observed_at_ns {
             // The instant of the packet that carried the message's first
             // byte, to the nanosecond the caller's clock gave it. It is the
@@ -2631,6 +2644,8 @@ fn advance(
 /// admissible messages, a resync of framing), and a scouting message has none.
 fn record_of_scouting(datagram: &ScoutingDatagram, flow_id: u64, list_id: u64) -> WzDissectRecord {
     WzDissectRecord {
+        struct_size: core::mem::size_of::<WzDissectRecord>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         ts_ns: match datagram.observed_at_ns {
             Some(ns) => ns,
             None => NO_TIMESTAMP,

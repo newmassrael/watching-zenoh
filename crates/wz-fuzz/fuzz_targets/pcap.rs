@@ -25,7 +25,8 @@ use std::ffi::CString;
 use libfuzzer_sys::fuzz_target;
 use wz_capi_dissect::*;
 use wz_fuzz::{
-    buffer_door, limits, link_type, string_door, OnFailure, Reader, DECLARATIONS, SELECTORS,
+    buffer_door, limits, link_type, sized_buffer_door, string_door, OnFailure, Reader,
+    DECLARATIONS, SELECTORS,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -75,7 +76,7 @@ fuzz_target!(|data: &[u8]| {
     );
 
     let mut partial = -1;
-    let packets = buffer_door::<WzDissectRawPacket>(
+    let packets = sized_buffer_door::<WzDissectRawPacket>(
         "pcap_packets_of_link_type",
         OnFailure::NeedsZero,
         |out, cap, needed| unsafe {
@@ -99,7 +100,7 @@ fuzz_target!(|data: &[u8]| {
 
     let mut malformed = usize::MAX;
     let mut partial = -1;
-    buffer_door::<WzDissectCustomOption>(
+    sized_buffer_door::<WzDissectCustomOption>(
         "pcap_custom_options_of_link_type",
         OnFailure::NeedsZero,
         |out, cap, needed| unsafe {
@@ -115,7 +116,7 @@ fuzz_target!(|data: &[u8]| {
             )
         },
     );
-    buffer_door::<WzDissectLocalOption>(
+    sized_buffer_door::<WzDissectLocalOption>(
         "pcap_local_options_of_link_type",
         OnFailure::NeedsZero,
         |out, cap, needed| unsafe {

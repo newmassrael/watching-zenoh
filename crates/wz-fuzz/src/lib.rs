@@ -165,6 +165,25 @@ pub enum OnFailure {
 pub fn buffer_door<T: Copy>(
     door: &str,
     on_failure: OnFailure,
+    call: impl FnMut(*mut T, usize, &mut usize) -> c_int,
+) -> Option<Vec<T>> {
+    filled(door, on_failure, None, call)
+}
+
+/// [`buffer_door`] for a door whose rows state their size: the program's buffer holds the
+/// size of `T` in its first row, which is the one word a refused buffer may differ by.
+pub fn sized_buffer_door<T: Copy>(
+    door: &str,
+    on_failure: OnFailure,
+    call: impl FnMut(*mut T, usize, &mut usize) -> c_int,
+) -> Option<Vec<T>> {
+    filled(door, on_failure, Some(core::mem::size_of::<T>()), call)
+}
+
+fn filled<T: Copy>(
+    door: &str,
+    on_failure: OnFailure,
+    stride: Option<usize>,
     mut call: impl FnMut(*mut T, usize, &mut usize) -> c_int,
 ) -> Option<Vec<T>> {
     let mut needed = usize::MAX;
@@ -186,6 +205,7 @@ pub fn buffer_door<T: Copy>(
         return None;
     }
     let mut full = unwritten::<T>(needed);
+    stamp(&mut full, stride);
     let mut again = usize::MAX;
     let rc = call(full.as_mut_ptr().cast(), needed, &mut again);
     assert_eq!(
@@ -198,6 +218,7 @@ pub fn buffer_door<T: Copy>(
     );
     if needed > 0 {
         let mut short = unwritten::<T>(needed - 1);
+        stamp(&mut short, stride);
         let mut third = usize::MAX;
         let rc = call(short.as_mut_ptr().cast(), needed - 1, &mut third);
         assert!(
@@ -209,7 +230,7 @@ pub fn buffer_door<T: Copy>(
             "{door}: stated {third} for a short buffer, {needed} before"
         );
         assert!(
-            untouched(&short),
+            untouched(&short, stride.map_or(0, |_| core::mem::size_of::<usize>())),
             "{door}: wrote into a buffer one short of the {needed} it stated"
         );
     }
@@ -232,11 +253,20 @@ fn unwritten<T>(n: usize) -> Vec<MaybeUninit<T>> {
     v
 }
 
-fn untouched<T>(v: &[MaybeUninit<T>]) -> bool {
+/// State the rows' size in the first row of `v`, where there is one.
+fn stamp<T>(v: &mut [MaybeUninit<T>], stride: Option<usize>) {
+    if let (Some(stride), Some(first)) = (stride, v.first_mut()) {
+        // SAFETY: a sized row starts with its `size_t`.
+        unsafe { first.as_mut_ptr().cast::<usize>().write_unaligned(stride) };
+    }
+}
+
+/// Whether every byte of `v` past the first `stamped` is still the fill.
+fn untouched<T>(v: &[MaybeUninit<T>], stamped: usize) -> bool {
     // SAFETY: every byte was written with the fill byte by `unwritten`.
     let bytes =
         unsafe { core::slice::from_raw_parts(v.as_ptr().cast::<u8>(), core::mem::size_of_val(v)) };
-    bytes.iter().all(|&b| b == UNWRITTEN)
+    bytes.iter().skip(stamped).all(|&b| b == UNWRITTEN)
 }
 
 /// The capture limits a door is handed: each preset the crate defines, and a
