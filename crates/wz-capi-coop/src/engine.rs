@@ -7516,8 +7516,7 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The sleep of [`Self::sleep`] on what `on` names, one at least and the bell where `bell`
     /// ([`Self::bell_beside`]), in the stack's waits, `bound_us` at most, and a look where it names
-    /// none: counted among those the bell wakes
-    /// from before the table, `rooms`, is let go of.
+    /// none: counted among those the bell wakes from before the table, `rooms`, is let go of.
     #[cfg(wz_behind_waiters)]
     fn sleep_in_stack(
         &self,
@@ -7557,13 +7556,22 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// The wait of a close for the room of what `on` names, one at least, `bound_us` at most, beside the
-    /// session's reader as a send's: whether it came or the table rang meanwhile. No send sleeps past
+    /// session's reader as a send's: whether it came or the table rang since the caller read `seen`
+    /// ([`Self::rings_now`]), ahead of its look at what `on` is to name. No send sleeps past
     /// [`Self::close`], and this does.
     #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
-    pub(crate) fn rest_in_stack<const N: usize>(&self, on: &mut WaitsOf<N>, bound_us: u64) -> bool {
+    pub(crate) fn rest_in_stack<const N: usize>(
+        &self,
+        seen: u32,
+        on: &mut WaitsOf<N>,
+        bound_us: u64,
+    ) -> bool {
+        let rooms = lock(&self.rooms);
+        if rooms.in_stack.rings() != seen {
+            return true;
+        }
         let bell = self.bell_beside(on);
-        self.sleep_in_stack(lock(&self.rooms), on, bell, bound_us)
-            .moved
+        self.sleep_in_stack(rooms, on, bell, bound_us).moved
     }
 
     /// Whether a wait on what a send or a close names takes nothing the session's reader is woken by: it
@@ -7602,8 +7610,9 @@ impl<W: LinkWaits> LinkRooms<W> {
         );
     }
 
-    /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`).
-    #[cfg(all(wz_behind_waiters, wz_window_waits))]
+    /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`,
+    /// `Self::rest_in_stack`).
+    #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
     pub(crate) fn rings_now(&self) -> u32 {
         lock(&self.rooms).in_stack.rings()
     }

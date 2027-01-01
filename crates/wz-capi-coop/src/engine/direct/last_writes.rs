@@ -275,7 +275,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return NextLook::Never;
         }
         let hears_us = (lease_us / SILENCE_LOOKS).max(LOOK_US);
-        until(hears_us.min(lease_us - silent_us))
+        until(hears_us.min(lease_us.saturating_sub(silent_us)))
     }
 
     /// Tell each link that is owed something that its peer was silent for `silent_us`, so the drain
@@ -382,6 +382,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_behind_waiters))]
         use wz_runtime_coop::session_drive::LinkWaits;
         let mut rooms = NamedRooms::new_static();
+        // Ahead of the look at who owes: what leaves a link after it rings.
+        #[cfg(wz_behind_waiters)]
+        let seen = self.rooms.rings_now();
         // With no bell a sleep is a look, whatever it names.
         let mut named = cfg!(not(wz_behind_waiters)) || self.rooms.waits_apart();
         #[cfg(feature = "group")]
@@ -442,7 +445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         #[cfg(wz_behind_waiters)]
-        let came = self.rooms.rest_in_stack(&mut rooms, us);
+        let came = self.rooms.rest_in_stack(seen, &mut rooms, us);
         #[cfg(all(
             not(wz_behind_waiters),
             test,

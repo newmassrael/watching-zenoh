@@ -165,6 +165,79 @@ impl Scene {
     }
 }
 
+/// A close owed a token by its group and by its link, neither of which has room, sleeps for both: each is
+/// told the token as its own room comes, the group first and the link a second after it, and the close
+/// looks at them a few times in all. The CONTROLs are that neither was told ahead of the close, and that
+/// the close waited for the later. Turned red by a rest that names the one and leaves out the other, or
+/// that is a look where it names both (`Session::rest_for_room`).
+#[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
+#[test]
+fn a_close_sleeps_for_the_room_of_its_group_and_of_its_link_at_once() {
+    use crate::tests::sim::SimUdpSocket;
+    use wz_runtime_coop::udp_link::DatagramSocket as _;
+    use wz_runtime_coop::ClockSource as _;
+
+    const TOKEN: &str = "demo/close/both";
+    const GROUP_FULL_US: u64 = 500_000;
+    const LINK_FULL_US: u64 = 1_500_000;
+    const MOST_LOOKS: usize = 64;
+    each_seed(|seed| {
+        let kept = Scene::kept(seed, 1);
+        let scene = Scene::new(seed, 1, true);
+        let (peer, at) = &scene.peers[0];
+        scene.fill_links();
+        for _ in 0..kept {
+            let (told, _) = scene.put(CongestionControl::Block);
+            assert!(told.is_ok(), "CONTROL: {seed:#x}: {told:?}");
+        }
+        let host = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+        let mut reader =
+            SimUdpSocket::bind(SocketAddr::new(host, GROUP_AT.port())).expect("a host of its own");
+        reader.receive_group(GROUP_AT);
+        let mut told_group = || {
+            let mut buf = vec![0; usize::from(u16::MAX)];
+            let mut told = 0;
+            while let Ok(Some(got)) = reader.try_recv(&mut buf) {
+                let mut texts = buf[..got.len].windows(TOKEN.len());
+                told += usize::from(texts.any(|text| text == TOKEN.as_bytes()));
+            }
+            told
+        };
+        let told_link = || {
+            peer.seen(|seen| {
+                let changes = seen.entity_changes.iter();
+                changes.filter(|(change, _)| *change == "token").count()
+            })
+        };
+        scene.sim.fill_group_for(GROUP_AT, GROUP_FULL_US);
+        scene
+            .member
+            .declare_entity_on_wire(TOKEN, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the token is declared");
+        assert_eq!((told_group(), told_link()), (0, 0), "CONTROL: {seed:#x}");
+
+        let clock = scene.sim.clock();
+        let from_us = clock.now_us();
+        scene.sim.room_again_at(*at, from_us + LINK_FULL_US);
+        let looked = || {
+            scene
+                .member
+                .takes
+                .last_looks
+                .load(core::sync::atomic::Ordering::Relaxed)
+        };
+        let before = looked();
+        SessionDrive::close(&*scene.member);
+        let took_us = clock.now_us() - from_us;
+        scene.sim.turns_to_rest();
+        let of = format!("seed {seed:#x}, closed in {took_us} us");
+        assert!(took_us >= LINK_FULL_US, "CONTROL: {of}");
+        assert_eq!((told_group(), told_link()), (1, 1), "{of}");
+        let looks = looked() - before;
+        assert!(looks <= MOST_LOOKS, "{of}: {looks} looks");
+    });
+}
+
 /// A put held by a full link alone sleeps for that link's room, in a session that joins a group which
 /// takes the put as in one that joins none. Turned red by a look each millisecond wherever the
 /// session joins a group.
