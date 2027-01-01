@@ -1032,6 +1032,12 @@ impl<F: CellFlag> RxRegion<F> {
     pub fn is_pooled(&self) -> bool {
         matches!(self.bytes, RxBytes::Pool { .. })
     }
+
+    /// Whether the link reads into a pool's buffers and holds none now ([`Self::idle`]).
+    #[cfg(feature = "session-unicast-accept")]
+    pub fn is_idle(&self) -> bool {
+        matches!(self.bytes, RxBytes::Pool { held: None, .. })
+    }
 }
 
 /// A build that only dials has no pool: every region's buffer is its own for its life, so none of
