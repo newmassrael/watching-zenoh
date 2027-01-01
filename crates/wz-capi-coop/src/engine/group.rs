@@ -8211,6 +8211,10 @@ impl<
             return;
         }
         let row = self.slot.row();
+        // In a build that hears no tokens the ask for the rest is the last of its frame.
+        #[cfg(not(feature = "liveliness"))]
+        let beside = last;
+        #[cfg(feature = "liveliness")]
         let beside = if last & ASKED_TOKENS != 0 {
             row.tokens_ask(row.tokens_ask(last))
         } else {
