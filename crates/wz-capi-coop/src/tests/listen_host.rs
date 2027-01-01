@@ -6059,13 +6059,10 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
 /// A droppable put that finds a face's send place held by a hold of the session's own (a read's
 /// look or step, a placing, an operation's leg) waits for the place and is sent once it is let go
 /// of: no such hold drops a put. So it is behind another send, which waits for no room with the
-/// place held; in a build whose sends wait there (`wz_put_marks`) the pico profile drops it on
-/// that face at once, counted lost on its link, and it goes on as sent. Each put
-/// is made on a thread of its own while this thread holds the place; its finding the place held is
+/// place held. Each put is made on a thread of its own while this thread holds the place; its
+/// finding the place held is
 /// the witness that the hold is let go of only after. CONTROL: a put with the place free is heard.
-/// Turned red by a droppable leg dropped at a held place (`Session::place_in_turn`), or, where
-/// sends wait in place, by one that does not read the row's mark (`Session::behind_held_place`)
-/// or a publish's leg that leaves the row unmarked (`Session::face_leg`).
+/// Turned red by a droppable leg dropped at a held place (`Session::place_in_turn`).
 #[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
 #[test]
 fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place() {
@@ -6135,30 +6132,6 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place() {
         "the peer to hear the put made behind the session's hold",
         || heard.load(Ordering::SeqCst) == 2,
     );
-
-    #[cfg(wz_put_marks)]
-    std::thread::scope(|scope| {
-        let dropped = engine
-            .holding_the_send_place_of(0, || {
-                let put = scope.spawn(droppable);
-                until("the put to return while its face's place is held", || {
-                    put.is_finished()
-                });
-                put.join().expect("the put's thread")
-            })
-            .expect("the client's face holds its link at the first place");
-        assert_eq!(
-            dropped,
-            Ok(0),
-            "behind a publish's send the pico profile drops the put at once, on that link alone"
-        );
-        #[cfg(feature = "link-facts")]
-        assert_eq!(
-            wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life,
-            1,
-            "and the link counts it"
-        );
-    });
 }
 
 /// How long zenoh's router waits for room to push a message that may not be dropped before it

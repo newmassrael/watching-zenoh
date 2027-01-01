@@ -18,6 +18,13 @@
 (* in the window of the first ask, so the last comes a lease and a window  *)
 (* after the first (NoneSwallowed).                                        *)
 (*                                                                         *)
+(* A member known to answer whole is asked on behind a beat that had no    *)
+(* answer, a lease past its last ask, and each time twice as far from the  *)
+(* one before, up to eight leases (Apart). One with no row for the asker   *)
+(* answers nothing for as long as it stands so, and is asked ever less     *)
+(* (Thins). One that answers again is right within the longest of those    *)
+(* times with nothing lost in it (InTime).                                 *)
+(*                                                                         *)
 (* Taken as given:                                                         *)
 (*   A JOIN is said every JoinEvery ticks, whatever else is said.          *)
 (*   The answer to an ask heard comes in the tick after it, all or none.   *)
@@ -30,8 +37,11 @@ CONSTANTS
     JoinEvery,  \* the ticks from one JOIN of it to the next
     Marks,      \* the ticks of a beat an ask is made at, 0 first
     Length,     \* the ticks of a beat
+    Times,      \* how many times the wait behind a beat is told apart, each twice the one before
+    Further,    \* an ask behind a beat waits for it, and begins no beat anew
     Bound,      \* the ticks with nothing lost in which the copy comes to be right
-    Answers,    \* the member gives a whole answer to an ask it hears, or none to any
+    Known,      \* the member is known to answer whole
+    Answers,    \* it gives a whole answer to an ask it hears, or none to any
     Cuts,       \* the times the link is cut, for however long (bounds the exploration)
     Losses,     \* the JOINs and answers that may be lost beside (bounds it)
     Holes       \* the times a JOIN says a number is missing (bounds it)
@@ -43,14 +53,25 @@ VARIABLES
     next,    \* the ticks to its next JOIN
     state,   \* right, to ask, waiting or no way
     since,   \* the ticks since the beat began, or -1 where none runs
+    past,    \* the asks made behind the beat, no more than Times
+    rest,    \* the ticks since the last ask, no more than the longest of those times
     deaf,    \* the ask waited for was made into a cut
     made,    \* history: in which of the last ticks of a lease an ask was made
     clear,   \* history: the ticks since anything was lost or missing
+    run,     \* history: the asks since the member was learned of anew, no more than are told apart
     cuts, lost, holes
 
-vars == <<link, quiet, stands, next, state, since, deaf, made, clear, cuts, lost, holes>>
+vars == <<link, quiet, stands, next, state, since, past, rest, deaf, made, clear, run, cuts, lost,
+          holes>>
 
 Last == CHOOSE m \in Marks : \A n \in Marks : n <= m
+
+\* The ticks from the last ask of a beat to the next, and from each to the one behind it: the last of
+\* them from there on.
+Apart == [i \in 1..Times |-> Lease * 2 ^ (i - 1)]
+Longest == Apart[Times]
+
+Least(a, b) == IF a < b THEN a ELSE b
 
 Init == /\ link = TRUE
         /\ quiet = 0
@@ -58,9 +79,12 @@ Init == /\ link = TRUE
         /\ next \in 0..(JoinEvery - 1)
         /\ state = "to ask"
         /\ since = -1
+        /\ past = 0
+        /\ rest = 0
         /\ deaf = FALSE
         /\ made = <<>>
         /\ clear = 0
+        /\ run = 0
         /\ cuts = 0
         /\ lost = 0
         /\ holes = 0
@@ -82,12 +106,17 @@ Tick(way, joinLost, answerLost, hole) ==
         \* what became of the ask waited for, and what was heard makes of that
         answered == CASE state # "waiting" -> state
                       [] state = "waiting" /\ back -> "right"
-                      [] state = "waiting" /\ ~back /\ since = Last -> "no way"
+                      [] state = "waiting" /\ ~back /\ since \in {Last, -1} -> "no way"
                       [] OTHER -> "to ask"
-        after == IF hole \/ (heard /\ ~stands /\ answered # "right") THEN "to ask" ELSE answered
         beat == IF back \/ since = -1 \/ since + 1 >= Length THEN -1 ELSE since + 1
-        asks == in /\ after = "to ask" /\ (beat = -1 \/ beat \in Marks)
+        again == heard /\ ~stands /\ answered # "right"
+        anew == ~Further /\ Known /\ answered = "no way" /\ beat = -1
+        after == IF hole \/ again \/ anew THEN "to ask" ELSE answered
+        behind == /\ Further /\ Known /\ after = "no way"
+                  /\ rest + 1 >= Apart[Least(past + 1, Times)]
+        asks == in /\ (behind \/ (after = "to ask" /\ (beat = -1 \/ beat \in Marks)))
         all == Append(IF back THEN <<>> ELSE made, asks)
+        state2 == IF asks THEN "waiting" ELSE after
     IN /\ joinLost => said /\ way # "down" /\ lost < Losses
        /\ answerLost => comes /\ lost + One(joinLost) < Losses
        /\ hole => heard /\ holes < Holes
@@ -98,8 +127,13 @@ Tick(way, joinLost, answerLost, hole) ==
        /\ next' = IF said THEN JoinEvery - 1 ELSE next - 1
        /\ quiet' = silent
        /\ stands' = in
-       /\ state' = IF asks THEN "waiting" ELSE after
-       /\ since' = IF asks /\ beat = -1 THEN 0 ELSE beat
+       /\ state' = state2
+       /\ since' = IF asks /\ after = "to ask" /\ beat = -1 THEN 0 ELSE beat
+       /\ past' = IF after # "no way" THEN 0 ELSE IF asks THEN Least(past + 1, Times) ELSE past
+       /\ rest' = IF ~Known \/ asks \/ state2 = "right" THEN 0 ELSE Least(rest + 1, Longest)
+       /\ run' = CASE ~Known \/ state2 = "right" -> 0
+                   [] back \/ hole \/ again -> One(asks)
+                   [] OTHER -> Least(run + One(asks), Cardinality(Marks) + Times)
        /\ deaf' = (asks /\ way \notin {"up", "rises"})
        /\ made' = IF Len(all) > Lease THEN Tail(all) ELSE all
        /\ clear' = IF way = "up" /\ ~joinLost /\ ~answerLost /\ ~hole
@@ -120,5 +154,10 @@ InTime == Answers /\ clear > Bound => state = "right"
 
 \* No lease holds more asks than a beat has, but for those after a whole answer.
 FewAsks == Cardinality({i \in DOMAIN made : made[i]}) <= Cardinality(Marks)
+
+\* Each ask behind those of a beat comes as far from the one before it as its time says, where nothing
+\* was learned of the member since.
+Thins == [][LET nth == run' - Cardinality(Marks)
+            IN nth > 0 /\ made'[Len(made')] => rest + 1 >= Apart[nth]]_vars
 
 =============================================================================

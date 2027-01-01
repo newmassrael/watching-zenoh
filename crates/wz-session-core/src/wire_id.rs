@@ -55,10 +55,10 @@ pub const fn declared_peer_key(wire: u64) -> u64 {
 /// The key the id `id` a sender declared has in an alias table that holds the declarations of
 /// more than one sender, the members of a group among them: `sender` in the high half and the id
 /// in the low, so the same id from two senders is two keys, as each peer's declarations are a name
-/// space of their own. A table of one peer's declarations reads them as sender 0, whose key is
-/// [`peer_key`] itself.
+/// space of their own, and so are those a member makes at each of its addresses ([`at_address`]). A
+/// table of one peer's declarations reads them as sender 0, whose key is [`peer_key`] itself.
 pub const fn sender_peer_key(sender: u64, id: ExprId) -> u64 {
-    (sender << 32) | peer_key(id)
+    names_of(sender) | peer_key(id)
 }
 
 /// [`sender_peer_key`] of the id a `DeclareKeyExpr` or `UndeclareKeyExpr` names, narrowed as
@@ -72,12 +72,93 @@ pub const fn declared_sender_peer_key(sender: u64, wire: u64) -> u64 {
 /// narrows it, so no id a sender names reaches another's rows. A link's one peer is sender 0, whose
 /// entities are held under their own ids.
 pub const fn sender_entity_id(sender: u64, id: u64) -> u64 {
-    (sender << 32) | (id & u32::MAX as u64)
+    names_of(sender) | (id & u32::MAX as u64)
 }
 
-/// The sender an entity held under `id` is of, as [`sender_entity_id`] put it there.
+/// The sender an entity held under `id` is of, as [`sender_entity_id`] put it there: the tag of a
+/// group's member, at whichever of its addresses it said it.
 pub const fn entity_sender(id: u64) -> u64 {
-    id >> 32
+    id >> MEMBER_SHIFT
+}
+
+/// The bit of an id a table holds an entity of a group's member under from which it says the member, all
+/// of whose ids so lie beside each other, and the one from which it says the address: the number the
+/// member gives it is below.
+pub(crate) const MEMBER_SHIFT: u32 = ADDRESS_SHIFT + ADDRESS_BITS;
+pub(crate) const ADDRESS_SHIFT: u32 = 32;
+
+/// How many bits of such an id say the address, and as many the member; none in a build that joins no
+/// group.
+const ADDRESS_BITS: u32 = if cfg!(feature = "session-multicast") {
+    15
+} else {
+    0
+};
+#[cfg(feature = "session-multicast")]
+const ADDRESS_MASK: u64 = (1 << ADDRESS_BITS) - 1;
+
+/// The most rows a table of a group's members has: each member's tag, and each of its addresses but the
+/// first, is the place of a row counted from one.
+#[cfg(feature = "session-multicast")]
+pub(crate) const MOST_MEMBERS: usize = ADDRESS_MASK as usize;
+
+/// The bit of a sender from which it says the address its member spoke from ([`at_address`]).
+#[cfg(feature = "session-multicast")]
+const SPOKE_FROM_SHIFT: u32 = 34;
+
+/// The member tagged `tag` as the sender of what it says from the address of the row `row`: a node that
+/// stands at two addresses may number what it declares for each of them apart, as zenoh does for each
+/// link it joins a group by. `home`, where the row is the one the tag is of, which names none, so that
+/// a node of one address is held under its tag alone.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) const fn at_address(tag: u64, row: usize, home: bool) -> u64 {
+    if home {
+        tag
+    } else {
+        // A usize fits 64 bits on every target.
+        tag | (((row as u64).saturating_add(1) & ADDRESS_MASK) << SPOKE_FROM_SHIFT)
+    }
+}
+
+/// What the ids of all `sender` declares begin with: its member's tag, then its address.
+const fn names_of(sender: u64) -> u64 {
+    #[cfg(feature = "session-multicast")]
+    {
+        let address = (sender >> SPOKE_FROM_SHIFT) & ADDRESS_MASK;
+        ((sender & ADDRESS_MASK) << MEMBER_SHIFT) | (address << ADDRESS_SHIFT)
+    }
+    #[cfg(not(feature = "session-multicast"))]
+    {
+        sender << ADDRESS_SHIFT
+    }
+}
+
+/// The sender of what is held under `id`, its address with it: what [`sender_entity_id`] was given.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+pub(crate) const fn id_sender(id: u64) -> u64 {
+    entity_sender(id) | (((id >> ADDRESS_SHIFT) & ADDRESS_MASK) << SPOKE_FROM_SHIFT)
+}
+
+/// The ids all the member tagged `tag` declared is held under, at whichever of its addresses.
+pub(crate) const fn member_ids(tag: u64) -> core::ops::RangeInclusive<u64> {
+    let first = names_of(sender_tag(tag));
+    first..=(first | ((1 << MEMBER_SHIFT) - 1))
 }
 
 /// The ids every member's entities are held under ([`sender_entity_id`]) end here: a member's tag is
@@ -105,18 +186,17 @@ pub(crate) const fn entity_member(id: u64) -> Option<u64> {
 #[cfg(feature = "group-key-form")]
 pub const HOLDS_NO_LIST: u64 = 1 << 32;
 
-/// The tag of the sender `sender` names, without the mark beside it (`HOLDS_NO_LIST`): what names the
-/// row of a group's member, and what an entity's id gives back ([`entity_sender`]).
+/// The mark beside it that the node was met at another address since it was at the one a word of it
+/// came from: nothing on the wire says of that word whether the life the node is in said it, or one
+/// before whose word came late.
+pub const MET_ELSEWHERE_SINCE: u64 = 1 << 33;
+
+/// The tag of the sender `sender` names, without the marks beside it (`HOLDS_NO_LIST`,
+/// [`MET_ELSEWHERE_SINCE`]) and the address it spoke from (`at_address`): what names a node of a group, and what an entity's id gives back
+/// ([`entity_sender`]).
 #[inline(always)]
 pub const fn sender_tag(sender: u64) -> u64 {
-    #[cfg(feature = "group-key-form")]
-    {
-        sender & u32::MAX as u64
-    }
-    #[cfg(not(feature = "group-key-form"))]
-    {
-        sender
-    }
+    sender & u32::MAX as u64
 }
 
 /// A request's id, which its responses name
@@ -303,9 +383,9 @@ impl RequestNames {
         Self::on_group(zid).0.wrapping_add(drawn) >> Self::START_SHIFT
     }
 
-    const START_SHIFT: u32 = 4;
+    const START_SHIFT: u32 = 5;
 
-    /// The last id [`Self::entities_from`] starts a session at: in the lowest sixteenth of the ids, so as many
+    /// The last id [`Self::entities_from`] starts a session at: in the lowest part of the ids, so many
     /// follow it below the last a peer's token's row keeps whole (`RowSaid::token`).
     pub const LAST_START: EntityId = EntityId::MAX >> Self::START_SHIFT;
 
@@ -385,6 +465,49 @@ mod tests {
         assert_eq!(peer_key(ExprId::MAX), 0xFFFF);
         assert_eq!(declared_peer_key(0x1_0005), 5);
         assert_eq!(declared_peer_key(42), 42);
+    }
+
+    /// An id says the member and the address it spoke from, and nothing else its sender is marked with;
+    /// all a member's lie beside each other, before the next member's and below those a table numbers
+    /// itself, and one it says at the address its tag is of lies as one of a member of no other does.
+    /// Turned red by a tag with the address in it (`entity_sender`), or a member whose ids end with the
+    /// first address (`member_ids`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "session-multicast",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn an_id_says_its_member_and_the_address_it_spoke_from() {
+        let last = MOST_MEMBERS as u64;
+        for tag in [1, 2, last] {
+            let ids = member_ids(tag);
+            assert_eq!(at_address(tag, 6, true), tag);
+            assert_eq!(*ids.start(), sender_entity_id(tag, 0));
+            let mut said = std::vec::Vec::new();
+            for row in [0, 1, MOST_MEMBERS - 1] {
+                let sender = at_address(tag, row, false);
+                assert_eq!(sender_tag(sender), tag);
+                let id = sender_entity_id(sender | MET_ELSEWHERE_SINCE, u64::MAX);
+                assert_eq!(id, sender_entity_id(sender, u64::from(u32::MAX)));
+                assert_eq!((entity_sender(id), id_sender(id)), (tag, sender));
+                assert!(ids.contains(&id) && id < MEMBER_IDS_END);
+                said.push(id);
+            }
+            said.dedup();
+            assert_eq!(said.len(), 3, "each address has names of its own");
+            assert_eq!(said.last(), Some(ids.end()));
+            let next = if tag == last {
+                MEMBER_IDS_END
+            } else {
+                *member_ids(tag + 1).start()
+            };
+            assert_eq!(next, ids.end() + 1);
+        }
     }
 
     #[test]
@@ -520,7 +643,7 @@ mod tests {
     fn a_session_opened_again_counts_its_entities_from_another_place() {
         let [before, again] =
             [7, 7 + (1 << 21)].map(|drawn| RequestNames::entities_from(&[1; 4], drawn));
-        assert_eq!(before.abs_diff(again), 1 << 17);
+        assert_eq!(before.abs_diff(again), 1 << 16);
     }
 
     /// A row of the low 255 is named in one byte at its first generation and in two until its

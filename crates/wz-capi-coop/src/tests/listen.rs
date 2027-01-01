@@ -5728,7 +5728,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
 /// and its caller is answered as sent, the other face being the put's to receive. The CONTROL
 /// opens the listener under `every-face`, where the same put is dropped on both faces, nothing is
 /// kept and its caller is told. Turned red by a held put dropped on every face under `held-faces`
-/// (the `DropSet::Face` arm of `Session::live_to_publish`), by a kept put no read sends
+/// (the `Behind::Dropped` arm of `Session::live_to_publish`), by a kept put no read sends
 /// (`Session::send_handed_owed` in the read's pass), by a read that ends before its pass with that
 /// put owed (`Session::session_due_us`) or is not woken for it (`Session::hand_off`), by one kept
 /// under `every-face` (`Session::handed_limits`), or by a kept put told as dropped
@@ -5778,13 +5778,6 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
                 each.sort_unstable();
                 each
             };
-            // The last record each face was read was a declaration: a put told that run goes on
-            // waits for the session, which is held here until that put returns.
-            #[cfg(feature = "tx-held-wait")]
-            assert!(
-                !listener.told_of_run(),
-                "{value:?}: no read is under way, and none is told of"
-            );
             let mut dropped = None;
             let session: &IpEngine = &listener;
             sim.quiet_wakes();

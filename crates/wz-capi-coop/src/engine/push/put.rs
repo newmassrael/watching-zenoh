@@ -1954,11 +1954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_face_places,
             test,
             feature = "filter-room",
-            all(
-                wz_prepared_group_puts,
-                wz_waits_in_turn,
-                feature = "multicast-beside-unicast"
-            )
+            all(wz_prepared_group_puts, wz_send_lock, wz_groups_in_turn)
         )
     ))]
     #[inline(always)]
@@ -3618,7 +3614,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let leg = tx.leg_place();
         // Dropped behind a holder of the session on its first pass alone: a pass after it is of a
         // put that waits for its room, which takes the session as a blocking put does.
-        let fresh = match Fresh::to_publish(self, droppable && first_pass, leg) {
+        let fresh = match Fresh::to_publish(
+            self,
+            droppable && first_pass,
+            leg,
+            #[cfg(wz_held_turns)]
+            wait.began(),
+        ) {
             ToPublish::Live(fresh) => fresh,
             ToPublish::Closed => {
                 asked.answer_first(self.closed_answer());
@@ -4304,7 +4306,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sent = self.answer_of_groups(self.put_on_group_rows_after_take(
             group_put,
             None,
-            #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+            #[cfg(wz_groups_in_turn)]
             Some(&SendWait::of(self.kept_drops(&kept, way))),
         ));
         Some(sent)
@@ -5129,10 +5131,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // A put that goes to no peer is decided by the take alone.
         let send = if remote {
-            #[cfg(wz_lock_turns)]
-            let send = self.send_to_publish(droppable, wait.began());
-            #[cfg(not(wz_lock_turns))]
-            let send = self.send_to_publish(droppable);
+            let send = self.send_to_publish(
+                droppable,
+                #[cfg(any(wz_lock_turns, wz_held_turns))]
+                wait.began(),
+            );
             match send {
                 ToPublish::Live(send) => Some(send),
                 ToPublish::Closed => return (Some(self.closed_answer()), Ok(0)),
@@ -5367,6 +5370,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg.report,
                 ),
                 groups,
+                #[cfg(wz_groups_in_turn)]
+                Some(wait),
             ));
             drop(send);
             // Its groups' answer read the close already, and no link's loss is this put's.
@@ -5386,7 +5391,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg.report,
                 ),
                 groups,
-                #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                #[cfg(wz_groups_in_turn)]
                 Some(wait),
             ))
         };
@@ -7367,6 +7372,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ),
                         leg.put.reach,
                         None,
+                        #[cfg(wz_groups_in_turn)]
+                        Some(wait),
                     )
                     .answer();
                 #[cfg(wz_send_lock)]
@@ -7384,6 +7391,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             leg.report,
                         ),
                         groups,
+                        #[cfg(wz_groups_in_turn)]
+                        Some(wait),
                     ));
                     drop(send);
                     return sent;
@@ -7401,7 +7410,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ),
                     leg.put.reach,
                     None,
-                    #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                    #[cfg(wz_groups_in_turn)]
                     Some(wait),
                 );
                 if sent.took {
@@ -7840,7 +7849,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg.report,
             );
             return self
-                .put_on_group_rows_held(core, group_put, leg.put.reach, fan.skip)
+                .put_on_group_rows_held(
+                    core,
+                    group_put,
+                    leg.put.reach,
+                    fan.skip,
+                    #[cfg(wz_groups_in_turn)]
+                    fan.wait,
+                )
                 .answer();
         }
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
@@ -7878,7 +7894,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
                 leg.put.reach,
                 skip,
-                #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                #[cfg(wz_groups_in_turn)]
                 wait,
             );
             // A put sent by passes answers a group's took through its wait, which reads its faces
@@ -8051,7 +8067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
                 leg.put.reach,
                 None,
-                #[cfg(all(wz_waits_in_turn, feature = "multicast-beside-unicast"))]
+                #[cfg(wz_groups_in_turn)]
                 None,
             )
             .answer();
@@ -8956,95 +8972,143 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// The session's state for a publish's leg to its links. A publish that may not be dropped
-    /// waits for it ([`Self::live`]). One that may is not held behind a send that holds the
-    /// session while it waits for room on a link, up to `wait_before_close` for a blocking one:
-    /// zenoh bounds a droppable message's wait by `wait_before_drop`
-    /// (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`), where its own pipeline
-    /// would queue it behind the blocking one on the stage that one holds
+    /// waits for it ([`Self::live`]). One that may takes the session when it is free, and behind a
+    /// holder does as its queue profile says.
+    ///
+    /// A profile that waits (`tx-held-wait`) waits for its turn in the session's line, as zenoh's
+    /// pipeline queues a droppable message behind the one that holds its stage
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
-    /// So it takes the session when it is free, and while it is held asks the faces that are up
-    /// for room with nothing of the session held, or the one face whose send place the leg holds,
-    /// at place `leg`, where each face's place is taken on its own. A face with no room within `wait_before_drop`
-    /// is the congestion drop, which zenoh answers the put with success; room on every face means
-    /// the holder is not waiting on one, and the session is tried again. A session whose faces
-    /// give no wait to ask is waited for. Under the pico profile the publish is dropped at once on
-    /// the face another publish is sending on, with nothing asked ([`LinkRooms::for_held`]), and
-    /// the caller is told ([`FanoutError::HeldConduit`]), as pico's put fails when its held
-    /// transmit lock drops it; behind a publish between its sends it tries the session again, and
-    /// behind what is not a publish it waits for the session, blocked, since that holder holds no
-    /// send and lets go once its step is done. Under either profile it waits so behind a read that
-    /// holds the session over a run of a peer's declarations (`declares_run`). Either drop is the
-    /// faces' it names alone, as each of zenoh's transports drops on its own queue: the publish is
-    /// still owed to the others ([`wz_session_core::face_send::ToPublish::DroppedOn`],
-    /// [`Self::hand_off`]). The take is handed out as `live` makes it where it is taken
+    /// Where a holder may wait for a link's room with the session held that is for what is left of
+    /// the publish's one wait before a drop, `wait` ([`Self::live_in_turn`]); elsewhere every hold
+    /// ends with its step.
+    ///
+    /// Any other profile answers by the holder ([`Holder::behind`]): on the face another publish is
+    /// sending on, or the one face whose send place the leg holds, at place `leg`, the publish is
+    /// dropped at once and its caller told ([`FanoutError::HeldConduit`]), as pico's put fails when
+    /// its held transmit lock drops it; behind a publish between its sends it tries the session
+    /// again, and behind what is not a publish it waits for the session.
+    ///
+    /// Either drop is the faces' it names alone, as each of zenoh's transports drops on its own
+    /// queue: the publish is still owed to the others
+    /// ([`wz_session_core::face_send::ToPublish::DroppedOn`], [`Self::hand_off`]). Where each face
+    /// has a send place of its own the take is made with none held and sends nothing, so no holder
+    /// drops it there. The take is handed out as `live` makes it where it is taken
     /// (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
-    // Out of line: the loop that asks the faces for room is taken only when the session is held.
+    // Out of line: what is done behind a holder is done only when the session is held.
     #[cfg(not(any(wz_send_lock, wz_one_link, wz_session_turns)))]
     #[inline(never)]
     pub(in crate::engine) fn live_to_publish<'s, T>(
         &'s self,
         droppable: bool,
         leg: Option<usize>,
+        #[cfg(wz_held_turns)] wait: &crate::engine::room_wait::DropWait,
         live: impl Fn(LiveCore<'s, L, C, Abi>) -> T,
     ) -> ToPublish<T> {
-        if !droppable {
-            return self
-                .live_to_send()
-                .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
+        let waited = || {
+            self.live_to_send()
+                .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)))
+        };
+        if !droppable || cfg!(wz_face_places) {
+            return waited();
         }
         loop {
             if self.shut().is_some() {
                 return ToPublish::Closed;
             }
             if let Some(guard) = self.try_lock() {
-                #[cfg(test)]
-                self.takes.core.fetch_add(1, Ordering::Relaxed);
-                // A close that took the session first is seen under it, as `live` sees it.
-                if self.shut().is_some() {
-                    return ToPublish::Closed;
-                }
-                return ToPublish::Live(live(LiveCore {
-                    core: core::mem::ManuallyDrop::new(guard),
-                }));
+                return self.taken_to_publish(guard, &live);
             }
-            // A read of a run of declarations waits on no face, and lets go for a thread asleep on
-            // the lock alone: a publish that tried again would try for as long as the run lasts.
-            #[cfg(all(feature = "threads", feature = "tx-held-wait"))]
-            if self.declares_run.load(Ordering::Relaxed) {
-                return self
-                    .live_to_send()
-                    .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
+            #[cfg(wz_held_waits)]
+            if self.held_drop.waits() {
+                #[cfg(wz_held_turns)]
+                return self.live_in_turn(leg, wait, live);
+                #[cfg(not(wz_held_turns))]
+                return waited();
             }
-            let wait_us = self.at_most_stated(leg, self.wait_before_drop_us);
-            let room = self
-                .rooms
-                .for_held(self.held_drop, self.holder(), wait_us, leg, self);
-            let dropped = match room.behind(self.tells_drop()) {
+            match self.holder().behind(leg) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
                     wz_host_sync::spin_loop();
-                    continue;
                 }
-                Behind::WaitForSession => {
-                    return self
-                        .live_to_send()
-                        .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
+                Behind::WaitForSession => return waited(),
+                #[cfg_attr(
+                    not(all(wz_one_lock, any(feature = "listen", feature = "group"))),
+                    allow(unused_variables)
+                )]
+                Behind::Dropped(face) => {
+                    return ToPublish::DroppedOn {
+                        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+                        faces: self.rooms.dropped_on(place_of_mark(face)),
+                        // The dial face alone: the face held by another publish's send is that
+                        // face, and there is no other to owe the publish to.
+                        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+                        faces: (),
+                        told: true,
+                    };
                 }
-                #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-                Behind::Dropped { on, told } => ToPublish::DroppedOn {
-                    faces: match on {
-                        DropSet::Faces(faces) => faces,
-                        DropSet::Face(place) => self.rooms.dropped_on(place_of_mark(place)),
-                    },
-                    told,
-                },
-                // The dial face alone: the face congested, or held by another publish's send, is
-                // that face, and there is no other to owe the publish to.
-                #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
-                Behind::Dropped { told, .. } => ToPublish::DroppedOn { faces: (), told },
+            }
+        }
+    }
+
+    /// What a publish finds of the session under `guard`, a take of its lock that `live` has read
+    /// none of.
+    #[cfg(not(any(wz_send_lock, wz_one_link, wz_session_turns)))]
+    #[inline(always)]
+    fn taken_to_publish<'s, T>(
+        &'s self,
+        guard: crate::engine::CoreGuard<'s, L, C, Abi>,
+        live: &impl Fn(LiveCore<'s, L, C, Abi>) -> T,
+    ) -> ToPublish<T> {
+        #[cfg(test)]
+        self.takes.core.fetch_add(1, Ordering::Relaxed);
+        // A close that took the session first is seen under it, as `live` sees it.
+        if self.shut().is_some() {
+            return ToPublish::Closed;
+        }
+        ToPublish::Live(live(LiveCore {
+            core: core::mem::ManuallyDrop::new(guard),
+        }))
+    }
+
+    /// The turn of a droppable publish on the session's one lock, which it found held: waited for in
+    /// the lock's own line, for what is left of its one wait before a drop, `wait`
+    /// (`Self::turn_left_us`), since a put on a group, and one that asks a face for room behind
+    /// another's wait, wait for that room with the session held. What holds it beside a send lets go
+    /// once its step is done: such a hold is waited out, whatever is left, and drops nothing. Past
+    /// its turn the publish is dropped on the face the send it stands behind is on, and on every face
+    /// behind a publish that is on none.
+    #[cfg(all(wz_held_turns, wz_one_lock))]
+    #[cold]
+    #[inline(never)]
+    fn live_in_turn<'s, T>(
+        &'s self,
+        leg: Option<usize>,
+        wait: &crate::engine::room_wait::DropWait,
+        live: impl Fn(LiveCore<'s, L, C, Abi>) -> T,
+    ) -> ToPublish<T> {
+        #[cfg(test)]
+        self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
+        loop {
+            let left_us = self.turn_left_us(leg, wait);
+            let turn_us = if self.holder().sends() {
+                left_us
+            } else {
+                left_us.max(wz_runtime_coop::session_drive::LOOK_US)
             };
-            return dropped;
+            if let Some(guard) = self.lock_within(turn_us.saturating_mul(1_000)) {
+                return self.taken_to_publish(guard, &live);
+            }
+            if self.shut().is_some() {
+                return ToPublish::Closed;
+            }
+            let holder = self.holder();
+            if holder.sends() {
+                return ToPublish::DroppedOn {
+                    faces: self.rooms.dropped_on(place_of_mark(holder.mark())),
+                    told: self.tells_drop(),
+                };
+            }
         }
     }
 
@@ -9077,19 +9141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     told: true,
                 };
             }
-            #[cfg(test)]
-            self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
-            let wait_us = self.turn_left_us(None, wait);
-            let turn = (wait_us > 0)
-                .then(|| self.send_held_within(wait_us.saturating_mul(1_000)))
-                .flatten();
-            let Some(send) = turn else {
-                return ToPublish::DroppedOn {
-                    faces: (),
-                    told: self.tells_drop(),
-                };
-            };
-            send
+            return self.send_in_turn(wait);
         };
         // A close that took the session first is seen under the lock, as a take sees it.
         if self.shut().is_some() {
@@ -9098,19 +9150,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ToPublish::Live(send)
     }
 
+    /// The turn of a droppable put on the send lock, which it found held: waited for in the lock's
+    /// own line for what is left of its one wait before a drop, `wait` (`Self::turn_left_us`).
+    #[cfg(any(wz_lock_turns, all(wz_held_turns, wz_send_lock)))]
+    #[inline(always)]
+    fn send_in_turn(&self, wait: &crate::engine::room_wait::DropWait) -> ToPublish<SendHeld<'_>> {
+        #[cfg(test)]
+        self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
+        let wait_us = self.turn_left_us(None, wait);
+        let turn = (wait_us > 0)
+            .then(|| self.send_held_within(wait_us.saturating_mul(1_000)))
+            .flatten();
+        match turn {
+            Some(_) if self.shut().is_some() => ToPublish::Closed,
+            Some(send) => ToPublish::Live(send),
+            None => ToPublish::DroppedOn {
+                faces: (),
+                told: self.tells_drop(),
+            },
+        }
+    }
+
     /// The session's send lock for a put's legs to the faces that share it: waited for by a put
-    /// that may not be dropped. One that may be dropped tries it, as zenoh-pico's droppable put
-    /// tries its transmit lock: one another send holds is answered by what that send marks it is
-    /// doing ([`SendingOn`]), whether it holds the session's lock or writes the faces with it let
-    /// go of (`Self::legs_after_take`), by the faces' room as `Self::live_to_publish` says of the
-    /// session. A send of this build waits for its link's room, or its group's, with the lock held,
-    /// so a turn in the lock's line would be a wait for another send's room.
-    // Out of line: the loop that asks the faces for room is taken only when the lock is held.
+    /// that may not be dropped. A send of this build waits for its link's room, or its group's, with
+    /// the lock held, so one that may be dropped and finds it held does as its queue profile says. A
+    /// profile that waits (`tx-held-wait`) waits for its turn in the lock's line, for what is left of
+    /// the put's one wait, `wait` (`Self::send_in_turn`). Any other answers by what the holder marks
+    /// it is doing ([`SendingOn`]), whether it holds the session's lock or writes the faces with it
+    /// let go of (`Self::legs_after_take`), as `Self::live_to_publish` says of the session: as
+    /// zenoh-pico's droppable put tries its transmit lock.
+    // Out of line: what is done behind a holder is done only when the lock is held.
     #[cfg(wz_lock_held_in_room_wait)]
     #[inline(never)]
     pub(in crate::engine) fn send_to_publish(
         &self,
         mut droppable: bool,
+        #[cfg(wz_held_turns)] wait: &crate::engine::room_wait::DropWait,
     ) -> ToPublish<SendHeld<'_>> {
         loop {
             let send = if droppable {
@@ -9128,21 +9203,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(send) = send {
                 return ToPublish::Live(send);
             }
-            let room = self.rooms.for_held(
-                self.held_drop,
-                self.holder(),
-                self.at_most_stated(None, self.wait_before_drop_us),
-                None,
-                self,
-            );
-            match room.behind(self.tells_drop()) {
+            #[cfg(wz_held_turns)]
+            if self.held_drop.waits() {
+                return self.send_in_turn(wait);
+            }
+            match self.holder().behind(None) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
                     wz_host_sync::spin_loop();
                 }
                 Behind::WaitForSession => droppable = false,
-                Behind::Dropped { told, .. } => return ToPublish::DroppedOn { faces: (), told },
+                Behind::Dropped(_) => {
+                    return ToPublish::DroppedOn {
+                        faces: (),
+                        told: true,
+                    }
+                }
             }
         }
     }

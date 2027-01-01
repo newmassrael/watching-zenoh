@@ -507,6 +507,17 @@ impl TwoClients {
         key: &str,
         options: PublishOptions<'_>,
     ) -> Result<usize, FanoutError> {
+        self.put_to_list_under(key, CongestionControl::Block, options)
+    }
+
+    /// [`Self::put_to_list_of_both`] under `congestion`.
+    #[cfg(feature = "publish-reached-targets")]
+    fn put_to_list_under(
+        &self,
+        key: &str,
+        congestion: CongestionControl,
+        options: PublishOptions<'_>,
+    ) -> Result<usize, FanoutError> {
         let id = |byte| padded(config_zid(byte).expect("the config's id"));
         let list = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::reached(&list).expect("a list of nodes");
@@ -516,7 +527,7 @@ impl TwoClients {
             b"v",
             &options
                 .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Block)
+                .with_congestion_control(congestion)
                 .with_target_nodes(nodes),
         )
     }
@@ -1337,6 +1348,93 @@ fn a_retried_put_to_a_list_offers_again_only_the_link_with_no_room() {
         });
         sim.turns_to_rest();
         assert_eq!(world.heard()[1], made, "each put once");
+    });
+}
+
+/// A droppable put that states a retry, whose queue drops at once, is dropped on a link another send came
+/// to wait for the room of in the put's pause: the room is that send's, as it is before a put's first
+/// offer. The list's other link took the put and its report says each. CONTROL: with no such wait the
+/// link takes the put on the pass after the pause. Turned red by a retry whose later offers ask no line
+/// (`Session::leg_place_of`), which takes the room from the send that waits for it.
+#[cfg(all(
+    debug_assertions,
+    wz_behind_waiters,
+    wz_face_places,
+    wz_write_reports,
+    feature = "admission-retry",
+    feature = "publish-reached-targets",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+#[test]
+fn a_retried_put_is_dropped_behind_a_wait_that_came_in_its_pause() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    each_seed(|seed| {
+        for stands in [false, true] {
+            let sim = Sim::new(seed);
+            let retrying = |config: &crate::CoopConfig| {
+                let mut policy = listener_policy(config);
+                policy
+                    .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                    .expect("the test build's domain holds every value");
+                policy
+            };
+            let world = TwoClients::up_under(&sim, retrying, |config| {
+                config.tx_queue.wait_before_drop_us = 0;
+            });
+            let pauses = || world.listener.takes.retry_pauses.load(Ordering::Relaxed);
+            let put = || {
+                let noted = Noted::default();
+                let before = pauses();
+                let retry = AdmissionRetry::new(3, 1_000).expect("further passes");
+                let answer = world.put_to_list_under(
+                    "demo/set/retry",
+                    CongestionControl::Drop,
+                    PublishOptions::put()
+                        .with_admission_retry(retry)
+                        .with_link_report(&noted),
+                );
+                let report = (noted.of(0xc1), noted.of(0xc2));
+                (answer, pauses() - before, report)
+            };
+            let stalled = world.reads_at[0];
+            sim.withhold_room(stalled);
+            assert!(
+                (0..PUT_AT_MOST).any(|_| put().1 > 0),
+                "CONTROL: a put found the link full"
+            );
+
+            let beside = Box::into_raw(Box::new(EngineHold::clone(world.listener.holder())));
+            // SAFETY: the hold lies in its box until this seed's wait was let go of, below.
+            let session: &'static IpEngine = unsafe { &*beside };
+            let waits = Rc::new(RefCell::new(None));
+            let kept = Rc::clone(&waits);
+            sim.beside_a_retry_pause(move || {
+                room_again(stalled);
+                *kept.borrow_mut() = stands.then(|| session.waiting_beside(&[0, 1]));
+            });
+            let last = put();
+            drop(waits.take());
+            // SAFETY: made by `Box::into_raw` above, and no borrow of it is left.
+            drop(unsafe { Box::from_raw(beside) });
+            let first = if stands {
+                LinkOutcome::Dropped
+            } else {
+                LinkOutcome::Sent
+            };
+            assert_eq!(
+                last,
+                (Ok(0), 1, (first, LinkOutcome::Sent)),
+                "seed {seed:#x}, another waits: {stands}"
+            );
+        }
     });
 }
 
