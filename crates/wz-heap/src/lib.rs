@@ -22,6 +22,8 @@
 //! answered as a value ([`CapacityFull`]), and a value too large for a frame is written field by
 //! field where it is kept (`write_fields!`).
 //!
+//! A frame that lends a value to a structure that outlives it does so through [`lent`].
+//!
 //! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), and the
 //! account of a block whose pages are committed as its owner first reaches them ([`late_commit`]),
 //! which a table of chunks may commit by (`commit-rows`). And the one good-fit allocator over a
@@ -46,6 +48,7 @@ mod forms;
 #[cfg(feature = "heap")]
 pub mod kept;
 pub mod late_commit;
+pub mod lent;
 #[cfg(any(test, feature = "test-doors"))]
 pub mod test_heap;
 pub mod tlsf;

@@ -594,7 +594,8 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     }
 
     /// Whether [`Self::offer`] may answer [`PlaceOffer::Full`]: where the build's one lender never
-    /// does, the wait of a batch that holds its sender's message alone is not read.
+    /// does, the wait of a batch that holds its sender's message alone is not read. Says nothing of
+    /// [`Self::offer_kept`], which every lender may answer so.
     const OFFERS_FULL: bool = true;
 
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on
@@ -2236,8 +2237,8 @@ impl PlaceState {
             return Batched::Done;
         }
         let ahead = own == 0 || self.holds_beside(own);
-        // One offer in the loop: a lender whose offer finds the socket full only where the batch is
-        // kept (a link's) has the offer inlined here, and the wait compiled out with it.
+        // One offer in the loop, inlined here for a lender that has one offer. The wait is entered
+        // where the lender's plain offer may find the socket full, or the batch is one it keeps.
         let offered = loop {
             let waits_again = until.wait_us != 0 && !io.wire.offers_wait();
             let may_keep = ahead && (!until.gives_up || waits_again);
@@ -2263,8 +2264,10 @@ impl PlaceState {
                 self.held = true;
                 return Batched::Done;
             }
-            let ended = L::OFFERS_FULL && io.wire.ended();
-            if !L::OFFERS_FULL || until.wait_us == 0 || ended {
+            // A kept batch may find no room whatever a plain offer of the lender answers.
+            let full = L::OFFERS_FULL || keeps;
+            let ended = full && io.wire.ended();
+            if !full || until.wait_us == 0 || ended {
                 if may_keep && !until.gives_up {
                     return Batched::Kept;
                 }

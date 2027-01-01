@@ -16,6 +16,18 @@
 use wz_test_panics as _;
 
 mod files;
+// The programs' tables of the storage test, which the unit executable takes too.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "entropy-source",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "multi-thread"
+))]
+#[allow(dead_code)]
+#[path = "../it/storage.rs"]
+mod storage;
 // What the files that open sessions on the host's links share, in each build that has such a file.
 #[cfg(all(
     target_os = "linux",

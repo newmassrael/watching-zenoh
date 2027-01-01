@@ -3427,6 +3427,10 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             .saturating_add(self.bytes_before_faces())
             .saturating_add(front)
             .div_ceil(BLOCK_PAGE);
+        #[cfg_attr(
+            not(any(wz_links_lent, all(wz_rows_apart, wz_queues_parted))),
+            allow(unused_mut)
+        )]
         let mut pages = (up_to, up_to);
         let body_at = arena_at.saturating_add(self.head as usize);
         #[cfg(wz_links_lent)]
