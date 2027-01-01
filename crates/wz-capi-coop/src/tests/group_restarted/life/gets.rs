@@ -24,13 +24,16 @@ fn over(gets: &[Heard; 2]) -> [bool; 2] {
     gets.each_ref().map(|heard| heard.lock().unwrap().1)
 }
 
-/// The gets a node left unanswered end with the JOIN of its next life, wherever that comes from: the life
-/// that heard them is over, and the next never heard them. The CONTROLs are the same life's next JOIN,
-/// behind which they are owed still, and the gets asked of the next life. Turned red by a get left to the
-/// lease of the address the life before had, or to its own time.
+/// The get a node left unanswered ends with the JOIN of its next life, wherever that comes from: the life
+/// that heard it is over, and the next never heard it. The liveliness get is asked of the next one, and
+/// ends as that answers. The CONTROLs are the same life's next JOIN, behind which both are owed still, and
+/// the gets asked of the next life. Turned red by a get left to the lease of the address the life before
+/// had, or to its own time (`GroupNotes::owes_no_more`), or by a liveliness get that is not asked again
+/// (`GroupNotes::came_anew`).
 ///
 /// A node that says no life may go on in the one it was in, at another address as at its own, where a JOIN
-/// that states less may have come late, so its gets are owed still. Turned red by a life that is only doubted read as over.
+/// that states less may have come late, so its get is owed still. Turned red by a life that is only doubted
+/// read as over.
 #[test]
 fn a_get_is_owed_nothing_by_a_life_that_is_over() {
     let mut wrong = Vec::new();
@@ -47,19 +50,25 @@ fn a_get_is_owed_nothing_by_a_life_that_is_over() {
         node.beacons(&world);
         world.passes(SOON_MS);
         assert_eq!(over(&before), [false; 2], "CONTROL: {at}: owed still");
+        // What it was deaf to is asked of it by nothing it hears from here on.
+        world.takes_asked();
         node.starts_again(at);
         node.beacons(&world);
         world.passes(SOON_MS);
         let after = gets(&world);
         world.passes(SOON_MS);
         assert_eq!(over(&after), [false; 2], "CONTROL: {at}: of its life now");
-        if over(&before) != [named; 2] {
-            wrong.push((at, named, over(&before)));
+        let of_life = over(&before);
+        node.deaf = false;
+        goes_on(&mut world, &mut node, BEACON_MS);
+        assert_eq!(over(&after), [false, true], "CONTROL: {at}: it answers");
+        if (of_life, over(&before)) != ([named, false], [named, true]) {
+            wrong.push((at, named, of_life, over(&before)));
         }
         SessionDrive::close(&*world.session);
     }
     assert!(
         wrong.is_empty(),
-        "where, whether it says its life, a get and one of the tokens over: {wrong:?}"
+        "where, whether it says its life, a get and one of the tokens over, and once it answered: {wrong:?}"
     );
 }

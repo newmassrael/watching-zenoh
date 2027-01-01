@@ -3207,9 +3207,8 @@ fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
 /// answer, both it and the one that stood are told, once: the answer names the two alike, and
 /// zenoh-pico tells either so of every token it did not know. The group is asked once more for the
 /// loss, at the member's next JOIN.
-/// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
-/// history's, or by an answer that is news with nothing lost (`group_member.scxml`, `partial`). Run
-/// under each seed of `SEEDS`.
+/// The CONTROL is the member that lost nothing. Turned red by an answer that is news with nothing lost
+/// (`group_member.scxml`, `partial`). Run under each seed of `SEEDS`.
 #[test]
 fn what_stood_is_told_late_where_its_member_lost_something_alone() {
     const JOIN_MS: u64 = 1_000;
