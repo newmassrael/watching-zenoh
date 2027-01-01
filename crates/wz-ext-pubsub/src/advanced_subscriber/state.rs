@@ -1370,6 +1370,11 @@ impl SourceState {
     /// with what it gave before.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const BRINGS_OLDER: Marks = Marks(1 << 4);
+    /// A live sample of this sequenced source, or a beacon of its, came since its history was asked for
+    /// first: what it gives was put before that one, so the numbers up to it tell all that is missing
+    /// ([`State::count_owed`]). A mark of the timestamped sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const TOLD_LIVE: Marks = Self::BRINGS_OLDER;
     /// A get of the source's history that a sample of it asked ahead of its token
     /// ([`State::first_source`]) is out: the token that follows asks for the same.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -2281,14 +2286,18 @@ impl SourceState {
         Some(waits_parts(patience_ms).saturating_sub(waited))
     }
 
-    /// The history of `source`, this one, is asked for at `now_ms`: where it is ordered by time and the answers
+    /// The history of `source`, this one, is asked for at `now_ms`, or `again` for the same: where it is ordered by time and the answers
     /// before brought some of what lies before the live samples that wait, those wait as long as they may from
     /// here on, as a history some of which is lost each time comes in as many parts.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn waits_anew(&mut self, source: &SourceKey, now_ms: u64, patience_ms: u32) {
-        let anew = matches!(source, SourceKey::Timestamped(_))
-            && self.asking.said.take(Self::BRINGS_OLDER)
-            && self.waits_from != 0;
+    fn waits_anew(&mut self, source: &SourceKey, now_ms: u64, patience_ms: u32, again: bool) {
+        if matches!(source, SourceKey::Sequenced(_)) {
+            if !again {
+                self.asking.said.set(Self::TOLD_LIVE, false);
+            }
+            return;
+        }
+        let anew = self.asking.said.take(Self::BRINGS_OLDER) && self.waits_from != 0;
         if anew {
             self.waits_from = part_mark(now_ms, patience_ms);
         }
@@ -4877,8 +4886,13 @@ impl State {
                 Life::Over => state.begin_again(key),
             }
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-            if sn_of(key) == 0 {
-                state.links.set(SourceState::TELLS, true);
+            {
+                if sn_of(key) == 0 {
+                    state.links.set(SourceState::TELLS, true);
+                }
+                if live {
+                    state.asking.said.set(SourceState::TOLD_LIVE, true);
+                }
             }
             // A number past the last once the source's history is in: it came anew by a link.
             #[cfg(feature = "advanced-history")]
@@ -5977,6 +5991,8 @@ impl State {
         // exactly what upstream's heartbeat arm refreshes `latest_access` for.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        state.asking.said.set(SourceState::TOLD_LIVE, true);
         if made && global_pull_in_flight {
             return None;
         }
@@ -6723,6 +6739,26 @@ impl State {
         self.unheard.set(Self::TOLD, counted == Counted::TakenBack);
         self.unheard
             .set(Self::NUMBERED, counted == Counted::UntilTold);
+        #[cfg(feature = "advanced-history")]
+        if counted == Counted::UntilTold {
+            self.told_already();
+        }
+    }
+
+    /// The numbers of each source that owes the history which came short and was heard live since it was
+    /// asked for told already what they are to tell: nothing is waited for to say so.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn told_already(&mut self) {
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            let told = state.went.has(SourceState::UNHEARD)
+                && state.links.has(SourceState::TELLS)
+                && state.asking.said.has(SourceState::TOLD_LIVE);
+            if told {
+                let source = source.clone();
+                self.numbers_tell(&source);
+            }
+        }
     }
 
     /// The numbers of `source` told what the history that came short left out of it, or that it left
@@ -6886,11 +6922,13 @@ impl State {
                     return by_ms;
                 };
                 #[cfg(feature = "advanced-history")]
-                if matches!(source, SourceKey::Timestamped(_)) {
-                    state
-                        .went
-                        .set(SourceState::LONE_GET, state.noted().is_none());
-                    state.waits_anew(source, now_ms, self.patience_ms);
+                {
+                    if matches!(source, SourceKey::Timestamped(_)) {
+                        let lone = state.noted().is_none();
+                        state.went.set(SourceState::LONE_GET, lone);
+                    }
+                    let again = state.asking.attempt.step() != 0 || state.asks_hole(source);
+                    state.waits_anew(source, now_ms, self.patience_ms, again);
                 }
                 let waited = state.waited(source);
                 let by_ms = match state.asking.attempt.step() {
@@ -7228,9 +7266,10 @@ impl State {
             self.losses.set(Self::LOSS_OR_LOST, false);
             self.history.set(Self::LOSS_OR_LOST_OF_ONE, false);
         }
+        let again = self.every.attempt.step() != 0;
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-            state.waits_anew(source, now_ms, self.patience_ms);
+            state.waits_anew(source, now_ms, self.patience_ms, again);
             if alone {
                 state.links.set(SourceState::LOST, false);
                 state.links.set(SourceState::SPEAKS, false);
