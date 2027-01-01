@@ -3430,7 +3430,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if room.returned || self.group.as_ref().is_some_and(|group| group.left) {
             let at = self.records.face.at();
             let holders = super::pinned::still_said(core, &room.news, at, holders);
-            super::pinned::left_on_key(core, &room.news, at);
             return (holders, false);
         }
         // A session told of keys counts each row that holds one, whichever node said it.
@@ -16434,7 +16433,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // finds the seat taken.
             #[cfg(wz_leaders)]
             if !self.sole_reader {
-                let read = self.lead_read(most_us, None, at);
+                let read = self.lead_read(
+                    most_us,
+                    None,
+                    #[cfg(feature = "send-wait")]
+                    None,
+                    at,
+                );
                 self.hand_over_close();
                 return self.unless_kept(read);
             }
@@ -16448,6 +16453,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // may have waited for the seat.
         #[cfg(any(feature = "listen", feature = "group"))]
         at.turned();
+        let refused = self.reads_nothing();
+        #[cfg(feature = "threads")]
+        self.hand_over_close();
+        Err(refused)
+    }
+
+    /// How long a read in the seat waits of `most_us`: nothing where what it waits for, which `still`
+    /// tells, no longer stands.
+    #[cfg(feature = "send-wait")]
+    #[inline(always)]
+    fn waits_while(most_us: u64, still: Option<&dyn Fn() -> bool>) -> u64 {
+        match still {
+            Some(still) if !still() => 0,
+            _ => most_us,
+        }
+    }
+
+    /// A read of the program's of one pass, which waits at most `most_us` for input, or for the room
+    /// of what is owed, while `still` holds, asked once it sits (`Self::read_direct`): what a reader wrote
+    /// before it stood up is found written there. One that finds the seat taken reads nothing.
+    #[cfg(feature = "send-wait")]
+    pub(super) fn read_while(
+        &self,
+        most_us: u64,
+        still: &dyn Fn() -> bool,
+    ) -> Result<Took, StepRefused> {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let most_us = self.program_wait_us(most_us);
+        let mut at = StepRead::default();
+        // A thread that keeps the program's hold of every link writes none of them in a step.
+        if !self.keeps_transmit() {
+            #[cfg(wz_leaders)]
+            if !self.sole_reader {
+                let read = self.lead_read(most_us, None, Some(still), &mut at);
+                self.hand_over_close();
+                return self.unless_kept(read);
+            }
+            if let Some(seat) = self.seat.sit(self) {
+                let most_us = Self::waits_while(most_us, Some(still));
+                return self.unless_kept(self.read_seated(seat, most_us, &mut at));
+            }
+        }
         let refused = self.reads_nothing();
         #[cfg(feature = "threads")]
         self.hand_over_close();
@@ -16691,8 +16738,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`NO_STEP_BOUND_US`]), of the run of read tasks `run` the read's thread was made in.
     #[cfg(wz_leaders)]
     pub(super) fn lead_on_task(&self, run: usize) -> Result<(), SessionClosed> {
-        took_nothing(self.lead_read(NO_STEP_BOUND_US, Some(run), &mut StepRead::of_task()))
-            .map(|_| ())
+        took_nothing(self.lead_read(
+            NO_STEP_BOUND_US,
+            Some(run),
+            #[cfg(feature = "send-wait")]
+            None,
+            &mut StepRead::of_task(),
+        ))
+        .map(|_| ())
     }
 
     /// Whether the run of read tasks `run` names is over, `None` naming a read of no task. A stop
@@ -16790,6 +16843,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         most_us: u64,
         task: Option<usize>,
+        #[cfg(feature = "send-wait")] still: Option<&dyn Fn() -> bool>,
         at: &mut StepRead,
     ) -> Result<Took, StepRefused> {
         // What each pass's wait finds ready, written in place by the pass and lent to its turns,
@@ -16803,12 +16857,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut left = SeatCalls::default();
         loop {
             let led = {
-                let Some(mut seat) = self.sit_to_read(most_us, super::seat::this_thread()) else {
+                // A read made while something stands (`Self::read_while`) waits for no seat.
+                #[cfg(feature = "send-wait")]
+                let sit_us = if still.is_some() { 0 } else { most_us };
+                #[cfg(not(feature = "send-wait"))]
+                let sit_us = most_us;
+                let Some(mut seat) = self.sit_to_read(sit_us, super::seat::this_thread()) else {
                     return Err(self.reads_nothing());
                 };
                 if self.run_over(task) {
                     return Err(self.reads_nothing());
                 }
+                #[cfg(feature = "send-wait")]
+                let most_us = Self::waits_while(most_us, still);
                 let opened = self.open_at_step();
                 // A read that waits may have waited for the seat, and may be on a pass past its first.
                 #[cfg(any(feature = "listen", feature = "group"))]
@@ -16845,6 +16906,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         at,
                     );
                     self.give_back(&mut claims);
+                    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+                    self.rooms.pass_ended();
                     match read {
                         Ok((stepped, mut units)) => {
                             units.and(took);
@@ -18600,6 +18663,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = run.is_some_and(|run| !self.run_over(Some(run)));
             #[cfg(not(feature = "threads"))]
             let goes_on = run.is_some();
+            // The read task keeps the seat past its pass.
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
             if looked || !goes_on {
                 break Ok(walk.took);
             }
@@ -19113,6 +19179,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut kept = self.seat_slot(self.direct.dial());
             self.one_face_turn(own, &mut kept.0, most_us, at)
         };
+        // The read task keeps the seat past its read.
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
         self.read_ends(read)
     }
 

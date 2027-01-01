@@ -74,6 +74,10 @@ pub(super) trait SeatMonitor {
     #[cfg(feature = "threads")]
     fn tell(&self, held: &Self::Held<'_>);
 
+    /// A reader stood up: the seat is free, and what its pass wrote is written.
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    fn stood_up(&self) {}
+
     /// [`Self::tell`] where `waits` finds, under the lock, that a thread does.
     #[cfg(feature = "threads")]
     fn tell_if(&self, waits: impl Fn() -> bool) {
@@ -394,6 +398,8 @@ impl<T, M: SeatMonitor> Drop for Seated<'_, T, M> {
             if self.seat.waiting.load(Ordering::Relaxed) != 0 {
                 tell_waiting(self.seat, self.monitor);
             }
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.monitor.stood_up();
         }
     }
 }
