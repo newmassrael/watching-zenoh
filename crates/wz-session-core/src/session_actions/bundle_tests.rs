@@ -8771,7 +8771,10 @@ mod drain_at_close {
                 true,
                 &mut crate::send_place::BatchWait::keep(),
             );
-            assert_eq!(drained.sent, WindowSent::WHOLE, "nothing was held");
+            assert!(
+                !drained.sent.keeps() && !drained.sent.loses(),
+                "nothing held"
+            );
             !conduits.control_left_open()
         };
         assert!(!walks(), "nothing is open");
@@ -18944,6 +18947,7 @@ mod room_ask {
     fn an_express_put_with_no_room_in_a_window_is_counted_once_and_alone() {
         use crate::qos::CongestionControl::{Block, Drop};
         use crate::sample::QosLevel;
+        use crate::session_actions::WindowSent;
         let express = super::super::SendAs {
             express: true,
             ..SEND
