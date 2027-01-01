@@ -1227,15 +1227,26 @@ impl SendWait {
     /// a message told as taken in part is its caller's to weigh.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+        // Most messages fail on no link, and nothing of the rest is read for one of them.
+        if outcome.is_ok() && self.none_missed() {
+            return outcome;
+        }
         #[cfg(wz_waits_find_lost)]
         let lost = self.lost();
         #[cfg(not(wz_waits_find_lost))]
         let lost = false;
-        // Most messages fail on no link, and nothing of the rest is read for one of them.
-        if outcome.is_ok() && !lost && self.missed.get() == Missed::None {
-            return outcome;
-        }
         self.answer_short(outcome, lost)
+    }
+
+    /// Whether no link that the message is owed to missed it, and none it waited on is gone.
+    #[cfg(all(feature = "push", not(wz_dial_alone)))]
+    #[inline(always)]
+    pub(super) fn none_missed(&self) -> bool {
+        #[cfg(wz_waits_find_lost)]
+        if self.lost() {
+            return false;
+        }
+        self.missed.get() == Missed::None
     }
 
     /// [`Self::answer`] of a message some link did not take, `lost` saying whether one it waited on

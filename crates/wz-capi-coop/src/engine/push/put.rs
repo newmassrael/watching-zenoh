@@ -3763,26 +3763,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         carries: usize,
     ) -> Option<Result<usize, FanoutError>> {
         let wait = SendWait::of(droppable).carrying(carries);
-        let sent = wait.answer(self.legs_unheld(leg, reached, &wait).map_or(Ok(0), Err));
-        if sent.is_err() {
-            return self.prepared_failed(sent, &wait, reached, droppable);
+        match self.legs_unheld(leg, reached, &wait) {
+            None if wait.took() && wait.none_missed() => Some(Ok(0)),
+            failed => self.prepared_short(failed, &wait, reached, droppable),
         }
-        (!self.lost_first(&sent, &wait, reached)).then_some(sent)
     }
 
-    /// What a prepared put whose legs came to the failure `sent` is answered
-    /// (`Self::send_prepared`).
-    // Out of line: a put its links took asks none of it.
+    /// What a prepared put is answered that no link took, or that not every link it was owed to did,
+    /// its legs having come to `failed` (`Self::send_prepared`).
+    // Out of line: a put its links took asks none of it, and its answer lies under no send.
     #[cfg(wz_face_places)]
     #[cold]
     #[inline(never)]
-    fn prepared_failed(
+    fn prepared_short(
         &self,
-        sent: Result<usize, FanoutError>,
+        failed: Option<FanoutError>,
         wait: &SendWait,
         reached: &DroppedOn,
         droppable: bool,
     ) -> Option<Result<usize, FanoutError>> {
+        let sent = wait.answer(failed.map_or(Ok(0), Err));
         if self.lost_first(&sent, wait, reached) {
             return None;
         }
