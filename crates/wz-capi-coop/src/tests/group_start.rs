@@ -4635,8 +4635,9 @@ fn a_value_with_no_room_for_the_join_is_sent_as_it_was() {
         network.keeps.store(true, Ordering::SeqCst);
         let session = open_naming(&turns, &network, 1, true);
         turns.for_ms(1_000);
-        let full = usize::from(super::group_stack::profile().batch_size);
         let put = |len: usize| datagrams_of_a_put(&network, &session, &vec![0x5a; len]);
+        // A fragment with another behind it fills its datagram.
+        let full = put(8_000)[0].len();
         let [probe] = &put(1_000)[..] else {
             panic!("CONTROL: it goes in one datagram, seed {seed:#x}");
         };

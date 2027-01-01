@@ -1157,8 +1157,15 @@ const BEHIND_JOIN: u8 = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
 const JOIN_LEFT: u8 = 8;
 /// A member met is yet to hear a JOIN of this session, and drops all else it sends.
 const JOIN_AWAITED: u8 = 16;
-/// A JOIN left that the member table is yet to be told of (`GroupHost::joined_beside`).
-const JOIN_UNTOLD: u8 = 32;
+/// A JOIN left for a member met that opens its transport anew while it stands beside a node that holds
+/// the group's list: what the session says within [`JOIN_APART_MS`] of it takes another with it, in one
+/// datagram (`GroupTx::lays_join`).
+///
+/// [`JOIN_APART_MS`]: wz_session_core::multicast_dispatch::JOIN_APART_MS
+#[cfg(feature = "group-key-form")]
+const JOIN_GOES_ALONG: u8 = 32;
+#[cfg(not(feature = "group-key-form"))]
+const JOIN_GOES_ALONG: u8 = 0;
 /// Beside [`JOIN_AWAITED`]: the next message takes the JOIN ahead however lately the last left.
 const JOIN_SOON: u8 = 64;
 /// A JOIN asked of the session (`RowCells::ask_join`) that has not left: the next message or the
@@ -1176,6 +1183,8 @@ const BEACON_NEAR: u8 = 8;
 const BEACONS_NEAR: u8 = 7 * BEACON_NEAR;
 /// The join sends from a port the host chose at it (`JoinedGroup::is_sent_from_new_port`).
 const NEW_PORT: u8 = 64;
+/// A JOIN left that the member table is yet to be told of (`GroupHost::joined_beside`).
+const JOIN_UNTOLD: u8 = 128;
 /// A member that owes a liveliness get its answer came again, and is asked for it once more behind the
 /// next JOIN, by which it knows this session (`GroupNotes::ask_gets_again`).
 #[cfg(feature = "liveliness-get")]
@@ -1434,7 +1443,8 @@ pub(super) struct RowCells {
     /// the group's interface (`GroupPump::look_at_interface`), until it leaves. And whether the session
     /// began in the group ([`BEGUN`]) and how many of its beacons are yet to come sooner than the group's
     /// interval ([`BEACONS_NEAR`]), which every join after keeps; and whether this join sends from a port
-    /// no session before it did ([`NEW_PORT`]).
+    /// no session before it did ([`NEW_PORT`]), and whether a JOIN left that the member table is yet to be
+    /// told of ([`JOIN_UNTOLD`]).
     for_room: AtomicU8,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1449,7 +1459,7 @@ pub(super) struct RowCells {
     sender: InReadSlot<Cell<Option<SessionZid>>>,
     /// Whether a JOIN is asked of the session ([`JOIN_ASKED`]) or a member met waits for one
     /// ([`JOIN_AWAITED`]), and what the group owes behind it ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`],
-    /// [`AWAITS_TELLING`]), with the marks one that left leaves ([`JOIN_LEFT`], [`JOIN_UNTOLD`]): a
+    /// [`AWAITS_TELLING`]), with the marks one that left leaves ([`JOIN_LEFT`], [`JOIN_GOES_ALONG`]): a
     /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicU8,
@@ -1813,6 +1823,16 @@ impl RowCells {
         self.awaits.fetch_and(!what, Ordering::AcqRel) & what
     }
 
+    /// Whether a JOIN left that the member table is yet to be told of.
+    fn join_untold(&self) -> bool {
+        self.for_room.load(Ordering::Acquire) & JOIN_UNTOLD != 0
+    }
+
+    /// [`Self::join_untold`], told from here on.
+    fn take_join_untold(&self) -> bool {
+        self.for_room.fetch_and(!JOIN_UNTOLD, Ordering::AcqRel) & JOIN_UNTOLD != 0
+    }
+
     /// A JOIN left, `asked` for by what waited for it: what waited behind it goes at the session's next
     /// look, and the session's next step takes it for its beacon where one came due meanwhile.
     fn note_joined(&self, asked: u8) {
@@ -1826,7 +1846,8 @@ impl RowCells {
             0
         };
         if asked | left != 0 {
-            self.await_join(JOIN_UNTOLD | left);
+            self.await_join(left);
+            self.for_room.fetch_or(JOIN_UNTOLD, Ordering::Release);
         }
     }
 
@@ -4607,7 +4628,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        let sent = if self.join_if_awaited() {
+        if let Some(now_ms) = self.let_go_by() {
+            self.ask_past_the_lease(now_ms);
+        }
+        let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
+        let sent = if !self.cells().awaits(near_a_join) {
             self.actions.send_message(message, ask)
         } else {
             self.send_behind_join(message, ask)
@@ -4620,7 +4645,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sent
     }
 
-    /// Answer `message`, whose members wait for a JOIN the group's link had no room for: with nothing
+    /// Send `message` behind the JOIN a member waits for, one asked of the session, or one that goes along
+    /// with it ([`Self::lays_join`]).
+    ///
+    /// Where the group's link had no room for the JOIN, `message` is answered with nothing
     /// offered, as a message that found none (`SessionLinkActions::refuse_message`), but for one that
     /// waits in place (`RoomAsk::Waits`), which waits for the JOIN's room first, for as long as it
     /// would for its own. One that may be dropped has spent its wait then. Where the link keeps a chain
@@ -4629,7 +4657,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cold]
     #[inline(never)]
     fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        let offered = self.keeps_a_chain().then_some(ask);
+        let goes = self.join_if_awaited() || self.keeps_a_chain();
+        let offered = goes.then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
         let offered = offered.or_else(|| {
             use wz_session_core::link::{LinkRoom, RoomWait};
@@ -4653,10 +4682,40 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             });
             (came && self.join_if_awaited()).then_some(if droppable { RoomAsk::Spent } else { ask })
         });
-        match offered {
-            Some(ask) => self.actions.send_message(message, ask),
-            None => self.actions.refuse_message(message, ask),
+        let Some(ask) = offered else {
+            return self.actions.refuse_message(message, ask);
+        };
+        #[cfg(feature = "group-key-form")]
+        let laid = self.lays_join(message);
+        let sent = self.actions.send_message(message, ask);
+        #[cfg(feature = "group-key-form")]
+        if laid {
+            self.actions.take_back_join(message);
         }
+        sent
+    }
+
+    /// Lay a JOIN ahead of `message` in its datagram where one left lately for a member that opened its
+    /// transport anew ([`JOIN_GOES_ALONG`]): whether it lies there
+    /// (`SessionLinkActions::lay_join_of_list`).
+    ///
+    /// A zenoh-pico opens its transport anew at each declaration that names a key by a number it was not
+    /// told, and a node that holds the group's list says such a declaration at each JOIN of one it does not
+    /// know, so beside it the zenoh-pico opens once more as soon as it says it did, a socket that hears
+    /// nothing of the JOIN that left before. Apart from the JOIN ahead of it a message may reach a
+    /// socket that opened between the two; in one datagram it is heard with it or both are not.
+    #[cfg(feature = "group-key-form")]
+    fn lays_join(&self, message: &OutboundMessage<'_>) -> bool {
+        if !self.cells().awaits(JOIN_GOES_ALONG) {
+            return false;
+        }
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        if !self.steps.answers_near(now_ms) {
+            self.cells().take_awaits(JOIN_GOES_ALONG);
+            return false;
+        }
+        let list = self.facts().list.as_ref().and_then(GroupList::said);
+        (self.actions).lay_join_of_list(message, self.row.params(), list)
     }
 
     /// How many frames the group's link took, a count that wraps and is no other while it takes
@@ -5494,6 +5553,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if met != 0 {
             let clock = &self.actions.clock;
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(clock);
+            #[cfg(feature = "group-key-form")]
+            if asked & JOIN_SOON != 0 && self.facts().list.is_some() {
+                self.cells().await_join(JOIN_GOES_ALONG);
+            } else if !self.steps.answers_near(now_ms) {
+                self.cells().take_awaits(JOIN_GOES_ALONG);
+            }
             self.steps.answered.set(true);
             self.steps.answered_ms.set(now_ms as u32);
         }
@@ -6591,7 +6656,7 @@ where
     }
 
     fn joined_beside(&mut self) -> Option<bool> {
-        (self.shared.awaits(JOIN_UNTOLD) && self.shared.take_awaits(JOIN_UNTOLD) != 0)
+        (self.shared.join_untold() && self.shared.take_join_untold())
             .then(|| !self.shared.awaits(JOIN_AWAITED))
     }
 
@@ -8599,7 +8664,7 @@ impl<
         let beacon = group.is_some_and(|group| group.iface().is_some())
             && (self.place().and_then(|place| place.step.as_ref()))
                 .is_some_and(|step| step.owes_beacon(now_ms))
-            && !row.row().cells().awaits(JOIN_UNTOLD)
+            && !row.row().cells().join_untold()
             && row.row().cells().asks_iface();
         if !(beacon || refused) {
             return (false, None);
