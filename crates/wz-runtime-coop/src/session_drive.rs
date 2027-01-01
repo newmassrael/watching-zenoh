@@ -1461,18 +1461,18 @@ pub trait LinkWaits: Send + Sync {
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
-    /// look instead. Refused where the heap had no room for one the stack would have made. The
-    /// provided form has none.
-    fn wake(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// look instead; one the stack makes and did not is refused ([`WakeRefused`]) and never `None`.
+    /// The provided form has none.
+    fn wake(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
     }
 
     /// A second wake of this stack's, made once for a session at its open beside [`Self::wake`]: the
     /// one the sends that wait for their links' room at once share, which the session's reader names in
     /// none of its waits, as a wait that names a wake takes it from the others. `None` for a stack
-    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]). The provided form has
-    /// none.
-    fn bell(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+    /// that has none, whose waiting sends look again after a look ([`LOOK_US`]); refused as
+    /// [`Self::wake`] is. The provided form has none.
+    fn bell(&self) -> Result<Option<Self::Wake>, WakeRefused> {
         Ok(None)
     }
 
@@ -1757,6 +1757,29 @@ impl AnySet {
 impl Drop for AnySet {
     fn drop(&mut self) {
         self.ask(SetAsk::End);
+    }
+}
+
+/// Why a stack that makes the wakes of a session ([`LinkWaits::wake`], [`LinkWaits::bell`]) made none:
+/// a session opened without one would look for its room and its calls by the clock for its whole life,
+/// so its open is refused.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeRefused {
+    /// The heap had no room for it.
+    Heap,
+    /// The system made none of what the wake is made of: on a POSIX host, a descriptor.
+    #[cfg(unix)]
+    NoWait {
+        /// The system's code.
+        code: u32,
+    },
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl From<HeapRefused> for WakeRefused {
+    fn from(_: HeapRefused) -> Self {
+        Self::Heap
     }
 }
 

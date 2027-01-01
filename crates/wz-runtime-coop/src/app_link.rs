@@ -1764,7 +1764,7 @@ impl LinkWaits for AppWaits {
 
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
-    fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn wake(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
         let waker = self.wake.stack_waker();
         Ok(waker.map(|waker| StackWake {
             on: WaitOn::Wake(WAKE),
@@ -1774,7 +1774,7 @@ impl LinkWaits for AppWaits {
 
     // A mark of its own on the transport's one wake, as every wait on its links parks there: the
     // sends that wait beside the session's reader take no wake of the reader's.
-    fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+    fn bell(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
         let waker = self.wake.bell_waker();
         Ok(waker.map(|waker| StackWake {
             on: WaitOn::Wake(BELL),
@@ -7037,7 +7037,7 @@ mod tests {
                 true
             }
 
-            fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
                 Ok(Some(StackWake {
                     on: PARKED,
                     waker: core::task::Waker::from(Arc::clone(&self.0)),
@@ -7198,11 +7198,11 @@ mod tests {
                 true
             }
 
-            fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+            fn wake(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
                 self.0.wake()
             }
 
-            fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+            fn bell(&self) -> Result<Option<StackWake>, crate::session_drive::WakeRefused> {
                 Ok(Some(StackWake {
                     on: RUNG,
                     waker: core::task::Waker::from(Arc::clone(&self.1)),
