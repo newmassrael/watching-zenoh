@@ -35233,7 +35233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "threads"))]
         self.raise(Standing::OVER);
         // The sends that waited in their links beside this close had their part of its time.
-        #[cfg(wz_close_bounds_sends)]
+        #[cfg(all(wz_close_bounds_sends, any(feature = "listen", feature = "group")))]
         let left_us = self.close_time.left_us().unwrap_or(u64::MAX).min(left_us);
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links(left_us, wait);
