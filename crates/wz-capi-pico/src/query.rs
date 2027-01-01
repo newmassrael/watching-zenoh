@@ -447,6 +447,18 @@ struct Kept {
 }
 
 impl QueryMarshal {
+    /// The word a kept query holds another by while both wait in a line of their one owner's, who hands
+    /// neither to anybody: the declared row of its key, which a query that came by a link names none of
+    /// ([`z_loaned_keyexpr_t::borrowed`]). It is null again before the query is read.
+    ///
+    /// # Safety
+    /// `handle` is a kept query's.
+    #[cfg(feature = "replay-cache")]
+    unsafe fn next_in_line(handle: *mut c_void) -> *mut *mut c_void {
+        // SAFETY: the caller's; the field is an option of a pointer to a sized type, laid out as one.
+        unsafe { core::ptr::addr_of_mut!((*handle.cast::<Self>()).loaned_keyexpr._handle).cast() }
+    }
+
     /// The marshal showing `view`, its bytes read where the view holds them, answered as `answered`
     /// says.
     /// Its encoding's view is UNBOUND: [`Self::bind`] runs once the value lies at its final address,
@@ -737,6 +749,35 @@ impl QueryMarshal {
 /// `query` must be null or a query's cell this crate wrote.
 pub(crate) unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryMarshal> {
     crate::abi::handle_ref::<z_loaned_query_t, QueryMarshal>(query)
+}
+
+/// Exchange the query `names` names with the one `query` names for its keeper
+/// (`ZEXT_AFTER_ANSWER_LINE`), which is no hold of either: `Z_ERR_NULL` for none of the two, and
+/// `Z_EINVAL` for a query lent for a callback, which nobody keeps.
+///
+/// # Safety
+/// `query` is null or a live loan, and one that is kept has one keeper, this call's; `names` is null or
+/// an owned query's storage.
+#[cfg(feature = "replay-cache")]
+pub(crate) unsafe fn exchange_next_in_line(
+    query: *const z_loaned_query_t,
+    names: *mut z_owned_query_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    let (Some(marshal), Some(names)) = (unsafe { query_marshal(query) }, unsafe { names.as_mut() })
+    else {
+        return crate::result::Z_ERR_NULL;
+    };
+    if marshal.deferred().is_none() {
+        return Z_EINVAL;
+    }
+    // SAFETY: a query's cell, whose word is its block's own pointer and not one made of the borrow
+    // above, which ended.
+    unsafe {
+        let handle = *query.cast::<*mut c_void>();
+        core::ptr::swap(QueryMarshal::next_in_line(handle), &mut names.handle);
+    }
+    Z_OK
 }
 
 /// A C queryable's closure as its door takes it: the queryable plane's instantiation of the shared

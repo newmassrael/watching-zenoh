@@ -1,0 +1,9 @@
+summary = '''
+The report of a put answered `ZEXT_ERR_BUSY` in the run behind an answer, which makes it again, says why: it reads
+`ZEXT_SEND_DROPPED` where a link had no room for it, whatever others took it, and `ZEXT_SEND_REFUSED` where no
+link was asked to take it, the put being past the 16th of its run or behind one that comes again. Before, both
+read `ZEXT_SEND_REFUSED`, whose text is that nothing was sent, though links with room had taken the first.
+'''
+change = "meaning"
+reason = '''a report that says nothing was sent of a put that some links took is wrong by its own text, and who makes the put again could tell a full link from a spent run only by counting its puts against a number the library keeps to itself. Decided by the owner's delegate and not by the owner.'''
+approved_by = "the owner's delegate, 2027-01-01"

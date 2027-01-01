@@ -80,17 +80,16 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
+use wz_heap::kept::Shared as Counted;
+use wz_heap::{heap_box, write_fields};
 use wz_host_sync::{Instant, ThreadsMutexGuard};
-use wz_session_core::after_answer::MOST_PUTS;
-use wz_session_core::bounded::heap_box;
-use wz_session_core::kept::Shared as Counted;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Admitted, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch,
     EveryFrameWent, Lanes, LinedUp, Next, NextAnswer, OfLink, Owed, Phase, RecordRefused,
     ReplayPublisher, SendKind, Shape, Waits, Within, MOST_ANSWERS,
 };
-use wz_session_core::{try_sentence, write_fields};
+use wz_session_core::try_sentence;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, z_view_keyexpr_t,
@@ -103,23 +102,21 @@ use crate::e2e::{
 use crate::ext_interface::{
     zext_after_answer_link_t, zext_after_answer_t, zext_interface_after_answer,
     zext_interface_declare_history_queryable, ZEXT_AFTER_ANSWER_AGAIN, ZEXT_AFTER_ANSWER_CUT,
-    ZEXT_AFTER_ANSWER_ENDED, ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINK,
-    ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS,
-    ZEXT_AFTER_ANSWER_ROOM,
+    ZEXT_AFTER_ANSWER_ENDED, ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINE,
+    ZEXT_AFTER_ANSWER_LINK, ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT,
+    ZEXT_AFTER_ANSWER_PUTS, ZEXT_AFTER_ANSWER_ROOM,
 };
 use crate::ffi::{guard_val, guarded, size_into};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
-use crate::publication::zext_send_report_t;
+use crate::publication::{zext_send_report_t, ZEXT_SEND_REFUSED};
 use crate::pubsub::z_loaned_publisher_t;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
-#[cfg(not(wz_additional_library))]
-use crate::query_line::next_in_line;
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
@@ -483,26 +480,18 @@ struct Release<'a> {
     room: &'a mut [u8],
     /// [`Lane::waits`], of the frame every link is owed.
     waits: Option<Option<Cut>>,
-    /// What waits was refused for the count of its run's puts ([`MOST_PUTS`]) and not for want of room,
-    /// so no link has any of it.
+    /// [`Refused::untried`], of what waits.
     untried: bool,
 }
 
-/// How many puts a run made, the one the session refused among them.
-#[derive(Default)]
-struct Made(Cell<usize>);
-
-impl Made {
-    /// The run makes one more.
-    fn one_more(&self) {
-        self.0.set(self.0.get().saturating_add(1));
-    }
-
-    /// Whether the last was one past the count a run may make before it comes again.
-    fn past_the_count(&self) -> bool {
-        let before = self.0.get().saturating_sub(1);
-        before != 0 && before.is_multiple_of(MOST_PUTS as usize)
-    }
+/// Why a frame went out no further.
+struct Refused {
+    code: ZResult,
+    /// Where the pieces of the frame stopped; none of a whole frame, or of one not begun.
+    cut: Option<Cut>,
+    /// The session asked no link to take the put it refused, for the sake of what is asked of it
+    /// meanwhile, and so no link has any of that put.
+    untried: bool,
 }
 
 /// Who puts what every link is owed.
@@ -553,34 +542,35 @@ impl Kept {
         unsafe { z_query_loan(&self.0) }
     }
 
-    /// [`Self::settled`], for a line of others behind one another ([`Waits`]): `None` too in a library
-    /// of its own beside the core, to which a kept query is storage it cannot read, so that none
-    /// waits there and each is told at once that there is no place.
-    ///
-    /// # Safety
-    /// As [`Self::of`]'s.
-    unsafe fn lined_up(query: *const z_loaned_query_t) -> Option<(Self, Settled)> {
-        #[cfg(wz_additional_library)]
-        {
-            let _ = query;
-            None
-        }
-        #[cfg(not(wz_additional_library))]
-        Self::settled(query)
+    /// This query by name alone: a copy of its value, which holds nothing.
+    fn name(&self) -> z_owned_query_t {
+        // SAFETY: an owned query's bytes, of which one copy is let go of ([`Self::let_go`]).
+        unsafe { core::ptr::read(&self.0) }
     }
 
-    /// The kept query `handle` names, whose hold this is from here on.
-    #[cfg(not(wz_additional_library))]
-    fn at(handle: NonNull<c_void>) -> Self {
-        // All zero is the gravestone, whose first word is the handle's.
-        let mut kept: z_owned_query_t = unsafe { core::mem::zeroed() };
-        kept.handle = handle.as_ptr();
-        Self(kept)
+    /// Have this query name `next` for the line it waits in, and answer the one it named: none as it was
+    /// kept, and none is the gravestone.
+    fn names(&self, mut next: z_owned_query_t) -> z_owned_query_t {
+        let mut ask = zext_after_answer_t {
+            run: None,
+            context: addr_of_mut!(next).cast(),
+            next: core::ptr::null_mut(),
+            waits: 0,
+            awaits: ZEXT_AFTER_ANSWER_LINE,
+        };
+        // SAFETY: a query this line alone has kept, copied as it came from the one its callback was lent,
+        // and a struct and a query's storage of this frame.
+        let code = crate::ffi::aside(|| unsafe {
+            zext_interface_after_answer(self.loan(), addr_of_mut!(ask))
+        });
+        debug_assert_eq!(code, Z_OK, "a kept query names another");
+        next
     }
 
-    #[cfg(not(wz_additional_library))]
-    fn handle(&self) -> *mut c_void {
-        self.0.handle
+    /// Whether the two name one query, whose key lies in it.
+    fn is(&self, other: &Self) -> bool {
+        // SAFETY: two kept queries.
+        unsafe { z_query_keyexpr(self.loan()) == z_query_keyexpr(other.loan()) }
     }
 
     fn let_go(mut self, _settled: Settled) {
@@ -589,47 +579,25 @@ impl Kept {
     }
 }
 
-/// No query waits in a line here ([`Kept::lined_up`]).
-#[cfg(wz_additional_library)]
 impl Waits for Kept {
     fn behind(self, last: Option<Self>) -> Self {
-        debug_assert!(last.is_none(), "a query waits behind none");
+        // The last names the first: alone, itself.
+        let first = last.map_or_else(|| self.name(), |last| last.names(self.name()));
+        self.names(first);
         self
     }
 
     fn first_of(last: Self) -> (Self, Option<Self>) {
-        (last, None)
-    }
-}
-
-#[cfg(not(wz_additional_library))]
-impl Waits for Kept {
-    fn behind(self, last: Option<Self>) -> Self {
-        let own = NonNull::new(self.handle());
-        let first = match last {
-            // SAFETY: a kept query, copied as it came from the one its callback was lent, so this
-            // line holds it alone; the new one is another such.
-            Some(last) => unsafe { core::mem::replace(&mut *next_in_line(last.handle()), own) },
-            None => own,
-        };
-        // SAFETY: as above.
-        unsafe { next_in_line(self.handle()).write(first) };
-        self
-    }
-
-    fn first_of(last: Self) -> (Self, Option<Self>) {
-        // SAFETY: the last names the first, and that the second or, alone, itself: each of them lined up
-        // by `behind`, so held by its line alone.
-        unsafe {
-            let first = (*next_in_line(last.handle())).take();
-            let Some(first) = first.filter(|first| first.as_ptr() != last.handle()) else {
-                return (last, None);
-            };
-            let first = Self::at(first);
-            let second = (*next_in_line(first.handle())).take();
-            next_in_line(last.handle()).write(second);
-            (first, Some(last))
+        // SAFETY: all zero is the gravestone.
+        let none = || unsafe { core::mem::zeroed::<z_owned_query_t>() };
+        // The last names the first, and that the second or, where it is the last but one, the last: each
+        // of them lined up by `behind`, so held by its line alone, and by this name from here on.
+        let first = Self(last.names(none()));
+        if first.is(&last) {
+            return (last, None);
         }
+        last.names(first.names(none()));
+        (first, Some(last))
     }
 }
 
@@ -914,19 +882,17 @@ impl Shared {
         cut: Option<Cut>,
         held: bool,
         as_of: u32,
-        made: &Made,
-    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, Refused> {
         let mut live = self.pieces(&self.live_segments);
-        self.put_by(live.as_deref_mut(), frame, cut, held, as_of, made)
+        self.put_by(live.as_deref_mut(), frame, cut, held, as_of)
     }
 
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces the
     /// splitter `by` cuts under `segmented`, from `cut` on. What the puts answer: `Z_OK`, or the code
-    /// of the first one a peer missed that another took (`crate::piece_put`). Refused, the code, and
-    /// where the pieces stopped. A `held` frame lies in the program's storage, which nothing is read of
-    /// once a callback of one of its puts dropped the cache. `as_of` is what links every piece passes over
-    /// ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says. Each is counted
-    /// in `made`.
+    /// of the first one a peer missed that another took (`crate::piece_put`). A `held` frame lies in
+    /// the program's storage, which nothing is read of once a callback of one of its puts dropped the
+    /// cache. `as_of` is what links every piece passes over ([`put_left`]); a put of a lane's run goes to
+    /// that lane's link whatever it says.
     fn put_by(
         &self,
         by: Option<&mut Option<SegmentSender>>,
@@ -934,17 +900,25 @@ impl Shared {
         cut: Option<Cut>,
         held: bool,
         as_of: u32,
-        made: &Made,
-    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, Refused> {
         let pieces = PiecePuts::new();
+        let untried = Cell::new(false);
+        let refused = |code, cut| Refused {
+            code,
+            cut,
+            untried: untried.get(),
+        };
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
             let mut put = Ok(());
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
             let copied = unsafe {
                 with_payload(bytes, |payload| {
-                    made.one_more();
-                    put = pieces.put_by(|report| put_left(&self.publisher, payload, as_of, report));
+                    put = pieces.put_by(|report| {
+                        let code = put_left(&self.publisher, payload, as_of, report);
+                        untried.set((*report).outcome == ZEXT_SEND_REFUSED);
+                        code
+                    });
                     Z_OK
                 })
             };
@@ -960,10 +934,10 @@ impl Shared {
         let Some(sender) = by else {
             return match put_one(frame) {
                 Ok(()) => Ok(pieces.answer(Z_OK)),
-                Err(code) => Err((code, None)),
+                Err(code) => Err(refused(code, None)),
             };
         };
-        let sender = sender.as_mut().ok_or((Z_EINVAL, None))?;
+        let sender = sender.as_mut().ok_or_else(|| refused(Z_EINVAL, None))?;
         let (chunk, cut) = {
             let mut cuts = locked(&self.cuts);
             let begun = cut.map_or_else(
@@ -975,7 +949,7 @@ impl Shared {
                 },
                 Some,
             );
-            (cuts.chunk, begun.ok_or((Z_EINVAL, None))?)
+            (cuts.chunk, begun.ok_or_else(|| refused(Z_EINVAL, None))?)
         };
         match sender.split_rest(frame, chunk, cut, put_one) {
             Ok(_) => Ok(pieces.answer(Z_OK)),
@@ -984,8 +958,8 @@ impl Shared {
                 transfer,
                 sent,
                 ..
-            }) => Err((error, Some(Cut { transfer, sent }))),
-            Err(SplitError::Refused(_)) => Err((Z_EINVAL, None)),
+            }) => Err(refused(error, Some(Cut { transfer, sent }))),
+            Err(SplitError::Refused(_)) => Err(refused(Z_EINVAL, None)),
         }
     }
 
@@ -1040,7 +1014,6 @@ impl Shared {
     /// again.
     fn release_held(&self, in_run: bool) -> bool {
         let thread = wz_host_sync::current_thread();
-        let made = Made::default();
         loop {
             let owes = locked(&self.cache)
                 .as_ref()
@@ -1056,7 +1029,7 @@ impl Shared {
                 return false;
             }
             let by = if in_run { Sends::Run } else { Sends::Call };
-            if self.send_held(&mut release, by, thread, &made) {
+            if self.send_held(&mut release, by, thread) {
                 return true;
             }
             if in_run {
@@ -1069,9 +1042,9 @@ impl Shared {
     /// Put each frame every link is owed, as [`Self::release_held`] says, by `thread`, the calling
     /// one. A frame no link takes is given up, and counted. The last sends put what some links may have
     /// taken in a run on none again, as only that run sends it to the rest alone: a whole frame, or a
-    /// piece, which the pieces behind it follow. What a run was refused for its count alone, which
-    /// `made` tells, no link has, and they put it.
-    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize, made: &Made) -> bool {
+    /// piece, which the pieces behind it follow. What a run was refused untried no link has, and they put
+    /// it.
+    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize) -> bool {
         self.releasing.store(thread, Ordering::Release);
         let comes = loop {
             let next = match locked(&self.cache).as_mut() {
@@ -1092,14 +1065,20 @@ impl Shared {
             });
             let frame = release.room.get(..next.len).unwrap_or_default();
             let put = if gives_up {
-                Err((Z_EINVAL, None))
+                Err(Refused {
+                    code: Z_EINVAL,
+                    cut: None,
+                    untried: false,
+                })
             } else {
-                self.put(frame, cut, true, next.as_of, made)
+                self.put(frame, cut, true, next.as_of)
             };
-            if let (Err((ZEXT_ERR_BUSY, cut)), Sends::Run, false) = (&put, &by, self.is_gone()) {
-                release.waits = Some(*cut);
-                release.untried = made.past_the_count();
-                break true;
+            if let (Err(refused), Sends::Run, false) = (&put, &by, self.is_gone()) {
+                if refused.code == ZEXT_ERR_BUSY {
+                    release.waits = Some(refused.cut);
+                    release.untried = refused.untried;
+                    break true;
+                }
             }
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(Owed::All, &next, put.is_ok());
@@ -1180,8 +1159,6 @@ impl Shared {
         mut pieces: Option<&mut Option<SegmentSender>>,
     ) -> bool {
         let to = Owed::Link(answer);
-        // Where in the frame a put was refused last, in the run of a cache that is dropped.
-        let mut refused = None;
         loop {
             let (next, closes) = {
                 let mut cache = locked(&self.cache);
@@ -1214,22 +1191,14 @@ impl Shared {
                 return false;
             }
             let frame = room.get(..next.len).unwrap_or_default();
-            let made = Made::default();
-            let put = self.put_by(
-                pieces.as_deref_mut(),
-                frame,
-                waited.flatten(),
-                true,
-                0,
-                &made,
-            );
-            if let Err((ZEXT_ERR_BUSY, cut)) = &put {
-                // The session may have refused it for the count of the run's puts alone, for the sake
-                // of what is asked meanwhile: nothing more is recorded now, so the run ends as it is.
-                let at = Some(cut.map(|cut| cut.sent));
-                let again = closes && core::mem::replace(&mut refused, at) != at;
+            let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true, 0);
+            let busy = put.as_ref().err();
+            if let Some(refused) = busy.filter(|refused| refused.code == ZEXT_ERR_BUSY) {
+                // Of a cache that is dropped nothing more is recorded, so the run ends though it makes
+                // the put it was refused untried again.
+                let again = closes && refused.untried;
                 if again || !self.out_of_time.load(Ordering::Acquire) {
-                    lane.waits.set(Some(*cut));
+                    lane.waits.set(Some(refused.cut));
                     if again {
                         continue;
                     }
@@ -1244,7 +1213,6 @@ impl Shared {
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(to, &next, put.is_ok());
             }
-            refused = None;
         }
     }
 
@@ -1319,8 +1287,7 @@ impl Shared {
             take()
         } else {
             let from = Instant::now();
-            let made = Made::default();
-            self.send_held(&mut locked(&self.release), Sends::Last(from), thread, &made);
+            self.send_held(&mut locked(&self.release), Sends::Last(from), thread);
             self.send_to_links(from, thread);
             let _release = locked(&self.release);
             take()
@@ -1640,7 +1607,7 @@ impl Shared {
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
     unsafe fn answer(&self, query: *const z_loaned_query_t) -> Settled {
-        let arrives = locked(&self.line).arrives(|| self.place(), || Kept::lined_up(query));
+        let arrives = locked(&self.line).arrives(|| self.place(), || Kept::settled(query));
         let answer = match arrives {
             Arrives::Begins(answer) => answer,
             Arrives::Waits(settled) => return settled,
@@ -2082,13 +2049,14 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         if !sent.goes {
             return Z_OK;
         }
-        let put = shared.put(frame, None, false, sent.as_of, &Made::default());
+        let put = shared.put(frame, None, false, sent.as_of);
         if let Some(cache) = locked(&shared.cache).as_mut() {
             cache.send_went(&sent);
         }
         shared.ask_due();
         match put {
-            Ok(code) | Err((code, _)) => code,
+            Ok(code) => code,
+            Err(refused) => refused.code,
         }
     })
 }
@@ -2391,6 +2359,22 @@ pub unsafe extern "C" fn zext_internal_replay_publisher_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
+// The answers of the library's caches to peers that stop reading. The first line alone is read of a library
+// built apart, which has no feature of the name `advanced`.
+#[cfg(all(test, not(wz_additional_library)))]
+#[cfg(all(
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "config-policy",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "advanced"
+))]
+#[path = "replay_publisher/answer_world.rs"]
+mod answer_world;
+
 #[cfg(test)]
 mod tests {
 
@@ -2542,6 +2526,7 @@ mod tests {
     ))]
     mod in_a_world {
         use super::*;
+        use crate::e2e::door_world::{Node, World};
         use crate::ext_interface::zext_interface_bytes_view;
         use crate::get::z_query_consolidation_none;
         use crate::pubsub::{
@@ -2550,9 +2535,7 @@ mod tests {
             z_publisher_drop, z_publisher_loan, z_publisher_move, z_put, z_put_options_default,
             z_put_options_t, z_sample_payload, z_subscriber_drop, z_subscriber_move,
         };
-        use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
         use crate::query::{z_declare_queryable, z_queryable_drop};
-        use crate::sim_world::{Node, World};
         use crate::{
             z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
             z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_session_loan,
@@ -2561,6 +2544,8 @@ mod tests {
         use alloc::sync::Arc;
         use alloc::vec::Vec;
 
+        /// The header's `Z_CONGESTION_CONTROL_BLOCK`.
+        const CONGESTION_CONTROL_BLOCK: crate::qos::z_congestion_control_t = 1;
         const KEY: &CStr = c"demo/replay/one";
         const ASKED: &CStr = c"demo/replay/one/ask";
 
@@ -2951,7 +2936,7 @@ mod tests {
         /// cache serving.
         #[test]
         fn a_full_heap_is_answered_by_the_caches_doors() {
-            use crate::test_heap::{each_refused, refused_at};
+            use wz_heap::test_heap::{each_refused, refused_at};
             // SAFETY: handles of this frame, over a session of the world's, let go of below.
             unsafe {
                 let served = Served::shaped(ReplayReplyShape::Segmented, 1, 1);
@@ -2976,7 +2961,7 @@ mod tests {
                         core::ptr::null_mut(),
                     )
                 };
-                let made = each_refused(|given| {
+                let made = each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
                     let answer = refused_at(given, || make(&mut cache));
                     assert_eq!(
                         zext_internal_replay_publisher_check(&cache),
@@ -2987,7 +2972,7 @@ mod tests {
                 });
                 assert!(made > 0, "CONTROL: a cache is made on the heap");
                 let (key, options) = (view(KEY), pieces());
-                let serves = each_refused(|given| {
+                let serves = each_refused(&Z_OK, &Z_ERR_SYSTEM_OUT_OF_MEMORY, |given| {
                     assert_eq!(make(&mut cache), Z_OK);
                     let serve = || {
                         zext_replay_publisher_serve(
@@ -3165,7 +3150,8 @@ mod tests {
 
         unsafe extern "C" fn nothing(_: *mut c_void) {}
 
-        const MOST_QUERIES: usize = wz_session_core::after_answer::MOST_QUERIES;
+        /// The queries of one session waited for at once, as the interface states them (`zext_spi.h`).
+        const MOST_QUERIES: usize = 32;
 
         /// Whether the session of `query`, which it waits for in no other struct, has no place for it.
         unsafe fn is_full(query: &Kept) -> bool {
@@ -3451,7 +3437,7 @@ mod tests {
                 // SAFETY: handles of this frame, over sessions of the world's, let go of below; the node
                 // stands until each query it waits for was let go of and the sessions ended.
                 unsafe {
-                    let mut served = Served::new();
+                    let served = Served::new();
                     let shared = served.shared();
                     let (_gets, mut queries, mut queryable) = served.kept(MOST_QUERIES + 1);
                     let node = Box::new(UnsafeCell::new(awaiting(nothing, ZEXT_AFTER_ANSWER_OVER)));
@@ -3474,11 +3460,9 @@ mod tests {
                     shared.with_turn(|room| shared.go_on(room));
                     assert_eq!(Counted::holders(&shared), shares + 1, "CONTROL: it waits");
                     if closes {
-                        assert_eq!(served.world.close(&mut served.session), Z_OK);
+                        assert_eq!(served.world.close(&served.session), Z_OK);
                     } else {
-                        served
-                            .world
-                            .fault(&served.session, crate::sim_world::Fault::Reset);
+                        served.world.reset(&served.session);
                         let holds = || Counted::holders(&shared) < shares;
                         assert!(served.world.turn_until(holds), "nothing ends it");
                     }
@@ -3547,7 +3531,7 @@ mod tests {
             ends.world.cap_sends(0);
             let mut options: z_put_options_t = core::mem::zeroed();
             z_put_options_default(&mut options);
-            options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+            options.congestion_control = CONGESTION_CONTROL_BLOCK;
             let key = view(KEY);
             *ends.full.lock().expect("no test failed in it") = FILLS.map(|len| {
                 (0..10_000).any(|_| {
@@ -3592,7 +3576,7 @@ mod tests {
                     Served::holds_sends(&world, shape);
                     let session = world.listening();
                     let peer = world.dialling();
-                    let mut asker = world.dialling();
+                    let asker = world.dialling();
                     let served =
                         Served::over(Arc::clone(&world), session, peer, shape, 8, INSTANCES);
                     let ends = Ends {
@@ -3630,7 +3614,7 @@ mod tests {
                     assert_eq!(kept(), others, "CONTROL: {case}");
                     let _asked = served.asks_from(&asker, BY_HAND);
                     world.turns_to_rest();
-                    assert_eq!(world.close(&mut asker), Z_OK);
+                    assert_eq!(world.close(&asker), Z_OK);
                     world.turns_to_rest();
                     let puts: Vec<_> = ends.by.told.lock().expect("no test failed in it").clone();
                     assert!(
@@ -3696,7 +3680,6 @@ mod tests {
             use wz_session_core::caps::REPLAY_DEPTH_MAX;
             let events = REPLAY_DEPTH_MAX / 2;
             let frames = events + INSTANCES as usize;
-            assert!(frames > MOST_PUTS as usize, "CONTROL: more than a run puts");
             let shapes = [
                 ReplayReplyShape::FramePerSample,
                 ReplayReplyShape::Segmented,

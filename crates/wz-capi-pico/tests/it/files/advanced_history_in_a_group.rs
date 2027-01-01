@@ -835,15 +835,19 @@ fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
 
 /// A cache whose session tells its declarations at a pace answers a group at it too: no more values
 /// than the burst leave in an instant, so a late member whose socket holds a small part of the history,
-/// which its asker cannot tell the cache, hears all of it, every value once and in order. CONTROL: with
-/// no pace the same socket loses some. Turned red by an answer to a group that knows no turn, by one
-/// whose maker is not told to come back once its turn came, and by a rest that is passed over.
+/// which its asker cannot tell the cache, hears all of it of one asking, every value once and in order.
+/// CONTROL: with no pace the same socket loses some, which the cache is asked for again, so it says more
+/// values than it keeps; the asker hears those whole too. Turned red by an answer to a group that knows no
+/// turn, by one whose maker is not told to come back once its turn came, and by a rest that is passed
+/// over.
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_late_members_history_leaves_at_the_sessions_pace() {
     let _program = crate::programs::admit();
-    let (_, heard) = asked_late(false, SOCKET);
-    assert!(heard.len() < KEPT, "CONTROL: {} heard", heard.len());
+    let (answers, heard) = asked_late(false, SOCKET);
+    let said = answers.concat().len();
+    assert!(said > KEPT, "CONTROL: {said} said, none lost");
+    assert_eq!(heard, whole());
 
     let (answers, heard) = asked_late(true, SOCKET);
     let burst = wz_session_core::caps::DECLARATION_SYNC_BURST_MESSAGES;

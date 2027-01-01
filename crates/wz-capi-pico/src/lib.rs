@@ -945,9 +945,6 @@ pub mod qos;
 pub mod querier;
 #[cfg(feature = "queryable")]
 pub mod query;
-// Of the doors compiled into this library alone, which line up the queries they keep.
-#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
-mod query_line;
 // The replay cache, the publisher's ring and answer and the subscriber's asking and order: wz
 // doors (`zext.h`) of the unstable surface, over the models of `wz-session-core`.
 #[cfg(test)]
@@ -1092,19 +1089,13 @@ mod sim_world;
     feature = "time-base",
     feature = "config-policy",
     any(
+        feature = "replay-cache",
         all(
             feature = "multi-thread",
             feature = "transfer-endpoint",
             feature = "publication-fallback",
             feature = "face-send-places",
             feature = "link-peer"
-        ),
-        all(
-            feature = "segment-sender",
-            feature = "transfer-sender",
-            feature = "replay-cache",
-            feature = "link-facts",
-            feature = "config-limits"
         )
     )
 ))]
@@ -1118,7 +1109,7 @@ mod scout_world;
 #[cfg(all(test, feature = "time-base"))]
 #[cfg_attr(not(any(feature = "scout", feature = "scout-mcu")), allow(dead_code))]
 mod world_time;
-// The answers of the library's caches to a peer that stops reading, over the simulated world.
+// What an advanced publisher's cache answers over the simulated world, and what its subscriber hears.
 #[cfg(all(
     test,
     not(wz_additional_apart),

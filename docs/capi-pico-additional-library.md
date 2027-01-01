@@ -27,8 +27,10 @@ versioned C interface through which the doors read what the core holds beyond th
 session's facts, a payload's bytes in place, and the core's in-callback mark. Of the other crates
 of the stack a door names only stateless libraries (`wz-app-frame`, the models and pure values of
 `wz-session-core`). No file of the core names a door, comments included.
-`scripts/lib/layer_direction_gate.py` holds both directions over the sources (its rules 4 to 8 and
-`EXTENSION_DOORS`).
+A module the doors' library compiles for itself from the same file (`wz-capi-pico-ext/src/lib.rs`
+says which) a door names freely, and that file is held to the doors' rules.
+`scripts/wz-verify.sh layer_direction_gate` holds both directions over the sources (its rules 4 to 8
+and `EXTENSION_DOORS`).
 
 ## 2. Two forms from one source
 
@@ -97,9 +99,9 @@ state, allocator and runtime.
    for a program to set (`z_get_options_t`) or read (`zext_session_facts_t`,
    `zext_declaration_event_t`, `z_id_t`). A door's own handles (`zext_owned_e2e_sender_t`, ...) are a
    word the core never reads.
-   One behaviour differs for it: a query that finds every place of a replay cache's answers taken
-   waits for one in the one library, held by a field of the kept queries, and is told at once that
-   there is none in the two (`Kept::lined_up` in `replay_publisher.rs`).
+   Where a door needs a word of the core's in such a value it asks for it: the queries that find every
+   place of a replay cache's answers taken are a line whose links the core keeps in them
+   (`ZEXT_AFTER_ANSWER_LINE`).
 2. **What a library allocates, that library frees.** A door boxes its own state and frees it in its
    own `*_drop`. A refusal string a door writes is made by the core's `z_string_copy_from_substr`
    and dropped by the program with the core's `z_string_drop`. A payload a door puts is made by the
@@ -128,6 +130,9 @@ state, allocator and runtime.
    the program's pools state for itself, and cancels it as it goes, inside
    `zext_interface_run_in_callback`, so it waits for no callback of theirs. The body is the door's
    own, compiled into either library over the same C functions.
+7. **The log is the core's.** A program gives the core alone a sink for its log
+   (`zext_log_set_callback`, with `log-sink`), and a library built apart links a log of its own that
+   nobody reads: what a door has to warn of it hands to the core (`zext_interface_warn`).
 
 ## 4. How the two forms are held to one behaviour
 

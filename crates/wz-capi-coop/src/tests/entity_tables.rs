@@ -693,7 +693,7 @@ fn a_filter_that_finds_no_id_left_gives_its_row_back() {
 /// A node that opens again under the zid its config states numbers what it declares apart from what it
 /// declared before, so a peer that names an entity by the two takes neither for the other; one whose
 /// zid the opening drew, which no session had, numbers it from 1, as zenoh-pico does. Turned red by a
-/// session that counts from 1 under a zid it was given (`counts_apart`).
+/// session that counts from 1 under a zid it was given (`entities_from`).
 #[cfg(any(feature = "group", feature = "advanced"))]
 #[test]
 fn a_node_that_opens_again_under_its_own_zid_numbers_its_entities_apart() {

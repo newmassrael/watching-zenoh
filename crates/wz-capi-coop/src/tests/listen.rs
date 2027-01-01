@@ -4335,7 +4335,13 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 /// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(
+        not(wz_lays_puts),
+        feature = "link-facts",
+        feature = "admission-retry",
+        all(feature = "shared-key-ids", not(feature = "host-sys"))
+    )
 ))]
 fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
     config.tx_queue.wait_before_drop_us = 0;
@@ -5334,10 +5340,9 @@ fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
             )
         };
         let session: &IpEngine = &listener;
-        let dropped = beside_a_holder_of(session, 1, || {
-            session.holding_the_send_place_of(0, &publish)
-        })
-        .expect("a client's face holds its link at the first place");
+        let dropped =
+            beside_a_holder_of(session, 1, || session.holding_the_send_place_of(0, publish))
+                .expect("a client's face holds its link at the first place");
         assert_eq!(dropped, Ok(0), "dropped on both faces, each its link's");
         #[cfg(feature = "link-facts")]
         assert_eq!(

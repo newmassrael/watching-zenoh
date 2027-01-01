@@ -27,7 +27,7 @@ use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
-use wz_session_core::bounded::heap_rows;
+use wz_heap::heap_rows;
 use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;

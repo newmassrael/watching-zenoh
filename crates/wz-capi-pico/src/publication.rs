@@ -1450,6 +1450,10 @@ impl WriteStatements {
             // Its retry ended with no link having had room for it.
             #[cfg(feature = "publish-retry")]
             Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
+            // A link of a run's put had no room for it, which the run makes again. One no link was asked
+            // to take (`FanoutError::NotBegun`) is refused.
+            #[cfg(feature = "replay-cache")]
+            Err(FanoutError::ComesBack) => ZEXT_SEND_DROPPED,
             // A node of the write's set that nothing reached, or a list of which none was: sent to
             // none.
             #[cfg(feature = "publication-targets")]
@@ -3578,6 +3582,18 @@ mod tests {
                 &|stated| stated.sent(&Err(FanoutError::RetrySpent)),
                 crate::result::ZEXT_ERR_BUSY,
                 ZEXT_SEND_DROPPED,
+            ),
+            #[cfg(feature = "replay-cache")]
+            (
+                &|stated| stated.sent(&Err(FanoutError::ComesBack)),
+                crate::result::ZEXT_ERR_BUSY,
+                ZEXT_SEND_DROPPED,
+            ),
+            #[cfg(feature = "replay-cache")]
+            (
+                &|stated| stated.sent(&Err(FanoutError::NotBegun)),
+                crate::result::ZEXT_ERR_BUSY,
+                ZEXT_SEND_REFUSED,
             ),
             (&|stated| stated.sent(&Ok(1)), Z_OK, ZEXT_SEND_SENT),
             #[cfg(feature = "publication-fallback")]

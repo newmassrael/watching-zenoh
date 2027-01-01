@@ -54,8 +54,8 @@ use wz_app_frame::message_payload::{Entry, Given, Got, Payload, Refusal, Storage
 use wz_app_frame::proto_decode::SchemaSet;
 use wz_app_frame::proto_types::ProtoDiagnostic;
 use wz_app_frame::proto_write::Narrowing;
-use wz_session_core::bounded::heap_c_string;
-use wz_session_core::kept::Shared;
+use wz_heap::heap_c_string;
+use wz_heap::kept::Shared;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};

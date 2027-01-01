@@ -983,8 +983,10 @@ mod against_the_open {
     }
 
     /// A listener the open opens is answered, on a host's name as on its address, and one it refuses
-    /// is refused with its code. Turned red by an open that listens on addresses alone
-    /// (`peer` without `listen-host-names`), or a door that refuses the host the open takes.
+    /// is refused with its code. A short address is a host the system's resolver reads or does not,
+    /// and the open answers as it does, zenoh-pico's too. Turned red by an open
+    /// that listens on addresses alone (`peer` without `listen-host-names`) or answers a host apart
+    /// from the resolver, or a door that refuses the host the open hands on.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -994,6 +996,7 @@ mod against_the_open {
     )]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
+        use std::net::ToSocketAddrs;
         assert_eq!(
             crate::session::on_a_kept_port(|at| open(&[(Z_CONFIG_LISTEN_KEY, at)])),
             Z_OK
@@ -1001,11 +1004,14 @@ mod against_the_open {
         assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7447")]), Z_OK);
         // A host the text names, and an address the resolver reads alone, as zenoh-pico's listen
         // hands every host to `getaddrinfo`.
-        for host in ["localhost", "127.1"] {
+        for (host, read) in [
+            ("localhost", true),
+            ("127.1", ("127.1", 0).to_socket_addrs().is_ok()),
+        ] {
             let opened = crate::session::on_a_kept_port(|at| {
                 open(&[(Z_CONFIG_LISTEN_KEY, &at.replace("127.0.0.1", host))])
             });
-            assert_eq!(opened, Z_OK, "{host}");
+            assert_eq!(opened == Z_OK, read, "{host}: {opened}");
             let at = alloc::format!("tcp/{host}:7447");
             assert_eq!(door(&[(Z_CONFIG_LISTEN_KEY, &at)]), Z_OK, "{host}");
         }
