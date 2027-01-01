@@ -6556,7 +6556,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// [`Self::wait`] for at most `ms` milliseconds of the host's time, and whether they ran out:
     /// it may end early with neither.
-    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    #[cfg(wz_leaders)]
     fn wait_ms(self, changed: &os::monitor::Condvar, ms: u64) -> (Self, bool) {
         self.waited(|guard| changed.wait_timeout_ms(guard, ms))
     }
@@ -38489,28 +38489,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
-    /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
-    /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead
-    /// and follow each other (`concurrent-reads`, `leader_seat`), a read that waits is a follower while
-    /// another leads, and waits for the seat, which the leader leaves once its pass is made, before
-    /// it steps what it claimed: it leads the next pass, or answers the close where the session
-    /// closed while it waited. A read of no wait (a program's step of no bound) only tries the
-    /// seat, so it waits for nothing under whatever its thread holds. `None` where the read does
-    /// not sit. `me` is the calling thread's word (`seat::this_thread`).
+    /// Sit in the reader's seat for a read, where it is free: a read that finds it taken reads nothing
+    /// (`seat::ReaderSeat::sit`), the reader in it reading the links, and waits for nothing under
+    /// whatever its thread holds. `None` where the read does not sit. `me` is the calling thread's word
+    /// (`seat::this_thread`).
     #[inline(always)]
-    fn sit_to_read(&self, most_us: u64, me: usize) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
-        #[cfg(wz_leaders)]
-        let seat = if most_us > 0 && !self.sole_reader {
-            self.seat.sit_while(self, || self.shut().is_none())
-        } else {
-            self.seat.sit_as(me, self)
-        };
-        #[cfg(not(wz_leaders))]
-        let seat = {
-            let _ = most_us;
-            self.seat.sit_as(me, self)
-        };
+    fn sit_to_read(&self, me: usize) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+        self.refusal_counted(self.seat.sit_as(me, self))
+    }
+
+    /// [`Self::sit_to_read`] of a read that waits at most `left_us` microseconds, in a session whose
+    /// reads lead and follow each other (`concurrent-reads`, `leader_seat`): it is a follower while
+    /// another leads, and waits for the seat, which the leader leaves once its pass is made, before
+    /// it steps what it claimed. It leads the next pass, or answers the close where the session
+    /// closed while it waited, or reads nothing once its time is over. What is left of the time is
+    /// left in `left_us`, which the pass then waits at most.
+    #[cfg(wz_leaders)]
+    #[inline(always)]
+    fn sit_to_read_within(
+        &self,
+        left_us: &mut u64,
+        me: usize,
+    ) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+        if *left_us == 0 {
+            return self.sit_to_read(me);
+        }
+        crate::form::check_wait(HoldRank::Seat);
+        let free = self.seat.sit_as(me, self);
+        self.refusal_counted(free.or_else(|| self.wait_to_sit(left_us)))
+    }
+
+    /// The wait of [`Self::sit_to_read_within`] for the seat another read sits in. The time is the
+    /// session's clock's, and while that stands still the host's, as a close counts its rests
+    /// (`RestClock`); the clock is read with nothing of the session held, between two rests.
+    #[cfg(wz_leaders)]
+    #[inline(never)]
+    fn wait_to_sit(&self, left_us: &mut u64) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+        use wz_runtime_coop::session_drive::RestClock;
+        let most_us = *left_us;
+        if most_us == NO_STEP_BOUND_US {
+            return self.seat.sit_while(self, || self.shut().is_none());
+        }
+        let mut clock = RestClock::begun_at(self.read_out_clock_us(), host_us);
+        self.seat.sit_resting(self, |held| {
+            if *left_us == 0 || self.shut().is_some() {
+                return Err(held);
+            }
+            let (held, ran_out) = held.wait_ms(&self.changed, left_us.div_ceil(1_000));
+            drop(held);
+            clock.rested(*left_us, !ran_out);
+            *left_us = most_us.saturating_sub(clock.at(self.read_out_clock_us()));
+            Ok(self.lock_called())
+        })
+    }
+
+    /// `seat`, a read that did not sit counted for the tests.
+    #[inline(always)]
+    fn refusal_counted<'s>(
+        &'s self,
+        seat: Option<seat::Seated<'s, ReaderOwn, Self>>,
+    ) -> Option<seat::Seated<'s, ReaderOwn, Self>> {
         #[cfg(all(test, feature = "threads"))]
         if seat.is_none() {
             self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
