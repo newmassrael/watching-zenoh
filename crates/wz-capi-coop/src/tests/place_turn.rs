@@ -650,6 +650,19 @@ mod searches {
         });
     }
 
+    /// The longest message the client's session rejoins, its key and headers counted.
+    #[cfg(wz_lays_puts)]
+    const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
+        wz_session_core::caps::PICO_FRAG_MAX_BYTES
+    } else {
+        20_000
+    };
+    #[cfg(wz_lays_puts)]
+    static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
+    /// Two of these, the link's room, hold a part of [`LONG`].
+    #[cfg(wz_lays_puts)]
+    const BATCH: usize = LONG.len() / 8;
+
     /// A put whose chain of fragments its full link keeps goes on as the link has room, ahead of the puts laid
     /// for the link meanwhile, which leave once it is whole. CONTROL: the put waited for the link's
     /// room. Turned red by a send that stands behind a put laid that the link refuses for that very
@@ -659,15 +672,6 @@ mod searches {
     fn a_long_put_under_way_goes_on_ahead_of_one_laid_beside_it() {
         use wz_runtime_coop::ClockSource;
 
-        /// The longest message the client's session rejoins, its key and headers counted.
-        const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
-            wz_session_core::caps::PICO_FRAG_MAX_BYTES
-        } else {
-            20_000
-        };
-        static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
-        /// Two of these, the link's room, hold a part of the put.
-        const BATCH: usize = LONG.len() / 8;
         drawn_schedules(|sim| {
             let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
                 config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
@@ -768,6 +772,140 @@ mod searches {
             let heard = usize::from(cfg!(wz_lays_puts));
             assert_eq!(world.heard(sim), [heard; 2]);
             assert_eq!(lost(listener), if heard == 1 { 0 } else { 2 });
+        });
+    }
+
+    /// A droppable put that waited for its link's room, and finds the link's place held by a thread
+    /// that runs no more once it comes back to it, is answered within what is left of its one wait, laid for
+    /// the link and heard there once, whether its link keeps the rest of its fragments or none left.
+    /// CONTROL: it waited for the room, and found the place held. Turned red by a pass after the first that
+    /// waits for the place with no bound (`Session::pass_of`), which leaves the two threads waiting for
+    /// each other, or by one that lays nothing.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn a_droppable_put_back_from_a_wait_for_room_waits_for_its_turn_in_what_is_left() {
+        use wz_runtime_coop::ClockSource;
+
+        const WAIT_US: u64 = 10_000;
+        for bytes in [BATCH / 2, LONG.len()] {
+            drawn_schedules(move |sim| {
+                let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                    config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                    config.tx_queue.wait_before_drop_us = WAIT_US;
+                    config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+                });
+                let listener: &IpEngine = &world.listener;
+                let order = order_heard(&world.clients[0]);
+                sim.turns_to_rest();
+                let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+                let client = sim
+                    .dialled_from(super::super::sim::host(3), port)
+                    .expect("the client dialled");
+                sim.withhold_room(client);
+                let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+                let waited = Arc::new(AtomicUsize::new(0));
+                sim.beside_withheld_room({
+                    let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+                    let waited = Arc::clone(&waited);
+                    move || {
+                        waited.fetch_add(1, Ordering::SeqCst);
+                        waits.unpark();
+                        held.park();
+                    }
+                });
+                sim.room_again_at(client, sim.clock().now_us() + 100);
+                let answered = Parker::new();
+                let puts = scope(|threads| {
+                    let holder = threads.spawn(|| {
+                        waits.park();
+                        holding(listener, || {
+                            held.unpark();
+                            answered.park();
+                        });
+                    });
+                    let mut puts = 0;
+                    while waited.load(Ordering::SeqCst) == 0 {
+                        assert!(puts < 64, "CONTROL: a put waited");
+                        let own = put_of(listener, &LONG[..bytes], CongestionControl::Drop);
+                        assert_eq!(own, Ok(0), "put {puts} of {bytes}");
+                        puts += 1;
+                    }
+                    answered.unpark();
+                    holder.join();
+                    puts
+                });
+                assert!(found_held(listener) > 0, "CONTROL: the place was held");
+                let given_us = listener.takes.turns_given_us.load(Ordering::SeqCst);
+                assert!(given_us <= WAIT_US, "{bytes}: given {given_us} us more");
+                sim.turns_to_rest();
+                assert_eq!(*order.lock(), vec![(b'l', bytes); puts], "{bytes}");
+            });
+        }
+    }
+
+    /// A droppable put whose link keeps the rest of its fragments, and that comes back from the wait for
+    /// room to a link whose place a thread holds that runs no more, is told the close of a session that
+    /// closes as it waits for that place, before that thread lets go. CONTROL: it waited for the room, and found the place
+    /// held. Turned red by a put that waits for its chain's place with no bound beside a close as it does
+    /// else (`FaceLeg::has_begun`), which leaves the two threads waiting for each other.
+    #[cfg(wz_lays_puts)]
+    #[test]
+    fn a_droppable_put_back_from_a_wait_for_room_beside_a_close_is_told_it() {
+        use wz_runtime_coop::ClockSource;
+
+        drawn_schedules(|sim| {
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                config.tx_queue.wait_before_drop_us = 10_000;
+                config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+            });
+            let listener: &IpEngine = &world.listener;
+            let port = (world.endpoint.trim_start_matches("tcp/").parse()).expect("an address");
+            let client = sim
+                .dialled_from(super::super::sim::host(3), port)
+                .expect("the client dialled");
+            sim.withhold_room(client);
+            let (waits, held) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let waited = Arc::new(AtomicUsize::new(0));
+            sim.beside_withheld_room({
+                let (waits, held) = (Arc::clone(&waits), Arc::clone(&held));
+                let waited = Arc::clone(&waited);
+                move || {
+                    waited.fetch_add(1, Ordering::SeqCst);
+                    waits.unpark();
+                    held.park();
+                }
+            });
+            sim.room_again_at(client, sim.clock().now_us() + 100);
+            let (closes, answered) = (Parker::new(), Parker::new());
+            let own = scope(|threads| {
+                let holder = threads.spawn(|| {
+                    waits.park();
+                    holding(listener, || {
+                        held.unpark();
+                        // The put waits for this place by now, as it finds it held before the close.
+                        while found_held(listener) == 0 {
+                            Parker::new().park_timeout_ns(1_000);
+                        }
+                        closes.unpark();
+                        answered.park();
+                    });
+                });
+                let closer = threads.spawn(|| {
+                    closes.park();
+                    wz_capi_port::SessionDrive::close(listener);
+                });
+                let own = (0..64).find_map(|_| {
+                    let own = put_of(listener, &LONG, CongestionControl::Drop);
+                    (waited.load(Ordering::SeqCst) > 0).then_some(own)
+                });
+                answered.unpark();
+                holder.join();
+                closer.join();
+                own.expect("CONTROL: a put waited")
+            });
+            assert!(found_held(listener) > 0, "CONTROL: the place was held");
+            assert_eq!(own, Err(FanoutError::SessionClosed), "told the close");
         });
     }
 

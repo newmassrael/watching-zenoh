@@ -13,9 +13,11 @@ use core::alloc::Layout;
 use core::ffi::c_char;
 use core::mem::size_of;
 
+use wz_session_core::limit_binding::UnlentRows;
+
 use crate::abi::z_loaned_config_t;
 use crate::ffi::guarded;
-use crate::open_measure::{measured, LimitPast, OpenMeasure};
+use crate::open_measure::{measured, OpenMeasure};
 use crate::process_pool::HELD;
 use crate::result::{ZResult, Z_OK};
 use crate::sized::Out;
@@ -105,22 +107,23 @@ impl zext_config_plan_t {
         }
     }
 
-    /// `past` refuses the open: written while there is room for it, and counted.
-    fn violated(&mut self, past: LimitPast) {
+    /// The limit `id` refuses the open, which states `stated` of it where `bound` is held:
+    /// written while there is room for it, and counted.
+    fn violated(&mut self, id: &str, stated: usize, bound: usize) {
         if let Some(at) = self.violation.get_mut(self.violations) {
             let mut limit = [0; ZEXT_LIMIT_ID_BYTES];
             // The last byte stays the NUL: an id is ASCII and shorter than the field.
             for (cell, byte) in limit
                 .iter_mut()
-                .zip(past.limit.bytes())
+                .zip(id.bytes())
                 .take(ZEXT_LIMIT_ID_BYTES - 1)
             {
                 *cell = byte as c_char;
             }
             *at = zext_limit_violation_t {
                 limit,
-                stated: past.stated,
-                bound: past.bound,
+                stated,
+                bound,
             };
         }
         self.violations = self.violations.saturating_add(1);
@@ -133,16 +136,18 @@ fn plan_of(measure: &OpenMeasure, code: ZResult) -> Result<zext_config_plan_t, Z
     let mut plan = zext_config_plan_t::NONE;
     match (measure.block(code), measure.past()) {
         (Ok(block), _) => plan.session(block),
-        (Err(_), Some(past)) => plan.violated(past),
+        (Err(_), Some((limit, why))) => {
+            let (stated, bound) = match why {
+                UnlentRows::OverCeiling { value, ceiling } => (value, ceiling),
+                UnlentRows::NoCeiling => (0, 0),
+            };
+            plan.violated(limit.name(), stated, bound);
+        }
         (Err(code), None) => return Err(code),
     }
     if let Some(held) = measure.stated() {
         crate::process_pool::each_held_past(&held, |limit, stated, bound| {
-            plan.violated(LimitPast {
-                limit,
-                stated,
-                bound,
-            });
+            plan.violated(limit, stated, bound);
         });
     }
     plan.object_pool_bytes = crate::process_pool::reserved_bytes();
@@ -188,7 +193,6 @@ mod tests {
     use crate::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL};
     use wz_capi_coop::arena::{ArenaLimit, ArenaRefused};
     use wz_capi_coop::OpenError;
-    use wz_session_core::limit_binding::UnlentRows;
 
     pub(super) fn loaned(cfg: &ConfigState) -> z_loaned_config_t {
         z_loaned_config_t {
@@ -344,11 +348,7 @@ mod tests {
         const LONG: &str = "A_LIMIT_WHOSE_ID_IS_LONGER_THAN_THE_FIELD_THAT_HOLDS_IT";
         let mut plan = zext_config_plan_t::NONE;
         for stated in 0..ZEXT_CONFIG_PLAN_VIOLATIONS + 2 {
-            plan.violated(LimitPast {
-                limit: LONG,
-                stated,
-                bound: 0,
-            });
+            plan.violated(LONG, stated, 0);
         }
         assert_eq!(plan.violations, ZEXT_CONFIG_PLAN_VIOLATIONS + 2);
         for (at, row) in plan.violation.iter().enumerate() {

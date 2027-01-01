@@ -4975,6 +4975,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Answer `send`, a send on the group whose message waits for its room for `left_us` at most, as on
+    /// a link (`SessionLinkActions::with_wait_left`).
+    #[cfg(any(wz_one_send_place, wz_send_lock))]
+    #[inline(always)]
+    pub(super) fn with_wait_left<T>(&self, left_us: Option<u64>, send: impl FnOnce() -> T) -> T {
+        self.actions.with_wait_left(left_us, send)
+    }
+
     /// Write `put` on the group's open link ([`Self::publish`]).
     #[inline]
     fn write_put(&self, put: &GroupPut<'_>, ask: RoomAsk) -> Option<Result<usize, FanoutError>> {

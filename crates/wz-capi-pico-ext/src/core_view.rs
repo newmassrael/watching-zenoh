@@ -206,9 +206,11 @@ pub mod keyexpr {
 pub mod ext_interface {
     // The version these doors are built against and the roles they have the core run a call in,
     // which the core's file states for both libraries.
+    #[cfg(feature = "call-cause")]
+    pub use crate::interface_version::zext_interface_call_role_t;
     pub use crate::interface_version::{
-        zext_interface_call_role_t, ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM,
-        ZEXT_INTERFACE_CALL_STEP, ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+        ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+        ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
     };
 
     /// What `replay_reply_shape` of the session facts says.
@@ -425,8 +427,8 @@ pub(crate) mod told {
     use core::ptr::addr_of_mut;
 
     use super::ext_interface::{
-        zext_interface_call, zext_interface_short_storage, ZEXT_INTERFACE_CALL_ASIDE,
-        ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+        zext_interface_call, zext_interface_call_role_t, zext_interface_short_storage,
+        ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
     };
     use crate::result::{ZResult, Z_EINVAL};
 
@@ -450,10 +452,8 @@ pub(crate) mod told {
         run_as(ZEXT_INTERFACE_CALL_ASIDE, call)
     }
 
-    /// `Z_EINVAL`, the answer of a door over `len` bytes of the program's of which it takes `need`, the
-    /// two told to the core's record.
-    // An import here; in the core's tests the core's own function, which is safe to call.
-    #[allow(unused_unsafe)]
+    /// `Z_EINVAL`, the answer of a door over `len` bytes of the program's of which it takes `need`,
+    /// the two told to the core's record.
     #[cold]
     #[inline(never)]
     pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
@@ -462,7 +462,7 @@ pub(crate) mod told {
     }
 
     /// Run `call` in the core as `role` and answer what it answered.
-    fn run_as<F: FnOnce() -> ZResult>(role: u8, call: F) -> ZResult {
+    fn run_as<F: FnOnce() -> ZResult>(role: zext_interface_call_role_t, call: F) -> ZResult {
         /// Runs the closure in the `Option` its context points at.
         unsafe extern "C" fn run<F: FnOnce() -> ZResult>(context: *mut c_void) -> ZResult {
             // SAFETY: `run_as` hands the place of its own closure, which outlives the call.

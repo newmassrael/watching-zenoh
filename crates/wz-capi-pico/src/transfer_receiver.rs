@@ -362,37 +362,25 @@ const _: () = assert!(
 );
 
 impl zext_transfer_event_t {
-    /// The event of a completed transfer, `message` its joined bytes.
-    fn completed(transfer: u64, stream: usize, message: &[u8]) -> Self {
-        Self {
-            ending: ZEXT_TRANSFER_ENDING_NONE,
-            message: message.as_ptr(),
-            received: message.len(),
-            total: message.len() as u64,
-            ..Self::blank(transfer, stream)
-        }
-    }
-
-    /// The event of a transfer let go.
-    fn ended(stream: usize, ended: &Ended) -> Self {
-        Self {
-            ending: ending_of(ended.ending),
-            received: ended.received,
-            total: ended.total as u64,
-            ..Self::blank(ended.transfer, stream)
-        }
-    }
-
-    fn blank(transfer: u64, stream: usize) -> Self {
+    /// The event of `transfer`, joined in `stream` as far as `received` of its `total` bytes:
+    /// `message` is its joined bytes when it completed, and null when `ending` let it go.
+    fn of(
+        stream: usize,
+        transfer: u64,
+        ending: zext_transfer_ending_t,
+        message: *const u8,
+        received: usize,
+        total: usize,
+    ) -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            transfer,
             stream,
-            ending: ZEXT_TRANSFER_ENDING_NONE,
+            message,
+            received,
+            transfer,
+            total: total as u64,
+            ending,
             reserved: [0; 7],
-            message: core::ptr::null(),
-            received: 0,
-            total: 0,
         }
     }
 }
@@ -455,7 +443,31 @@ impl TransferClosure {
         zext_internal_closure_transfer_check(&taken.0).then_some(taken)
     }
 
-    /// Tell the program of `event`.
+    /// Tell the program of `transfer`, completed in `stream` as `message`.
+    fn completed(&self, stream: usize, transfer: u64, message: &[u8]) {
+        let (at, len) = (message.as_ptr(), message.len());
+        self.tell(&zext_transfer_event_t::of(
+            stream,
+            transfer,
+            ZEXT_TRANSFER_ENDING_NONE,
+            at,
+            len,
+            len,
+        ));
+    }
+
+    /// Tell the program of the transfer `stream` let go.
+    fn let_go(&self, stream: usize, gone: &Ended) {
+        self.tell(&zext_transfer_event_t::of(
+            stream,
+            gone.transfer,
+            ending_of(gone.ending),
+            core::ptr::null(),
+            gone.received,
+            gone.total,
+        ));
+    }
+
     fn tell(&self, event: &zext_transfer_event_t) {
         let event = core::ptr::from_ref(event).cast();
         // SAFETY: the closure the program handed over, and an event that outlives the call.
@@ -597,7 +609,9 @@ impl State {
             receipt.ended = ending_of(ended.ending);
             receipt.ended_transfer = ended.transfer;
             receipt.ended_received = ended.received;
-            self.tell(&zext_transfer_event_t::ended(stream, ended));
+            if let Some(closure) = &self.on_transfer {
+                closure.let_go(stream, ended);
+            }
         }
         if answer.outcome.completed() {
             if let Some((transfer, message)) =
@@ -605,14 +619,10 @@ impl State {
             {
                 receipt.message = message.as_ptr();
                 receipt.message_len = message.len();
-                self.tell(&zext_transfer_event_t::completed(transfer, stream, message));
+                if let Some(closure) = &self.on_transfer {
+                    closure.completed(stream, transfer, message);
+                }
             }
-        }
-    }
-
-    fn tell(&self, event: &zext_transfer_event_t) {
-        if let Some(closure) = &self.on_transfer {
-            closure.tell(event);
         }
     }
 
@@ -629,7 +639,7 @@ impl State {
             if let Some(gone) = joining.poll(now) {
                 ended = ended.saturating_add(1);
                 if let Some(closure) = on_transfer {
-                    closure.tell(&zext_transfer_event_t::ended(stream, &gone));
+                    closure.let_go(stream, &gone);
                 }
             }
         }
@@ -980,7 +990,9 @@ pub unsafe extern "C" fn zext_transfer_receiver_reset(
             return Z_EINVAL;
         };
         if let Some(ended) = joining.reset() {
-            state.tell(&zext_transfer_event_t::ended(stream, &ended));
+            if let Some(closure) = &state.on_transfer {
+                closure.let_go(stream, &ended);
+            }
         }
         Z_OK
     })
