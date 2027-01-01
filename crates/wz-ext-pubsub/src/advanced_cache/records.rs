@@ -190,11 +190,7 @@ const FULL_HEAD: usize = SHARED_TAIL + OWN_STAMPS + ZID_BYTES + 4 * size_of::<u3
 /// The bytes a record lays of the node of a sample's link, at most: what a live sample held back
 /// has past [`FULL_HEAD`], and a cache's, which came over no link, never.
 #[cfg(feature = "engine-host")]
-pub(crate) const LINK_PEER_BYTES: usize = if SampleRef::STATES_LINK_PEER {
-    ZID_BYTES
-} else {
-    0
-};
+pub(crate) const LINK_PEER_BYTES: usize = ZID_BYTES;
 
 /// The attachment of `sample`, wherever it lies.
 fn attachment_of<'a>(sample: &SampleRef<'a>) -> Option<&'a [u8]> {
@@ -555,9 +551,7 @@ impl Record {
             let [key, schema, payload, attachment] = [key, schema, payload, attachment]
                 .map(|len| core::slice::from_raw_parts(field(len as usize), len as usize));
             // A build whose samples carry no link's node writes neither flag.
-            let link_peer = if !SampleRef::STATES_LINK_PEER {
-                None
-            } else if has(LINK_PEER) {
+            let link_peer = if has(LINK_PEER) {
                 let laid = field(ZID_BYTES).cast::<[u8; ZID_BYTES]>().read();
                 SessionZid::new(&laid).ok()
             } else {

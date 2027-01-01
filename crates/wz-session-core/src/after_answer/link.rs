@@ -741,7 +741,7 @@ impl AfterLink {
 mod tests {
     use super::*;
     #[cfg(feature = "alloc")]
-    use crate::after_answer::PutStands;
+    use crate::after_answer::{PutSettles, PutStands};
     use crate::bounded::BoundedVec;
     use std::{vec, vec::Vec};
 
@@ -1440,7 +1440,7 @@ mod tests {
         stands.passes_over();
         stands.untaken();
         assert!(!stands.went_nowhere(true));
-        assert_eq!(stands.end_put(Ok::<_, &str>(0), "back"), Ok(0));
+        assert_eq!(stands.end_put(true), PutSettles::AsSent);
         stands.untaken();
         assert!(stands.went_nowhere(true), "the next passed none");
     }

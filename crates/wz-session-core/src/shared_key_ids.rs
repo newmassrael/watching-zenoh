@@ -136,7 +136,7 @@ use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
 use crate::link::HeapRefused;
 #[cfg(feature = "shared-key-ids")]
-use crate::peer_list::{Evidence, PeerList, Said, Shown};
+use crate::peer_list::{Evidence, PeerList, PeerWord, Said, Shown};
 use crate::policy::{GroupKeyForm, KeyWireForm, SessionPolicy};
 use crate::policy_binding::PolicyValue;
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
@@ -2572,16 +2572,24 @@ impl LinkKeys {
     /// names the key.
     #[cfg(feature = "shared-key-ids")]
     fn withholds(&self, peer_is_router: bool, in_dictionary: impl FnOnce(&KeyIds) -> bool) -> bool {
-        let named = self.names_by_ids(peer_is_router);
-        self.peer.said() == Said::Same && named.is_some_and(in_dictionary)
+        let peer = self.peer.word();
+        let named = self.names_by_ids_to(peer, peer_is_router);
+        peer.said() == Said::Same && named.is_some_and(in_dictionary)
     }
 
     /// The dictionary, where the link names keys by its ids to a peer that `peer_is_router` says
     /// it announced itself as: under `shared`, to a peer that is no router.
     #[cfg(feature = "shared-key-ids")]
     pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
-        let names = self.naming() == KeyNaming(KeyWireForm::Shared) && !peer_is_router;
-        let holds = !self.loses || self.holds();
+        self.names_by_ids_to(self.peer.word(), peer_is_router)
+    }
+
+    /// [`Self::names_by_ids`] of a peer whose word is `peer`.
+    #[cfg(feature = "shared-key-ids")]
+    #[inline]
+    fn names_by_ids_to(&self, peer: PeerWord, peer_is_router: bool) -> Option<&KeyIds> {
+        let names = self.naming_to(peer) == KeyNaming(KeyWireForm::Shared) && !peer_is_router;
+        let holds = !self.loses || peer.holds();
         self.ids.as_ref().filter(|_| names && holds)
     }
 
@@ -2814,16 +2822,29 @@ impl LinkKeys {
     /// stand on (`Self::goes_whole`). A peer known to number keys of its own
     /// (`Self::hear_key_declared`) is named keys by the entries it was told (`Self::owes_entry`).
     pub fn naming(&self) -> KeyNaming {
-        let stated = KeyNaming::of(self.form);
         #[cfg(feature = "shared-key-ids")]
-        if stated == KeyNaming(KeyWireForm::Shared) {
-            return match self.peer.said() {
-                Said::Unheard | Said::Silent | Said::Same => stated,
-                Said::Other if self.loses => KeyNaming(KeyWireForm::Literal),
-                Said::Other => KeyNaming(KeyWireForm::Declared),
-            };
+        {
+            self.naming_to(self.peer.word())
         }
-        stated
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            KeyNaming::of(self.form)
+        }
+    }
+
+    /// [`Self::naming`] to a peer whose word is `peer`.
+    #[cfg(feature = "shared-key-ids")]
+    #[inline]
+    fn naming_to(&self, peer: PeerWord) -> KeyNaming {
+        let stated = KeyNaming::of(self.form);
+        if stated != KeyNaming(KeyWireForm::Shared) {
+            return stated;
+        }
+        match peer.said() {
+            Said::Unheard | Said::Silent | Said::Same => stated,
+            Said::Other if self.loses => KeyNaming(KeyWireForm::Literal),
+            Said::Other => KeyNaming(KeyWireForm::Declared),
+        }
     }
 
     /// Whether the link's peer, which `peer_is_router` says it announced itself as, is to be declared
@@ -2833,10 +2854,11 @@ impl LinkKeys {
     /// (`Self::told_entry`).
     #[cfg(feature = "shared-key-ids")]
     pub fn owes_entry(&self, id: ExprId, peer_is_router: bool) -> bool {
-        self.peer.said() == Said::Silent
-            && !self.holds()
+        let peer = self.peer.word();
+        peer.said() == Said::Silent
+            && !peer.holds()
             && self
-                .names_by_ids(peer_is_router)
+                .names_by_ids_to(peer, peer_is_router)
                 .and_then(|ids| ids.place_of(id))
                 .is_some_and(|place| !self.told.holds(place))
     }

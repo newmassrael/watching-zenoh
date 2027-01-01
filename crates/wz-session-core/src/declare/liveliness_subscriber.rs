@@ -796,6 +796,18 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.holds(keys, id, key, given)
     }
 
+    /// Whether a token the peer holds, and was not told gone with its member, is on a key that meets
+    /// `keyexpr`.
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    pub fn stand_on(self, keyexpr: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.tokens(keys).into_entries().any(|(_, row)| {
+            !row.said.is_gone()
+                && crate::keyexpr_match::keyexpr_intersects(row.keyexpr.as_ref(), keyexpr)
+        })
+    }
+
     /// Whether the peer was asked for all it declares and has not said the token `id` again since
     /// ([`crate::declare::remote::RowSaid::unheard`]): a test over this crate tells one state of a
     /// session from another by it.

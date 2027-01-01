@@ -275,7 +275,7 @@ pub unsafe extern "C" fn wz_capi_c_e2e_sender_protect(
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_e2e_sender_get_next(
+pub unsafe extern "C" fn wz_capi_c_e2e_sender_get_next_counter(
     this_: *const wz_capi_c_loaned_e2e_sender_t,
     out: *mut u64,
 ) -> ZResult {

@@ -2931,6 +2931,10 @@ impl PlaceState {
             return self.send_answered(io, until);
         }
         let lane = self.lane;
+        // The offer waits for nothing: a link that writes in it would else spend the wait the last
+        // message to ask for room left it, past this push's own deadline. One with no room
+        // answers Full, and the send below waits as this push may.
+        let _ = io.wire.let_wait(0);
         let offered = io
             .lend
             .offer_parked(io.wire, self.len, lane.priority, lane.reliable);

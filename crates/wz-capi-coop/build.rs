@@ -329,6 +329,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_paced)");
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_beats_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_samples_say_peer)");
+    // The engine states the node whose link each sample came over: where a message names it to the
+    // program, and to an advanced subscriber, whose order of what another session stamped reads it
+    // (`wz-session-core`'s `sample-link-peer`).
+    if set("CARGO_FEATURE_LINK_PEER") || set("CARGO_FEATURE_ADVANCED") {
+        println!("cargo:rustc-cfg=wz_samples_say_peer");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_looks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_narrows)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
