@@ -43,8 +43,8 @@ pub(super) struct NodeSeat {
     /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]).
     was: Cell<Numbers>,
     holds_was: Cell<bool>,
-    /// How many of the asks the group was made last on a key apart it answered to their ends, from the first
-    /// on ([`MulticastDispatcher::apart_ended`]).
+    /// Past which of the asks the group was made last on a key apart it answered each of a part to its end,
+    /// from the first of that part on ([`MulticastDispatcher::apart_ended`]).
     apart: Cell<u16>,
     standing: Standing,
     node: MemberNode,
@@ -1289,19 +1289,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node of the tag `sender` ended its answer to the `nth` of the asks made last on a key apart, one
     /// with a chunk that begins with `@`, each of which has a datagram of its own. It answers in the order
-    /// it is asked, so an end that is not the next one shows that it missed an ask, or its answer was.
-    pub fn apart_ended(&self, sender: u64, nth: u16) {
+    /// it is asked, so an end that is not the next one shows that it missed an ask, or its answer was. What
+    /// it missed of one part is nothing to the next, which `begins` with its first.
+    pub fn apart_ended(&self, sender: u64, nth: u16, begins: bool) {
         let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
-        if let Some(seat) = seat.filter(|seat| seat.apart.get() == nth) {
-            seat.apart.set(nth.saturating_add(1));
+        if let Some(seat) = seat {
+            let past = seat.apart.get();
+            if past == nth || (begins && past < nth) {
+                seat.apart.set(nth.saturating_add(1));
+            }
         }
     }
 
-    /// Whether the node of the tag `sender` ended its answer to each of the first `many` of those: the end of
-    /// its answer to an ask made behind them is the end of theirs only then.
-    pub fn apart_answered(&self, sender: u64, many: u16) -> bool {
+    /// Whether the node of the tag `sender` ended its answer to each of `part` of those, and to none past
+    /// it: the end of its answer to the ask made behind them is the end of theirs only then.
+    pub fn apart_answered(&self, sender: u64, part: core::ops::Range<u16>) -> bool {
         let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
-        seat.is_some_and(|seat| seat.apart.get() >= many)
+        seat.is_some_and(|seat| part.is_empty() || seat.apart.get() == part.end)
     }
 
     /// The node of the tag `sender` ended an answer.
@@ -1676,8 +1680,11 @@ mod tests {
 
     /// The asks on the keys apart are answered as each was to its end, in the order they were made, by each
     /// node for itself and from the last ask of the group on: an end said twice, or behind one that is
-    /// missing, is none of the next. Turned red by ends that are counted alone
-    /// (`MulticastDispatcher::apart_ended`), or kept over an ask (`MulticastDispatcher::asked_apart`).
+    /// missing, is none of the next. Each of the two parts is answered by its own, whatever is missing of the
+    /// other, and the first no more once the second is under way. Turned red by ends that are counted alone,
+    /// by a part that goes on from the one before (`MulticastDispatcher::apart_ended`), by one read as ended
+    /// by what came behind it (`MulticastDispatcher::apart_answered`), or by ends kept over an ask
+    /// (`MulticastDispatcher::asked_apart`).
     #[test]
     fn the_asks_on_keys_apart_are_answered_as_each_ended() {
         let mut d = table::<2>();
@@ -1685,21 +1692,31 @@ mod tests {
         let _ = joins(&mut d, (ZID_B, SRC_B), None, 0, 1_000);
         let [a, b] = [d.sender_at(0), d.sender_at(1)];
         for (ends, answered) in [
-            (&[][..], false),
-            (&[0], false),
-            (&[1], false),
-            (&[0, 0], false),
-            (&[0, 1], true),
-            (&[0, 0, 1], true),
+            (&[][..], [false, false]),
+            (&[0], [false, false]),
+            (&[1], [false, false]),
+            (&[0, 0], [false, false]),
+            (&[0, 1], [true, false]),
+            (&[0, 0, 1], [true, false]),
+            (&[2, 3], [false, true]),
+            (&[0, 2, 3], [false, true]),
+            (&[1, 2, 2, 3], [false, true]),
+            (&[0, 1, 2, 3], [false, true]),
+            (&[0, 1, 3], [true, false]),
+            (&[2, 1], [false, false]),
+            (&[2, 3, 2], [false, true]),
         ] {
             d.asked_apart();
-            ends.iter().for_each(|nth| d.apart_ended(a, *nth));
-            assert_eq!(d.apart_answered(a, 2), answered, "{ends:?}");
-            assert!(!d.apart_answered(b, 2), "CONTROL: {ends:?}: another's");
+            ends.iter()
+                .for_each(|nth| d.apart_ended(a, *nth, *nth == 2));
+            let ended = |of| [0..2, 2..4].map(|part| d.apart_answered(of, part));
+            assert_eq!(ended(a), answered, "{ends:?}");
+            assert_eq!(ended(b), [false; 2], "CONTROL: {ends:?}: another's");
+            assert!(d.apart_answered(a, 4..4), "{ends:?}: none was made");
         }
         d.asked_apart();
-        assert!(!d.apart_answered(a, 2), "asked anew");
-        assert!(d.apart_answered(a, 0), "none was made");
+        assert!(!d.apart_answered(a, 2..4), "asked anew");
+        assert!(d.apart_answered(a, 0..0), "none was made");
     }
 
     /// A node met first is asked for what it declares only where it said something that no row heard: one

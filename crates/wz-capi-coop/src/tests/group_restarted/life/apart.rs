@@ -49,19 +49,20 @@ fn asked_on(world: &Hears) -> Vec<(u64, String)> {
 /// The node goes on for `ms`, and answers what it is asked but for the next `lost` of the asks on a key
 /// apart, whose datagrams the group loses: how many were made.
 fn goes_on_as_pico(world: &mut Hears, node: &mut Living, ms: u64, lost: &mut usize) -> usize {
-    goes_on_losing(world, node, ms, |_| {
-        let loses = *lost > 0;
+    goes_on_losing(world, node, ms, |_, apart| {
+        let loses = apart && *lost > 0;
         *lost -= usize::from(loses);
         loses
     })
 }
 
-/// The same, where the group loses each ask on a key apart that `loses` is true of.
+/// The same, where the group loses each ask that `loses` is true of, which is told whether it is on a key
+/// apart.
 fn goes_on_losing(
     world: &mut Hears,
     node: &mut Living,
     ms: u64,
-    mut loses: impl FnMut(Ask) -> bool,
+    mut loses: impl FnMut(Ask, bool) -> bool,
 ) -> usize {
     let mut apart = 0;
     for ms in 1..=ms {
@@ -73,11 +74,9 @@ fn goes_on_losing(
         for ask in world.takes_asked() {
             let key = on.iter().find(|on| on.0 == ask.id).map(|on| on.1.as_str());
             let of_apart = key.is_some_and(|key| key.contains('@'));
-            if of_apart {
-                apart += 1;
-                if loses(ask) {
-                    continue;
-                }
+            apart += usize::from(of_apart);
+            if loses(ask, of_apart) {
+                continue;
             }
             if ask.again {
                 continue;
@@ -199,12 +198,12 @@ fn a_subscriber_is_told_gone_by_the_asks_for_it_alone() {
         // What it says next goes unheard: the end of its subscriber, where that no longer stands.
         node.next += 1;
         let mut lost = 0;
-        goes_on_losing(&mut world, &mut node, 3 * LEASE_MS, |ask| {
-            let loses = ask.tokens != stands;
+        goes_on_losing(&mut world, &mut node, 3 * LEASE_MS, |ask, apart| {
+            let loses = apart && ask.tokens != stands;
             lost += usize::from(loses);
             loses
         });
-        assert!(lost > 2, "CONTROL: {case}: asked again, {lost}");
+        assert!(lost > 0, "CONTROL: {case}: the asks were made");
         let told = world.takes_told();
         let gone = [(Delete, key)];
         let expected: &[_] = if stands { &[] } else { &gone };

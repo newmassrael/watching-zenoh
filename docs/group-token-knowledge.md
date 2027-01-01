@@ -133,7 +133,8 @@ what it declared alive again as the member is heard (row 2).
     it declares nothing. What lies on a key with a chunk that begins with `@` is asked for on the key of
     each write filter that counts it, and what no ask was for stands until its node says so or its life is
     over. The end of the ask on `**` is the end of a part of them only where the member ended its answer to
-    each of those on a key apart too, as it is for the tokens.
+    each of those on a key apart too, as it is for the tokens. Each of the two parts ends by its own asks
+    alone: one of the tokens' that was missed holds back what is told of tokens, and nothing of the rest.
 14. **The asks of one turn leave behind a JOIN in its datagram.** A zenoh-pico that opened anew lost the
     JOINs it heard before with the keys it was told, and answers no node it heard no JOIN of.
 15. **The id of each of them says whose it is.** The group hears every answer under the id of its ask

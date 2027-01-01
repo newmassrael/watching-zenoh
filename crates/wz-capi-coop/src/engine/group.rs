@@ -8037,8 +8037,8 @@ impl<
     /// The node of the tag `sender` ended an answer to the Interest `id`: what the member table reads of it
     /// (`AnswerEnd`), `None` where it was no ask of the last, or is no end of a part of it. The asks for the
     /// tokens on a key apart and the one on every other are one part, and so are those for the rest: each
-    /// ends with the last of its own where the node ended its answer to each of them and to those of the
-    /// part before. Under the session's lock, which `held` proves.
+    /// ends with the last of its own where the node ended its answer to each of them, whatever it ended of
+    /// the other. Under the session's lock, which `held` proves.
     pub(super) fn answer_ended(&self, held: Hold<'_>, sender: u64, id: u64) -> Option<AnswerEnd> {
         let end = AnswerEnd {
             ours: true,
@@ -8048,26 +8048,27 @@ impl<
             held: false,
         };
         let apart = self.cells().asked_apart.at(held).get();
-        let (many, end) = match self.own_ask(held, id)? {
+        let (part, end) = match self.own_ask(held, id)? {
             OwnAsk::Rest { alone } => {
                 let end = AnswerEnd {
                     rest: true,
                     alone,
                     ..end
                 };
-                (apart.many, end)
+                (apart.tokens..apart.many, end)
             }
             #[cfg(feature = "liveliness")]
             OwnAsk::Again => return Some(AnswerEnd { again: true, ..end }),
             #[cfg(feature = "liveliness")]
-            OwnAsk::EveryToken => (apart.tokens, end),
+            OwnAsk::EveryToken => (0..apart.tokens, end),
             OwnAsk::Apart(nth) => {
-                self.member_table()?.apart_ended(sender, nth);
+                let begins = nth == apart.tokens;
+                self.member_table()?.apart_ended(sender, nth, begins);
                 return None;
             }
         };
         let table = self.member_table()?;
-        table.apart_answered(sender, many).then_some(end)
+        table.apart_answered(sender, part).then_some(end)
     }
 
     /// The node of the tag `sender` ended an answer to the Interest `id`: where the last ask was for the keys
