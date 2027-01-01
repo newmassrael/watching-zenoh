@@ -7272,16 +7272,8 @@ mod tests {
         #[cfg(feature = "multicast-send-hold")]
         use crate::session_drive::CloseTurn;
 
-        /// When a link told the time `told_us` offers what its socket refused again: as the socket has
-        /// room, which its reader waits for, or at the tick in a build whose links say nothing of what
-        /// they owe.
-        fn refused_due(told_us: u64) -> Option<u64> {
-            Some(if cfg!(feature = "keeps-rest") {
-                wz_session_core::due_word::NO_DUE
-            } else {
-                told_us + u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000
-            })
-        }
+        /// The due of a frame the link's socket refused: none, as its reader waits for the room.
+        const REFUSED_DUE: Option<u64> = Some(wz_session_core::due_word::NO_DUE);
 
         /// The header of a transport Fragment (its message id), and of a Frame.
         const FRAGMENT: u8 = 0x06;
@@ -7603,7 +7595,7 @@ mod tests {
             link.looped().refusing.set(Some(Refused::Full));
             link.pace_to(11_000);
             assert_eq!(tags(&link), [1], "CONTROL: the socket is full at the due");
-            assert_eq!(link.paced_due_us(), refused_due(11_000));
+            assert_eq!(link.paced_due_us(), REFUSED_DUE);
             assert_eq!(
                 link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 0 }),
                 RoomAnswer::at_once(LinkRoom::Congested)
@@ -7695,10 +7687,10 @@ mod tests {
             let link = holding::<P>();
             assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
             assert!(tags(&link).is_empty());
-            assert_eq!(link.paced_due_us(), refused_due(10_000));
+            assert_eq!(link.paced_due_us(), REFUSED_DUE);
             link.pace_to(10_000 + tick_us);
             assert!(tags(&link).is_empty(), "the socket is full still");
-            assert_eq!(link.paced_due_us(), refused_due(10_000 + tick_us));
+            assert_eq!(link.paced_due_us(), REFUSED_DUE);
             link.looped().refusing.set(None);
             link.pace_to(10_000 + 2 * tick_us);
             assert_eq!(tags(&link), [1]);

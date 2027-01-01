@@ -274,13 +274,6 @@ impl DatagramPeer {
         waits
     }
 
-    /// Whether the link sends to a group, whose session asks the group's stack for the room of all it
-    /// owes and is told of the room of what the link keeps with it.
-    #[cfg(all(wz_group_links, feature = "fragment-pacing"))]
-    pub(super) fn sends_to_a_group(&self) -> bool {
-        self.sends == SendsTo::Group
-    }
-
     /// Whether the session's send place keeps a batch the socket has no room for, and offers it
     /// again (`SESSION_KEEPS_REFUSED`).
     #[cfg(feature = "keeps-rest")]

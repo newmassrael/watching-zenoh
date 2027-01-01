@@ -28,7 +28,6 @@ use super::{DatagramPeer, StreamFlow, SERVICE_WAIT_US};
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::erased_socket::PlacedSockets;
 use crate::link_storage::Unwritten;
-use crate::udp_link::SERVICE_WAIT_MS;
 
 /// How many frames a link that paces its fragments keeps at once, at most: as many as its ring
 /// holds records, each kept frame lying in the record it was lent, so the ring is the writer's
@@ -219,24 +218,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`): one the socket had no
-    /// room for is offered again at no time (`NO_DUE`) where the link's reader waits for that room: of a
-    /// link that says it owes its stack a write until the socket has some (`Self::owes_refused`), and of
-    /// a group's (`DatagramPeer::sends_to_a_group`). A build whose links say nothing of what they owe
-    /// offers it at the tick a link is served by.
+    /// room for is due at no time, as the link's reader waits for that room (`Self::owes_refused`).
     pub(crate) fn paced_due_us(&self) -> Option<u64> {
         let peer = self.datagram()?;
         let first = peer.paced.front()?;
         let told_us = peer.paced.told_us.get();
         if peer.paced.refused() {
-            const TICK_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
-            let by_room = cfg!(feature = "keeps-rest");
-            #[cfg(wz_group_links)]
-            let by_room = by_room || peer.sends_to_a_group();
-            return Some(if by_room {
-                wz_session_core::due_word::NO_DUE
-            } else {
-                told_us.saturating_add(TICK_US)
-            });
+            return Some(wz_session_core::due_word::NO_DUE);
         }
         let wait_us = peer.paced.pacer.get().map_or(0, |mut pacer| {
             pacer.wait_before(&self.kept_head(first), told_us)
@@ -328,7 +316,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Whether the link keeps a frame its socket had no room for, which it owes its stack until the
     /// socket has some. Apart from what its session keeps (`TxHold::note_for_room`): each says and
     /// takes back its own.
-    #[cfg(feature = "keeps-rest")]
     pub(super) fn owes_refused(&self) -> bool {
         self.datagram().is_some_and(|peer| peer.paced.refused())
     }
