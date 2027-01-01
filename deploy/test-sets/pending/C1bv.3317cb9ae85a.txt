@@ -1,0 +1,25 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::a_record_is_read_as_far_as_the_library_knows_it" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::a_record_that_cannot_be_served_is_left_out_and_said" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::a_refused_configuration_says_why_and_closes_nothing" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::a_text_with_a_nul_inside_crosses_whole" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::a_volume_is_closed_once_after_the_last_of_its_stores" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::a_volume_states_itself_or_what_it_promises" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::the_volumes_own_files_confirm_the_host_called_through_the_table" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::two_volumes_of_one_library_keep_their_own_roots" = ""
+"C1bv host :: wz-storage-volumes|src/lib.rs|dynamic_volume::tests::what_a_volume_states_is_read_before_it_is_handed_on" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::a_configuration_with_a_nul_inside_arrives_whole" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::a_file_with_no_entry_is_told_by_its_path_and_symbol" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::a_level_the_host_does_not_know_is_an_info" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::a_library_that_does_not_fit_is_refused_before_its_table_is_read" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::a_null_instance_is_ended_as_any_other_is" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::a_refusal_carries_the_librarys_reasons_and_ends_nothing" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::an_instance_is_ended_once_when_it_is_dropped" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::every_answer_but_ok_refuses" = ""
+"C1bv library-host :: wz-library-host|src/lib.rs|tests::what_a_library_says_is_kept_as_it_said_it" = ""
+"C1bv volume-abi-tests :: wz-volume-abi|src/lib.rs|tests::a_field_a_host_needs_is_named_when_it_is_none" = ""
+"C1bv volume-abi-tests :: wz-volume-abi|src/lib.rs|tests::a_library_of_before_the_first_shape_is_refused_by_its_size" = ""
