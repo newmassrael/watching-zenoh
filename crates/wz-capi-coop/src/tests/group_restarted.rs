@@ -17,6 +17,8 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, GROUP};
+#[cfg(feature = "liveliness-get")]
+use super::group_wire::asks_what_stands;
 #[cfg(all(
     feature = "connectivity",
     feature = "filter-listeners",
@@ -1145,7 +1147,8 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
                     Some(NetworkMessage::Interest(interest)) => {
                         let of_group =
                             wz_session_core::multicast_dispatch::group_asker(interest.interest_id);
-                        if of_group.is_none() {
+                        // A build that answers no Interest makes its own ask by an id like the get's.
+                        if of_group.is_none() && !asks_what_stands(&interest) {
                             asks.push((interest.interest_id, joins));
                         }
                     }
