@@ -66,7 +66,17 @@ const CHANGES_RING: u32 = u32::MAX >> 1;
 impl HeldLife {
     /// One more change of the life was heard.
     pub(crate) fn changed(self) -> Self {
-        let changes = self.changes.wrapping_add(1) & CHANGES_RING;
+        self.counts(1)
+    }
+
+    /// An ask by a number of its sender's own was heard: the key declared under it just before and taken
+    /// back just behind is the ask's, and no change of the life, but each of the two is heard as one.
+    pub(crate) fn asked(self) -> Self {
+        self.counts(2_u32.wrapping_neg())
+    }
+
+    fn counts(self, more: u32) -> Self {
+        let changes = self.changes.wrapping_add(more) & CHANGES_RING;
         if self.number == 0 {
             self
         } else {

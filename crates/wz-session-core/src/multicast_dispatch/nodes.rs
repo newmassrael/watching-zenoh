@@ -1170,6 +1170,31 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// The life held of the node of the tag `sender`, with what was counted of it.
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn life_of(&self, sender: u64) -> Option<crate::member_life::HeldLife> {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home))?;
+        Some(seat.node.life.get())
+    }
+
+    /// Hold that of it again: what was read since is of the count its last JOIN stated.
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn holds_life(&self, sender: u64, life: crate::member_life::HeldLife) {
+        if let Some(seat) = self.home_tagged(sender).and_then(|home| self.seat(home)) {
+            seat.node.life.set(life);
+        }
+    }
+
+    /// The node of the tag `sender` asked its group by a number of its own, which it declares and takes
+    /// back around the ask in one frame (`crate::interest_build::asks_by_own_number`): its JOINs count
+    /// neither, so neither is counted here.
+    pub fn ask_heard(&self, sender: u64) {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
+        if let Some(seat) = seat {
+            seat.node.life.set(seat.node.life.get().asked());
+        }
+    }
+
     /// The session heeds the tokens of its group from now on, or those of more keys, `stand` where it
     /// asked the group for those that stand there: what that has it do of the first node past seat `from`,
     /// and the seat to go on from. `None` past the last.

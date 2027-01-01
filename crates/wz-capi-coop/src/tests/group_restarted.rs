@@ -300,7 +300,7 @@ fn runs(run: Run) -> Told {
             continue;
         }
         for ask in asked.into_iter().filter(|ask| run.reads || !ask.again) {
-            if let Some(said) = says(next, ask.named()).filter(|_| ask.tokens) {
+            if let Some(said) = says(next, Some(ask.id)).filter(|_| ask.tokens) {
                 hand_in_from(&network, 1, new_at, &said);
                 next += 1;
             }
@@ -705,7 +705,7 @@ impl Hears {
             }
             for ask in asked {
                 if let Some(held) = node.holds.filter(|_| ask.tokens) {
-                    self.hears(node, &token(node.next, held, ask.named()));
+                    self.hears(node, &token(node.next, held, Some(ask.id)));
                     node.next += 1;
                 }
                 self.hears(node, &ends(node.next, ask.id));
@@ -848,7 +848,7 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
                     for ask in &asked {
                         let of = ask.tokens == (kind == Kind::Token);
                         for &held in held.iter().filter(|_| of) {
-                            world.hears(node, &says(node.next, kind, held, ask.named()));
+                            world.hears(node, &says(node.next, kind, held, Some(ask.id)));
                             node.next += 1;
                         }
                         world.hears(node, &ends(node.next, ask.id));
@@ -1168,7 +1168,7 @@ fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
                 world.hears(list, &ends(list.next, ask.id));
                 list.next += 1;
                 for &held in holds.iter().filter(|_| ask.tokens) {
-                    world.hears(node, &token(node.next, held, ask.named()));
+                    world.hears(node, &token(node.next, held, Some(ask.id)));
                     node.next += 1;
                 }
                 world.hears(node, &ends(node.next, ask.id));
@@ -1299,7 +1299,7 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
                 for (_, shown, node) in stand.iter_mut() {
                     let held = (node.holds).filter(|_| ask.tokens && *shown == Shown::Tokens);
                     if let Some(held) = held {
-                        world.hears(node, &token(node.next, held, ask.named()));
+                        world.hears(node, &token(node.next, held, Some(ask.id)));
                         node.next += 1;
                     }
                     if *shown != Shown::Nothing {
@@ -1819,7 +1819,7 @@ mod at_addresses {
             for ask in world.takes_asked() {
                 let of_kind = ask.tokens == (kind == Kind::Token);
                 if let Some(held) = node.holds.filter(|_| of_kind) {
-                    sends(world, node, |sn| says(sn, kind, held, ask.named()));
+                    sends(world, node, |sn| says(sn, kind, held, Some(ask.id)));
                 }
                 sends(world, node, |sn| ends(sn, ask.id));
                 answered += 1;

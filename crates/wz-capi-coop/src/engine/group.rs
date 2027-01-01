@@ -7635,6 +7635,14 @@ impl<
         }
     }
 
+    /// The same node asked its group by a number of its own (`MulticastDispatcher::ask_heard`). Under the
+    /// session's lock.
+    pub(super) fn ask_heard(&self, sender: u64) {
+        if let Some(table) = self.member_table() {
+            table.ask_heard(sender);
+        }
+    }
+
     fn asks_table(&self, ask: impl FnOnce(&MemberTable) -> NodeDuties) -> NodeDuties {
         self.member_table().map_or(NodeDuties::NONE, ask)
     }

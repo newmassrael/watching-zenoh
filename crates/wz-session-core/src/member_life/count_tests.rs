@@ -46,7 +46,8 @@ fn met_at(changes: u32) -> HeldLife {
 /// Across each place a count goes round, of the 31 bits held and of the 32 stated: a word heard is no
 /// word missed, one lost is, once, and a JOIN that comes late from before the turn says nothing.
 /// Turned red by a count compared at the width it is stated at (`HeldLife::after`,
-/// `HeldLife::changed`), by one of the two alone, or by a lesser count read as one missed.
+/// `HeldLife::changed`), by one of the two alone, by a lesser count read as one missed, or by an ask of
+/// the node's own that leaves a word counted (`HeldLife::asked`).
 #[test]
 fn the_words_of_a_life_are_counted_on_where_the_count_goes_round() {
     use MemberLife::{Same, SameMissed};
@@ -62,6 +63,9 @@ fn the_words_of_a_life_are_counted_on_where_the_count_goes_round() {
                 assert_eq!(joins(states(count), held), (SameMissed, heard), "{case}");
                 let late = states(count.wrapping_sub(1));
                 assert_eq!(joins(late, heard), (Same, heard), "late, {case}");
+                // Its key declared, the ask, and the key taken back.
+                let asked = heard.changed().asked().changed();
+                assert_eq!(asked, heard, "an ask of the node's is none, {case}");
                 held = heard;
             }
         }

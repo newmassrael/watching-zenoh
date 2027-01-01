@@ -1012,12 +1012,18 @@ fn hand_unmet<M, F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     let (Some(row), Some(mut unmet)) = (row, chains.unmet(false)) else {
         return;
     };
+    let sender = dispatcher.get(held.hold()).sender_at(row);
+    let life = dispatcher.get(held.hold()).life_of(sender);
     let node = crate::unmet::UnmetFrame::node(src);
     {
         let mut kept = unmet.of(&node, now_ms);
         loop {
             let mut held = Held::of(&mut *on_event);
             let Some((frame, records)) = kept.next() else {
+                // The JOIN counted each of those words, which were said ahead of it.
+                if let Some(life) = life {
+                    dispatcher.get(held.hold()).holds_life(sender, life);
+                }
                 held.came_after(crate::wire_id::EntityId::MAX);
                 break;
             };

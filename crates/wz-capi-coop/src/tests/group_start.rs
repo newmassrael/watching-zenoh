@@ -26,8 +26,6 @@ use wz_session_core::wire_id::EntityId;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-#[cfg(feature = "interest-answer")]
-use super::group_wire::Ask;
 use super::group_wire::{
     asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
 };
@@ -167,15 +165,6 @@ fn asks_of(network: &Network, member: u8) -> usize {
 /// How many times `member` asked the group for any of what its members declared and hold.
 fn asks_that_stand_of(network: &Network, member: u8) -> usize {
     asks_like(network, member, |asked| asked.c())
-}
-
-/// How many times `member` asked the group's members to say their tokens again, which each does naming
-/// no ask.
-#[cfg(feature = "interest-answer")]
-fn asks_again_of(network: &Network, member: u8) -> usize {
-    asks_like(network, member, |asked| {
-        Ask::of(asked).is_some_and(|ask| ask.again)
-    })
 }
 
 /// How many of the Interests `member` sent the group are `like` so.
@@ -456,6 +445,10 @@ struct Carried {
     /// The asks, each of up to three Interests in one datagram (`docs/group-token-knowledge.md`, rules
     /// 2 and 5), and the Interests that end one.
     asks: usize,
+    /// The Interests in them.
+    asked: usize,
+    /// The asks made once the members stood for a while, all they declare declared.
+    asks_late: usize,
     ends: usize,
     /// The declarations, and the ends of answers.
     declares: usize,
@@ -548,6 +541,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     members.extend((first + 1..=count).map(opens));
     let value_of = |member: u8| format!("demo/value/{member}");
     turns.for_ms(crowd.stands_ms);
+    let stood = network.datagrams.lock().unwrap().len();
     for (session, member) in members.iter().zip(1..) {
         session
             .publish_on_wire_all(
@@ -563,7 +557,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
         dropped: network.dropped.load(Ordering::SeqCst),
         ..Carried::default()
     };
-    for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
+    for (nth, (_, datagram)) in (network.datagrams.lock().unwrap().iter().enumerate()).skip(since) {
         carried.datagrams += 1;
         let mut asks = 0;
         walk_datagram(datagram, |message| {
@@ -580,7 +574,11 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
             *of += 1;
         });
         carried.asks += usize::from(asks != 0);
+        carried.asked += asks;
+        carried.asks_late += usize::from(asks != 0 && nth >= stood);
     }
+    let wrong = miscounts(&network.datagrams.lock().unwrap());
+    assert!(wrong.is_empty(), "{crowd:?}: {wrong:#?}");
     let heard = heard.lock().unwrap();
     for by in 1..=count {
         for of in (1..=count).filter(|of| *of != by) {
@@ -595,20 +593,68 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     carried
 }
 
+/// Where a JOIN of `datagrams` states another count than its member said words of by then that change
+/// what it declares, the key of an ask of its own none of them (`docs/group-token-knowledge.md`, rule 10):
+/// the member, the count stated and the words said, with those since its JOIN before.
+#[cfg(all(feature = "interest-answer", feature = "push"))]
+fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
+    use wz_session_core::interest_build::interest_body;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+    let mut wrong = Vec::new();
+    let mut of: std::collections::HashMap<u8, (u32, Vec<String>)> =
+        std::collections::HashMap::new();
+    for (member, datagram) in datagrams {
+        let (said, since) = of.entry(*member).or_default();
+        if let Some((join, _)) = wz_session_core::join_decode::read_join(datagram) {
+            let life = wz_session_core::multicast_join::join_life(&join).expect("its life");
+            if life.changes != *said {
+                wrong.push(format!(
+                    "{member} states {} and said {said}: {since:?}",
+                    life.changes
+                ));
+                *said = life.changes;
+            }
+            since.clear();
+        }
+        walk_datagram(datagram, |message| match message {
+            Some(NetworkMessage::Declare(declare)) => {
+                if declare.interest_id.as_option().is_none() {
+                    *said = said.wrapping_add(1);
+                    since.push(format!("{:.60}", format!("{:?}", declare.body)));
+                }
+            }
+            Some(NetworkMessage::Interest(asked)) => {
+                let body =
+                    interest_body(&asked.header_c_or_f).filter(|body| body.to() && asked.c());
+                let key = body.and_then(|body| body.keyexpr.as_option());
+                let key = key.map(|key| id_and_suffix(&key.body));
+                if matches!(key, Some((number, None)) if number != 0) {
+                    // Its number, said just ahead of it and taken back just behind.
+                    *said = said.wrapping_sub(2);
+                    since.push("asks".to_owned());
+                }
+            }
+            _ => {}
+        });
+    }
+    wrong
+}
+
 /// A group carries no more, as its members come and each puts once, than twice what one carried whose
 /// members asked it once each and no more, and no socket of the size a host gives overflows: one
-/// member asks for all that want what stands and each answers all that ask meanwhile together.
+/// ask of a member's is for all it misses, and each answers all that ask meanwhile together.
 /// Every token and value is heard; where datagrams are lost, every token still, and the asks for what
-/// they bore go with the number of the members: which are lost is drawn, so the seeds are held to it
-/// by their mean ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members'
-/// own values. Turned red by a member that takes no other's ask as its own
-/// (`group_member.scxml`), by an answer to each ask (`GroupNotes::keep_asked`), or by
-/// an asker that answers ahead of its last ask (`Groups::ask_returned`), which the others read as
-/// one that lost its end. Run under each seed of `SEEDS`.
+/// they bore go with the number of the members, each of which asks for itself, as an answer to another's
+/// ask is nothing to it (`docs/group-token-knowledge.md`, row 9), and end with the last of row 10. The
+/// CONTROL is the members' own values. Turned red by a word of an answer counted as a change (`WrittenDeclaration::is_change`),
+/// as each one lost is asked for again, by the key of an ask counted as one
+/// (`MulticastDispatcher::ask_heard`), which hides a token lost, by an answer to each ask
+/// (`GroupNotes::keep_asked`), or by an asker that answers ahead of its last ask
+/// (`Groups::ask_returned`), which the others read as one that lost its end. Run under each seed of
+/// `SEEDS`.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
-    let lossy = std::cell::RefCell::new(Vec::new());
     each_seed(|seed| {
         for count in [2, 10, 20] {
             for comes in [Comes::Together, Comes::Apart, Comes::Late, Comes::Returned] {
@@ -619,41 +665,11 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
                         stands_ms: if loses == 0 { 3_000 } else { 8_500 },
                         ..Crowd::of(count, comes)
                     };
-                    let carried = carried(seed, crowd);
-                    holds(crowd, &carried);
-                    if loses != 0 {
-                        lossy.borrow_mut().push((crowd, carried));
-                    }
+                    holds(crowd, &carried(seed, crowd));
                 }
             }
         }
     });
-    hold_on_the_mean(&lossy.into_inner());
-}
-
-/// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
-/// carried by their mean no more than four asks a member: the one of its subscriber, its first of the
-/// group, and two for what was lost.
-#[cfg(all(feature = "interest-answer", feature = "push"))]
-fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
-    let seeds = wz_host_test_support::seeds::run_seeds().len();
-    let scenes = lossy.len() / seeds;
-    assert_eq!((scenes, lossy.len() % seeds), (12, 0), "CONTROL: a scene");
-    for (nth, (crowd, _)) in lossy[..scenes].iter().enumerate() {
-        let mean = |of: fn(&Carried) -> usize| {
-            let each = lossy[nth..].iter().step_by(scenes);
-            each.map(|(_, carried)| of(carried)).sum::<usize>() / seeds
-        };
-        let (asks, datagrams) = (mean(|of| of.asks), mean(|of| of.datagrams));
-        let most = match crowd.count {
-            0..=2 => 45,
-            3..=10 => 620,
-            _ => 2_100,
-        };
-        let said = format!("{crowd:?}: a mean of {asks} asks in {datagrams} datagrams");
-        assert!(asks <= 4 * usize::from(crowd.count), "{said}");
-        assert!(datagrams <= most, "{said}");
-    }
 }
 
 /// [`what_a_group_carries_as_its_members_come_goes_with_their_number`] of as many members as the
@@ -700,22 +716,29 @@ fn what_a_crowd_carries_ends_once_its_members_know_each_other() {
 fn holds(crowd: Crowd, carried: &Carried) {
     let members = usize::from(crowd.count);
     let lossless = crowd.loses == 0;
-    // Twice what members of one subscriber each carried in 17 s before any asked again, and twice
-    // what they did with a sign of life each second, which leaves room for what is lost.
+    // Twice what members of one subscriber each carried in 17 s before any asked again. Where datagrams
+    // are lost, the JOINs, what each says of itself (its subscriber, its token and its value), the asks,
+    // and for each Interest of those, as one datagram carries several, an answer of every other member.
+    let answers = carried.asked * (members - 1);
     let most = match (crowd.count, lossless) {
+        (_, false) => carried.joins + 3 * members + carried.asks + answers,
         (0..=2, _) => 60,
-        (3..=10, true) => 360,
-        (3..=10, false) => 908,
-        (11..=20, true) => 1_120,
-        (11..=20, false) => 2_900,
+        (3..=10, _) => 360,
+        (11..=20, _) => 1_120,
         (21..=33, _) => 2_706,
         _ => usize::MAX,
     };
     assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
-    // One that loses the answers asks on by the lease, whichever the number of the members; where
-    // datagrams are lost, one seed is held here and their mean by `hold_on_the_mean`.
-    let asks = if lossless { 3 * members } else { 7 * members };
+    // One that loses the answers asks on by the lease, whichever the number of the members: beside those
+    // of its two subscribers the four of row 10, each of the two times a loss may show.
+    // What a full socket drops is lost as what the network loses is.
+    let whole = lossless && carried.dropped == 0;
+    let asks = if whole { 3 * members } else { 10 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
+    // Nothing is declared once they stand, so no ask may be of a new hole: what is left is the last of
+    // row 10, nine eighths of a lease past the first, and none where nothing was lost.
+    let late = if whole { 0 } else { members };
+    assert!(carried.asks_late <= late, "{crowd:?}: {carried:?}");
     // A value lost is told by nothing.
     let unheard = if lossless { carried.unheard.1 } else { 0 };
     let unheard = (carried.unheard.0, unheard);
@@ -1956,7 +1979,7 @@ fn a_return_beside_a_node_that_listens_is_asked_for_in_the_form_that_ends_none()
 /// as it goes on in its life, and once. A session whose own link went and came within the leases let go
 /// of nobody: it asks the same and tells nothing. The
 /// CONTROLs are the token told alive and gone, and the ask for the rest as the first is met again.
-/// Turned red by an ask held back for the other (`MulticastDispatcher::asks_tokens_again`), or by a token
+/// Turned red by an ask held back for the other (`MulticastDispatcher::takes_ask`), or by a token
 /// that waits for an answer. Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_for_it() {
@@ -2077,9 +2100,10 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
 }
 
 /// A session says the tokens it holds twice more of itself each time it joins its group again, the
-/// second time behind a later beacon, beside once for each ask to say them again: a member that let it go meanwhile is told them there again, once,
-/// and asks for none; one that held it, at
-/// the address it had or another, tells its subscriber nothing, which heard them already. It says one
+/// second time behind a later beacon, and what it says in answer to an ask names it
+/// (`docs/group-token-knowledge.md`, rule 5): a member that let it go meanwhile is told them there
+/// again, once, and asks for none; one that held it, at the address it had or another, tells its
+/// subscriber nothing, which heard them already. It says one
 /// declared once it joined no second time. The CONTROLs are its joins, and the token told gone where it
 /// was away past its lease. Turned red by a join that says none (`GroupTx::say_tokens`), by one that
 /// says them where it holds none yet (`Groups::ask_group`), or by a token held that is news again
@@ -2141,8 +2165,7 @@ fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
                 _ => &[],
             };
             assert_eq!(*told.lock().unwrap(), expected, "{case}");
-            let again = asks_again_of(&network, 1);
-            assert_eq!(said(&network, 2), 3 + again, "twice more, {case}");
+            assert_eq!(said(&network, 2), 3, "twice more, {case}");
             assert_eq!(standing_tokens_asks(&network), asks, "asked for, {case}");
             for session in &members {
                 SessionDrive::close(&**session);
@@ -2281,8 +2304,8 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
 /// it said its tokens first is said no more and stays told gone, and one it declared since is told there
 /// once. The CONTROL is the token it held throughout, said as it was declared and once each time, and
 /// told once. Turned red by a second time that says what the first did
-/// (`GroupNotes::say_tokens_owed`). Its watcher's asks to say them again, each answered once beside, are
-/// counted apart, all made before the second time. Run under each seed of `SEEDS`.
+/// (`GroupNotes::say_tokens_owed`), or by an answer to its watcher's asks that names none
+/// (`docs/group-token-knowledge.md`, rule 5). Run under each seed of `SEEDS`.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_node_says_again_the_tokens_it_holds_then() {
@@ -2317,13 +2340,11 @@ fn a_node_says_again_the_tokens_it_holds_then() {
                 network.cut(2);
             }
             turns.for_ms(JOIN_MS / 2);
-            let again = asks_again_of(&network, 1);
-            assert_eq!(said(), [2 + again, 2 + again, 0], "the first time, {case}");
+            assert_eq!(said(), [2, 2, 0], "the first time, {case}");
             members[1].undeclare_entity(back.id);
             says(&members[1], SINCE);
             turns.for_ms(12 * JOIN_MS);
-            assert_eq!(asks_again_of(&network, 1), again, "CONTROL: {case}");
-            assert_eq!(said(), [3 + again, 2 + again, 2], "{case}");
+            assert_eq!(said(), [3, 2, 2], "{case}");
             let told = told.each_ref().map(|told| told.lock().unwrap().clone());
             assert_eq!(told, [vec![true], vec![true, false], vec![true]], "{case}");
             for session in &members {
