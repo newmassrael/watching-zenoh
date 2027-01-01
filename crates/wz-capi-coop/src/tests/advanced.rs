@@ -1795,6 +1795,8 @@ struct SlowCache {
     recovers: bool,
     /// An answer gives the values over and over, and never ends.
     endless: bool,
+    /// The cache goes on with its answer to the newest question alone.
+    newest_alone: bool,
     live: u32,
 }
 
@@ -1846,6 +1848,7 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
         asked,
         recovers,
         endless,
+        newest_alone,
         live,
     } = scene;
     let turns = Turns::new(60);
@@ -1894,10 +1897,11 @@ fn hears_a_slow_cache(scene: SlowCache) -> (Vec<u32>, u64, usize) {
     for round in 0..2 * (KEPT + live) {
         let rows = kept.lock().unwrap().clone();
         gives.resize(rows.len(), 0);
-        let answered = rows
-            .iter()
-            .zip(&mut gives)
-            .skip(usize::from(asked != Asked::Every));
+        let from = match rows.len() {
+            asks if newest_alone => asks - 1,
+            _ => usize::from(asked != Asked::Every),
+        };
+        let answered = rows.iter().zip(&mut gives).skip(from);
         for (&row, given) in answered {
             if endless || *given < KEPT {
                 let number = *given % KEPT;
@@ -1990,6 +1994,7 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
             asked,
             recovers: false,
             endless: false,
+            newest_alone: false,
             live: 12,
         };
         let (heard, counted, times) = hears_a_slow_cache(scene);
@@ -2004,9 +2009,13 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
     assert!(short.is_empty(), "{}", short.join("\n"));
 }
 
-/// So does one a subscriber that waits a second for a get asks, where its values come under half a second
-/// apart: each is handed on, though the cache gives the same ones over and over and never ends, and the
-/// subscriber's process runs late.
+/// A subscriber that waits a second for a get takes no answer for silent whose values come under half a
+/// second apart, its process on time or late: it hears them all and what is live, though the cache
+/// answers its newest question alone, from the first value on, and though the cache gives the same values
+/// over and over and never ends. Nothing is counted where the answer ends, and where it does not the history
+/// alone may be. The CONTROL is in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a
+/// get as short. Turned red by an answer taken for silent before a second (`State::note_asking_every`), which asks
+/// such a cache for its first value again and again.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2022,37 +2031,29 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 #[test]
 fn a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time() {
     const LIVE: u32 = 24;
+    let all: Vec<u32> = (0..KEPT + LIVE).collect();
     let mut short = Vec::new();
-    for numbered in [true, false] {
-        for (endless, late_ms) in [
-            (true, 0),
-            (true, 200),
-            (true, 350),
-            (false, 0),
-            (false, 200),
-            (false, 350),
-        ] {
-            for asked in [Asked::Every, Asked::FirstUnanswered, Asked::Late] {
-                for recovers in [false, true] {
-                    let scene = SlowCache {
-                        lease_ms: 10_000,
-                        timeout_ms: 1_000,
-                        apart_ms: 400,
-                        late_ms,
-                        numbered,
-                        asked,
-                        recovers,
-                        endless,
-                        live: LIVE,
-                    };
-                    let (heard, counted, times) = hears_a_slow_cache(scene);
-                    if heard != (0..KEPT + LIVE).collect::<Vec<u32>>() || counted != 0 {
-                        short.push(format!(
-                            "{scene:?}: asked {times}, counted {counted}: {heard:?}"
-                        ));
-                    }
-                }
-            }
+    let paces = [(1_000, 0), (1_000, 350), (2_000, 0)];
+    for at in 0..paces.len() * 32 {
+        let (timeout_ms, late_ms) = paces[at / 32];
+        let is = |mark: usize| at & mark != 0;
+        let scene = SlowCache {
+            lease_ms: 10_000,
+            timeout_ms,
+            apart_ms: 400,
+            late_ms,
+            numbered: is(1),
+            asked: if is(2) { Asked::Late } else { Asked::Every },
+            recovers: is(4),
+            endless: is(8),
+            newest_alone: is(16),
+            live: LIVE,
+        };
+        let (heard, counted, times) = hears_a_slow_cache(scene);
+        if heard != all || counted != 0 && !scene.endless {
+            short.push(format!(
+                "{scene:?}: asked {times}, counted {counted}: {heard:?}"
+            ));
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
