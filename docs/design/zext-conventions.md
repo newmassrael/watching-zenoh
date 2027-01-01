@@ -734,9 +734,11 @@ size. A typed integer has the same size on every compiler.
 
 **Rule.** A length of time a program states is `uint32_t` milliseconds, named
 `_ms`. An instant on a clock, and a length of time the library measured, is
-`uint64_t`. A count that only grows is `uint64_t`. The number of things a
-program states a cap of, which a table of the library holds, has the width of
-that table's index. A number of bytes or elements in memory is `size_t`.
+`uint64_t`. A count that only grows is `uint64_t`; one told for a span, since
+the last report or in a row, or of a session's own tries, is `uint32_t` and
+stops at its highest where it can reach it. The number of things a program
+states a cap of, which a table of the library holds, has the width of that
+table's index. A number of bytes or elements in memory is `size_t`.
 
 **Rationale.** 32 bits of milliseconds are 49 days, past any time a program
 states, and a `size_t` there would give a struct a different cap on each target.

@@ -38,8 +38,9 @@ use crate::config::{stating, ConfigState};
 use crate::link_sets::{restriction_of, zext_link_set_t};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
 
-/// How many sets a table numbers, as `links.h` states it; 0 names none.
-pub(crate) const MOST_SETS: usize = u8::MAX as usize;
+/// How many sets a table numbers, as `links.h` states it: every number an entity's row holds
+/// (`zext_key_set_entity_t::link_set`) but 0, which names none.
+pub(crate) const MOST_SETS: usize = u16::MAX as usize;
 
 /// A set a config's document states (`zext/link-sets`): the slots it names, one bit each, as a
 /// set the program lends names them. The reader holds it to name at least one.
@@ -348,9 +349,9 @@ pub(crate) mod tests {
 
     /// The door keeps the sets it is handed, a count of 0 takes them back, and each refusal keeps
     /// the table the config held: a NULL config or one of no handle, NULL sets with a count, a set
-    /// of no slot and a count past the numbers a byte holds. Turned red by a door that judges no
-    /// set, takes more sets than a number names, keeps a refused table, or clears none for a count
-    /// of 0.
+    /// of no slot and a count past the numbers an entity's row holds, whose last names a set.
+    /// Turned red by a door that judges no set, takes more sets than a number names or fewer, keeps
+    /// a refused table, or clears none for a count of 0.
     #[test]
     fn the_door_keeps_judged_sets_and_refuses_each_fault_by_its_code() {
         let mut state = ConfigState::default();
@@ -370,7 +371,7 @@ pub(crate) mod tests {
         );
         let kept = state.link_sets.clone();
         let no_slot = [slots(1), slots(0)];
-        let too_many = [slots(1); MOST_SETS + 1];
+        let too_many = vec![slots(1); usize::from(u16::MAX) + 1];
         let refusals: [(*const zext_link_set_t, usize, ZResult); 3] = [
             (core::ptr::null(), 1, Z_ERR_NULL),
             (no_slot.as_ptr(), no_slot.len(), Z_EINVAL),
@@ -391,6 +392,7 @@ pub(crate) mod tests {
             unsafe { zext_config_set_link_sets(&mut config, too_many.as_ptr(), MOST_SETS) },
             Z_OK
         );
+        assert_eq!(state.link_sets.set(u16::MAX), Some(only(&[0])));
         // SAFETY: a null config is refused before anything is read.
         assert_eq!(
             unsafe { zext_config_set_link_sets(core::ptr::null_mut(), good.as_ptr(), 2) },

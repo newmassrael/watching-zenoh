@@ -362,8 +362,9 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
  * program's memory while the config or a session opened from it stands (a
  * static const array). A count of 0 takes the table back; a second call
  * replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config or a NULL sets
- * with a count; Z_EINVAL for a set that names no slot and for more than 255
- * sets. A refused call leaves the config as it was. z_open refuses with
+ * with a count; Z_EINVAL for a set that names no slot and for more than 65,535
+ * sets (255 before revision @abi-revision(link-sets-by-their-number)). A
+ * refused call leaves the config as it was. z_open refuses with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a config whose session resolves
  * entity-link-restriction off and that states sets or an entity naming one, a
  * config with an entity naming a set past its table, and a config with sets
