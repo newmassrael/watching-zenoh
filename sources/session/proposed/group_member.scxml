@@ -114,7 +114,8 @@
   frame was heard of that, whatever number it states: a life states no number at its beginning that was
   heard of it before. So one that comes late, behind a word of its own life, ends that one's lines too:
   they are held to be doubted (`doubted`), and the next number of the node's has it asked. Behind a JOIN
-  alone it states the number that one did, and is of the life held.
+  alone it states the number that one did, and nothing was heard of the life held: what the row holds is of
+  those before it, and ends as well.
 
   A node that says the number of its life in its JOINs (`named`) says with it how often what it
   declares changed. Its JOINs decide its life and its holes, and no lease ends the lines of a life of
@@ -375,7 +376,7 @@
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.begins &amp;&amp; _event.data.life === Verdict.unknown"
+                    cond="_event.data.begins &amp;&amp; !proved"
                     target="Here">
           <raise event="known.gone"/>
           <raise event="known.unproved"/>
@@ -572,7 +573,7 @@
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
-                    cond="_event.data.begins &amp;&amp; _event.data.life === Verdict.unknown"
+                    cond="_event.data.begins &amp;&amp; !proved"
                     target="Here">
           <raise event="known.gone"/>
           <raise event="known.unproved"/>

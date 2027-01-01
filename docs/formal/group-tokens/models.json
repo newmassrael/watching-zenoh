@@ -35,6 +35,7 @@
         "OlderKept": "TRUE",
         "FramesProve": "TRUE",
         "BeginsEnds": "TRUE",
+        "BeginsUnproved": "TRUE",
         "EndedAsked": "TRUE",
         "MarkNamed": "TRUE",
         "EndsWhereMet": "TRUE",
@@ -461,6 +462,14 @@
           "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
         },
         {
+          "config": "GroupMemberKnowledge_without_begins_unproved.cfg",
+          "expect": "violates",
+          "property": "BeganAfresh",
+          "without": "BeginsUnproved",
+          "promise": "kept",
+          "why": "the promise says nothing of how long a member is doubted, and the token is told gone as the lease of the life that said it ends"
+        },
+        {
           "config": "GroupMemberKnowledge_without_ended_asked.cfg",
           "expect": "violates",
           "property": "Returns",
@@ -700,6 +709,7 @@
         "OlderKept": "TRUE",
         "FramesProve": "TRUE",
         "BeginsEnds": "TRUE",
+        "BeginsUnproved": "TRUE",
         "EndedAsked": "TRUE",
         "BeatEnds": "TRUE",
         "HoleKeepsBeat": "TRUE",
@@ -1045,6 +1055,12 @@
           "without": "BeginsEnds"
         },
         {
+          "config": "GroupMemberAsChart_without_begins_unproved.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BeginsUnproved"
+        },
+        {
           "config": "GroupMemberAsChart_without_ended_asked.cfg",
           "expect": "violates",
           "property": "AsTheChart",
@@ -1128,6 +1144,68 @@
           "invariant": "NoOverflow",
           "against": "a capacity of events of 2, one below the three a member raises that is back in the life held before with a number missing",
           "promise": "broken"
+        }
+      ]
+    },
+    {
+      "module": "GroupMemberNumbers",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "parts": {
+        "LastRead": "TRUE",
+        "CountsTold": "TRUE",
+        "CountGoesOn": "TRUE"
+      },
+      "no_progress": "how a JOIN is read is said in the step that hears it, so nothing is left to happen",
+      "runs": [
+        {
+          "config": "GroupMemberNumbers.cfg",
+          "expect": "holds",
+          "states": 6803
+        },
+        {
+          "config": "GroupMemberNumbers_any_start.cfg",
+          "expect": "holds",
+          "states": 54948
+        },
+        {
+          "config": "GroupMemberNumbers_counts_apart.cfg",
+          "expect": "holds",
+          "states": 152952
+        },
+        {
+          "config": "GroupMemberNumbers_counts_near.cfg",
+          "expect": "holds",
+          "states": 8999
+        },
+        {
+          "config": "GroupMemberNumbers_without_last_read.cfg",
+          "expect": "violates",
+          "invariant": "EndsSeen",
+          "without": "LastRead"
+        },
+        {
+          "config": "GroupMemberNumbers_without_counts_told.cfg",
+          "expect": "violates",
+          "invariant": "StandsOn",
+          "without": "CountsTold"
+        },
+        {
+          "config": "GroupMemberNumbers_without_count_goes_on.cfg",
+          "expect": "violates",
+          "invariant": "CountsOn",
+          "without": "CountGoesOn"
+        },
+        {
+          "config": "GroupMemberNumbers_counts_near_quiet.cfg",
+          "expect": "violates",
+          "invariant": "StandsOn",
+          "against": "two counts of one node begin at no numbers near one another: here they do"
+        },
+        {
+          "config": "GroupMemberNumbers_by_chance.cfg",
+          "expect": "violates",
+          "invariant": "EndsSeen",
+          "against": "a life begins at no number near one that is held: here it may"
         }
       ]
     },

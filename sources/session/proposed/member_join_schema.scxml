@@ -7,10 +7,11 @@
   What a JOIN of a node says to group_member.scxml.
 
     life   what it says of the life held (../../algorithms/member_join.scxml)
-    was    the same, asked with other numbers that are held of it, and unknown where none are. At
-           the address it was met at last they are those held before the last JOIN read as unknown,
-           till a frame goes on from that JOIN (`proved`). At another they are that address's own:
-           `life` is unknown there of a node that says no number of its life
+    was    the same by other numbers that are held of it, and unknown where none are
+           (../../algorithms/member_join_was.scxml). At the address it was met at last they are those
+           held before the last JOIN read as unknown, till a frame goes on from that JOIN
+           (`proved`). At another they are that address's own, and those of the last: `life` is
+           unknown there of a node that says no number of its life
     far    the node stood at more than one address
     first  the next number it states is the first there is: it said nothing yet
     begins  the life begins with it: the datagram says ahead of it that what was heard before is over.

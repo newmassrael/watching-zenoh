@@ -272,8 +272,9 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
 ///                      capacity_cost_with_margin, capacity_calibrated_emission,
-///                      judge_second_link, link_rival, member_life, member_join (algorithms);
-///                      reset_peer_schema, take_generation_duplicate
+///                      judge_second_link, link_rival, member_near, member_life,
+///                      member_join, member_join_was (algorithms);
+///                      reset_peer_schema, take_generation_duplicate, member_numbers_schema
 ///                      (event-schemas); take_generation_kind, put_outcome,
 ///                      second_link, link_state, link_rival_verdict,
 ///                      member_life_verdict, member_due (enums);
@@ -402,8 +403,10 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         "link_rival",
         // A group's members (`multicast_dispatch`): whether one goes on in the life it was heard
         // in last, by the numbers of its channel and by what its JOIN says of its life.
+        "member_near",
         "member_life",
         "member_join",
+        "member_join_was",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
@@ -425,6 +428,7 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         "take_generation_duplicate",
         "fragment_pacing_step",
         "serde_leb128_read",
+        "member_numbers_schema",
     ] {
         codegen.emit_event_schema(stem, &algorithms, &sc_out);
     }

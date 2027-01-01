@@ -82,6 +82,18 @@ pub(super) fn beacon_at(member: u8, next: u8) -> Vec<u8> {
     join
 }
 
+/// `number` as the wire carries it, seven bits a byte.
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+pub(super) fn vle(mut number: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while number > 0x7f {
+        bytes.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    bytes.push(number as u8);
+    bytes
+}
+
 /// `join`, which says no life, saying one: the head of the last thing before the extension says that
 /// one follows.
 #[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
@@ -93,14 +105,7 @@ pub(super) fn saying_life(mut join: Vec<u8>, life: u32, changes: u32) -> Vec<u8>
         0
     };
     join[last] |= 0x80;
-    let mut body = Vec::new();
-    for mut number in [life, changes] {
-        while number > 0x7f {
-            body.push(number as u8 | 0x80);
-            number >>= 7;
-        }
-        body.push(number as u8);
-    }
+    let body = [life, changes].map(|number| vle(number.into())).concat();
     join.push(0x49);
     join.push(u8::try_from(body.len()).expect("a short body"));
     join.extend(body);
