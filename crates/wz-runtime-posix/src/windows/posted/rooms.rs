@@ -448,9 +448,9 @@ fn past(deadline_ns: u64) -> bool {
     wz_host_sync::monotonic_ns() >= deadline_ns
 }
 
-/// Sleep until `alarm`, set to `deadline_ns`, is due or rung, or the event of a port one of `named` is on
-/// is set.
-fn sleep(alarm: &Alarm, named: &[Option<Named<'_>>], deadline_ns: u64, set: bool) {
+/// What a sleep ends on, and how many: `alarm`, and the event of each port it was given to a socket of
+/// for one of `named`. An event given to none here may be set for another, or left so.
+fn slept_on(alarm: &Alarm, named: &[Option<Named<'_>>]) -> ([HANDLE; MOST_PORTS + 2], u32) {
     let mut on: [HANDLE; MOST_PORTS + 2] = [ptr::null_mut(); MOST_PORTS + 2];
     let events = named
         .iter()
@@ -463,6 +463,13 @@ fn sleep(alarm: &Alarm, named: &[Option<Named<'_>>], deadline_ns: u64, set: bool
         *place = handle;
         count += 1;
     }
+    (on, count)
+}
+
+/// Sleep until `alarm`, set to `deadline_ns`, is due or rung, or the event of a port one of `named` is on
+/// is set.
+fn sleep(alarm: &Alarm, named: &[Option<Named<'_>>], deadline_ns: u64, set: bool) {
+    let (on, count) = slept_on(alarm, named);
     let left_ms = if set {
         INFINITE
     } else {
@@ -794,6 +801,12 @@ mod tests {
             let sleeper = Sleeper::new(Some(&alarm), &asked);
             let named = port.name(&sleeper, &asked);
             assert_eq!((named.given, named.told), (0, false), "given it no more");
+            let named = [Some(named)];
+            assert_eq!(
+                slept_on(&alarm, &named).1,
+                2,
+                "the alarm alone ends its sleep, the event left set or not"
+            );
             drop(named);
             drop(alarm);
             far.read_exact(&mut std::vec![0; sent]).expect("the bytes");
