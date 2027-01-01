@@ -1017,9 +1017,8 @@ fn hand_unmet<M, F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
         return;
     };
     let node = crate::unmet::UnmetFrame::node(src);
-    unmet.let_go(now_ms, None);
     {
-        let mut kept = unmet.of(&node);
+        let mut kept = unmet.of(&node, now_ms);
         loop {
             let mut held = Held::of(&mut *on_event);
             let Some((frame, records)) = kept.next() else {

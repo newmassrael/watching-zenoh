@@ -5,20 +5,18 @@
 //!
 //! A test system tells its own failures from the implementation's: a link it could not open, an
 //! upper tester it could not reach and a tap that refused what it was told are no conduct of the
-//! implementation. A fault says which of them happened and why; what follows from it is the
-//! caller's.
+//! implementation. A fault says which of them happened and why, and which failure of the test
+//! system it is to the run, if it is one ([`Fault::failure`]).
 
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use sce_rust_runtime::test::{AdapterFailure, TestSystemFailure};
 
 use crate::pixit::Group;
 use crate::stream_link::{Closed, WriteRefused};
-
-/// What the adapter could not carry out, in the order it happened.
-pub type Faults = Arc<Mutex<Vec<Fault>>>;
 
 /// An error the host gave, as a value that can be kept and compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +71,83 @@ pub enum Fault {
     },
 }
 
+impl Fault {
+    /// The failure of the test system this is, as the run is told it; none for what the
+    /// implementation did to its test link, which the test case judges.
+    ///
+    /// `is_upper` says the fault's port is the upper tester's channel, and `has_ended` that the
+    /// run is over: an upper tester that leaves then has done its part.
+    pub fn failure(&self, is_upper: bool, has_ended: bool) -> Option<TestSystemFailure> {
+        let (class, port, why) = match self {
+            Fault::Unopened(unopened) => return Some(unopened.failure()),
+            Fault::Untapped { port, .. } => (AdapterFailure::RecorderFailed, port, self.why()),
+            Fault::Ended { port, how } => {
+                let class = match how {
+                    // What the link brought and the run was not handed may be what the test case
+                    // then waited for.
+                    Ended::Overrun { .. } => AdapterFailure::ObservationIncomplete,
+                    Ended::Overlong { .. } if is_upper => AdapterFailure::ObservationIncomplete,
+                    Ended::Overlong { .. } => AdapterFailure::AdapterFailed,
+                    Ended::Unread(_) if !is_upper => AdapterFailure::ObservationIncomplete,
+                    Ended::Closed(_) | Ended::Unread(_) if is_upper && !has_ended => {
+                        AdapterFailure::UpperTesterLost
+                    }
+                    Ended::Closed(_) | Ended::Unread(_) => return None,
+                };
+                (class, port, self.why())
+            }
+            Fault::Unsent { port, why } => {
+                let class = match why {
+                    // A test case sends on a link the implementation dials once something has
+                    // arrived on it, so it is the test system that had no link for the send.
+                    Unsent::BeforeDial if !is_upper => AdapterFailure::AdapterFailed,
+                    Unsent::NotHeld
+                    | Unsent::Value(_)
+                    | Unsent::Octets(_)
+                    | Unsent::Unknown(_)
+                    | Unsent::GroupHeld
+                    | Unsent::AfterOwnEnd
+                    | Unsent::GroupEnded
+                    | Unsent::Joining
+                    | Unsent::JoinOfOne
+                    | Unsent::GroupJoined
+                    | Unsent::Refused(
+                        WriteRefused::FirstWriteEmpty
+                        | WriteRefused::SecondWriteEmpty { .. }
+                        | WriteRefused::Overlong { .. }
+                        | WriteRefused::Datagram,
+                    ) => AdapterFailure::AdapterFailed,
+                    // Nobody but the host is asked for a datagram to a group.
+                    Unsent::Refused(WriteRefused::Ungrouped(_)) => {
+                        AdapterFailure::TestLinkUnavailable
+                    }
+                    Unsent::BeforeDial
+                    | Unsent::AfterClose
+                    | Unsent::AfterFailure
+                    | Unsent::Refused(WriteRefused::Cancelled | WriteRefused::Io(_)) => {
+                        if !is_upper {
+                            return None;
+                        }
+                        AdapterFailure::UpperTesterLost
+                    }
+                };
+                (class, port, self.why())
+            }
+        };
+        Some(TestSystemFailure::new(class, why).on(port))
+    }
+
+    /// Why it happened, without the system port it is of.
+    fn why(&self) -> String {
+        match self {
+            Fault::Unopened(unopened) => unopened.why.to_string(),
+            Fault::Unsent { why, .. } => why.to_string(),
+            Fault::Ended { how, .. } => how.to_string(),
+            Fault::Untapped { error, .. } => format!("the tap refused its octets: {error}"),
+        }
+    }
+}
+
 /// A connection of the test system that could not be made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unopened {
@@ -80,6 +155,21 @@ pub struct Unopened {
     pub what: Opening,
     /// Why.
     pub why: Unmade,
+}
+
+impl Unopened {
+    /// The failure of the test system it is.
+    pub fn failure(&self) -> TestSystemFailure {
+        let why = self.why.to_string();
+        match &self.what {
+            Opening::UpperTester => {
+                TestSystemFailure::new(AdapterFailure::UpperTesterUnreachable, why)
+            }
+            Opening::Link(port) => {
+                TestSystemFailure::new(AdapterFailure::TestLinkUnavailable, why).on(port)
+            }
+        }
+    }
 }
 
 /// A connection the test system makes.
@@ -199,11 +289,9 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fault::Unopened(unopened) => unopened.fmt(f),
-            Fault::Unsent { port, why } => write!(f, "system port {port}: {why}"),
-            Fault::Ended { port, how } => write!(f, "system port {port}: {how}"),
-            Fault::Untapped { port, error } => {
-                write!(f, "system port {port}: the tap refused its octets: {error}")
-            }
+            Fault::Unsent { port, .. }
+            | Fault::Ended { port, .. }
+            | Fault::Untapped { port, .. } => write!(f, "system port {port}: {}", self.why()),
         }
     }
 }
@@ -405,6 +493,135 @@ mod tests {
             ),
         ] {
             assert_eq!(fault.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn what_the_implementation_does_to_the_test_link_is_no_failure_of_the_test_system() {
+        use AdapterFailure as Is;
+        let on = |port: &str, why: Unsent| Fault::Unsent {
+            port: port.to_string(),
+            why,
+        };
+        let ended = |port: &str, how: Ended| Fault::Ended {
+            port: port.to_string(),
+            how,
+        };
+        let host = || HostError::from(io::Error::from(io::ErrorKind::BrokenPipe));
+        let refused = || Unsent::Refused(WriteRefused::Io(host()));
+        let closed = || Ended::Closed(Closed::Reset);
+        let suite = Some(Is::AdapterFailed);
+        for (fault, has_ended, expected) in [
+            (on("link", refused()), false, None),
+            (on("link", Unsent::BeforeDial), false, suite),
+            (
+                on("ut", Unsent::BeforeDial),
+                true,
+                Some(Is::UpperTesterLost),
+            ),
+            (on("link", Unsent::AfterClose), false, None),
+            (on("link", Unsent::AfterFailure), false, None),
+            (ended("link", closed()), false, None),
+            (on("ut", refused()), true, Some(Is::UpperTesterLost)),
+            (
+                on("ut", Unsent::AfterClose),
+                true,
+                Some(Is::UpperTesterLost),
+            ),
+            (ended("ut", closed()), false, Some(Is::UpperTesterLost)),
+            (ended("ut", closed()), true, None),
+            (on("ac", Unsent::Unknown("X".into())), false, suite),
+            (on("ac", Unsent::GroupHeld), false, suite),
+            (on("ac", Unsent::GroupEnded), false, suite),
+            (on("link", Unsent::Joining), true, suite),
+            (on("ac", Unsent::JoinOfOne), false, suite),
+            (on("link", Unsent::GroupJoined), false, suite),
+            (on("link", Unsent::AfterOwnEnd), false, suite),
+            (on("x", Unsent::NotHeld), false, suite),
+            (
+                ended("link", Ended::Unread(host())),
+                false,
+                Some(Is::ObservationIncomplete),
+            ),
+            (
+                ended("link", Ended::Overrun { most: 1 }),
+                true,
+                Some(Is::ObservationIncomplete),
+            ),
+            (ended("link", Ended::Overlong { length: 1 }), true, suite),
+            (
+                ended("ut", Ended::Overrun { most: 1 }),
+                true,
+                Some(Is::ObservationIncomplete),
+            ),
+            (
+                ended("ut", Ended::Overlong { length: 1 }),
+                true,
+                Some(Is::ObservationIncomplete),
+            ),
+            (
+                ended("ut", Ended::Unread(host())),
+                false,
+                Some(Is::UpperTesterLost),
+            ),
+            (ended("ut", Ended::Unread(host())), true, None),
+            (
+                on("link", Unsent::Refused(WriteRefused::Ungrouped(host()))),
+                false,
+                Some(Is::TestLinkUnavailable),
+            ),
+            (
+                on("link", Unsent::Refused(WriteRefused::Datagram)),
+                false,
+                suite,
+            ),
+            (
+                on("link", Unsent::Refused(WriteRefused::FirstWriteEmpty)),
+                false,
+                suite,
+            ),
+            (
+                Fault::Untapped {
+                    port: "ut".to_string(),
+                    error: host(),
+                },
+                true,
+                Some(Is::RecorderFailed),
+            ),
+        ] {
+            let (Fault::Unsent { port, .. }
+            | Fault::Ended { port, .. }
+            | Fault::Untapped { port, .. }) = &fault
+            else {
+                panic!("{fault:?} is of no port");
+            };
+            let failure = fault.failure(port == "ut", has_ended);
+            let class = failure.as_ref().map(|failure| failure.class);
+            assert_eq!(class, expected, "{fault:?}");
+            if let Some(failure) = failure {
+                assert_eq!(failure.system_port.as_ref(), Some(port));
+                assert_eq!(
+                    fault.to_string(),
+                    format!("system port {port}: {}", failure.detail)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_connection_that_was_not_made_is_a_failure_of_what_it_was_to() {
+        let why = || Unmade::Unplaced("nowhere".to_string());
+        for (what, said) in [
+            (Opening::UpperTester, "upper-tester-unreachable: nowhere"),
+            (
+                Opening::Link("link".to_string()),
+                "test-link-unavailable: system port 'link': nowhere",
+            ),
+        ] {
+            let unopened = Unopened { what, why: why() };
+            assert_eq!(unopened.failure().to_string(), said);
+            let fault = Fault::Unopened(unopened.clone());
+            assert_eq!(fault.failure(false, true), Some(unopened.failure()));
         }
     }
 }

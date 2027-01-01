@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 use sce_rust_runtime::json::Value;
 use sce_rust_runtime::test::{
     CodecRefusal, Codecs, ComponentMachine, Configuration, Crossing, Endpoint, Message,
-    ModuleParameters, TestCase, TracePayload, TraceRefusal,
+    ModuleParameters, PortMessage, SystemPort, TestCase, TracePayload, TraceRefusal,
 };
 use wz_conformance_suite::ats::{case_needs, case_path, committed_suite_document, SUITE_PATH};
 use wz_conformance_suite::documents::DOCUMENTS;
@@ -49,6 +49,14 @@ const OCTETS: &str = "octets";
 /// The name of the messages that are their octets, at most `most` of them.
 fn octets_of(most: usize) -> String {
     format!("{OCTETS}_{most}")
+}
+
+/// Whether `name` is one [`octets_of`] gives.
+fn is_octets(name: &str) -> bool {
+    let most = name
+        .strip_prefix(OCTETS)
+        .and_then(|rest| rest.strip_prefix('_'));
+    most.is_some_and(|most| most.parse::<usize>().is_ok())
 }
 
 /// The codec of a message a system port carries.
@@ -197,6 +205,15 @@ fn encode(message: &Message) -> Option<Result<Vec<u8>, CodecRefusal>> {
     Some(codec.encode(value))
 }
 
+/// The message `name` of a port type, which crosses as its octets or as its value.
+fn port_message(name: &str) -> PortMessage {
+    if codec_named(name).is_ok() || is_octets(name) {
+        PortMessage::octets(name)
+    } else {
+        PortMessage::value(name)
+    }
+}
+
 /// What a message of a record holds: the octets of a codec's, the value of any other.
 fn input(
     _system_port: &str,
@@ -284,6 +301,19 @@ impl Setting {
         configuration.timers_of_type.insert(of.to_string(), timers);
         self.components.insert(of.to_string(), Arc::new(component));
         Ok(())
+    }
+
+    /// The system ports as the runtime is told of them. A map of these documents hands its adapter
+    /// nothing.
+    fn system_ports(&self) -> Vec<SystemPort> {
+        let of = |names: &[String]| names.iter().map(|name| port_message(name)).collect();
+        let ports = self.ports.iter().map(|(id, port)| SystemPort {
+            id: id.clone(),
+            inputs: of(&port.takes),
+            outputs: of(&port.sends),
+            map_params: Vec::new(),
+        });
+        ports.collect()
     }
 
     /// The record of what comes in on the system port `id`.
@@ -374,19 +404,24 @@ pub(crate) fn executable(prepared: &Prepared) -> Result<Executable, String> {
     let read = setting.components.values();
     let read = read.flat_map(|component| component.module_parameters());
     let read = read.map(ToString::to_string).collect();
+    let system_ports = setting.system_ports();
     let components = setting.components;
+    let description = attribute(case.root(), "description");
+    let description = description.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
     Ok(Executable {
         suite: Source::parse(SUITE_PATH, committed_suite_document()?, "test-suite")?
             .name()?
             .to_string(),
         test_case: TestCase {
             name: case.name()?.to_string(),
+            description,
             configuration: setting.configuration,
             machines: Arc::new(move |of| {
                 let machine = components.get(of)?.machine();
                 Some(Box::new(machine) as Box<dyn ComponentMachine>)
             }),
             module_parameters: read,
+            system_ports,
             inputs: input,
             codecs: Codecs { decode, encode },
         },

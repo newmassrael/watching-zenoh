@@ -3996,6 +3996,219 @@ or 5 s where the link states none, whatever `wait_before_close` is.
 A change of meaning, approved by the owner's delegate, 2026-12-29: The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the wait stays 5 s, and that none is stretched for a peer that read slowly before, are the judgment of the owner's delegate, not of the owner.
 '''
 
+[[revision]]
+revision = 184
+major = 1
+records = ["closed-set-admits-advanced-parts", "closed-set-asked-of-a-nodes-faces", "closed-set-asked-of-peers-declarations", "constant-types", "datagram-close-tag", "delete-on-a-link-set", "frames-missed-of-a-member-let-go", "frames-of-a-node-not-met-counted", "group-interface-auto-left-out", "group-interface-auto-switch", "history-wait-bounded", "history-whole-in-parts", "lost-declarations-asked-switch", "lost-in-part-by-policy", "number-of-a-silent-member-read-once-shown", "one-thread-library-has-the-step", "open-table", "open-table-text", "peer-put-past-full-links", "refused-allocations-answered", "refused-allocations-of-config-e2e-answered", "refused-allocations-of-schemas-answered", "refused-get-is-the-callers", "reserved-bytes-unsupported", "segment-timestamp-typed", "send-wait", "start-of-an-open-batch-window", "view-of-a-null-of-no-bytes"]
+summary = '''
+A closed key set (`zext_config_set_key_set`) that states the key of an advanced publisher or subscriber
+admits what the library declares beside it on a key made of that one, `<key>/@adv/...`: its cache's
+queryable, its token, and what its heartbeat is sent and heard on. No row of the set states those keys, as
+they hold the session's zid and the entity's id, which a program cannot tell ahead. Before, each was asked
+of the set by its whole text and the declaration answered `ZEXT_ERR_KEY_OUTSIDE_SET`. A peer's message on
+such a key is taken where `<key>` is a key of the set, and reaches the subscribers
+whose keys match it; before, it was dropped unless the set stated that very key. A set that states such a
+key as well means the same. What a program itself declares on such a key is still asked of the set by its
+whole text.
+A change of meaning, approved by the owner, 2026-12-31: that a session over a closed key set refused the declaration of an advanced publisher its set names, in release 0.2.0, is a defect; that an entity's own row admits every key the library makes of its key, on both sides of a link: the owner approved this change on 2026-12-31.
+
+A router node whose session is on a closed key set (`zext_config_set_key_set`) holds a subscriber, a
+queryable or a token a link declares, and passes it on to its other links, where its key expression meets a
+key of the set or a key the library derives of one. Before, it held and passed on every one, though it
+passed on no message on a key outside the set.
+A change of meaning, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31: what a node routes and what it holds to route it by are one rule, as they are in a session that is no node.
+
+A session on a closed key set (`zext_config_set_key_set`) asks the set of what a peer declares: a
+subscriber, a queryable or a token is taken where its key expression meets a key of the set, or a key
+the library derives of one, `<key>/@adv/...`. One that meets none takes no room, matches no publisher or
+querier and is told to no listener. Before, every declaration of a peer was held, and one past the room for
+them opened the write filter of every publisher and querier of the session.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31: the header already said that a closed session takes a key a peer declares only as the set admits it, and a declaration that meets no key of the set reaches nothing of the session.
+
+Each family of constants that had a width and no type name has one, of the same width, and the members and
+the parameters that hold it are spelled by it: `zext_link_rule_t`, `zext_write_fallback_t`,
+`zext_destination_by_t`, `zext_targets_mode_t`, `zext_group_entries_t` and `zext_get_fallback_t`
+(`uint8_t`), `zext_event_source_t` (`uint16_t`), and `zext_qos_stated_t`, `zext_metadata_stated_t`,
+`zext_entity_settings_stated_t` and `zext_after_answer_awaits_t` (`uint32_t`). The two state machines
+that shared `zext_replay_phase_t` have a type each, `zext_replay_serving_phase_t` and
+`zext_replay_round_phase_t`, and an endpoint's event kind and end are `zext_transfer_endpoint_event_kind_t`
+and `zext_transfer_endpoint_end_t`. `zext_replay_phase_t`, `zext_transfer_event_kind_t` and
+`zext_transfer_end_t` stay as names of the same types. A program compiles and runs as before.
+
+A session whose policy `datagram-close-tag` is `on` gives each datagram link it dials (udp/, dtls/) a
+tag of its own, which the messages of the link's handshake and its Close carry between two sessions
+that have it on: neither end is ended by a late Close of another session of the same two addresses,
+which a node that dials from a port it chose (`#bind=`) may be sent. The policy is `off` where a program
+states none: no message carries a tag, and a Close ends the link of the address it came from, as before.
+
+`zext_delete_options_t` ends in `links`: the links a delete is sent on, as a put's `links` states a put's,
+so a delete can be kept to the links its put went to. No slot states every link, which is what a struct of a
+program built before it reads as.
+
+`frames_missed` of a session's counts (`zext_session_counts_t`) counts the frames of a group's member that
+were lost while the session had let go of it, its lease run out: the member's next JOIN states the numbers
+it went on to, and those of its channels that neither were read nor arrived meanwhile (`frames_refused`)
+are counted once, as that JOIN comes. They were counted nowhere before. A member that began again lost
+none, and those of one whose place in the table another node took since, or whose numbers are more than
+65,536 further on, are not counted.
+A change of meaning, approved by the owner, 2026-12-31: a count that says which frames did not arrive left out the ones lost while a member was let go of, so a program that reads it was told of no loss; that the count names them, and by the JOIN that shows them: the owner approved this change on 2026-12-31.
+
+`frames_refused` of a session's counts (`zext_session_counts_t`) counts every frame and fragment received
+of a node of a group that is no member: before the first JOIN heard of it, and after its Close, too. It
+counted those of a node its table had no room for, or that it let go of as its lease ran out, and of the
+others only while nothing told them from those.
+A change of meaning, approved by the owner's delegate, 2026-12-30: values that arrived before the JOIN of their sender were neither handed nor counted, so a program could not tell that it went unheard; every value received is now handed or counted. That is the judgment of the owner's delegate, not of the owner.
+
+A library without the `group-interface-auto` capability reads the word `auto` of a udp/ group's
+`#iface=`, and of a scout's locator, as the name of an interface, as zenoh-pico does: a host with no
+interface of that name refuses the open and the scout, or the group is waited for, as for any name no
+interface has. Each library read the word as the first interface that carries the group before.
+A change of meaning, approved by the owner, 2026-12-31: A library that stands in for zenoh-pico carries no code for a word zenoh-pico does not have; that the word is a capability, off there: the owner approved this change on 2026-12-31, and decided on 2026-12-30 that a library that has it takes the first interface a group can be carried on.
+
+What the word `auto` of a udp/ group's `#iface=`, and of a scout's locator, does is a capability of the
+library, `group-interface-auto`: with it the group is joined on the first interface of the host that
+carries it and the scout asks by the same, as before.
+
+Where the history of a publisher that numbers nothing takes longer than ten times `query_timeout_ms`, the
+live samples an advanced subscriber holds back for it are delivered first, as the next answer comes: what
+is held of the publisher goes on in order and each live sample after as it comes. Before, a query was over
+`query_timeout_ms` after its last answer and nothing bounded the whole of it, so what a node put was
+never heard, and nothing was told, where that node went on answering the history without an end. The
+history or the recovery of a publisher that numbers its samples is waited for as long as its samples come,
+each new one beginning that time anew, and is let go of so only where none comes for that long while the
+query goes on. What comes of the history after is not delivered: a numbered publisher's is told to the miss
+listeners, any other is counted by `zext_advanced_subscriber_get_losses`, which counts one for a history
+none of which came by then. A history that ends within that time, or that no live sample waits for, is
+heard whole as before.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a live sample waits for a history no longer than ten of its query's times, that each new numbered sample begins that time anew, and that what the history then lacks is counted: the owner approved this change on 2026-12-31.
+
+`zext_advanced_subscriber_get_losses` counts none for a history of publishers that number nothing where the
+answers to it together brought all there is, though a link lost some of each: each answer tells where it
+lost something, and no place is left that all of them lost. Before, it counted one unless one answer came
+whole, and the history was asked for once more to no end. Such a history whose samples filled the bytes the
+subscriber holds them back in, or that several queries of the subscriber asked for at once, may count one as
+before: the count is an estimate upward there, and never none for one that came short.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that answers which lost different samples are read together, and not each alone: the owner approved this change on 2026-12-31.
+
+That a session asks its peer for the key of a number whose declaration the link lost, and says the key of
+a number of its own a peer asks for, is a capability of the library, `lost-declarations-asked`: with it,
+and it is on in a build that names nothing, both are as before. Without it nothing is asked and nothing
+of the kind answered, as in zenoh-pico: what names the lost number is dropped and counted, by a session
+that counts, while the link stands.
+
+What `zext/publication.h` says of `ZEXT_SEND_PARTIAL` names the session's policy: a write that one link
+took and that another was lost under before it took it answers `ZEXT_ERR_TRANSPORT_TX_FAILED` with
+`ZEXT_SEND_PARTIAL` in a session whose `send-without-link` is `refuse`, the value where a program states
+none, and as sent (`Z_OK`, `ZEXT_SEND_SENT`) in one that states `accept`, as a write its one link was lost
+under is. Its `link_report` names the lost link under both. A link that stands and had no room for a write
+that may not be dropped is told of under both, as before. The library answered so already; the header said
+the first of a session of either value.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that one policy says what a lost link is told as, whether a write lost one link of several or its only one: the owner approved this change on 2026-12-31.
+
+What a group's member that states no list names by a number of the session's list
+(`zext_config_set_key_ids`) and did not declare is read by the list while the session heard all the
+member said reliably before it: from its first message on, or since it ended an answer to the session's
+ask for the keys it numbers. Until then the message is dropped and counted (`unread_key_dropped`), as
+the number may be of a declaration that was not heard, unless the `group-key-form` policy is `shared`,
+the group's key-wire form is, or the config states that the node holds the list. A member that took back
+a key it declared by such a number is not read by the list from there on: before, the number named the
+list's key again.
+A change of meaning, approved by the owner, 2026-12-31: a value handed over on a key its sender did not name is a defect no program can see, and a dropped one is counted; the member's own answer is what shows it, never its silence. The owner approved this change on 2026-12-31.
+
+The single-threaded profiles that turn every extension on (host-peer-all-st, host-peer-ext-admin-st)
+carry `session-step` too, as their multi-threaded ones do: `zext_session_step` and
+`zext_session_step_report_t` are declared and exported there under the same names, signature and
+layout, and `ZEXT_FEATURE_SESSION_STEP` is 1. The step is `zp_spin_once` with a bound on its wait,
+stated by the program at each call, and a report of what it left. These libraries start no read task,
+so no step answers `ZEXT_ERR_READ_TASK_RUNS` there. `zp_spin_once` waits as before.
+
+Two capabilities, both off by default. `open-table`: `zext_open_from` opens a session from
+`zext_open_table_t`, constant bytes that hold what a config states, with what one device brings
+(`zext_open_device_t`, `zext_open_value_t`) handed beside them; the owner approved this function on
+2026-12-31. `open-table-tool`, for a program of the build and not for a device's:
+`zext_open_table_from_config` makes such bytes of a config, and refuses one that states a password or a
+private key; the owner approved this function on 2026-12-31. A library with neither has no name of theirs.
+
+`zext_open_table_to_text`, in the capability `open-table-tool`, off by default and for a program of the
+build: it tells an open table as text for a person, each thing the table states and, with the value this
+library gives it, each policy and limit it leaves unsaid; no password and no private key is in the text. The
+owner approved this function on 2026-12-31. A library without the capability has no name of it.
+
+A put or a delete that may be dropped (`Z_CONGESTION_CONTROL_DROP`) and that a peer makes while no link
+it has is with room answers `Z_OK`, as zenoh-pico's peer does, and is handed to the session's own
+subscribers, so one node that stopped reading silences no peer to itself. Each link counts it in
+`messages_lost_this_life`, and the write's report says `ZEXT_SEND_DROPPED`, as before. With the new policy
+`peer-drop-told` at `on` it answers `ZEXT_ERR_TRANSPORT_TX_FAILED` and no subscriber of the session hears it,
+as every peer's did before; the policy is `off` where a program states none. A client, and a session the
+program drives by steps, are told of such a drop by the code whatever the policy says.
+A change of meaning, approved by the owner, 2026-12-31: the owner's ruling, of 2026-12-14, is that what a session does where its program states nothing is what zenoh-pico does, and another choice is a setting a program states; that this drop is one of them, and the name and the values of its policy: the owner approved this change on 2026-12-31.
+
+The makers of an end-to-end sender and receiver, a reception supervisor, a replay cache and
+subscriber, a segment sender, a transfer sender and receiver and a transfer endpoint, the serving of a
+replay cache and the binding of a transfer endpoint answer `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` (-78),
+with nothing made or declared and no reason told, when the heap has no room for what they keep or for
+the reason of a refusal. Before, a refused allocation there ended the program. A replay subscriber the
+heap has no room to ask a publisher for asks the next, and a sender the heap has no room to keep the last
+frame of computes the checksum of the next whole; the frames are the same.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program: the owner approved this change on 2026-12-31.
+
+`z_open` of a config whose document states `zext/e2e`, and `zext_config_apply_document` of such a
+document, answer `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` (-78) when the heap has no room for the protection the
+document states. Before, a refused allocation there ended the program, or was answered as a catalog
+refused (-89).
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program: the owner approved this change on 2026-12-31.
+
+The makers of a message catalog and of what it states (a sender, a receiver, the rows of a reception
+supervisor), of a payload schema and a payload, and of an instance keyer answer
+`ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` (-78), with nothing made and no reason told, when the heap has no room
+for what they read or for the reason of a refusal. Before, a refused allocation there ended the program.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program: the owner approved this change on 2026-12-31.
+
+A get that may not be dropped, refused its caller for want of room, is counted in
+`messages_lost_this_life` on no link: it is its caller's still, to ask again or to give up. Where
+another link or a group took it, or it may be dropped, each link that had no room for it counts it
+once. That is the rule of a put and of a delete, which hold it now in a session with a namespace, for
+a payload in shared memory, and in a session that routes, too. Before, each full link counted such a
+get, and such a put, whatever its caller was told, and a get asked where the caller may not wait was
+counted once for each time its link was asked for room.
+A change of meaning, approved by the owner, 2026-12-31: the owner approved this change on 2026-12-31. A message refused its caller is lost on no link, whichever call made it.
+
+A reserved byte a program set is `ZEXT_ERR_UNSUPPORTED` in every struct the library reads, as a byte past
+the struct is. It was `Z_EINVAL` at `zext_open`, `zext_close`, `zext_config_set_peer_slots`,
+`zext_config_set_link_settings`, `zext_config_set_node_settings`, `zext_config_set_path`, `zext_config_group`,
+`zext_declare_advanced_publisher` and `zext_declare_advanced_subscriber`, and `zext_transport_failed`
+passed over it.
+A change of meaning, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a set reserved byte has one answer everywhere, the one that tells a program this library lacks what it asked for: the owner approved this change on 2026-12-31.
+
+`zext_segment_put_options_t`'s `timestamp` is a `const z_timestamp_t *`, which its text always said it
+was, in place of a `const void *`. The struct is laid out as it was, and a built program runs as before. A
+C program compiles as before, unless it hands another type of pointer; a C++ one that hands a
+`const void *` states the cast.
+A break, approved by the owner, 2026-12-31: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the member names the type it points to, so that a compiler refuses a pointer to anything else: the owner approved this change on 2026-12-31.
+
+`zext_session_send_wait`, in the capability `send-wait`, off by default: a program waits, for a time it
+states, until what it had its session send got as far as it asks at every receiver. The owner approved
+this function on 2026-12-31. With it, and by the judgment of the owner's delegate of 2026-12-31, come
+`zext_send_wait_options_t` and `zext_send_wait_report_t`, sized by the program, of 32 bytes on every
+target; `zext_send_wait_level_t` with `ZEXT_SEND_WAIT_WRITTEN` (each link's socket took it) and
+`ZEXT_SEND_WAIT_TAKEN` (the receiver's program took it); `zext_send_wait_not_told_t` with
+`ZEXT_SEND_WAIT_NOT_TOLD_REFUSE` and `ZEXT_SEND_WAIT_NOT_TOLD_WRITTEN`; and the errors
+`ZEXT_ERR_SEND_NOT_TOLD` (-14), `ZEXT_ERR_SEND_LOST` (-15) and `ZEXT_ERR_SEND_NOT_YET` (-16). A
+receiver that does not tell what its program took is said so and never counted as having taken it; what
+was lost is told once. A program that never calls it is served as before.
+
+`zp_batch_start` on a session whose batch window is open already answers `_Z_ERR_GENERIC` (-128) and
+leaves the window as it is, with what it holds, as zenoh-pico does. Before, it answered `Z_OK`. A
+flush leaves the window open, so `zp_batch_stop` alone lets the next start open one: a program that
+started the window every cycle starts it once.
+A change of meaning, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31: the call answers what it did, as zenoh-pico's does.
+
+`z_view_slice_from_buf` and `z_view_string_from_substr` take a NULL source of length 0 and answer
+`Z_OK` with an empty view, as zenoh-pico does. Before, they answered `_Z_ERR_NULL`. A NULL source of
+any other length is refused as before.
+A change of meaning, approved by the owner's delegate, 2026-12-31: decided under the owner's standing instruction of 2026-12-31: a NULL of no bytes is the empty value on every other constructor of a counted source, and on zenoh-pico's views too.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -5748,3 +5961,33 @@ since = 183
 id = 197
 name = "link-write-filter"
 since = 183
+
+[[capability]]
+id = 198
+name = "datagram-close-tag"
+since = 184
+
+[[capability]]
+id = 199
+name = "group-interface-auto"
+since = 184
+
+[[capability]]
+id = 200
+name = "lost-declarations-asked"
+since = 184
+
+[[capability]]
+id = 201
+name = "open-table"
+since = 184
+
+[[capability]]
+id = 202
+name = "open-table-tool"
+since = 184
+
+[[capability]]
+id = 203
+name = "send-wait"
+since = 184

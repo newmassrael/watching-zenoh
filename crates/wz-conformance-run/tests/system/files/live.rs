@@ -126,6 +126,13 @@ fn crossed(outcome: &Outcome) -> (usize, usize) {
     (trace.inputs.len(), trace.outputs.map_or(0, |out| out.len()))
 }
 
+/// What the clock of the test system read at the instant 0 of the run `log` is of.
+fn clock_at(log: &Log) -> u64 {
+    let (_, after) = log[0].0.split_once(r#""clock_at_us":""#).expect("a head");
+    let (reading, _) = after.split_once('"').expect("its end");
+    reading.parse().expect("microseconds")
+}
+
 #[test]
 fn a_live_run_is_judged_and_its_record_replays_the_verdict_and_the_log() {
     for (answer, expected) in [(CONFORMS, Verdict::Pass), (8, Verdict::Fail)] {
@@ -152,7 +159,11 @@ fn a_live_run_is_judged_and_its_record_replays_the_verdict_and_the_log() {
         assert_eq!(lines(&again_log), lines(&log));
         let head = &log[0].0;
         assert!(head.contains(&format!(r#""upper_tester":"{upper}""#)));
-        assert!(head.contains(&format!(r#""clock_at_us":"{BEGINS_AT}""#)));
+        assert!(
+            clock_at(&log) >= BEGINS_AT,
+            "the run opened its links first: {head}"
+        );
+        assert_eq!(clock_at(&again_log), BEGINS_AT, "a replay opens nothing");
     }
 }
 
@@ -185,15 +196,26 @@ fn a_message_in_the_log_names_the_link_it_crossed() {
     assert_eq!(kinds("test-case-ended"), 1);
 }
 
-/// The octet the codec of the case refuses.
+/// The implementation sent the octets the codec of the case refuses, so the case judges them, and the
+/// record of the run holds them.
 #[test]
-fn a_message_its_codec_refuses_is_judged_an_error() {
-    let (outcome, _, _) = answered(0xff);
-    let Outcome::Judged { verdict, error, .. } = outcome else {
+fn octets_no_codec_reads_are_the_test_case_s_to_judge() {
+    let (outcome, log, upper) = answered(0xff);
+    let Outcome::Judged {
+        verdict,
+        error,
+        record,
+        ..
+    } = &outcome
+    else {
         panic!("{outcome:?}");
     };
-    assert_eq!(verdict, Verdict::Error);
-    assert!(error.expect("a cause").contains("no code"));
+    assert_eq!((*verdict, error), (Verdict::Fail, &None));
+    let says = |text: &str| log.iter().any(|(line, _)| line.contains(text));
+    assert!(says("octets that are no answer"), "{log:?}");
+    let over = Over::Recorded(record);
+    let (again, _) = run(ComponentEnd::Dials, upper, over, &Cancel::default());
+    assert_eq!(again, outcome, "the record gives the same end");
 }
 
 #[test]
@@ -217,7 +239,11 @@ fn a_test_link_that_cannot_be_opened_ends_the_run_as_the_test_system_s_failure()
     channel.write_all(&ANSWER).expect("the answer");
     let (outcome, log) = run.ended();
     assert_eq!(*failed(&outcome).0, At::Link("link".to_string()));
-    assert_eq!(crossed(&outcome), (1, 2));
+    assert_eq!(
+        crossed(&outcome),
+        (1, 1),
+        "the send that failed crossed nothing"
+    );
     assert!(log.last().unwrap().0.contains("message-sent"), "{log:?}");
 }
 

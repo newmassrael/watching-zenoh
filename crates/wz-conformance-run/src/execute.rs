@@ -10,15 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 use sce_rust_runtime::test::{
-    LogKind, ModuleParameters, Recorded, RecordingAdapter, Stop, SystemAdapter, TestCase,
-    TestCaseEnd, TestCaseRun, TraceAdapter, Verdict,
+    AdapterFailure, FailureClass, LogKind, ModuleParameters, Recorded, RecordingAdapter,
+    RunFailure, Stop, SystemAdapter, TestCase, TestCaseEnd, TestCaseRun, TraceAdapter, Verdict,
 };
 use wz_conformance_lt::adapter::{AdapterControl, Environment, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
-use wz_conformance_lt::clock::{instant_of, Clock};
-use wz_conformance_lt::fault::{Ended, Fault, Faults, Opening, Unopened, Unsent};
+use wz_conformance_lt::clock::{instant_of, Clock, RunClock};
+use wz_conformance_lt::fault::Unopened;
 use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
-use wz_conformance_lt::stream_link::WriteRefused;
 use wz_conformance_lt::tap::{Crossings, Tap};
 
 use crate::catalog::Prepared;
@@ -140,14 +139,42 @@ pub enum At {
     Record,
 }
 
+impl At {
+    /// The part `failure` is of, in a run whose upper tester is on the system port `upper`.
+    fn of(failure: &RunFailure, upper: Option<&str>) -> At {
+        let port = failure.system_port.as_deref();
+        let class = match failure.class {
+            FailureClass::Adapter(class) => class,
+            FailureClass::TraceUnfit => return At::Record,
+            // The rest are of a program that runs a suite, which this is not.
+            _ => return At::Suite,
+        };
+        match (class, port) {
+            (AdapterFailure::UpperTesterUnreachable | AdapterFailure::UpperTesterLost, _) => {
+                At::UpperTester
+            }
+            (AdapterFailure::ObservationIncomplete, Some(port)) if upper == Some(port) => {
+                At::UpperTester
+            }
+            (
+                AdapterFailure::TestLinkUnavailable | AdapterFailure::ObservationIncomplete,
+                Some(port),
+            ) => At::Link(port.to_string()),
+            (AdapterFailure::RecorderFailed, Some(port)) => At::Tap(port.to_string()),
+            _ => At::Suite,
+        }
+    }
+}
+
 /// Run `case` to its end `over` the implementation or a record, and hand its log to `log`, each
 /// record as the run writes it. `log` is called on the calling thread, which this holds until the
 /// run ends; the components run on one of their own. `cancel` is for any thread, `log` included. A
 /// `log` that panics cancels the run, and its panic goes on to the caller.
 ///
-/// The run's instant 0 is what `clock` reads when this is called: the instants of the log and of
-/// the tap count from it. A live run is timed by `clock` alone. `cancel` ends the run whatever
-/// `clock` reads, and closes its links and its channel before this returns.
+/// The run's instant 0 is what `clock` reads as the test case starts, once its links listen and its
+/// upper tester was reached: the log's first record says it, and the instants of the log and of the
+/// tap count from it. A live run is timed by `clock` alone. `cancel` ends the run whatever `clock`
+/// reads, and closes its links and its channel before this returns.
 pub fn execute(
     case: Executable,
     over: Over<'_>,
@@ -167,25 +194,26 @@ fn execute_within(
     cancel: &Cancel,
     most: usize,
 ) -> Outcome {
-    let since = clock.elapsed();
+    let clock = Arc::new(RunClock::over(clock));
     let upper = match &over {
         Over::Live { upper, .. } if case.upper_tester.is_some() => Some(*upper),
         _ => None,
     };
-    let first = head(&case.suite, &case.test_case.name, upper, since);
-    log(LogRecord {
-        json: &first,
-        octets: None,
-        unsent: None,
-    });
+    let first = {
+        let (suite, name) = (case.suite.clone(), case.test_case.name.clone());
+        move |since| head(&suite, &name, upper, since)
+    };
     let ran = match over {
         _ if cancel.is_cancelled() => Err(None),
-        Over::Live { upper, tap } => {
-            let clock = Arc::new(FromZero { clock, since });
-            live(&case, upper, tap, clock, cancel).map_err(|unopened| Some(blamed(unopened)))
-        }
-        Over::Recorded(record) => replayed(&case, record).map_err(|why| Some((At::Record, why))),
+        Over::Live { upper, tap } => live(&case, upper, tap, &clock, cancel)
+            .map_err(|unopened| Some(unopened.failure().into())),
+        Over::Recorded(record) => replayed(&case, record).map_err(Some),
     };
+    let on = case
+        .upper_tester
+        .as_ref()
+        .map(|channel| channel.port.as_str());
+    let failed = |failure: RunFailure| (At::of(&failure, on), failure.to_string());
     let none = |failure: Option<(At, String)>, record: Record| match failure {
         Some((at, why)) if !cancel.is_cancelled() => Outcome::TestSystem { at, why, record },
         _ => Outcome::Cancelled { record },
@@ -193,28 +221,34 @@ fn execute_within(
     let record = |recorded: &Recorded| Record::of(&case.suite, &case.test_case.name, recorded);
     let (adapter, watch) = match ran {
         Ok(ran) => ran,
-        Err(failure) => return none(failure, record(&Recorded::default())),
+        Err(failure) => {
+            log(LogRecord {
+                json: &first(clock.reading()),
+                octets: None,
+                unsent: None,
+            });
+            return none(failure.map(failed), record(&Recorded::default()));
+        }
     };
+    let begins = Box::new(move || first(clock.begin()));
     let Driven {
         end,
         recorded,
         is_over,
-    } = drive(&case, adapter, &watch, log, cancel, most);
+    } = drive(&case, adapter, &watch, begins, log, cancel, most);
     let record = record(&recorded);
-    let failure = |stopped: bool| {
-        let over = || {
-            (
-                At::Log,
-                format!("the run's log was to hold over {most} octets"),
-            )
-        };
-        watch.failure(stopped).or_else(|| is_over.then(over))
-    };
+    let over = is_over.then(|| {
+        (
+            At::Log,
+            format!("the run's log was to hold over {most} octets"),
+        )
+    });
     let result = match end {
         TestCaseEnd::Ended(result) => result,
-        TestCaseEnd::Stopped(_) => return none(failure(true), record),
+        TestCaseEnd::Stopped(_) => return none(over, record),
+        TestCaseEnd::Failed(run) => return none(Some(failed(run.failure)), record),
     };
-    if let Some((at, why)) = failure(false) {
+    if let Some((at, why)) = over {
         return Outcome::TestSystem { at, why, record };
     }
     if let Some(why) = watch.replays.and_then(|held| held.parted(&recorded)) {
@@ -254,106 +288,11 @@ pub fn run(
     }
 }
 
-/// The caller's clock, read from the run's instant 0.
-struct FromZero {
-    clock: Arc<dyn Clock>,
-    since: Duration,
-}
-
-impl Clock for FromZero {
-    fn elapsed(&self) -> Duration {
-        self.clock.elapsed().saturating_sub(self.since)
-    }
-}
-
 /// What is read of a run beside its result.
 struct Watch<'a> {
-    /// The adapter's faults; none ever in a replay.
-    faults: Faults,
     crossings: Crossings,
-    /// The upper tester's system port.
-    upper: Option<String>,
     /// The record a replay is held to.
     replays: Option<&'a Record>,
-}
-
-impl Watch<'_> {
-    /// The failure of the test system, if there is one. `stopped` says the run did not reach its
-    /// end: an upper tester that leaves as the test case ends has done its part.
-    fn failure(&self, stopped: bool) -> Option<(At, String)> {
-        failure(&self.faults, self.upper.as_deref(), stopped)
-    }
-}
-
-/// The first of `faults` that is the test system's failure.
-fn failure(faults: &Faults, upper: Option<&str>, stopped: bool) -> Option<(At, String)> {
-    let faults = faults.lock().unwrap_or_else(PoisonError::into_inner);
-    faults.iter().find_map(|fault| {
-        let at = blame(fault, upper, stopped)?;
-        Some((at, fault.to_string()))
-    })
-}
-
-/// The part of the test system `fault` is a failure of; none for what the implementation did to
-/// the test link, which the test case judges.
-fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
-    let is_upper = |port: &str| upper == Some(port);
-    match fault {
-        Fault::Unopened(unopened) => Some(opening(&unopened.what)),
-        Fault::Untapped { port, .. } => Some(At::Tap(port.clone())),
-        // What the channel brought and the run was not handed may be what the test case then waited
-        // for, so its verdict tells nothing, stopped or not.
-        Fault::Ended {
-            port,
-            how: Ended::Overlong { .. } | Ended::Overrun { .. },
-        } if is_upper(port) => Some(At::UpperTester),
-        Fault::Ended { port, .. } if is_upper(port) => stopped.then_some(At::UpperTester),
-        Fault::Ended { port, how } => match how {
-            Ended::Closed(_) => None,
-            Ended::Overlong { .. } => Some(At::Suite),
-            Ended::Overrun { .. } | Ended::Unread(_) => Some(At::Link(port.clone())),
-        },
-        Fault::Unsent { port, why } => match why {
-            // A test case sends on a link the implementation dials once something has arrived on
-            // it, so it is the test system that had no link for the send.
-            Unsent::BeforeDial if !is_upper(port) => Some(At::Suite),
-            Unsent::NotHeld
-            | Unsent::Value(_)
-            | Unsent::Octets(_)
-            | Unsent::Unknown(_)
-            | Unsent::GroupHeld
-            | Unsent::AfterOwnEnd
-            | Unsent::GroupEnded
-            | Unsent::Joining
-            | Unsent::JoinOfOne
-            | Unsent::GroupJoined
-            | Unsent::Refused(
-                WriteRefused::FirstWriteEmpty
-                | WriteRefused::SecondWriteEmpty { .. }
-                | WriteRefused::Overlong { .. }
-                | WriteRefused::Datagram,
-            ) => Some(At::Suite),
-            // Nobody but the host is asked for a datagram to a group.
-            Unsent::Refused(WriteRefused::Ungrouped(_)) => Some(At::Link(port.clone())),
-            Unsent::BeforeDial
-            | Unsent::AfterClose
-            | Unsent::AfterFailure
-            | Unsent::Refused(WriteRefused::Cancelled | WriteRefused::Io(_)) => {
-                is_upper(port).then_some(At::UpperTester)
-            }
-        },
-    }
-}
-
-fn opening(what: &Opening) -> At {
-    match what {
-        Opening::UpperTester => At::UpperTester,
-        Opening::Link(port) => At::Link(port.clone()),
-    }
-}
-
-fn blamed(unopened: Unopened) -> (At, String) {
-    (opening(&unopened.what), unopened.to_string())
 }
 
 /// The adapter of a live run of `case`, its links listening and its upper tester dialled.
@@ -361,11 +300,11 @@ fn live<'a>(
     case: &Executable,
     upper: SocketAddr,
     tap: Option<Arc<dyn Tap>>,
-    clock: Arc<dyn Clock>,
+    clock: &Arc<RunClock>,
     cancel: &Cancel,
 ) -> Result<(Box<dyn SystemAdapter>, Watch<'a>), Unopened> {
     let mut adapter = LiveAdapter::new(Environment {
-        clock,
+        clock: Arc::clone(clock),
         tap,
         cancel: cancel.clone(),
         tick: TICK,
@@ -393,12 +332,7 @@ fn live<'a>(
         )?;
     }
     let watch = Watch {
-        faults: adapter.faults(),
         crossings: adapter.crossings(),
-        upper: case
-            .upper_tester
-            .as_ref()
-            .map(|channel| channel.port.clone()),
         replays: None,
     };
     Ok((Box::new(adapter), watch))
@@ -408,20 +342,23 @@ fn live<'a>(
 fn replayed<'a>(
     case: &Executable,
     record: &'a Record,
-) -> Result<(Box<dyn SystemAdapter>, Watch<'a>), String> {
+) -> Result<(Box<dyn SystemAdapter>, Watch<'a>), RunFailure> {
+    let unfit = |detail: String| RunFailure {
+        class: FailureClass::TraceUnfit,
+        system_port: None,
+        detail,
+    };
     let of = (record.suite(), record.test_case());
     if of != (case.suite.as_str(), case.test_case.name.as_str()) {
-        return Err(format!(
+        return Err(unfit(format!(
             "the record is of the test case {} of the suite {}",
             of.1, of.0
-        ));
+        )));
     }
     let adapter = TraceAdapter::replaying(record.trace(), case.test_case.inputs)
-        .map_err(|refused| refused.to_string())?;
+        .map_err(|refused| unfit(refused.to_string()))?;
     let watch = Watch {
-        faults: Faults::default(),
         crossings: Crossings::default(),
-        upper: None,
         replays: Some(record),
     };
     Ok((Box::new(adapter), watch))
@@ -447,12 +384,13 @@ struct Driven {
 }
 
 /// Run `case` over `adapter` on a thread of its own, and hand `log` its records on this one as
-/// the run writes them, `most` octets of them: `log` is the caller's and need not cross threads, which what the runtime
-/// calls must.
+/// the run writes them, what `begins` makes as the run starts and then `most` octets of them:
+/// `log` is the caller's and need not cross threads, which what the runtime calls must.
 fn drive(
     case: &Executable,
     adapter: Box<dyn SystemAdapter>,
     watch: &Watch<'_>,
+    begins: Box<dyn FnOnce() -> String + Send>,
     log: &mut dyn FnMut(LogRecord<'_>),
     cancel: &Cancel,
     most: usize,
@@ -460,18 +398,15 @@ fn drive(
     let test_case = &case.test_case;
     let recorder = RecordingAdapter::wrapping(adapter, test_case.codecs);
     let recorded = recorder.record();
-    let (faults, upper) = (Arc::clone(&watch.faults), watch.upper.clone());
     let (to, lines) = mpsc::channel();
     let crossings = Arc::clone(&watch.crossings);
     let written = RunLog::new(test_case.configuration.clone(), crossings, to, most);
     let stop = Stop::new();
-    let cancelled = cancel.clone();
     let followed = Followed {
         inner: Box::new(recorder),
+        begins: Some(begins),
         log: written.clone(),
-        stops: Box::new(move || {
-            cancelled.is_cancelled() || failure(&faults, upper.as_deref(), true).is_some()
-        }),
+        cancel: cancel.clone(),
         stop: stop.clone(),
     };
     let run = TestCaseRun::new(
@@ -517,13 +452,9 @@ fn held<T: Clone>(shared: &Mutex<T>) -> T {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use sce_rust_runtime::test::{
-        Codecs, ComponentContext, ComponentMachine, Configuration, TraceRefusal,
+        Codecs, ComponentContext, ComponentMachine, Configuration, TestSystemFailure, TraceRefusal,
     };
-    use wz_conformance_lt::fault::HostError;
-    use wz_conformance_lt::stream_link::Closed;
 
     use super::*;
 
@@ -589,6 +520,7 @@ mod tests {
             suite: "suite".to_string(),
             test_case: TestCase {
                 name: "case".to_string(),
+                description: None,
                 configuration: Configuration {
                     mtc_type: "Ticks".to_string(),
                     timers_of_type: timers.into(),
@@ -596,6 +528,7 @@ mod tests {
                 },
                 machines: Arc::new(machine),
                 module_parameters: Vec::new(),
+                system_ports: Vec::new(),
                 inputs: |port, of, _| Err(TraceRefusal::not_an_input(port, of, &[])),
                 codecs: Codecs {
                     decode: |_, _| None,
@@ -658,79 +591,32 @@ mod tests {
     }
 
     #[test]
-    fn what_the_implementation_does_to_the_test_link_is_no_failure_of_the_test_system() {
-        let on = |port: &str, why: Unsent| Fault::Unsent {
-            port: port.to_string(),
-            why,
-        };
-        let ended = |port: &str, how: Ended| Fault::Ended {
-            port: port.to_string(),
-            how,
-        };
-        let host = || HostError::from(io::Error::from(io::ErrorKind::BrokenPipe));
-        let refused = || Unsent::Refused(WriteRefused::Io(host()));
-        let closed = || Ended::Closed(Closed::Reset);
-        for (fault, stopped, expected) in [
-            (on("link", refused()), true, None),
-            (on("link", Unsent::BeforeDial), true, Some(At::Suite)),
-            (on("ut", Unsent::BeforeDial), false, Some(At::UpperTester)),
-            (on("link", Unsent::AfterClose), true, None),
-            (ended("link", closed()), true, None),
-            (on("ut", refused()), false, Some(At::UpperTester)),
-            (on("ut", Unsent::AfterClose), false, Some(At::UpperTester)),
-            (ended("ut", closed()), true, Some(At::UpperTester)),
-            (ended("ut", closed()), false, None),
-            (on("ac", Unsent::Unknown("X".into())), true, Some(At::Suite)),
-            (on("ac", Unsent::GroupHeld), true, Some(At::Suite)),
-            (on("ac", Unsent::GroupEnded), true, Some(At::Suite)),
-            (on("link", Unsent::Joining), true, Some(At::Suite)),
-            (on("ac", Unsent::JoinOfOne), true, Some(At::Suite)),
-            (on("link", Unsent::GroupJoined), true, Some(At::Suite)),
-            (on("link", Unsent::AfterOwnEnd), true, Some(At::Suite)),
-            (on("x", Unsent::NotHeld), true, Some(At::Suite)),
-            (
-                ended("link", Ended::Unread(host())),
-                true,
-                Some(At::Link("link".into())),
-            ),
-            (
-                ended("link", Ended::Overrun { most: 1 }),
-                true,
-                Some(At::Link("link".into())),
-            ),
-            (
-                ended("ut", Ended::Overrun { most: 1 }),
-                false,
-                Some(At::UpperTester),
-            ),
-            (
-                ended("link", Ended::Overrun { most: 1 }),
-                false,
-                Some(At::Link("link".into())),
-            ),
-            (
-                ended("ut", Ended::Overlong { length: 1 }),
-                false,
-                Some(At::UpperTester),
-            ),
-            (ended("ut", Ended::Unread(host())), false, None),
-            (
-                on("link", Unsent::Refused(WriteRefused::Ungrouped(host()))),
-                true,
-                Some(At::Link("link".into())),
-            ),
-            (
-                on("link", Unsent::Refused(WriteRefused::Datagram)),
-                true,
-                Some(At::Suite),
-            ),
-            (
-                on("link", Unsent::Refused(WriteRefused::FirstWriteEmpty)),
-                true,
-                Some(At::Suite),
-            ),
+    fn a_failure_is_of_the_part_its_class_and_its_port_name() {
+        use AdapterFailure as Is;
+        let link = || At::Link("link".to_string());
+        for (class, port, expected) in [
+            (Is::UpperTesterUnreachable, None, At::UpperTester),
+            (Is::UpperTesterLost, Some("ut"), At::UpperTester),
+            (Is::ObservationIncomplete, Some("ut"), At::UpperTester),
+            (Is::ObservationIncomplete, Some("link"), link()),
+            (Is::TestLinkUnavailable, Some("link"), link()),
+            (Is::RecorderFailed, Some("ut"), At::Tap("ut".to_string())),
+            (Is::AdapterFailed, Some("link"), At::Suite),
+            (Is::AdapterFailed, None, At::Suite),
         ] {
-            assert_eq!(blame(&fault, Some("ut"), stopped), expected, "{fault:?}");
+            let stated = TestSystemFailure::new(class, "why");
+            let stated = match port {
+                Some(port) => stated.on(port),
+                None => stated,
+            };
+            assert_eq!(At::of(&stated.into(), Some("ut")), expected, "{class:?}");
         }
+        let unfit = |class| RunFailure {
+            class,
+            system_port: None,
+            detail: String::new(),
+        };
+        assert_eq!(At::of(&unfit(FailureClass::TraceUnfit), None), At::Record);
+        assert_eq!(At::of(&unfit(FailureClass::ProgramFault), None), At::Suite);
     }
 }

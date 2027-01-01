@@ -459,6 +459,33 @@ fn a_row_of_the_queries_answered_is_as_wide_as_its_columns() {
     );
 }
 
+/// A table of the static policy, which lies whole in a session's slot, has no place for the replies
+/// refused nor for the key of their prints: no engine over that policy is refused a reply it makes again.
+/// The CONTROL is the lent policy's, which has both. Turned red by a table that takes either's bytes
+/// whatever its policy ([`Storage::RefusedReplies`]).
+#[test]
+fn a_static_table_has_no_place_for_the_replies_refused() {
+    use crate::limits::MaxPendingFinalsHeld;
+    use core::mem::{align_of, size_of};
+    let said = 2 * size_of::<u16>()
+        + size_of::<MaxPendingFinalsHeld>()
+        + size_of::<bool>()
+        + size_of::<WireDialect>();
+    let queries = size_of::<HeldFinals<Static>>() + said;
+    assert_eq!(
+        size_of::<FinalHolds<Static>>(),
+        queries.next_multiple_of(align_of::<FinalHolds<Static>>()),
+        "the rows of the queries and what the table says of them"
+    );
+    assert!(
+        size_of::<FinalHolds<Lent>>()
+            >= size_of::<HeldFinals<Lent>>()
+                + size_of::<RefusedRows<Lent>>()
+                + size_of::<ReplyKey>(),
+        "CONTROL: a table that keeps the replies refused has a place for them"
+    );
+}
+
 /// The replies refused of a query stay its own as the rows before it go and move it down, and go with its
 /// row: the query that takes its place was refused none. The CONTROL is a table none was refused in, which
 /// keeps no row of them. Turned red by a row that goes without moving the others' refused, or without
@@ -1538,7 +1565,7 @@ fn on_use_rows_take_their_bound_and_keep_their_count() {
     let bound = caps::MAX_PENDING_FINALS;
     rows_take_their_bound_and_keep_their_count(FinalHolds::<OnUse>::over(
         BoundedVec::counted(bound),
-        BoundedVec::counted(bound),
+        AbsentTable::new(),
     ));
 }
 
@@ -1552,7 +1579,7 @@ fn on_use_rows_take_their_memory_at_the_first_request_and_hold_their_count() {
         // A build of one row cannot tell a count of one from its bound.
         return;
     }
-    let mut rows = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(1));
+    let mut rows = FinalHolds::<OnUse>::over(BoundedVec::counted(1), AbsentTable::new());
     assert!(!rows.holds.holds_rows());
     assert!(rows.arrive(1, 1, 0));
     assert!(rows.holds.holds_rows(), "the first request took the rows");
