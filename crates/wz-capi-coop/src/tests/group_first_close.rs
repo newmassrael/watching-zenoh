@@ -284,11 +284,10 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
         let ways = [Heard::InTurn, Heard::BehindJoin, Heard::BehindToken];
         for (starts_again, close) in ways.into_iter().flat_map(|way| [(false, way), (true, way)]) {
             let case = format!("again {starts_again}, {close:?}, seed {seed:#x}");
-            // The life that begins is known by its first JOIN heard: behind a Close, the one before is over
-            // at once, and by itself, its token said again stands.
-            let expected: &[bool] = match (starts_again, close) {
-                (true, Heard::InTurn) => &[true, false, true],
-                _ => &[true],
+            // The life that begins is known by the number its first JOIN heard says, behind a Close or not.
+            let expected: &[bool] = match starts_again {
+                true => &[true, false, true],
+                false => &[true],
             };
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
@@ -334,7 +333,7 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             says(&node);
             if close == Heard::BehindToken {
                 turns.for_ms(300);
-                assert_eq!(*told.lock().unwrap(), [true], "CONTROL: {case}");
+                assert_eq!(*told.lock().unwrap(), expected, "CONTROL: {case}");
                 let first = first.lock().unwrap().clone().expect("it began with one");
                 hand_in(&network, WATCHER, NODE, &first);
             }

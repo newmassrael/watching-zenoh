@@ -2459,9 +2459,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     #[cold]
     #[inline(never)]
     pub(super) fn turn_member(&mut self, face: HeldFace, turned: (u64, bool)) {
-        self.with_face(face, true, |app, _, set, _, others| {
-            app.turn_member_among(&mut set.peer, &others, turned);
+        let mut told = false;
+        self.with_face(face, false, |app, _, set, _, others| {
+            told = app.turn_member_among(&mut set.peer, &others, turned);
         });
+        // The puts kept for the group's face stand on what its members declared.
+        if told {
+            self.matching.wrote();
+        }
     }
 
     /// An Interest of a write filter's ended: each subscriber and queryable the peer of face `face`
