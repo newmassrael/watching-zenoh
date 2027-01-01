@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows};
-use wz_session_core::bounded::{heap_box, heap_c_string, heap_rows, push_heap_row};
+use wz_heap::{heap_box, heap_c_string, heap_rows, push_heap_row};
 use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;

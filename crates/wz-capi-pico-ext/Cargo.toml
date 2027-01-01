@@ -82,8 +82,8 @@ link-peer = []
 connectivity = []
 # The doors, each the wz-capi-pico feature of that name, with what the doors' own rules need of
 # the libraries they link (`wz-app-frame`, the models of `wz-session-core`).
-e2e-sender = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-host-sync"]
-e2e-receiver = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-host-sync"]
+e2e-sender = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-heap", "dep:wz-host-sync"]
+e2e-receiver = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-heap", "dep:wz-host-sync"]
 e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
 e2e-cell-expect = ["e2e-receiver", "wz-app-frame/e2e-cell-expect"]
 # Its door names no item of the session core: the core's feature follows it into a build that links
@@ -92,12 +92,13 @@ e2e-cell-expect = ["e2e-receiver", "wz-app-frame/e2e-cell-expect"]
 e2e-supervision = ["unstable-api", "wz-session-core?/e2e-supervision", "dep:wz-host-sync"]
 instance-key = [
     "unstable-api",
+    "dep:wz-heap",
     "dep:wz-host-sync",
     "dep:wz-app-frame",
     "wz-app-frame/instance-key",
     "wz-session-core/instance-key",
 ]
-message-catalog = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core"]
+message-catalog = ["unstable-api", "dep:wz-app-frame", "dep:wz-session-core", "dep:wz-heap"]
 message-payload = ["message-catalog", "dep:wz-app-frame", "dep:wz-host-sync", "wz-app-frame/message-payload"]
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
@@ -108,6 +109,7 @@ transfer-endpoint = [
     "unstable-api",
     "dep:wz-app-frame",
     "dep:wz-session-core",
+    "dep:wz-heap",
     "dep:wz-host-sync",
     "wz-app-frame/transfer-endpoint",
 ]
@@ -134,6 +136,9 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # models, the build limits of the additional features): linked by this library for itself. Optional,
 # pulled by the doors whose files name it, as `wz-app-frame` is: a build of no door names neither.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"], optional = true }
+# The heap as the doors take it, each block asked for and a full heap answered: linked by this library
+# for itself, as the core links it. Optional, pulled by the doors that keep something on the heap.
+wz-heap = { path = "../wz-heap", default-features = false, features = ["heap"], optional = true }
 # The host's lock, condition variable, threads and monotonic clock, which the doors take in place of
 # `std`'s in a build without it (`scripts/lib/layer_direction_gate.py`'s `LIBRARY_CRATES`): named
 # here so that the doors' files name the same crate in both libraries that compile them. Optional,

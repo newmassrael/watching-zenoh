@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::ffi::c_char;
 
 use wz_app_frame::proto_schema::ProtoFile;
-use wz_session_core::bounded::{heap_rows, push_heap_row};
+use wz_heap::{heap_rows, push_heap_row};
 
 use crate::e2e::utf8_arg;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};

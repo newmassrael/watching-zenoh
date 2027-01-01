@@ -80,17 +80,17 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
+use wz_heap::kept::Shared as Counted;
+use wz_heap::{heap_box, write_fields};
 use wz_host_sync::{Instant, ThreadsMutexGuard};
 use wz_session_core::after_answer::MOST_PUTS;
-use wz_session_core::bounded::heap_box;
-use wz_session_core::kept::Shared as Counted;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Admitted, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch,
     EveryFrameWent, Lanes, LinedUp, Next, NextAnswer, OfLink, Owed, Phase, RecordRefused,
     ReplayPublisher, SendKind, Shape, Waits, Within, MOST_ANSWERS,
 };
-use wz_session_core::{try_sentence, write_fields};
+use wz_session_core::try_sentence;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, z_view_keyexpr_t,

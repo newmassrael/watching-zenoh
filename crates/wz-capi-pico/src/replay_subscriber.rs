@@ -74,8 +74,8 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
 use wz_app_frame::replay_pieces::{Joined, PieceJoiner};
-use wz_session_core::bounded::heap_box;
-use wz_session_core::kept::Shared as Counted;
+use wz_heap::kept::Shared as Counted;
+use wz_heap::{heap_box, write_fields};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_subscriber::{
@@ -83,7 +83,7 @@ use wz_session_core::replay_subscriber::{
     ReplyFate,
 };
 use wz_session_core::session_zid::ZID_MAX;
-use wz_session_core::{try_sentence, write_fields};
+use wz_session_core::try_sentence;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
 use crate::cancellation::{

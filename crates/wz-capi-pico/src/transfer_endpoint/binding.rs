@@ -31,11 +31,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use wz_app_frame::transfer_endpoint::{Outcome, ANSWER_SAMPLE_BYTES};
 use wz_app_frame::transfer_message::{Class, To};
+use wz_heap::kept::Shared as Counted;
+use wz_heap::{heap_box, heap_rows, push_heap_bytes, zeroed_bytes};
 use wz_host_sync::ThreadsMutex;
-use wz_session_core::bounded::{heap_box, heap_rows, push_heap_bytes};
-use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::diag::Doublings;
-use wz_session_core::kept::Shared as Counted;
 use wz_session_core::try_sentence;
 
 use super::codes::{ZResult, INVALID, NO_MEMORY, NULL, OK, UNSUPPORTED};
@@ -342,7 +341,7 @@ unsafe fn putting_key<'a>(text: *const c_char) -> Result<&'a str, &'static str> 
 /// `refusal` is null or writable.
 unsafe fn refuse_key(
     refusal: *mut z_owned_string_t,
-    told: Result<alloc::string::String, wz_session_core::bounded::CapacityFull<()>>,
+    told: Result<alloc::string::String, wz_heap::CapacityFull<()>>,
 ) -> ZResult {
     match told {
         Ok(text) => {

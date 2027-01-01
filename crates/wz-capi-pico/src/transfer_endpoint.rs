@@ -121,7 +121,7 @@ mod port {
     use core::ffi::c_void;
 
     use wz_app_frame::transfer_endpoint::Outcome;
-    use wz_session_core::bounded::{heap_box, heap_rows};
+    use wz_heap::{heap_box, heap_rows};
 
     use super::binding::LINKS_NAMED;
 
