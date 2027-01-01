@@ -1378,11 +1378,12 @@ impl SourceState {
             self.went.set(Self::LET_GO, false);
             return 0;
         }
-        if !self.knows_first() {
+        if !self.delivers() && self.last != 0 {
+            self.none_went_before(self.last);
+            // What answers brought of it goes on now, and is no late one where it comes again.
+            self.said.set(Self::LATE, self.noted().is_some());
+        } else if !self.knows_first() {
             (self.first, self.asked_from) = (0, 0);
-            if !self.delivers() && self.last != 0 {
-                self.hears_first(self.last);
-            }
         }
         u64::from(core::mem::take(&mut self.untold))
     }
@@ -1418,8 +1419,8 @@ impl SourceState {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn settles_late(&mut self, held: &mut Held) {
         let earliest = self.noted().map(|noted| held.earliest_noted(noted));
-        if let (Some(earliest), true) = (earliest, self.knows_first()) {
-            self.hears_first(earliest);
+        if let (Some(earliest), Some(first)) = (earliest, self.first_heard()) {
+            self.none_went_before(earliest.min(first));
         }
         if let Some(latest) = self.let_go_notes(held) {
             self.last = self.last.max(latest);
@@ -1435,20 +1436,26 @@ impl SourceState {
         false
     }
 
-    /// The time none of this timestamped source's samples was handed on before, where it is known.
+    /// The time none of this timestamped source's samples was handed on before but what its notes tell of,
+    /// where it is known.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn first_heard(&self) -> Option<u64> {
         (self.knows_first()).then(|| !((u64::from(self.first) << 32) | u64::from(self.asked_from)))
     }
 
-    /// The sample at `time` of this timestamped source goes on, or is the first live one as its wait is
-    /// given up: none older was handed on where none is known to have been. Nothing is noted while the
-    /// words tell what was let go of.
+    /// None of this timestamped source's samples before `time` was handed on ([`Self::first_heard`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn none_went_before(&mut self, time: u64) {
+        self.lets_go_from(time);
+        self.said.set(Self::FIRST_HEARD, true);
+    }
+
+    /// The sample at `time` is the first of this timestamped source to go on, where none is known to be:
+    /// not noted while the words tell what was let go of.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn hears_first(&mut self, time: u64) {
-        if self.let_go_from().is_none() && self.first_heard().is_none_or(|first| time < first) {
-            self.lets_go_from(time);
-            self.said.set(Self::FIRST_HEARD, true);
+        if self.let_go_from().is_none() && !self.knows_first() {
+            self.none_went_before(time);
         }
     }
 
@@ -5188,6 +5195,7 @@ impl State {
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             let lost = state.waits_no_more(source);
             self.lost = self.lost.saturating_add(lost);
+            self.history.set(Self::RESTS, true);
         }
         Run {
             first: Some(Drain::one(tag, How::All)),
