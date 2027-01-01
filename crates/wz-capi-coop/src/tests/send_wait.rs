@@ -532,31 +532,60 @@ mod searches {
         });
     }
 
-    /// A wait beside two steps that lead and follow each other ends as the one that wrote what it waits for
-    /// gave its face back, though the other sits in the reader's seat by then and sleeps: the link has room
-    /// from the first, and no time passes until the wait is over. Turned red by a face given back to a
-    /// reader in the seat with no wait rung (`Session::lead_read`).
+    /// A wait ends as a step that wrote what it waits for gives its face back, though another reader sits in
+    /// the reader's seat by then and stays there: the seat is let go of once the wait is over. The step is
+    /// held inside a callback of its own until the wait looked, so nothing was written by then, and the
+    /// link's room comes after. Turned red by a face given back to a reader in the seat with no wait rung
+    /// (`Session::lead_read`).
     #[cfg(wz_leaders)]
     #[test]
     fn a_wait_ends_as_a_step_gives_its_face_back_to_one_in_the_seat() {
+        use wz_host_sync::Parker;
         every_schedule(|sim| {
-            let (_router, engine) = opened(sim);
+            let (router, engine) = opened(sim);
+            let (in_call, let_on) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let (entered, goes_on) = (Arc::clone(&in_call), Arc::clone(&let_on));
+            engine
+                .declare_entity_on_wire(
+                    "demo/call",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            entered.unpark();
+                            goes_on.park();
+                        }),
+                    ),
+                )
+                .expect("an open session declares a subscriber");
+            sim.rest(&engine);
             sim.withhold_room(STAND_IN_AT);
             put(&engine);
-            sim.waits_sleep();
-            sim.give_room(STAND_IN_AT);
-            let began = now_ns();
+            router.push("demo/call", b"call");
+            sim.turn();
+            let (looks, looked, over) = (Parker::new(), Parker::new(), Parker::new());
             scope(|threads| {
                 threads.spawn(|| {
-                    // The steps of the two others serve it.
-                    let waited = engine.send_wait(u32::MAX, &|_| Err(StepRefused::ReadUnderWay));
-                    assert_eq!(waited, Some(0));
-                    assert_eq!(now_ns(), began, "asleep with nothing left to write");
+                    SessionDrive::step_once(&*engine, 0).expect("nobody else steps it");
                 });
                 threads.spawn(|| {
-                    let _ = SessionDrive::step_once(&*engine, 0);
+                    looks.park();
+                    let waited = engine.send_wait(u32::MAX, &|_| {
+                        looked.unpark();
+                        Err(StepRefused::ReadUnderWay)
+                    });
+                    assert_eq!(waited, Some(0), "asleep past the step's write");
+                    over.unpark();
                 });
-                let _ = SessionDrive::step_once(&*engine, 5);
+                in_call.park();
+                engine.sit_as_reader(|| {
+                    looks.unpark();
+                    looked.park();
+                    sim.give_room(STAND_IN_AT);
+                    let_on.unpark();
+                    over.park();
+                });
             });
             SessionDrive::close(&*engine);
         });
