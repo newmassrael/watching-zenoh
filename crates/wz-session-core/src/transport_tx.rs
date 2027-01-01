@@ -1192,15 +1192,15 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
-    /// Stamp the line as having spoken at `now_ms`: the later of it and the stamp it holds, so a
-    /// sender that read the clock before another and stamps after it moves nothing back.
+    /// Stamp the line as having spoken at the time the stamp `word` holds: the later of it and the
+    /// stamp the line holds, so a sender that read the clock before another and stamps after it moves
+    /// nothing back, and the word of no stamp moves nothing at all.
     #[cfg(feature = "carries-keep-alive-after-send")]
-    fn stamp_sent(&self, now_ms: u64) {
+    fn stamp_sent(&self, word: u64) {
         use crate::runtime_cell::WordCell;
         use core::sync::atomic::Ordering;
-        let word = crate::session_actions::stamp_word(Some(now_ms));
         let mut seen = self.sent_at.load(Ordering::Acquire);
-        while crate::session_actions::later_word(seen, word) != seen {
+        while crate::session_actions::is_later(word, seen) {
             match self
                 .sent_at
                 .compare_exchange(seen, word, Ordering::AcqRel, Ordering::Acquire)
@@ -2094,11 +2094,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         took
     }
 
-    /// The time of a frame about to be handed to `link`, where the route keeps its clock
-    /// (`keep-alive-pace`'s `after-last-send`) and the frame is the line speaking
-    /// ([`LinkTx::speaks`]). Read ahead of the hand-over: one read behind it is later than the
-    /// frame by however long the thread was kept from running, and a session silent past its lease
-    /// by then would take itself for heard.
+    /// The time of a frame about to be handed to `link`, as the word of a stamp: the word of none
+    /// where the route keeps no clock (`keep-alive-pace`'s `after-last-send`) or the frame is not
+    /// the line speaking ([`LinkTx::speaks`]). Read ahead of the hand-over: one read behind it is
+    /// later than the frame by however long the thread was kept from running, and a session silent
+    /// past its lease by then would take itself for heard.
     #[cfg(all(
         feature = "carries-keep-alive-after-send",
         any(wz_emits_bytes, wz_ring_place)
@@ -2109,10 +2109,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         link: &LinkTx<R>,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-    ) -> Option<u64> {
-        self.clock
-            .filter(|_| link.speaks(reliability, priority))
-            .map(|clock| clock.call())
+    ) -> u64 {
+        use crate::session_actions::{clock_word, stamp_word};
+        match self.clock {
+            Some(clock) if link.speaks(reliability, priority) => clock_word(clock.call()),
+            _ => {
+                core::hint::cold_path();
+                stamp_word(None)
+            }
+        }
     }
 
     /// Stamp `link`'s last send with the time `leaves` ([`Self::send_time`]) where the link
@@ -2123,9 +2128,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         any(wz_emits_bytes, wz_ring_place)
     ))]
     #[inline]
-    fn stamp_taken(link: &LinkTx<R>, took: Option<Took>, leaves: Option<u64>) {
-        if let (Some(now_ms), Some(Took::Sent)) = (leaves, took) {
-            link.stamp_sent(now_ms);
+    fn stamp_taken(link: &LinkTx<R>, took: Option<Took>, leaves: u64) {
+        if took == Some(Took::Sent) {
+            link.stamp_sent(leaves);
         }
     }
 
@@ -3094,17 +3099,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Some(Took::Lost);
         }
+        // Borrowed ahead of the clock's call, so that what was found is not looked for again behind it.
+        #[cfg(wz_ring_offers)]
+        let Some(record) = claim.as_ref() else {
+            return Some(Took::Lost);
+        };
         // Ahead of the take, whose record this frame would keep across the clock's call.
         #[cfg(feature = "carries-keep-alive-after-send")]
-        let leaves = claim
-            .is_some()
-            .then(|| self.send_time(link, reliability, priority))
-            .flatten();
+        let leaves = self.send_time(link, reliability, priority);
         #[cfg(wz_ring_offers)]
         let (outcome, carried) = {
-            let Some(record) = claim.as_ref() else {
-                return Some(Took::Lost);
-            };
             let outcome = crate::link::BoxedLinkDriver::ring_offer(
                 driver,
                 record,

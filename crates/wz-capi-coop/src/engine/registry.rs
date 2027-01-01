@@ -4851,7 +4851,8 @@ std::thread_local! {
 /// `keys` makes: no other row is read.
 ///
 /// # Safety
-/// The session's lock is held, and no row of its tables is written or let go of, while they are read.
+/// The session's lock is held, no row of its tables is let go of, nor its key written, while they are
+/// read, and what one says of its declaration is written at most between the reads of two.
 #[cfg(all(
     feature = "liveliness",
     any(wz_counts_others, wz_own_snapshot, feature = "liveliness-by-key")

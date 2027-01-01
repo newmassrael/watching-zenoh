@@ -2135,8 +2135,9 @@ fn sessions_read(session: &Driven) -> usize {
 /// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
 /// the later link's handshake had read. Turned red by a step that looks again before its turn
 /// (`Session::rows_named`) or after it (`Session::leaves_look`), by bits kept past a wait gathered anew
-/// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
-/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`).
+/// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, by a
+/// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`), and by a
+/// report that walks the rows for a due the look kept holds (`Session::report_read`).
 #[test]
 fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
@@ -2150,6 +2151,8 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let hands_out = |world: &World, peer: usize, sample: u8| {
         let before = turned_or_asked(&world.subject);
         let sessions = sessions_read(&world.subject);
+        let walked = || (world.subject.engine.takes.dues_walked).load(Ordering::SeqCst);
+        let walks = walked();
         world.peers[peer].put(&[sample]);
         let next_ms = world.subject.step();
         assert_eq!(
@@ -2161,6 +2164,7 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         let after = turned_or_asked(&world.subject);
         let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
         assert_eq!(made, [1, 0], "sample {sample}");
+        assert_eq!(walked(), walks, "sample {sample}: the look tells the due");
         // A build that ends a link by its peer's certificate asks the session for that date at each
         // step of the row (`Session::walk`).
         if !cfg!(feature = "link-expiry") {
