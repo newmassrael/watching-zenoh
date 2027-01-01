@@ -203,8 +203,15 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
     /// To no link: each message is answered as taken and counted here, its session closing while another
     /// holds the link's place ([`Replays::count_owed`]).
     #[cfg(feature = "link-facts")]
-    Counts(&'a core::cell::Cell<u32>),
+    Counts(&'a core::cell::Cell<u32>, KeysOnUse),
 }
+
+/// Whether a link may tell a key expression only at its first use, as its session's forms and policy
+/// say: what a count of what a link is owed goes by, which reads no link ([`Reach::Counts`]). Of a
+/// session whose links differ in it no link's key expressions are counted.
+#[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+#[derive(Clone, Copy)]
+pub(super) struct KeysOnUse(bool);
 
 /// What the rows an operation declares are told a face over ([`Replays::tell_made`]): the link's
 /// actions, lent, where the build writes plans, and otherwise as the operation's hold reaches it.
@@ -248,8 +255,12 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         ended: &mut bool,
     ) -> Wrote {
         #[cfg(feature = "link-facts")]
-        if let Self::Counts(counted) = self {
-            counted.set(counted.get().saturating_add(1 + u32::from(key.is_some())));
+        if let Self::Counts(counted, on_use) = self {
+            if change.is_some_and(|change| tells_nothing(change, || on_use.0)) {
+                return Wrote::Untold;
+            }
+            let messages = if key.is_some() { 2 } else { 1 };
+            counted.set(counted.get().saturating_add(messages));
             return Wrote::Took;
         }
         let ask = self.ask();
@@ -283,7 +294,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(actions) => Some(send(actions)),
             #[cfg(feature = "link-facts")]
-            Self::Counts(_) => None,
+            Self::Counts(..) => None,
         }
     }
 
@@ -299,7 +310,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         say: &SayAhead<'_, C, L>,
     ) -> Wrote {
         #[cfg(feature = "link-facts")]
-        if let Self::Counts(counted) = self {
+        if let Self::Counts(counted, _) = self {
             counted.set(counted.get().saturating_add(1));
             return Wrote::Took;
         }
@@ -331,7 +342,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(_) => true,
             #[cfg(feature = "link-facts")]
-            Self::Counts(_) => false,
+            Self::Counts(..) => false,
         };
         keeps_place && self.on_link(wire, |actions| actions.begin_burst()) == Some(true)
     }
@@ -2779,10 +2790,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.owes_again(at) {
             return 0;
         }
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        let on_use = self.engine.transport.key_forms.declares_on_use();
+        #[cfg(not(feature = "keyexpr-declare-on-use"))]
+        let on_use = false;
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        let on_use =
+            on_use || super::key_interests_kept(&self.engine.policy, &self.engine.limits).is_some();
         let counted = core::cell::Cell::new(0);
         loop {
             let before = counted.get();
-            let _ = self.walk_owed(at, Some(u64::MAX), &Reach::Counts(&counted), None);
+            let _ = self.walk_owed(
+                at,
+                Some(u64::MAX),
+                &Reach::Counts(&counted, KeysOnUse(on_use)),
+                None,
+            );
             if counted.get() == before {
                 return before;
             }
@@ -3565,19 +3588,17 @@ fn ask_gateway<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions.send_interest_liveliness_get(id, 0, key).is_ok()
 }
 
-/// Whether the link of `actions` is told nothing of `change`, which it holds as told all the same: a
-/// key expression's declaration under `on-use`, told only before the first message that names a key
-/// by it (`key_on_link`), and what is the groups' alone ([`Delta::tells_links`]).
+/// Whether a link that declares a key expression as `on_use` answers is told nothing of `change`, which
+/// it holds as told all the same: a key expression's declaration under `on-use`, told only before the
+/// first message that names a key by it (`key_on_link`), and what is the groups' alone
+/// ([`Delta::tells_links`]).
 #[inline(always)]
-fn tells_nothing<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    change: &Delta<'_>,
-    actions: &LinkActions<C, D>,
-) -> bool {
+fn tells_nothing(change: &Delta<'_>, on_use: impl FnOnce() -> bool) -> bool {
     #[cfg(feature = "keyexpr-declare-on-use")]
-    let nothing = matches!(change, Delta::Keyexpr(..)) && actions.declares_on_use();
+    let nothing = matches!(change, Delta::Keyexpr(..)) && on_use();
     #[cfg(not(feature = "keyexpr-declare-on-use"))]
     let nothing = {
-        let _ = (change, actions);
+        let _ = (change, on_use);
         false
     };
     #[cfg(feature = "group")]
@@ -3786,7 +3807,11 @@ fn send_told<C: ClockSource + 'static, D: ?Sized + DynSink>(
     ended: &mut bool,
     actions: &LinkActions<C, D>,
 ) -> Wrote {
-    if change.is_some_and(|change| tells_nothing(change, actions)) {
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    let on_use = || actions.declares_on_use();
+    #[cfg(not(feature = "keyexpr-declare-on-use"))]
+    let on_use = || false;
+    if change.is_some_and(|change| tells_nothing(change, on_use)) {
         // Where no replay is paced nothing reads the two apart.
         return match ReplayPacing::REACHABLE {
             true => Wrote::Untold,
