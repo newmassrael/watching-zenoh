@@ -59,6 +59,9 @@ struct GroupDebt(u32);
 impl GroupDebt {
     /// The next word is a debt too.
     const FOLLOWED: u32 = 1 << 31;
+    /// A member that owes one of the Finals came again since the get was asked
+    /// ([`LegColumn::came_again`]).
+    const AGAIN: u32 = 1 << 30;
     /// Where one more than the group's place starts, above the Finals.
     const PAST_SHIFT: u32 = 16;
     /// The upper half of each word of the group's bits says what was lost of the members of the lower.
@@ -70,13 +73,13 @@ impl GroupDebt {
     /// Finals it counts.
     fn of(at: usize, finals: u16) -> Option<Self> {
         let (past, finals) = (u32::try_from(at.checked_add(1)?).ok()?, u32::from(finals));
-        (past < Self::FOLLOWED >> Self::PAST_SHIFT && finals <= Self::FINALS)
+        (past < Self::AGAIN >> Self::PAST_SHIFT && finals <= Self::FINALS)
             .then_some(Self(past << Self::PAST_SHIFT | finals))
     }
 
     /// The place of the group.
     fn place(self) -> usize {
-        (((self.0 & !Self::FOLLOWED) >> Self::PAST_SHIFT) as usize).wrapping_sub(1)
+        (((self.0 & (Self::AGAIN - 1)) >> Self::PAST_SHIFT) as usize).wrapping_sub(1)
     }
 
     fn finals(self) -> u16 {
@@ -784,6 +787,16 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     #[cfg(all(feature = "session-multicast", feature = "reply-loss-marks"))]
     fn lost_some(&self) -> bool;
 
+    /// The member of the group at place `at` tagged `sender` came again since the get was asked: whether
+    /// it owes the get its Final, which is noted for the group ([`Self::asks_again`]).
+    #[cfg(feature = "session-multicast")]
+    fn came_again(&mut self, at: usize, sender: u64) -> bool;
+
+    /// Whether a member of the group at place `at` that owed the get its Final came again since it was
+    /// asked, and the group owes it still.
+    #[cfg(feature = "session-multicast")]
+    fn asks_again(&self, at: usize) -> bool;
+
     /// The Finals a leg asked of the face at place `at` owes the get, no member of a group set as
     /// owing one yet, `leg` saying what it
     /// owes: `None` for a face that owes one already, a place past the column, a group of no member,
@@ -918,6 +931,27 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
             (groups.get(nth)).is_some_and(|debt| GroupDebt(*debt).marks())
                 && upper_bits(groups, nth).is_some_and(|upper| upper != 0)
         })
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn came_again(&mut self, at: usize, sender: u64) -> bool {
+        if !self.owes(at) || self.member_owes(at, sender) != Some(true) {
+            return false;
+        }
+        let groups = rows_of_mut(&mut self.groups);
+        let nth = debt_of(groups, at);
+        let Some(debt) = groups.get_mut(nth) else {
+            return false;
+        };
+        *debt |= GroupDebt::AGAIN;
+        true
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn asks_again(&self, at: usize) -> bool {
+        let groups = rows_of(&self.groups);
+        self.owes(at)
+            && (groups.get(debt_of(groups, at))).is_some_and(|debt| debt & GroupDebt::AGAIN != 0)
     }
 
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16> {

@@ -123,6 +123,14 @@ impl SessionZid {
             .get(..ZID_MAX.saturating_sub(zeros as usize))
             .unwrap_or(&self.bytes)
     }
+
+    /// [`Self::as_slice`] in a body of its own, for a reader off the way of a message: the count of
+    /// the zeros is in the image once for all of them.
+    #[cold]
+    #[inline(never)]
+    pub fn as_slice_apart(&self) -> &[u8] {
+        self.as_slice()
+    }
 }
 
 impl core::ops::Deref for SessionZid {
@@ -193,7 +201,12 @@ mod tests {
     /// ends at a zero byte before the last non-zero one.
     #[test]
     fn a_zid_ends_at_its_last_non_zero_byte() {
-        let read = |src: &[u8]| SessionZid::new(src).map(|zid| zid.as_slice().to_vec());
+        let read = |src: &[u8]| {
+            SessionZid::new(src).map(|zid| {
+                assert_eq!(zid.as_slice_apart(), zid.as_slice());
+                zid.as_slice().to_vec()
+            })
+        };
         assert_eq!(read(&[0x11, 0, 0, 0]), Ok([0x11].to_vec()));
         assert_eq!(
             read(&[0, 0x22, 0, 0x33, 0]),

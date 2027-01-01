@@ -450,11 +450,7 @@ impl FaceSnapshot {
         let facts = actions.peer_facts();
         let peer = facts.zid?;
         let whatami = facts.whatami?;
-        let mut zid = [0u8; 16];
-        // The first sixteen bytes at most, as many as the peer's zid has.
-        for (into, byte) in zid.iter_mut().zip(peer.as_slice()) {
-            *into = *byte;
-        }
+        let zid = peer.to_padded();
         let subject = actions.with_link_subject(|subject| subject.cloned());
         let mtu = u16::try_from(actions.batch_mtu_of(&facts)).unwrap_or(u16::MAX);
         // What the handshake negotiated for the links of the transport: the band and the class the
@@ -1164,13 +1160,8 @@ impl FaceLinkRow {
         actions: &SessionLinkActions<R, T>,
         peer: &PeerFacts,
     ) -> Option<Self> {
-        let peer_zid = peer.zid?;
+        let zid = peer.zid?.to_padded();
         let whatami = peer.whatami?;
-        let mut zid = [0u8; 16];
-        // The first sixteen bytes at most, as many as the peer's zid has.
-        for (into, byte) in zid.iter_mut().zip(peer_zid.as_slice()) {
-            *into = *byte;
-        }
         let kind = actions.link_kind();
         let mtu = u16::try_from(actions.batch_mtu_of(peer)).unwrap_or(u16::MAX);
         #[cfg(feature = "transport-qos")]
@@ -1257,12 +1248,8 @@ impl FaceLinkRow {
         is_shm: bool,
         from: Option<core::net::SocketAddr>,
     ) -> Self {
-        let mut zid = [0u8; 16];
-        for (into, byte) in zid.iter_mut().zip(peer.zid.as_slice()) {
-            *into = *byte;
-        }
         Self {
-            zid,
+            zid: peer.zid.to_padded(),
             whatami: peer.whatami.to_wire(),
             is_qos: false,
             is_multicast: true,

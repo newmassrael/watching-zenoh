@@ -232,9 +232,9 @@ not close loses none of it, as a held reply and a Final go on waiting past their
 The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
 KeepAlives among it, lies unread in the stream, so nothing the session reads says that it lives; and
 that something lies there says it of no one, as a peer that stopped leaves its last bytes there for
-good. Where the lease ends, and only there, the stack is asked what it counts of the peer
-(`StreamSocket::peer_counts`): the bytes that came, read or not, and those it acknowledged. The peer is
-heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
+good. Nor does what a reply that waited read of the link and the session keeps. Where the lease ends, and
+only there, the stack is asked what it counts of the peer (`StreamSocket::peer_counts`): the bytes that
+came, read or not, and those it acknowledged. The peer is heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
 long as the read stands still, and one that stopped has at most one lease more. A peer whose stream is
 full both ways moves neither, and the lease ends its link: two sessions that stop each other's read
 have that end or the spent wait above, whichever comes first.

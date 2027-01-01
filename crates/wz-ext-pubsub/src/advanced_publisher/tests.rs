@@ -1144,6 +1144,16 @@ fn only_the_sporadic_beacon_blocks_under_congestion() {
     );
 }
 
+/// Each beacon says that it restates, which is what has a link with less room than publishers pass it
+/// over for the publisher whose turn it is. Turned red by an arm that leaves the mark out, whose beacons
+/// then take the link's place ahead of the others'.
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn every_beacon_says_that_it_restates() {
+    assert!(heartbeat_publish_options(false).restates);
+    assert!(heartbeat_publish_options(true).restates);
+}
+
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 #[test]
 fn should_emit_heartbeat_gates_sporadic_on_advance() {

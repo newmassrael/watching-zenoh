@@ -47,6 +47,10 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 4. **A program asks for its own key.** A liveliness subscriber that wants the history asks once, as it
    is declared, and so does a get. A subscriber that wants none asks nothing. No ask of tokens is held
    by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.
+   A get is asked once more, by the same id, where a member that owes it its answer is met anew, at
+   another address or in another life (row 3): that member drops what it is sent until it hears a JOIN,
+   so the ask goes behind the JOIN its own is answered with. A member that ended its answer before owes
+   none, and nothing of a second one is handed. A slow member has nothing asked again.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
    node of this crate reads that ask, so the end of an answer to it is always whole.
 6. **A node that begins is asked for by rule 5 alone.** It is met by a JOIN that states that it sent

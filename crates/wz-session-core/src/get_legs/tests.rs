@@ -515,12 +515,39 @@ fn a_group_of_more_members_than_are_counted_is_refused() {
     assert_eq!(owed.group_finals(3), MOST);
 }
 
+/// A member that owes a get its Final and came again is noted for its group alone, to the end of that
+/// group's debt: its count, its place and who owes it stay, and a debt that takes the word after it holds
+/// no such note. One that owes nothing, a link's peer and a group not asked note none. Turned red by a
+/// note read as part of the place (`GroupDebt::place`), or by one a debt after it keeps (`hold_group`).
+#[cfg(feature = "session-multicast")]
+#[test]
+fn a_member_that_came_again_is_noted_for_its_group_alone() {
+    let mut owed = OwedLegs::<1, 8>::NONE;
+    for at in [1, 2] {
+        assert_eq!(owed.owe(at, LegOwes::Members(2)), Some(2));
+        assert_eq!(owed.set_member(at, 5, true), Some(false));
+    }
+    assert!(!owed.came_again(1, 6), "a member that owes nothing");
+    assert!(!owed.came_again(1, 0), "a link's peer");
+    assert!(!owed.came_again(3, 5), "a group not asked");
+    assert!(!owed.asks_again(1) && !owed.asks_again(3));
+    assert!(owed.came_again(1, 5));
+    assert!(owed.asks_again(1) && !owed.asks_again(2));
+    assert_eq!((owed.group_finals(1), owed.group_finals(2)), (2, 2));
+    assert_eq!(owed.member_owes(1, 5), Some(true));
+    assert!(owed.at_most(1, 1) && owed.asks_again(1), "one of them left");
+    assert!(owed.end(1, false) && !owed.owes(1));
+    assert!(!owed.asks_again(1), "it owes no more");
+    assert_eq!(owed.owe(4, LegOwes::Members(1)), Some(1));
+    assert!(!owed.asks_again(4), "in the place of the first");
+}
+
 /// A group's place no word names is refused, and one the column has no word for, with nothing changed.
 /// Turned red by a place that spills into the mark of the debt behind it (`GroupDebt::of`).
 #[test]
 fn a_groups_place_past_a_words_is_refused() {
     let mut owed = OwedLegs::<513, 2>::NONE;
-    const LAST: usize = 0x7ffe;
+    const LAST: usize = 0x3ffe;
     assert_eq!(owed.owe(LAST + 1, LegOwes::Members(1)), None);
     assert!(owed.is_empty());
     assert_eq!(owed.owe(LAST, LegOwes::Members(1)), Some(1));

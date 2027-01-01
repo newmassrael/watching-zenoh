@@ -1143,6 +1143,19 @@ fn made_apart<P: Storage>(
     }
 }
 
+/// The row at `place` of every row a hold made, the table's first; `None` in the table or past the
+/// last.
+// Out of line: each read of a row by its link laid out the way past the table beside the table's,
+// which a hold within its table never takes.
+#[cold]
+#[inline(never)]
+fn past_table<P: Storage>(
+    apart: &[RowsPastTable<P>; APART as usize],
+    place: usize,
+) -> Option<NonNull<HeldReply<P>>> {
+    made_apart(apart, place.checked_sub(HELD_ROWS)?)
+}
+
 /// The tests' face of a hold that keeps its rows itself: each operation lends it its rows
 /// (nothing) and makes the one call, as its set's operation does.
 #[cfg(test)]
@@ -1309,7 +1322,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
         if !APART || row.is_some() {
             return row;
         }
-        let row = made_apart(self.apart, place.checked_sub(HELD_ROWS)?)?;
+        let row = past_table(self.apart, place)?;
         // SAFETY: a row of the hold's, which the view borrows, named by a link of a chain: nobody
         // writes it.
         Some(unsafe { row.as_ref() })
@@ -1319,7 +1332,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     /// read meanwhile. `None` past the last the hold made.
     fn made(&mut self, place: usize) -> Option<NonNull<HeldReply<P>>> {
         match self.rows.row_place(place) {
-            None if APART => made_apart(self.apart, place.checked_sub(HELD_ROWS)?),
+            None if APART => past_table(self.apart, place),
             row => row,
         }
     }

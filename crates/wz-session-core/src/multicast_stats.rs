@@ -533,13 +533,13 @@ impl<R: crate::link::SessionRuntime> MulticastStatsRecorder for GroupStats<R> {
         self.counters.peer_arrived(arrived);
         self.on_partitions(|kept| {
             kept.metrics
-                .peer_joined(arrived.zid.as_slice(), arrived.whatami);
+                .peer_joined(arrived.zid.as_slice_apart(), arrived.whatami);
         });
     }
 
     fn peer_lost(&self, lost: &MulticastPeerLost) {
         self.counters.peer_lost(lost);
-        let zid = lost.peer.as_slice();
+        let zid = lost.peer.as_slice_apart();
         self.on_partitions(|kept| {
             if let Some(peer) = kept.metrics.peer_left(zid) {
                 kept.departed.push((zid.to_vec(), peer));

@@ -817,7 +817,7 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
 #[test]
 fn what_a_full_group_refused_never_leaves_and_what_left_left_once() {
     use super::refused::{left_whole, marks, value, Ledger};
-    use crate::tests::app_step::this_thread;
+    use crate::tests::program_thread::this_thread;
     use wz_capi_port::BatchStep;
 
     /// The puts made on the stack with as much room as the case leaves it.
@@ -916,7 +916,7 @@ fn what_a_full_group_refused_never_leaves_and_what_left_left_once() {
 #[cfg(feature = "listen")]
 #[test]
 fn puts_of_another_thread_on_a_stepped_sessions_group_leave_in_the_next_step() {
-    use crate::tests::app_step::{elsewhere, this_thread};
+    use crate::tests::program_thread::{elsewhere, this_thread};
     for (congestion, _, _) in CLASSES {
         each_seed(|seed| {
             let member = Member::over(seed, Some(this_thread));
