@@ -250,8 +250,8 @@ fn a_bound_table_is_opened_by_its_makers_build_alone() {
 }
 
 /// The head holds the digest as the header tells a program to compare it: the bytes in the order
-/// `zext_conformance_digest` writes them, two lowercase digits a byte. Turned red by either written in
-/// another order.
+/// `zext_library_get_conformance_digest` writes them, two lowercase digits a byte. Turned red by
+/// either written in another order.
 #[test]
 fn a_heads_digest_is_the_text_of_the_conformance_digest() {
     let table = table(&[]);

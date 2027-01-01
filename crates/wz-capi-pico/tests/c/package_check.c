@@ -8,7 +8,7 @@
  *
  *   package_check <digest> <catalog> [--every]
  *
- * 1. The library is the build the package says it is: zext_conformance_digest() equals the
+ * 1. The library is the build the package says it is: zext_library_get_conformance_digest() equals the
  *    digest of the package's build-statement.json, which the packager wrote from the same
  *    preset the library was built from. A library of another feature set, limit or policy
  *    answers another digest.
@@ -448,7 +448,7 @@ int main(int argc, char **argv) {
     }
 
 #if defined(ZEXT_FEATURE_CONFORMANCE_DIGEST) && ZEXT_FEATURE_CONFORMANCE_DIGEST == 1
-    const char *digest = zext_conformance_digest();
+    const char *digest = zext_library_get_conformance_digest();
     CHECK(digest != NULL && strcmp(digest, argv[1]) == 0,
           "the library is not the build its statement names: the library says %s, the statement %s",
           digest == NULL ? "(null)" : digest, argv[1]);

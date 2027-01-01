@@ -4544,7 +4544,7 @@ unsafe fn supervision() {
 #[cfg(feature = "encoding-parts")]
 unsafe fn encoding_parts() {
     use wz_capi_pico::encoding_parts::{
-        zext_encoding_get_parts, zext_encoding_name, zext_encoding_parts_t,
+        zext_encoding_get_name, zext_encoding_get_parts, zext_encoding_parts_t,
     };
     let mut encoding: z_owned_encoding_t = std::mem::zeroed();
     assert_eq!(z_encoding_from_str(&mut encoding, ENCODED.as_ptr()), Z_OK);
@@ -4556,7 +4556,7 @@ unsafe fn encoding_parts() {
     );
     assert!(parts.schema_len > 0, "the encoding's schema is read");
     assert_eq!(
-        zext_encoding_name(wz_capi_pico::z_encoding_loan(&encoding)),
+        zext_encoding_get_name(wz_capi_pico::z_encoding_loan(&encoding)),
         parts.mime,
         "the name is the text the parts name"
     );

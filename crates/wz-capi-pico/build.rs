@@ -64,7 +64,7 @@ const ADDITIONAL_READS_SIZED: [&str; 6] = [
 
 fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
-    // `zext_conformance_digest` hands out (`src/conformance.rs`).
+    // `zext_library_get_conformance_digest` hands out (`src/conformance.rs`).
     #[cfg(not(wz_script_alone))]
     wz_conformance_build::emit("pico");
     // The features of the build by name, for the test that reads the headers a program of this

@@ -2361,7 +2361,7 @@ def stated_digest(case: Case | StatementCase, features: set[str],
                                    {})["digest"]
 
 
-#: The capability whose door answers the conformance digest (`zext_conformance_digest`).
+#: The capability whose door answers the conformance digest (`zext_library_get_conformance_digest`).
 DIGEST_CAPABILITY = "conformance-digest"
 
 

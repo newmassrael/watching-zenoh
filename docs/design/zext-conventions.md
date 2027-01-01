@@ -26,7 +26,7 @@ extra `-I` (H2).
 |---|---|
 | `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
-| `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1); the numbers in the `zext/revision.h` it includes, generated from the register `docs/abi/capi-pico/register.toml` |
+| `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_library_get_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1); the numbers in the `zext/revision.h` it includes, generated from the register `docs/abi/capi-pico/register.toml` |
 | `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and the types of `zext_time_base`, of the entropy source and of the calendar clock (L3, C1, C2) |
 | `zext/open_table.h` | the constant bytes a session is opened from: their head and its flags |
 | `zext/config.h` | config policy, profile and document doors |
@@ -69,7 +69,7 @@ revision alone. The
 major is one number of the register, generated as `WZ_CAPI_PICO_ABI_MAJOR`
 beside the revision in `crates/wz-capi-pico/src/revision_generated.rs`: the
 package names the DLL with it (V5), the gate reads it with the package script's
-reader, `zext_version_info` answers it (V4), and `zext/version.h` states it as
+reader, `zext_library_get_version_info` answers it (V4), and `zext/version.h` states it as
 `ZEXT_ABI_MAJOR` through the generated `zext/revision.h` it includes. Each
 baseline records the major it belongs to, and the major never moves back.
 The gate's form of the rule is `docs/design/capi-abi-baseline.md` section 10.
@@ -207,9 +207,9 @@ width and refuses one that lies otherwise (check 6h).
 **Rationale.** Ordered so, a struct has no hole inside, needs no reserved member
 there, and is no larger than its members on either pointer width.
 
-### V4. `zext_version_info` is always exported
+### V4. `zext_library_get_version_info` is always exported
 
-**Rule.** `z_result_t zext_version_info(zext_version_info_t *out)` is
+**Rule.** `z_result_t zext_library_get_version_info(zext_version_info_t *out)` is
 exported by every build, whatever its features. Its sized struct carries
 `abi_major`, `revision` and the layout bits (pointer width and the
 `Z_FEATURE_*` / `ZEXT_FEATURE_*` arms that change a struct's layout); it names
@@ -223,7 +223,7 @@ numbers.
 (through `zext/revision.h`, generated from the register with the crate's
 `revision_generated.rs`, so the two cannot disagree), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
 pointer width last, `ZEXT_LAYOUT` (the bits of the switches the program
-compiled with), and the check written out in `zext_version_info`'s note. The
+compiled with), and the check written out in `zext_library_get_version_info`'s note. The
 build script of a pico library (`wz_cdylib_build::emit_pico_library`) links a
 compiled resource file into the DLL on an MSVC target: file and product
 version the version the DLL is named by (V5; `<major>.<revision>.0` where
@@ -549,7 +549,13 @@ zenoh-pico's channels.
 that writes a property is `zext_X_set_Y(X *, Y)`. This covers config
 setters (`zext_config_set_Y`) and counters. A door that reads several
 counters writes one sized struct, `zext_X_get_counts(const X *,
-zext_X_counts_t *out)` (V3), never one out parameter per counter.
+zext_X_counts_t *out)` (V3), never one out parameter per counter. A
+property of the library itself is the library's:
+`zext_library_get_version_info`, `zext_library_get_conformance_digest`. A
+name without `get` or `set` says what the door does:
+`zext_instance_keyer_index` judges a sample and keeps its value,
+`zext_open_table_to_text` writes the same table another way, and a predicate
+asks (`zext_locality_allows_remote`, `zext_capability_present`).
 
 **Rationale.** Getters and setters had three forms (`zext_X_Y`,
 `zext_X_set_Y`, `zext_X_Y_state`); with one form a reader can predict the
@@ -723,6 +729,21 @@ size. A typed integer has the same size on every compiler.
 
 **Precedent.** The Linux uAPI; Vulkan forces 32 bits with `*_MAX_ENUM =
 0x7FFFFFFF` for the same reason.
+
+### S3a. One width per kind of number
+
+**Rule.** A length of time a program states is `uint32_t` milliseconds, named
+`_ms`. An instant on a clock, and a length of time the library measured, is
+`uint64_t`. A count that only grows is `uint64_t`. The number of things a
+program states a cap of, which a table of the library holds, has the width of
+that table's index. A number of bytes or elements in memory is `size_t`.
+
+**Rationale.** 32 bits of milliseconds are 49 days, past any time a program
+states, and a `size_t` there would give a struct a different cap on each target.
+
+**As built.** `zext_link_settings_t`'s `*_ms` members and `max_links`
+and `max_members` (`uint16_t`); `zext_close_options_t`'s `timeout_ms`;
+`zext_event_get_dropped` (`uint64_t`).
 
 ### S4. Dead members renamed `reserved_*`
 

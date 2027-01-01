@@ -543,7 +543,7 @@ pub mod c_enum;
 // in a build with `capability-query`, which the MCU presets leave out.
 #[cfg(feature = "capability-query")]
 pub mod capability;
-// The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
+// The conformance digest of this build (decision C15), handed out by `zext_library_get_conformance_digest`:
 // a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out,
 // and read by an open table, which names the build that made it.
 #[cfg(any(feature = "conformance-digest", feature = "open-table"))]
@@ -551,7 +551,7 @@ pub mod conformance;
 // What the cooperative engine is given by the system the build runs on.
 mod coop_host;
 pub mod revision;
-// Which library a program runs on (`zext_version_info`), in every build, and with
+// Which library a program runs on (`zext_library_get_version_info`), in every build, and with
 // `capability-query` whether it was built with a capability (`zext_capability_present`).
 pub mod version_info;
 // pico implements the token only with both the unstable API and the query plane: its
@@ -1271,7 +1271,7 @@ pub mod e2e_verdict;
 ))]
 mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
-// build has one such door, `zext_version_info`.
+// build has one such door, `zext_library_get_version_info`.
 mod sized;
 // The base of each of them and of those read (`sized_in`): the port's table, which the library of the
 // additional features compiles from its file, so a door names it by one path in both.

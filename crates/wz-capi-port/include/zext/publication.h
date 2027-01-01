@@ -258,10 +258,11 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
  * static string, never freed. NULL for an id the table does not name;
  * zenoh/bytes for an encoding never set, and for one made from a text whose
  * MIME the table does not name (text_mime reads that one). encoding must not
- * be NULL: it is read unasked. Since revision @abi-revision(encoding-name). */
+ * be NULL: it is read unasked. Since revision
+ * @abi-revision(names-of-the-getters). */
 #if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
 ZEXT_API const char *ZEXT_CALL
-zext_encoding_name(const z_loaned_encoding_t *encoding);
+zext_encoding_get_name(const z_loaned_encoding_t *encoding);
 #endif
 
 /* ================================================ what a write states
@@ -960,7 +961,7 @@ typedef bool (ZEXT_CALL *zext_pfn_locality_allows_remote_t)(
     z_locality_t locality);
 typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_get_parts_t)(
     const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
-typedef const char *(ZEXT_CALL *zext_pfn_encoding_name_t)(
+typedef const char *(ZEXT_CALL *zext_pfn_encoding_get_name_t)(
     const z_loaned_encoding_t *encoding);
 typedef void (ZEXT_CALL *zext_pfn_put_options_default_t)(
     zext_put_options_t *options);

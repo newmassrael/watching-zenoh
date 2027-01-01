@@ -7,7 +7,7 @@
 //! (`zext_config_set_session_region`, `zext_session_region_get_state`
 //! and `zext_config_get_session_region_size`),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
-//! and name (`zext_encoding_get_parts`, `zext_encoding_name`), a closed key set
+//! and name (`zext_encoding_get_parts`, `zext_encoding_get_name`), a closed key set
 //! (`zext_config_set_key_set`) and the memory the TLS library starts on (`zext_tls_memory_*`), each
 //! with what the fuzzer writes.
 //!
@@ -618,7 +618,7 @@ fn encoding(text: &[u8]) {
     // A text makes an encoding or none at all, and the door is not to be asked of none.
     if rc == Z_OK {
         // SAFETY: a live encoding.
-        let name = unsafe { zext_encoding_name(z_encoding_loan(&owned)) };
+        let name = unsafe { zext_encoding_get_name(z_encoding_loan(&owned)) };
         assert_eq!(name, parts.mime, "encoding_name");
         if !name.is_null() {
             // SAFETY: the door states a static C string.
