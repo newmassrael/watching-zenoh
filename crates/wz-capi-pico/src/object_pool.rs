@@ -962,9 +962,10 @@ mod tests {
         );
     }
 
-    /// The payload arena is reported by its own kind in bytes: one byte a slot, its bytes reserved
-    /// and committed alike, its largest free block within them, written only into a struct that
-    /// holds it. Turned red by an arena reported in blocks, or a struct written past its size.
+    /// The payload arena is reported by its own kind in bytes: one byte a slot, all of its bytes
+    /// committed where the library commits its pools whole and no more than are reserved where it
+    /// commits them as they are taken, its largest free block within them, written only into a struct
+    /// that holds it. Turned red by an arena reported in blocks, or a struct written past its size.
     #[test]
     fn the_payload_kind_is_reported_in_bytes() {
         let mut out = zext_object_pool_kind_t {
@@ -975,7 +976,16 @@ mod tests {
         let code = unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_PAYLOAD, &mut out) };
         assert_eq!(code, Z_OK);
         assert_eq!(out.slot_bytes, 1);
-        assert_eq!((out.bytes, out.committed_bytes), (out.slots, out.slots));
+        assert_eq!(out.bytes, out.slots);
+        #[cfg(not(wz_pools_late))]
+        assert_eq!(out.committed_bytes, out.slots);
+        #[cfg(wz_pools_late)]
+        assert!(
+            (1..=out.slots).contains(&out.committed_bytes),
+            "{} committed of {}",
+            out.committed_bytes,
+            out.slots
+        );
         assert!(out.largest_free_bytes <= out.slots);
     }
 
