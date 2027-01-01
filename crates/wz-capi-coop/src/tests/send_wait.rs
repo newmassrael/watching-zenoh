@@ -473,6 +473,27 @@ mod searches {
         });
     }
 
+    /// A wait sleeps in no step of its own once another thread's step wrote what it waits for, wherever the
+    /// two meet: the link has room from the first, so no time passes in the scene. Turned red by a step
+    /// that waits by what was read before it sat in the reader's seat.
+    #[test]
+    fn a_wait_sleeps_in_no_step_past_what_another_thread_wrote() {
+        every_schedule(|sim| {
+            let (_router, engine) = opened(sim);
+            sim.withhold_room(STAND_IN_AT);
+            put(&engine);
+            sim.waits_sleep();
+            sim.give_room(STAND_IN_AT);
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| assert_eq!(waited(&engine, u32::MAX), Some(0)));
+                let _ = SessionDrive::step_once(&*engine, 0);
+            });
+            assert_eq!(now_ns(), began, "asleep with nothing left to write");
+            SessionDrive::close(&*engine);
+        });
+    }
+
     /// A wait whose step another thread's step refused steps the session itself once that one is over,
     /// wherever the two meet. Turned red by a reader that stands up and rings no wait
     /// (`seat::Seated`).
