@@ -244,7 +244,7 @@ fn a_bound_table_is_opened_by_its_makers_build_alone() {
         (other, 0, None),
         (other, BOUND, Some(ZEXT_ERR_UNSUPPORTED)),
     ] {
-        let table = table_as(1, digest, flags, &[]);
+        let table = table_as(FORMAT, digest, flags, &[]);
         assert_eq!(stated(&table, &zext_open_device_t::NOTHING).err(), answer);
     }
 }

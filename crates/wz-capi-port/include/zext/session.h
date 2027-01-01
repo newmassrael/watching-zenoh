@@ -976,7 +976,7 @@ typedef struct zext_open_device_t {
  * returned.
  *
  * ZEXT_ERR_NULL for a NULL session or table, or a value with no name or data.
- * ZEXT_ERR_UNSUPPORTED for a table whose table_format is later than this library
+ * ZEXT_ERR_UNSUPPORTED for a table whose table_format is not the one this library
  * reads, for one bound to another build, for one that states what this library
  * does not have, the log naming it, for a reserved byte set in table or device,
  * for a member of device this library has no use for, and for a 16-byte

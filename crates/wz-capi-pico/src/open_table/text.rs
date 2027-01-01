@@ -37,7 +37,7 @@ impl Write for Escaped<'_> {
 const SHOWN_BYTES: usize = 32;
 
 /// The text of the table `bytes` are, which may lie at any address: `Z_EINVAL` for bytes that are no
-/// table and `ZEXT_ERR_UNSUPPORTED` for one of a later layout, as the reader refuses them.
+/// table and `ZEXT_ERR_UNSUPPORTED` for one of another layout, as the reader refuses them.
 pub(crate) fn text_of(bytes: &[u8]) -> Result<String, ZResult> {
     // A table is read where it lies, at a multiple of 4.
     let (words, left) = bytes.as_chunks::<4>();

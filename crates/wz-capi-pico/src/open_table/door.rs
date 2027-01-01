@@ -288,7 +288,7 @@ pub(super) unsafe fn state_open(
 /// `zext_open`'s, and a refused open lets go of them as `zext_open` does of a config it refuses.
 ///
 /// `Z_ERR_NULL` for a NULL session or table, or a value with no name or data. `ZEXT_ERR_UNSUPPORTED`
-/// for a table of a later layout than this library reads, for one bound to another build, for one that
+/// for a table of another layout than this library reads, for one bound to another build, for one that
 /// states what this library does not have, the log naming it, for what `device` brings and this
 /// library takes no such thing, for a reserved byte set, and for a 16-byte own address. `Z_EINVAL` for
 /// a table that is not at a multiple of 4, for bytes that are no table, a table whose length is not
@@ -374,7 +374,7 @@ pub unsafe extern "C" fn zext_open_table_from_config(
 /// leaves unsaid with the value this library gives it, into `text`. `table` may lie at any address. A
 /// secret is told by its length.
 ///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `ZEXT_ERR_UNSUPPORTED` for a table of a later layout;
+/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `ZEXT_ERR_UNSUPPORTED` for a table of another layout;
 /// `Z_EINVAL` for bytes that are no table; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a heap with no room. The
 /// string is null on every refusal.
 ///
