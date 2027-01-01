@@ -259,17 +259,12 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// of every other face of the session, for as long as it sends. A run that took nothing serves
     /// the session, which tells it of a link that is gone.
     pub fn walk<H: EventSink>(&mut self, input: ReadInput, now_ms: u64, hand: &mut H) -> Walked {
-        let mut left = None;
+        let (mut left, through) = (None, ThroughInput::Walk(input));
         loop {
             let (rx, taken) = (&mut self.rx, &mut self.taken);
-            if let Some(walked) = walk_rx(
-                rx,
-                taken,
-                &mut left,
-                ThroughInput::Walk(input),
-                now_ms,
-                hand,
-            ) {
+            // Made in this frame: the walk's own would stand under every record it hands.
+            if let Some(walked) = run_rx(rx, taken, &mut left, through, now_ms, hand) {
+                rx.end(hand);
                 return walked;
             }
             hand.hand_asked();

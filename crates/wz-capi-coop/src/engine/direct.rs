@@ -21222,7 +21222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
             if let Err(closed) = self.look(face, slot, walk) {
-                self.leave_group_row(face, slot, &mut HoldersWait::new());
+                self.leave_ended_group(face, slot);
                 return Err(closed);
             }
             now_us = walk.looked_us.unwrap_or(now_us);
@@ -21803,6 +21803,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.wake_face(face);
             }
         }
+    }
+
+    /// `Self::leave_group_row` by a turn that found the session closed, which gives up none of it.
+    // Out of line: the wait's place would stand under every record the turn's step hands.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn leave_ended_group(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
+        let _ = self.leave_group_row(face, slot, &mut HoldersWait::new());
     }
 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller

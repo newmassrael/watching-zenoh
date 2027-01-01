@@ -1441,9 +1441,27 @@ fn tell_heeds<L, H, E, const MAX_PEERS: usize, G, W2>(
     G: TableGrowth,
     W2: MemberRow,
 {
-    let Some(stand) = host.heeds_tokens() else {
-        return;
-    };
+    if let Some(stand) = host.heeds_tokens() {
+        tokens_heeded(table, stand, now_ms, events);
+    }
+}
+
+/// Tell `table` at `now_ms` that the tokens of the group's members are heeded, where `stand` those
+/// that stand too, and `events` what each node is done with for it.
+// Apart from the gate: a step asks it ahead of each datagram, whose records are handed out of the same
+// frame.
+#[cold]
+#[inline(never)]
+fn tokens_heeded<E, const MAX_PEERS: usize, G, W2>(
+    table: &mut TableRef<'_, MAX_PEERS, G, W2>,
+    stand: bool,
+    now_ms: u64,
+    events: &mut E,
+) where
+    E: EventSink + ?Sized,
+    G: TableGrowth,
+    W2: MemberRow,
+{
     let mut events = Held::of(events);
     let mut from = 0;
     while let Some((next, duties)) = table.get(events.hold()).tokens_heard(from, stand, now_ms) {
