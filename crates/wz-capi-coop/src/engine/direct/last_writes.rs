@@ -182,7 +182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     super::super::sleep_idle(us);
                     wait.rested(us);
                 }
-                NextLook::Room(us) => self.rest_for_room(&mut wait, us),
+                NextLook::Room(us) => self.rest_for_room(&mut wait, us, by),
                 NextLook::Never => {
                     #[cfg(not(feature = "link-facts"))]
                     self.leave_unwritten(wait.groups);
@@ -399,7 +399,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "group", wz_window_waits))]
     #[cold]
     #[inline(never)]
-    pub(in crate::engine) fn rest_for_room(&self, wait: &mut LinksWait, most_us: u64) {
+    pub(in crate::engine) fn rest_for_room(
+        &self,
+        wait: &mut LinksWait,
+        most_us: u64,
+        by: &mut HoldersWait,
+    ) {
         use wz_runtime_coop::session_drive::LinkWait;
         #[cfg(not(wz_behind_waiters))]
         use wz_runtime_coop::session_drive::LinkWaits;
@@ -413,7 +418,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut asks = false;
         #[cfg(wz_waits_beside)]
         let mut held = crate::engine::HeldLinks::none(self);
-        if let Some(core) = self.unreleased() {
+        // A close that gave the session up offers nothing more, so it rests for nothing.
+        let Some(core) = self.lock_by(by) else {
+            return;
+        };
+        if !core.0.engine.released {
             for (at, _) in self.owed_rows() {
                 #[cfg(wz_window_waits)]
                 {
@@ -455,6 +464,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        drop(core);
         // Nothing named is nothing that ends a rest.
         let us = match named && !rooms.is_empty() {
             true => most_us,
@@ -494,7 +504,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// As above, in a build whose links and groups name no room: a look.
     #[cfg(not(any(feature = "group", wz_window_waits)))]
-    pub(in crate::engine) fn rest_for_room(&self, wait: &mut LinksWait, most_us: u64) {
+    pub(in crate::engine) fn rest_for_room(
+        &self,
+        wait: &mut LinksWait,
+        most_us: u64,
+        _: &mut HoldersWait,
+    ) {
         let us = most_us.min(LOOK_US);
         super::super::sleep_idle(us);
         wait.rested(us);

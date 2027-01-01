@@ -8241,12 +8241,10 @@ impl HoldersWait {
     #[cfg(wz_close_hands_on)]
     pub(in crate::engine) fn stops_by(&mut self, now_us: u64) -> super::StopBy {
         let left_us = self.lock_left_us(now_us).filter(|&left| left != u64::MAX);
-        // None left is a deadline that is over, and not none.
-        super::StopBy::within_ms(left_us.map_or(0, |left_us| {
-            u32::try_from(left_us.div_ceil(1_000))
-                .unwrap_or(u32::MAX)
-                .max(1)
-        }))
+        left_us.map_or(super::StopBy::within_ms(0), |left_us| {
+            // Never past the close's own end: a part of a millisecond is not waited.
+            super::StopBy::left_ms(u32::try_from(left_us / 1_000).unwrap_or(u32::MAX))
+        })
     }
 
     /// A wait made until [`Self::stops_by`] ended there, whatever the session's clock reads.
@@ -27045,7 +27043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.rest_a_look(us);
                     wait.rested(us);
                 }
-                NextLook::Room(us) => self.rest_for_room(&mut wait, us),
+                NextLook::Room(us) => self.rest_for_room(&mut wait, us, by),
                 NextLook::Never => break,
             }
             laying = self.answers_owed.laying();

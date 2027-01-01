@@ -4467,9 +4467,27 @@ struct NotCounted<'a>(core::marker::PhantomData<&'a ()>);
 
 /// The count of a drop under way (`Session::under_way`).
 #[cfg(feature = "threads")]
-type UnderWay<'a> = wz_session_core::round::Releasing<'a>;
+struct UnderWay<'a> {
+    // Dropped in this order: the count, and then who waits for it is told, the unwind of a panic of the
+    // program's drop among the ways here.
+    _count: wz_session_core::round::Releasing<'a>,
+    _tells: TellsLetGo<'a>,
+}
 #[cfg(not(feature = "threads"))]
 type UnderWay<'a> = NotCounted<'a>;
+
+/// Tells the waits for what the session lets go of (`Deliveries::tell_let_go`) as it is dropped, with no
+/// lock of the session held.
+#[cfg(feature = "threads")]
+struct TellsLetGo<'a>(&'a Deliveries);
+
+#[cfg(feature = "threads")]
+impl Drop for TellsLetGo<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.tell_let_go();
+    }
+}
 
 /// Which end of a row runs its callback's drop (`Session::drop_by`).
 #[derive(Clone, Copy)]
@@ -10558,15 +10576,26 @@ pub(crate) type StopEnded = bool;
 /// first wait that asks for it: a stop that finds no thread to wait for reads no clock.
 #[cfg(feature = "task-deadlines")]
 pub(crate) struct StopBy {
-    /// How long the stop waits, in milliseconds: 0 for as long as each thread takes.
-    left_ms: u32,
+    /// How long the stop waits, in milliseconds: `None` for as long as each thread takes.
+    left_ms: Option<u32>,
     at: core::cell::Cell<Option<os::Deadline>>,
 }
 
 #[cfg(feature = "task-deadlines")]
 impl StopBy {
-    /// `left_ms` milliseconds from the first wait on, and no deadline for 0.
-    pub(crate) const fn within_ms(left_ms: u32) -> Self {
+    /// `stop_ms` milliseconds from the first wait on, and no deadline for 0.
+    pub(crate) const fn within_ms(stop_ms: u32) -> Self {
+        Self::of(if stop_ms == 0 { None } else { Some(stop_ms) })
+    }
+
+    /// What is left of a time given before, `left_ms` milliseconds from the first wait on: over by then
+    /// for 0, each thread asked once whether it ended.
+    #[cfg(wz_close_hands_on)]
+    pub(crate) const fn left_ms(left_ms: u32) -> Self {
+        Self::of(Some(left_ms))
+    }
+
+    const fn of(left_ms: Option<u32>) -> Self {
         Self {
             left_ms,
             at: core::cell::Cell::new(None),
@@ -10576,7 +10605,7 @@ impl StopBy {
     /// The deadline, for a wait about to be made: `None` for none.
     pub(crate) fn deadline(&self) -> Option<os::Deadline> {
         if self.at.get().is_none() {
-            self.at.set(os::Deadline::after_ms(self.left_ms));
+            self.at.set(self.left_ms.and_then(os::Deadline::within_ms));
         }
         self.at.get()
     }
@@ -25899,7 +25928,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |held| self.join(held),
             |sink| self.drop_by(LetGoBy::Undeclaration, sink),
         );
-        self.over(under_way);
+        drop(under_way);
         true
     }
 
@@ -27009,9 +27038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
                 .give_back()
             };
-            if let Some(under_way) = under_way {
-                self.over(under_way);
-            }
+            drop(under_way);
             // The session's gets share its hold: what this one held may be the room another's waits for.
             #[cfg(wz_leaves_answers)]
             self.tell_left();
@@ -28162,9 +28189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A write filter's row and a key's hold have no call to wait for.
             self.release_joined(row, going.joined.take(), LetGoBy::Undeclaration);
         }
-        if let Some(under_way) = going.under_way.take() {
-            self.over(under_way);
-        }
+        drop(going.under_way.take());
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
         if going.counted {
             self.hand_own_token_counted();
@@ -28245,7 +28270,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline(always)]
     fn under_way(&self) -> UnderWay<'_> {
-        self.releases().releasing()
+        UnderWay {
+            _count: self.releases().releasing(),
+            _tells: TellsLetGo(&self.deliveries),
+        }
     }
 
     /// See the build with threads: where every call runs on one thread no undeclaration waits
@@ -28255,19 +28283,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn under_way(&self) -> UnderWay<'_> {
         NotCounted(core::marker::PhantomData)
     }
-
-    /// What `under_way` counted ([`Self::under_way`]) is over: a wait for it is told.
-    #[cfg(feature = "threads")]
-    #[inline(always)]
-    fn over(&self, under_way: UnderWay<'_>) {
-        drop(under_way);
-        self.deliveries.tell_let_go();
-    }
-
-    /// See the build with threads: no drop is counted, and no wait is told.
-    #[cfg(not(feature = "threads"))]
-    #[inline(always)]
-    fn over(&self, _: UnderWay<'_>) {}
 
     /// Whether this thread is inside the drop of what an undeclaration of its own took out
     /// (`Deliveries::drops_here`).
@@ -28375,8 +28390,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|taken| (taken, self.under_way()))
         });
         self.drop_by(by, taken);
-        #[cfg(feature = "threads")]
-        self.deliveries.tell_let_go();
     }
 
     /// Drop `gone`, which holds a callback of the program's, with no lock held. The close's is a
@@ -28466,8 +28479,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some((_, Some(under_way), _)) => {
                     // The callback goes before the word that its drop is under way does.
                     self.drop_by(LetGoBy::Close, (taken, under_way));
-                    #[cfg(feature = "threads")]
-                    self.deliveries.tell_let_go();
                 }
                 Some((row, None, joined)) => self.release_joined(row, joined, LetGoBy::Close),
                 None => {}
@@ -34782,13 +34793,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.let_go_transmit();
         // The puts kept for the end of a link's declarations leave while the read task still makes
         // their links' room: their callers were answered as sent.
+        // The waits for the links' room leave the stop of the read task a look of the close's time: one
+        // that took it all would leave behind a task that ends as it is told.
+        #[cfg(wz_close_hands_on)]
+        let stop_us = direct::READER_LOOK_US.min(given_us / 2);
+        #[cfg(not(wz_close_hands_on))]
+        let stop_us = 0;
+        let left_us = given_us - stop_us;
         #[cfg(wz_put_rings)]
-        let left_us = self.end_kept_puts(given_us, wait);
+        let left_us = self.end_kept_puts(left_us, wait);
         #[cfg(all(wz_put_rings, wz_close_hands_on))]
-        wait.leave_at_most(self.due.now_us(), left_us);
-        #[cfg(not(wz_put_rings))]
-        let left_us = given_us;
-        let left_us = self.end_batching(left_us);
+        wait.leave_at_most(self.due.now_us(), left_us.saturating_add(stop_us));
+        let left_us = self.end_batching(left_us).saturating_add(stop_us);
         #[cfg(wz_close_hands_on)]
         wait.leave_at_most(self.due.now_us(), left_us);
         // The read task stops first, so the close is the last thing the session does. A close
@@ -36969,7 +36985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.dropping(|| stop(self.faces.listeners()));
         #[cfg(not(feature = "threads"))]
         stop(self.faces.listeners());
-        self.over(under_way);
+        drop(under_way);
     }
 
     /// Stop every watcher of the session's faces, as its close does (`FacePlane::close`): what a
@@ -37170,7 +37186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             wz_session_core::periodic_jobs::Stopped::Not => {}
         }
-        self.over(under_way);
+        drop(under_way);
     }
 
     /// Run `with` over the tables of the ABI's own (`EngineCallbacks::Places`), handed `arg`,
