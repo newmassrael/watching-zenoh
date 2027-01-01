@@ -309,7 +309,10 @@ impl Shared {
         let mut first = false;
         self.with_state(|state, _| {
             let bound = state.bound.as_mut();
-            first = bound.is_some_and(|bound| bound.passed_over.is_first());
+            first = bound.is_some_and(|bound| {
+                let told = &mut bound.passed_over;
+                told.is_first()
+            });
         });
         if !first {
             return;
