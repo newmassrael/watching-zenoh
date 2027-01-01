@@ -1916,6 +1916,29 @@ mod tests {
         assert_eq!(over, [(false, [Duty::SweepFormer].into())]);
     }
 
+    /// The lines of a life that may be over outlast the walks of a node that stated a lease longer than an
+    /// hour of its is read over (`member_node::WAIT_MOST_MS`). The CONTROL is the end that comes all the
+    /// same. Turned red by an hour of the lease as it was stated (`lease_of`).
+    #[test]
+    fn a_life_doubted_of_a_node_with_a_lease_past_all_bounds_ends_no_line_at_once() {
+        const FAR_MS: u64 = 1 << 30;
+        for lease_ms in [u64::from(u32::MAX), u64::MAX] {
+            let mut d = table::<4>();
+            let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            d.peers[0].rx.hold_to(lease_ms);
+            let moved = joins(&mut d, (ZID_A, SRC_B), None, 0, 2_000);
+            let doubts = [Duty::DoubtLifeAgain, Duty::LeaseLines];
+            assert_eq!(told(moved.duties), doubts, "CONTROL");
+            d.peers[1].rx.hold_to(lease_ms);
+            for now_ms in [2_001, FAR_MS] {
+                let over = walks(&mut d, now_ms);
+                assert!(over.is_empty(), "{lease_ms}, by {now_ms}: {over:?}");
+            }
+            let over = walks(&mut d, FAR_MS + 2_001);
+            assert_eq!(over, [(false, [Duty::SweepFormer].into())], "CONTROL");
+        }
+    }
+
     /// A node back at an address by the number it left it with is in the life it had there only where that
     /// goes on from what it said at the address it was met at since: one behind that began again, and what
     /// was said since ends with a lease. Turned red by a JOIN read by the numbers of its own address alone
