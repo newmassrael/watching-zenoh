@@ -11274,9 +11274,11 @@ mod cut {
             .collect()
     }
 
-    /// The sequence number of a datagram on the reliable channel: a frame's, or a fragment's.
+    /// The sequence number of a datagram on the reliable channel: a frame's, or a fragment's, behind the
+    /// JOIN it may begin with, as an ask for what stands lies behind one.
     fn reliable_sn(datagram: &[u8]) -> Option<u64> {
-        match parse_inbound(datagram) {
+        let join = wz_session_core::join_decode::read_join(datagram);
+        match parse_inbound(&datagram[join.map_or(0, |(_, len)| len)..]) {
             Ok(InboundFrame::Frame {
                 reliable: true, sn, ..
             })
@@ -11413,12 +11415,7 @@ mod cut {
             let Some(join) = decode_join(datagram) else {
                 continue;
             };
-            // An ask for what stands lies behind a JOIN in one datagram.
-            let behind = |sent: &Vec<u8>| {
-                let join = wz_session_core::join_decode::read_join(sent);
-                reliable_sn(&sent[join.map_or(0, |(_, len)| len)..])
-            };
-            if let Some(next) = wire[at..].iter().find_map(behind) {
+            if let Some(next) = wire[at..].iter().find_map(|sent| reliable_sn(sent)) {
                 assert_eq!(
                     join.next_sn_reliable, next,
                     "the JOIN at {at} advertises the next reliable datagram written"

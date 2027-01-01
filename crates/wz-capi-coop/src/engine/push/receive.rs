@@ -357,6 +357,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .and_then(|group| group.teller(record.sender(), nodes));
             }
         }
+        #[cfg(wz_two_ways)]
+        let way = super::two_ways::Way::of(&held.0, record).map(|way| (face.at(), way));
+        #[cfg(all(test, wz_two_ways))]
+        if way.is_some() {
+            self.takes.numbers_read.fetch_add(1, Ordering::Relaxed);
+        }
         // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
         // there. None is known by its bytes past the lane (`DirectSink::reads_repeats`): every Push of
         // the path comes here, so none overtakes one waiting.
@@ -367,7 +373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sample,
                 came,
                 #[cfg(wz_two_ways)]
-                (face.at(), record),
+                way,
             );
             if left {
                 return 0;
@@ -380,8 +386,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_two_ways)]
         let _runs;
         #[cfg(wz_two_ways)]
-        if let Some(way) = super::two_ways::Way::of(record) {
-            _runs = self.handed_once(&mut held, &mut fan, (face.at(), way));
+        if let Some(way) = way {
+            _runs = self.handed_once(&mut held, &mut fan, way);
         }
         let reached = self.pin_and_call(held, Walk::Sample(sample, &mut fan), false);
         #[cfg(test)]

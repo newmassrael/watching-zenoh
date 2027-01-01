@@ -12,9 +12,7 @@ const GIVEN_MS: u32 = 500;
 
 /// The wait of `member`, stepped by it as a program steps its session.
 fn waited(member: &MemberEngine, given_ms: u32) -> Option<usize> {
-    member.send_wait(given_ms, &|| {
-        let _ = SessionDrive::step_once(member, 0);
-    })
+    member.send_wait(given_ms, &|step| member.step_to_send(step))
 }
 
 /// A token declared while the group's socket has no room is waited for until the group is told it, in
@@ -110,6 +108,43 @@ fn a_wait_ends_as_the_groups_socket_took_what_it_was_handed() {
         );
         assert_eq!(member.messages_lost(), Some(0), "seed {seed:#x}");
         SessionDrive::close(&*member);
+    });
+}
+
+/// A wait for the batch a program keeps open that its group's full socket took nothing of sleeps until the
+/// socket has room and asks no more often while it is full for twice as long. The CONTROLs are the look that finds the put held, and the reader, which gets it once. Turned red
+/// by a wait that looks at the group again each millisecond, or by one that names no room for the open
+/// batch, which ends at its time.
+#[cfg(feature = "push")]
+#[test]
+fn a_wait_makes_no_look_between_its_beginning_and_the_groups_room() {
+    use wz_capi_port::BatchStep;
+    /// A few for the room that came, and one in each bound of a read's wait of the time given.
+    const MOST_WAITS: usize = 10;
+    each_seed(|seed| {
+        for full_us in [FULL_FOR, 2 * FULL_FOR] {
+            let case = format!("seed {seed:#x}, full for {full_us} us");
+            let (sim, member) = open_filling(seed, |_| {});
+            sim.spend_idle_waits();
+            let mut reader = group_reader();
+            assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL {case}");
+            sim.fill_group_for(GROUP_AT, full_us);
+            put_with(&sim, &member, CongestionControl::Block);
+            assert_eq!(waited(&member, 0), Some(1), "CONTROL {case}: held");
+            let _ = sim.take_waits();
+            assert_eq!(waited(&member, GIVEN_MS), Some(0), "{case}");
+            let asked = sim.take_waits();
+            let heard = read_all(&mut reader);
+            let puts = heard
+                .iter()
+                .filter(|datagram| datagram.windows(PAYLOAD.len()).any(|part| part == PAYLOAD));
+            assert_eq!(puts.count(), 1, "CONTROL {case}");
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "{case}: waits asked for {asked:?} us"
+            );
+            SessionDrive::close(&*member);
+        }
     });
 }
 
