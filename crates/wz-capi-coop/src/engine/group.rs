@@ -9260,7 +9260,7 @@ impl<
         let mut any = false;
         loop {
             let mut took = false;
-            let asked = store.keep_input(of, least, true, live, &mut |room| {
+            let mut read = |room: &mut [u8]| {
                 let mut wrote = 0;
                 let _ = receive.recv_with(&mut |datagram, source| {
                     took = true;
@@ -9274,7 +9274,9 @@ impl<
                     }
                 });
                 wrote
-            });
+            };
+            let read = wz_runtime_coop::session_drive::OnRoom::new(&mut read);
+            let asked = store.keep_input(of, least, true, live, read);
             if !took {
                 if asked.is_some() {
                     // A half that failed, or that took a datagram off its socket already, is ready to
