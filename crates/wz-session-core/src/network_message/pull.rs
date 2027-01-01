@@ -44,9 +44,8 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     // Whether the consumer is asked what it knows of the Pushes still to come, and whether it just
     // was: the record its run ended at is read, not asked of again.
     let (mut asks, mut asked) = (true, false);
-    // Whether the records from here on stand behind a Request the consumer keeps, and whether the one at
-    // the front was given back by it, to be handed as one that stands behind none.
-    let (mut behind, mut goes_past) = (each.stands_behind(), false);
+    // Whether the records from here on stand behind a Request the consumer keeps.
+    let mut behind = each.stands_behind();
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
         let ahead = payload.get(at..).unwrap_or_default();
@@ -55,13 +54,13 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             core::hint::cold_path();
             return Ok((at, true));
         }
-        if behind && !request && !core::mem::take(&mut goes_past) {
+        if behind && !request {
             match keep_behind(rules, payload, mid, &mut cursor, each)? {
-                super::InLine::Kept => {}
+                super::InLine::Kept => continue,
                 super::InLine::Left => return Ok((at, true)),
-                super::InLine::Handed => goes_past = true,
+                // Handed below, as one that stands behind none.
+                super::InLine::Handed => {}
             }
-            continue;
         }
         if (super::may_be_left(mid) || (!follows && super::may_end_a_close(&[mid])))
             && each.leaves_answer(ahead)
