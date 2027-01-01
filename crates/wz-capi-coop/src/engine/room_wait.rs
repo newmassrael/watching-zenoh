@@ -1272,10 +1272,10 @@ impl SendWait {
             self.took.set(true);
         }
         #[cfg(wz_lays_on_groups)]
-        if groups.outcome == Err(FanoutError::SessionClosed) && self.missed.get() == Missed::None {
+        if groups.failed == Some(FanoutError::SessionClosed) && self.missed.get() == Missed::None {
             self.missed.set(Missed::Gone);
         }
-        groups.outcome
+        groups.outcome()
     }
 
     /// Whether something of the message left since the last reading, which this one ends.
@@ -1321,14 +1321,16 @@ impl SendWait {
     }
 }
 
-/// What a put's legs on the groups' rows came to: the failure of the last group that failed, else
-/// `Ok(0)`, and whether a group took the put, its link open and the send answered without a
+/// What a put's legs on the groups' rows came to: the failure of the last group that failed, if one
+/// did, and whether a group took the put, its link open and the send answered without a
 /// failure. A group's own queue drops for want of room as it judges and answers as one that took
 /// the put, as a face's link does; the put's report alone reads the drop.
 #[cfg(feature = "group")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupsSent {
-    outcome: Result<usize, FanoutError>,
+    // Held as a failure or none, which a register answers whole: a count beside it is sent nowhere,
+    // and each of the frames a send lies on would hold the answer in memory.
+    failed: Option<FanoutError>,
     pub(super) took: bool,
     /// Whether one group's row's send was dropped for want of room with its caller told nothing
     /// (`Self::dropped_where`).
@@ -1342,7 +1344,7 @@ pub(super) struct GroupsSent {
 impl GroupsSent {
     /// No group sent the put, and none failed: a put that reached no group.
     pub(super) const NONE: Self = Self {
-        outcome: Ok(0),
+        failed: None,
         took: false,
         #[cfg(wz_write_reports)]
         dropped: false,
@@ -1359,8 +1361,12 @@ impl GroupsSent {
 
     /// One group's row's send of the put: what it came to, and whether the group took it.
     pub(super) const fn row(outcome: Result<usize, FanoutError>, took: bool) -> Self {
+        let failed = match outcome {
+            Ok(_) => None,
+            Err(why) => Some(why),
+        };
         Self {
-            outcome,
+            failed,
             took,
             ..Self::NONE
         }
@@ -1381,7 +1387,7 @@ impl GroupsSent {
     /// Whether a group's send of the put failed.
     #[cfg(feature = "call-cause")]
     pub(super) const fn failed(&self) -> bool {
-        self.outcome.is_err()
+        self.failed.is_some()
     }
 
     /// Tell `wait`, a pass of which offered one group the put, what the group made of it. One whose
@@ -1394,14 +1400,14 @@ impl GroupsSent {
             LegFate::TookNothing
         };
         wait.answered(fate, None, || None);
-        wait.failed_on(self.outcome.err());
+        wait.failed_on(self.failed);
     }
 
     /// Whether a group refused the put, which may not be dropped, once its wait was spent, and left it
     /// uncounted (`GroupTx::publish`).
     #[cfg(all(wz_face_places, wz_send_waits))]
     pub(super) fn is_refused(&self) -> bool {
-        self.outcome == Err(FanoutError::Expired)
+        self.failed == Some(FanoutError::Expired)
     }
 
     /// What one group's row's send of the put reads as in the put's report of its sends.
@@ -1410,7 +1416,7 @@ impl GroupsSent {
         if self.dropped {
             return super::link_report::LinkOutcome::Dropped;
         }
-        super::link_report::of_leg(self.took, self.outcome.err())
+        super::link_report::of_leg(self.took, self.failed)
     }
 
     /// A further group's row's send `row`: its failure, where it failed, replaces the one before,
@@ -1419,9 +1425,9 @@ impl GroupsSent {
     #[cfg(any(feature = "multicast-beside-unicast", wz_send_lock, wz_face_places))]
     pub(super) fn and_row(&mut self, row: Self) {
         // One the close came before is told by the put's answer alone, and counted nowhere.
-        let closed = cfg!(wz_lays_on_groups) && self.outcome == Err(FanoutError::SessionClosed);
-        if row.outcome.is_err() && !kept_waiting(&self.outcome) && !closed {
-            self.outcome = row.outcome;
+        let closed = cfg!(wz_lays_on_groups) && self.failed == Some(FanoutError::SessionClosed);
+        if row.failed.is_some() && !kept_waiting(&self.outcome()) && !closed {
+            self.failed = row.failed;
         }
         self.took |= row.took;
     }
@@ -1432,7 +1438,12 @@ impl GroupsSent {
     /// (`SendWait::beside`); one kept for the groups alone (`Session::put_prepared_group`) and an
     /// admission's retry (`Session::retry_on_links`) call this.
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
-        folded(self.took, self.outcome)
+        folded(self.took, self.outcome())
+    }
+
+    /// The failure of the last group that failed, else `Ok(0)`, as a send's answer is read.
+    fn outcome(&self) -> Result<usize, FanoutError> {
+        self.failed.map_or(Ok(0), Err)
     }
 }
 
