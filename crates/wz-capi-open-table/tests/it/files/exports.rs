@@ -12,9 +12,14 @@ use std::process::Command;
 /// The shared library this test was built beside.
 fn library() -> PathBuf {
     let test = std::env::current_exe().expect("the test's own path");
-    let mut dirs = test.ancestors().skip(1).take(2);
+    // Where cargo puts it: beside the test in the profile's directory or its `deps`, or uplifted to
+    // the profile's directory above the test's own.
+    let mut dirs = test
+        .ancestors()
+        .skip(1)
+        .flat_map(|dir| [dir.to_path_buf(), dir.join("deps")]);
     dirs.find_map(|dir| Some(dir.join("libwz_open_table.so")).filter(|path| path.exists()))
-        .expect("cargo builds the cdylib beside the test")
+        .unwrap_or_else(|| panic!("cargo builds the cdylib for the test {}", test.display()))
 }
 
 /// Turned red by a link that exports the names of the static code the library is built over.
