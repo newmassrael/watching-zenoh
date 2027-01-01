@@ -50,13 +50,11 @@ fn a_get_is_owed_nothing_by_a_life_that_is_over() {
         node.beacons(&world);
         world.passes(SOON_MS);
         assert_eq!(over(&before), [false; 2], "CONTROL: {at}: owed still");
-        // What it was deaf to is asked of it by nothing it hears from here on.
-        world.takes_asked();
         node.starts_again(at);
         node.beacons(&world);
-        world.passes(SOON_MS);
+        world.passes_heard(SOON_MS);
         let after = gets(&world);
-        world.passes(SOON_MS);
+        world.passes_heard(SOON_MS);
         assert_eq!(over(&after), [false; 2], "CONTROL: {at}: of its life now");
         let of_life = over(&before);
         node.deaf = false;
