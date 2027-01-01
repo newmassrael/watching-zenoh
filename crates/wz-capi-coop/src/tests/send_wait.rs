@@ -161,8 +161,11 @@ fn a_wait_makes_no_look_between_its_beginning_and_the_room() {
             sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + reads_again_us);
             let _ = sim.take_waits();
             assert_eq!(waited(&engine, GIVEN_MS), Some(0), "{case}");
-            let asked = sim.take_waits().len();
-            assert!(asked <= MOST_WAITS, "{case}: {asked} waits asked");
+            let asked = sim.take_waits();
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "{case}: waits asked for {asked:?} us"
+            );
             sim.turns_to_rest();
             assert_eq!(heard(&router), 1, "CONTROL {case}");
             SessionDrive::close(&*engine);

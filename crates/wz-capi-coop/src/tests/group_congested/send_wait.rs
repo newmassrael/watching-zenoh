@@ -156,13 +156,16 @@ fn a_wait_makes_no_look_between_its_beginning_and_the_groups_room() {
             assert_eq!(waited(&member, 0), Some(1), "CONTROL {case}: held");
             let _ = sim.take_waits();
             assert_eq!(waited(&member, GIVEN_MS), Some(0), "{case}");
-            let asked = sim.take_waits().len();
+            let asked = sim.take_waits();
             let heard = read_all(&mut reader);
             let puts = heard
                 .iter()
                 .filter(|datagram| datagram.windows(PAYLOAD.len()).any(|part| part == PAYLOAD));
             assert_eq!(puts.count(), 1, "CONTROL {case}");
-            assert!(asked <= MOST_WAITS, "{case}: {asked} waits asked");
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "{case}: waits asked for {asked:?} us"
+            );
             SessionDrive::close(&*member);
         }
     });
