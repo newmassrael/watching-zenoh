@@ -4760,10 +4760,13 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"
 "wz-capi-coop:tests::link_facts:::dd3f2373 advanced" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 link-loss-detail" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 link-peer" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 liveliness" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 query" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 queryable" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 session-counts" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 ticker" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
 # (`router`), which the session handed it with the face.
@@ -11007,6 +11010,11 @@
 # a gap is reported by its size and delivered past, which a build with recovery never does.
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::|"
 "wz-ext-pubsub:advanced_subscriber::state::tests:::ae9a0056 advanced-subscriber" = ""
+
+# The state machine where a sample names the node its link reaches (`wz-session-core`'s `link-peer`, which
+# `link-history-gate` turns on): what another session stamped waits beside that node's history.
+"wz-ext-pubsub:advanced_subscriber::state::tests::samples_stamped_by_another:140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::state::tests::samples_stamped_by_another|"
+"wz-ext-pubsub:advanced_subscriber::state::tests::samples_stamped_by_another:140143c2 link-history-gate" = ""
 
 # zenoh-ext's group membership: the options its events are published with (`pubsub-qos` carries
 # their priority), and the union a C session reads one group as, with its tests (one member seen
