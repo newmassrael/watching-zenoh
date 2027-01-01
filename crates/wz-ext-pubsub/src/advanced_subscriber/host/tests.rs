@@ -11842,7 +11842,7 @@ fn waits_for_an_answer(
             nth += 1;
             script.time_comes(FROM + nth * every_ms);
             // One with no end gives the same on and on: what is older than `live` has an end.
-            let old = ends_ms.map_or(nth.min(3), |_| nth);
+            let old = ends_ms.map_or(1, |_| nth);
             script.reply(0, 0, &old_answered(old));
             if ends_ms.is_some_and(|ends_ms| nth * every_ms >= ends_ms) {
                 script.answer_leg(0, 0);

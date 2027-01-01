@@ -843,12 +843,17 @@ impl Attempt {
     /// gives its values further apart than `silence_ms` grow up to (RFC 6298, section 5.5). So a history
     /// whose end is lost each time is waited for longer than one get's time, and not for ever: the
     /// silence it is asked again after is as long as that in the end.
-    fn speaks_until(self, now_ms: u64, silence_ms: u32, patience_ms: u32) -> u64 {
-        let wait = match self.step() {
-            0 => patience_ms.min(silence_ms),
-            _ => patience_ms,
+    ///
+    /// Of one that waits for a hole (`waited`, [`SourceState::WAITED`]), which no word of it ends, for as
+    /// long alone as it may be silent.
+    fn speaks_until(self, now_ms: u64, (silence_ms, patience_ms): (u32, u32), waited: bool) -> u64 {
+        let patience = u64::from(patience_ms);
+        let wait = if waited || self.step() == 0 {
+            patience.min(u64::from(silence_ms) << self.before().step())
+        } else {
+            patience
         };
-        now_ms.saturating_add(u64::from(wait))
+        now_ms.saturating_add(wait)
     }
 
     /// Nothing of the need is out, or what is asked now is asked for more than the gets before it.
@@ -4419,17 +4424,21 @@ impl State {
         #[cfg(feature = "engine-host")]
         let patience_ms = self.patience_ms;
         #[cfg(feature = "engine-host")]
-        let speaks_until = |of: Attempt| of.speaks_until(now_ms, silence_ms, patience_ms);
+        let speaks_until =
+            |of: Attempt, waited: bool| of.speaks_until(now_ms, (silence_ms, patience_ms), waited);
+        let ordered = ordered_by(&sample);
         #[cfg(feature = "engine-host")]
         if !live && self.marks.has(Self::WATCHED) {
             if self.patience_ms != 0 {
-                let until = speaks_until(self.every_attempt);
+                let waited = (ordered.as_ref())
+                    .and_then(|(source, _)| self.sources.get_mut(source).map(|met| (source, met.1)))
+                    .is_some_and(|(source, state)| state.waited(source));
+                let until = speaks_until(self.every_attempt, waited);
                 self.every_by.0 = no_sooner(until, self.every_by.0);
             }
             let heard = self.every_attempt.before();
             self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
         }
-        let ordered = ordered_by(&sample);
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         let own = self.losses.has(Self::OWN);
         #[cfg(all(not(feature = "engine-host"), feature = "advanced-history"))]
@@ -4544,7 +4553,8 @@ impl State {
             state.owed_by = if silence_ms == 0 {
                 waits_until as u32
             } else {
-                no_sooner(speaks_until(state.attempt), state.owed_by)
+                let until = speaks_until(state.attempt, state.waited(&source));
+                no_sooner(until, state.owed_by)
             };
         }
         #[cfg(feature = "engine-host")]
@@ -6111,7 +6121,7 @@ impl State {
             return;
         }
         let by = self.heard_by as u32;
-        let comes_by = |of: Attempt| now_ms + (u64::from(silence_ms) << of.before().step());
+        let comes_by = |of: Attempt| of.speaks_until(now_ms, (silence_ms, patience_ms), true);
         let mut waited = false;
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             waited = state.waited(source);
