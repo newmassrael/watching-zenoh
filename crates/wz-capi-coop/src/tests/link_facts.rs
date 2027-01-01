@@ -593,6 +593,58 @@ fn a_value_stamped_by_a_session_heard_over_another_link_waits_for_its_own_peers_
     });
 }
 
+/// The first value over each link of a node that told no publisher on the link before waits for its cache: it
+/// may have declared one while it was away, whose token comes behind the value. Each link has it asked once,
+/// however many values come over it and though a client never says that it told all. Turned red by a node
+/// asked only where nothing was heard of it before, whose cached value is then late behind the live one.
+#[cfg(all(
+    feature = "advanced",
+    feature = "ticker",
+    feature = "query",
+    feature = "liveliness",
+    feature = "push",
+    feature = "declare",
+    feature = "link-peer"
+))]
+#[test]
+fn a_value_over_a_link_that_came_again_waits_for_the_cache_declared_while_it_was_away() {
+    use super::Command;
+
+    const TOKEN: &str = "demo/data/@adv/pub/3030303/uhlc/_";
+
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Peer, WhatAmI::Client] {
+            let case = format!("seed {seed:#x}, {whatami:?}");
+            let sim = Sim::new(seed);
+            let listener = listening(&sim, |_| {});
+            let (_subscriber, handed) = detects(&listener);
+            sim.turns_to_rest();
+            let dials = || {
+                let node = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0x03, whatami);
+                sim.turns_to_rest();
+                node
+            };
+            let first = dials();
+            first.send(Command::PushStampedBy("demo/data", &[1], 101, 0x02));
+            sim.turns_to_rest();
+            assert_eq!(*handed.lock().unwrap(), [1], "CONTROL, {case}");
+            first.send(Command::Close);
+            sim.turns_to_rest();
+            let again = dials();
+            again.send(Command::HoldUnnumberedCache(TOKEN, &[2]));
+            again.send(Command::PushStampedBy("demo/data", &[3], 103, 0x02));
+            again.send(Command::DeclareToken(1, TOKEN));
+            sim.turns_to_rest();
+            assert_eq!(*handed.lock().unwrap(), [1, 2, 3], "{case}");
+            let asked = again.seen(|s| s.queries);
+            again.send(Command::PushStampedBy("demo/data", &[4], 104, 0x02));
+            sim.turns_to_rest();
+            assert_eq!(*handed.lock().unwrap(), [1, 2, 3, 4], "{case}");
+            assert_eq!((asked, again.seen(|s| s.queries)), (1, 1), "{case}");
+        }
+    });
+}
+
 /// A value a peer sends ahead of its token, while it still tells what it declares, waits for the peer's
 /// cache and no older one is lost. One of a peer that keeps no cache waits for the one answer that says so
 /// and for no time, which the clock that stands still tells, and the next goes on at once. The CONTROL is a
