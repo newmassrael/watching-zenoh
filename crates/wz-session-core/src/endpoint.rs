@@ -14,8 +14,8 @@ use core::net::SocketAddr;
 
 use crate::address_text::{cut_host_port, may_be_a_host, read_port};
 use crate::locator_grammar::{
-    shows_the_value_of, split_byte, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords,
-    PairRule, KEY_SEPARATOR, PAIR_SEPARATOR, TLS_MATERIAL,
+    endpoint_locator, shows_the_value_of, split_byte, split_once_byte, tail_of, LinkKey, LinkKeys,
+    LinkWords, PairRule, KEY_SEPARATOR, PAIR_SEPARATOR, TLS_MATERIAL,
 };
 use crate::text_out::{show, socket_addr_text, PieceOut, Pieces, SOCKET_ADDR_TEXT_LEN};
 
@@ -293,19 +293,21 @@ fn past_strtouls_lead(written: &[u8]) -> &[u8] {
 /// calls it, and in line each would carry the scan and the comparisons of its own.
 #[inline(never)]
 pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
-    let (locator, metadata, config, tail) = split_tail(endpoint);
+    let locator = endpoint_locator(endpoint);
     let (scheme, address) = match split_once_byte(locator, b'/') {
         Some((name, address)) => (Scheme::named(name), address),
         None if endpoint.bytes().any(|byte| byte == b'/') => (Scheme::Other, locator),
         None => (Scheme::Unnamed, locator),
     };
+    // Cut once the scheme is read, so the frame holds the parts of one of the two at a time.
+    let (metadata, config) = tail_of(endpoint, locator);
     EndpointView {
         locator,
         scheme,
         address,
         metadata,
         config,
-        tail,
+        tail: locator.len() != endpoint.len(),
     }
 }
 

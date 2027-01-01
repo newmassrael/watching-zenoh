@@ -44,9 +44,8 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     // Whether the consumer is asked what it knows of the Pushes still to come, and whether it just
     // was: the record its run ended at is read, not asked of again.
     let (mut asks, mut asked) = (true, false);
-    // Whether the records from here on stand behind a Request the consumer keeps, and whether the one at
-    // the front was given back by it, to be handed as one that stands behind none.
-    let (mut behind, mut goes_past) = (each.stands_behind(), false);
+    // Whether the records from here on stand behind a Request the consumer keeps.
+    let mut behind = each.stands_behind();
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
         let ahead = payload.get(at..).unwrap_or_default();
@@ -55,13 +54,15 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             core::hint::cold_path();
             return Ok((at, true));
         }
-        // A record behind a Request the consumer keeps is read for its length alone, and kept whole.
-        let keeps = behind && !request && !core::mem::take(&mut goes_past);
-        if !keeps
-            && (ahead
-                .first()
-                .is_some_and(|header| super::may_be_left(*header))
-                || (!follows && super::may_end_a_close(ahead)))
+        if behind && !request {
+            match keep_behind(rules, payload, mid, &mut cursor, each)? {
+                super::InLine::Kept => continue,
+                super::InLine::Left => return Ok((at, true)),
+                // Handed below, as one that stands behind none.
+                super::InLine::Handed => {}
+            }
+        }
+        if (super::may_be_left(mid) || (!follows && super::may_end_a_close(&[mid])))
             && each.leaves_answer(ahead)
         {
             core::hint::cold_path();
@@ -86,41 +87,12 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             alone = asks;
         }
         asked = false;
-        if keeps {
-            core::hint::cold_path();
-            each.step_over(true);
-        }
         let lent = lend_next(rules, mid, &mut cursor, each);
-        if keeps {
-            each.step_over(false);
-        }
-        let left = !keeps && (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
-        // Nothing says where a record that does not decode ends, so what follows it is left with it.
-        #[cfg(wz_tells_undecoded)]
-        if lent.is_err() {
+        let left = (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
+        if let Err(err) = lent {
             core::hint::cold_path();
-            each.leave_undecoded(crate::dropped::Undecoded {
-                kind: mid,
-                bytes: payload.len().saturating_sub(at),
-                broken: true,
-                ends_link: false,
-            });
-        }
-        lent?;
-        if keeps {
-            core::hint::cold_path();
-            match each.keep_in_line(payload.get(at..read(&cursor)).unwrap_or_default()) {
-                super::InLine::Kept => {}
-                super::InLine::Left => return Ok((at, true)),
-                super::InLine::Handed => {
-                    cursor = SceCursor::new(payload);
-                    cursor
-                        .advance(at)
-                        .map_err(crate::parse_error::InboundParseError::Codec)?;
-                    goes_past = true;
-                }
-            }
-            continue;
+            leave_undecoded(each, mid, ahead);
+            return Err(err);
         }
         #[cfg(wz_requests_stay)]
         if request && each.stays() {
@@ -139,6 +111,54 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         }
     }
     Ok((read(&cursor), false))
+}
+
+/// The record at `cursor`, whose id is `mid`, behind a Request `each` keeps: read for its length alone
+/// and handed to it whole ([`EachRecord::keep_in_line`]). The cursor is past one it keeps, and where
+/// it was before any other.
+// Out of line: the walk of records that stand behind nothing asks nothing of this.
+#[cold]
+#[inline(never)]
+fn keep_behind<'f, E: EachRecord<'f>>(
+    rules: crate::ext_admit::ChainRules,
+    payload: &'f [u8],
+    mid: u8,
+    cursor: &mut SceCursor<'f>,
+    each: &mut E,
+) -> Result<super::InLine, crate::parse_error::InboundParseError> {
+    let at = payload.len().saturating_sub(cursor.remaining());
+    let ahead = payload.get(at..).unwrap_or_default();
+    each.step_over(true);
+    let lent = lend_next(rules, mid, cursor, each);
+    each.step_over(false);
+    if let Err(err) = lent {
+        leave_undecoded(each, mid, ahead);
+        return Err(err);
+    }
+    let read = ahead.len().saturating_sub(cursor.remaining());
+    let kept = each.keep_in_line(ahead.get(..read).unwrap_or_default());
+    if kept != super::InLine::Kept {
+        *cursor = SceCursor::new(payload);
+        cursor
+            .advance(at)
+            .map_err(crate::parse_error::InboundParseError::Codec)?;
+    }
+    Ok(kept)
+}
+
+/// The record of kind `mid` at the front of `ahead` does not decode. Nothing says where one ends, so
+/// what follows it is left with it.
+#[inline(always)]
+fn leave_undecoded<'f, E: EachRecord<'f>>(each: &mut E, mid: u8, ahead: &[u8]) {
+    #[cfg(wz_tells_undecoded)]
+    each.leave_undecoded(crate::dropped::Undecoded {
+        kind: mid,
+        bytes: ahead.len(),
+        broken: true,
+        ends_link: false,
+    });
+    #[cfg(not(wz_tells_undecoded))]
+    let _ = (each, mid, ahead);
 }
 
 /// Whether the record at the front of `ahead` ends what was asked for and says nothing else: a

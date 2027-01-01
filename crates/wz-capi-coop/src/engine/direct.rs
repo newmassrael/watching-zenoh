@@ -26604,15 +26604,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         #[cfg(wz_beats_wait)]
         let beats = self.beats_owed.load(Ordering::Acquire);
-        #[cfg(wz_beats_wait)]
-        let (mut ready, mut ended) = (DroppedOn::none(0), DroppedOn::none(0));
         while let Some(at) = self.next_owed_place(from) {
             #[cfg(wz_looks_again)]
             let owes = self.direct.get(at).is_some_and(|face| {
                 let _waited = self.answers_owed.take_puts(&face.words.owes);
                 #[cfg(wz_beats_wait)]
                 if _waited && beats {
-                    self.look_at_owed_beat(at, face, (&mut ready, &mut ended));
+                    self.look_at_owed_beat(at, face);
                 }
                 face.words.owes.word().answers_left()
             });
@@ -26628,10 +26626,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_asks_again)]
         if self.leaves_unasked() {
             self.look_unasked();
-        }
-        #[cfg(wz_beats_wait)]
-        if !(ready.is_empty() && ended.is_empty()) {
-            self.look_for_beats(&ready, &ended);
         }
     }
 
