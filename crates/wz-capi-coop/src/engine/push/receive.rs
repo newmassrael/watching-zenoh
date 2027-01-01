@@ -343,7 +343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> usize {
         #[cfg(feature = "link-peer")]
         {
-            (sample.link_peer, sample.link_untold) = link_told_of(&held.0, face);
+            (sample.link_peer, sample.untold_link) = link_told_of(&held.0, face);
         }
         // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
         // there. None is known by its bytes past the lane (`DirectSink::reads_repeats`): every Push of

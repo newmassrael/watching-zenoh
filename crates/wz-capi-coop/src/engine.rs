@@ -10919,14 +10919,14 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 }
 
 /// [`link_peer_of`], and whether that node may still tell what it declared as the link came up
-/// (`SampleRef::link_untold`), which only an advanced subscriber asks.
+/// (`SampleRef::untold_link`), which only an advanced subscriber asks.
 #[cfg(all(feature = "link-peer", feature = "push"))]
 fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     face: registry::HeldFace,
-) -> (Option<SessionZid>, bool) {
+) -> (Option<SessionZid>, u32) {
     let Some(place) = (core.faces.face(face.at())).filter(|place| place.id == face.id()) else {
-        return (None, false);
+        return (None, 0);
     };
     let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
     #[cfg(all(
@@ -10934,13 +10934,22 @@ fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
-    let untold = peer.is_some() && may_still_declare(core.engine.config.whatami, place, true);
+    let untold = if peer.is_some() && may_still_declare(core.engine.config.whatami, place, true) {
+        #[cfg(feature = "listen")]
+        let came = place.facts.came(wz_capi_port::Comers::Later);
+        // The one link there is came last.
+        #[cfg(not(feature = "listen"))]
+        let came = core.engine.get_room.nodes_came();
+        came
+    } else {
+        0
+    };
     #[cfg(not(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     )))]
-    let untold = false;
+    let untold = 0;
     (peer, untold)
 }
 
@@ -34802,11 +34811,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|_| moved)
             .filter_map(|(_, place)| {
                 let count = place.facts.came(of);
-                // The count wraps, so a node came after another where it is less than half of it on.
-                let after = count.wrapping_sub(since);
-                let comes = count != 0 && after != 0 && after <= u32::MAX / 2;
+                let comes = count != 0 && wz_capi_port::came_after(count, since);
                 let facts = FaceRec::facts(place).filter(|_| comes)?;
-                Some((after, count, facts.peer))
+                Some((count.wrapping_sub(since), count, facts.peer))
             })
             .min_by_key(|(after, ..)| *after);
         match next {
@@ -34888,12 +34895,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !peer.is_some_and(|peer| names_node(peer.as_slice_apart(), node)) {
                 continue;
             }
-            // The count wraps, so a node came after another where it is less than half of it on.
             let count = place.facts.came(wz_capi_port::Comers::Later);
-            let asked = since.is_none_or(|since| {
-                let after = count.wrapping_sub(since);
-                count != 0 && (after == 0 || after > u32::MAX / 2)
-            });
+            let asked =
+                since.is_none_or(|since| count != 0 && !wz_capi_port::came_after(count, since));
             heard = Some(if asked {
                 tables_mut(&mut core.app).heard_of_face(owner, at, LINK)
             } else {

@@ -49,8 +49,9 @@ type Lane = DeliveryLane<{ caps::DELIVERY_LANE_EVENTS }>;
 pub struct SampleMeta {
     key: usize,
     payload: usize,
-    attachment: Option<usize>,
-    schema: Option<usize>,
+    /// One more than its bytes, as the schema's.
+    attachment: Option<NonZeroUsize>,
+    schema: Option<NonZeroUsize>,
     kind: SampleKind,
     reliability: Reliability,
     qos: Option<QosLevel>,
@@ -64,7 +65,7 @@ pub struct SampleMeta {
     #[cfg(feature = "link-peer")]
     link_peer: Option<crate::session_zid::SessionZid>,
     #[cfg(feature = "link-peer")]
-    link_untold: bool,
+    untold_link: u32,
 }
 
 /// A sample the lane had no room for under `block`: its four parts in one buffer, cut by the lengths
@@ -101,8 +102,8 @@ impl<'a> Captured<'a> {
             meta: SampleMeta {
                 key: key.len(),
                 payload: record.payload.len(),
-                attachment: record.attachment.map(<[u8]>::len),
-                schema: schema.map(<[u8]>::len),
+                attachment: record.attachment.map(past),
+                schema: schema.map(past),
                 kind: record.kind,
                 reliability: record.reliability,
                 qos: record.qos,
@@ -118,7 +119,7 @@ impl<'a> Captured<'a> {
                 #[cfg(feature = "link-peer")]
                 link_peer: record.link_peer,
                 #[cfg(feature = "link-peer")]
-                link_untold: record.link_untold,
+                untold_link: record.untold_link,
             },
             slices,
         }
@@ -512,6 +513,11 @@ impl<X> CopiedLane<X> {
     }
 }
 
+/// One more than the length of a part that may be absent: an absent one is told by no room of its own.
+fn past(part: &[u8]) -> NonZeroUsize {
+    NonZeroUsize::MIN.saturating_add(part.len())
+}
+
 /// A sample's bytes cut back into its four parts.
 struct Parts<'a> {
     key: &'a [u8],
@@ -524,8 +530,8 @@ fn parts_of<'a>(bytes: &'a [u8], meta: &SampleMeta) -> Parts<'a> {
     let (key, rest) = bytes.split_at(meta.key);
     let (payload, rest) = rest.split_at(meta.payload);
     let (attachment, rest) = match meta.attachment {
-        Some(len) => {
-            let (attachment, rest) = rest.split_at(len);
+        Some(past) => {
+            let (attachment, rest) = rest.split_at(past.get() - 1);
             (Some(attachment), rest)
         }
         None => (None, rest),
@@ -534,7 +540,7 @@ fn parts_of<'a>(bytes: &'a [u8], meta: &SampleMeta) -> Parts<'a> {
         key,
         payload,
         attachment,
-        schema: meta.schema.and_then(|len| rest.get(..len)),
+        schema: (meta.schema).and_then(|past| rest.get(..past.get() - 1)),
     }
 }
 
@@ -579,7 +585,7 @@ impl<'a> LaneSample<'a> {
             #[cfg(feature = "link-peer")]
             link_peer: self.meta.link_peer,
             #[cfg(feature = "link-peer")]
-            link_untold: self.meta.link_untold,
+            untold_link: self.meta.untold_link,
             ..SampleRef::new(
                 self.key,
                 self.parts.payload,
@@ -1110,7 +1116,7 @@ mod tests {
             #[cfg(feature = "link-peer")]
             link_peer: Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
             #[cfg(feature = "link-peer")]
-            link_untold: true,
+            untold_link: 7,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: true,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1128,10 +1134,10 @@ mod tests {
         let record = back.record();
         #[cfg(feature = "link-peer")]
         assert_eq!(
-            (record.link_peer, record.link_untold),
+            (record.link_peer, record.untold_link),
             (
                 Some(crate::session_zid::SessionZid::from_array([0x42; 4])),
-                true
+                7
             )
         );
         #[cfg(feature = "pubsub-ts-stack")]

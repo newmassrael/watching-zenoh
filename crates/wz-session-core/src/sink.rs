@@ -98,11 +98,12 @@ pub struct SampleRef<'a> {
     /// forwarded it.
     #[cfg(feature = "link-peer")]
     pub link_peer: Option<crate::session_zid::SessionZid>,
-    /// Whether that node did not say, as the message was read, that it told all it declared as the link came
-    /// up, so word of it may come behind the message. `false` where the engine does not say, and for a
-    /// router, whose word of a node comes before what it passes on.
+    /// Which of the nodes the session came to reach that node is, by their count as the link came up,
+    /// where it did not say, as the message was read, that it told all it declared as the link came up, so
+    /// word of it may come behind the message. Zero where it did, where the engine does not say, and for
+    /// a router, whose word of a node comes before what it passes on.
     #[cfg(feature = "link-peer")]
-    pub link_untold: bool,
+    pub untold_link: u32,
     /// The storage `payload` lies in, when it lies in one a keeper may take a second reference to
     /// rather than copy the bytes out: the range of the frame a received sample arrived in.
     #[cfg(feature = "alloc")]
@@ -119,6 +120,11 @@ pub struct SampleRef<'a> {
     /// ([`Self::payload_shared_owned`]), and a sample no one keeps makes none.
     #[cfg(feature = "alloc")]
     pub frame: Option<FrameRange<'a>>,
+    /// Whether the producer said the frame it names is ONE run of bytes
+    /// ([`crate::link::RxBytes::single_run_len`] is `Some` for it), so that the payload's
+    /// slice boundaries are its length.
+    #[cfg(feature = "alloc")]
+    pub single_run: bool,
     /// Whether this sample's keyexpr is the keyexpr of the sample the caller delivered to the same
     /// callback in the call just before this one, as the caller says. A callback that keeps a copy
     /// of the last key may then leave it as it is. `false` is always right.
@@ -209,10 +215,6 @@ pub struct FrameRange<'a> {
     pub frame: &'a crate::link::RxBytes,
     /// Where the payload lies in `frame`, as `(start, end)`.
     pub range: (u32, u32),
-    /// Whether the caller said the frame is ONE run of bytes
-    /// ([`crate::link::RxBytes::single_run_len`] is `Some` for it), so that the payload's
-    /// slice boundaries are its length.
-    pub single_run: bool,
 }
 
 #[cfg(feature = "rx-shared-bytes")]
@@ -232,7 +234,6 @@ impl<'a> FrameRange<'a> {
         Some(Self {
             frame,
             range: (u32::try_from(start).ok()?, u32::try_from(end).ok()?),
-            single_run: frame.single_run_len().is_some(),
         })
     }
 }
@@ -283,7 +284,7 @@ impl<'a> SampleRef<'a> {
             #[cfg(feature = "link-peer")]
             link_peer: None,
             #[cfg(feature = "link-peer")]
-            link_untold: false,
+            untold_link: 0,
             #[cfg(feature = "alloc")]
             payload_shared: None,
             #[cfg(feature = "alloc")]
@@ -292,6 +293,8 @@ impl<'a> SampleRef<'a> {
             last_call: LastCall::Unsaid,
             #[cfg(feature = "alloc")]
             frame: None,
+            #[cfg(feature = "alloc")]
+            single_run: false,
             #[cfg(feature = "alloc")]
             key_unchanged: false,
             #[cfg(feature = "alloc")]
@@ -347,18 +350,19 @@ impl<'a> SampleRef<'a> {
         }
     }
 
-    /// The same sample as one whose link's node may still declare what it held
-    /// ([`Self::is_link_untold`]): unchanged in a build whose samples carry none of it.
-    pub const fn stating_link_untold(self) -> Self {
+    /// The same sample as one that came over a link whose node may still declare what it held
+    /// (`untold_link`): unchanged in a build whose samples carry none of it.
+    pub const fn stating_untold_link(self, untold_link: u32) -> Self {
         #[cfg(feature = "link-peer")]
         {
             Self {
-                link_untold: true,
+                untold_link,
                 ..self
             }
         }
         #[cfg(not(feature = "link-peer"))]
         {
+            let _ = untold_link;
             self
         }
     }
@@ -380,16 +384,16 @@ impl<'a> SampleRef<'a> {
         }
     }
 
-    /// Whether the node the sample's link reaches may still declare what it held as the link came up
-    /// (`link_untold`): no in a build whose samples carry none of it.
-    pub const fn is_link_untold(&self) -> bool {
+    /// The link the message came over, where the node it reaches may still declare what it held as the link
+    /// came up (`untold_link`): zero in a build whose samples carry none of it.
+    pub const fn stated_untold_link(&self) -> u32 {
         #[cfg(feature = "link-peer")]
         {
-            self.link_untold
+            self.untold_link
         }
         #[cfg(not(feature = "link-peer"))]
         {
-            false
+            0
         }
     }
 
@@ -442,6 +446,7 @@ impl<'a> SampleRef<'a> {
         }
         Self {
             frame: FrameRange::of(self.payload, frame),
+            single_run: frame.single_run_len().is_some(),
             ..self
         }
     }
@@ -459,6 +464,7 @@ impl<'a> SampleRef<'a> {
         #[cfg(feature = "rx-shared-bytes")]
         {
             self.frame = frame.and_then(|frame| FrameRange::of(self.payload, frame));
+            self.single_run = frame.is_some_and(|frame| frame.single_run_len().is_some());
         }
         #[cfg(not(feature = "rx-shared-bytes"))]
         let _ = frame;
@@ -479,7 +485,7 @@ impl<'a> SampleRef<'a> {
             payload: self.payload_shared_owned()?,
             single_run_len: self
                 .frame
-                .filter(|frame| frame.single_run)
+                .filter(|_| self.single_run)
                 .map(|frame| frame.range.1.saturating_sub(frame.range.0) as usize),
         })
     }
@@ -780,8 +786,8 @@ impl<'s> PlainSample<'s> {
             frame: Some(FrameRange {
                 frame: self.frame,
                 range: self.range,
-                single_run: self.single_run,
             }),
+            single_run: self.single_run,
             key_unchanged: self.key_unchanged,
             plain: true,
             ..SampleRef::new(
