@@ -306,7 +306,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn retire_children(&self) {
         // A session closed already is closed again, which finds nothing more to let go of.
-        self.close();
+        self.close_to_the_end();
         // What a call of the session's links left and no read did after: a place among it is not its
         // owner's still.
         #[cfg(feature = "app-transport")]
@@ -341,7 +341,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The close returned before its last link went.
         #[cfg(feature = "link-facts")]
         if !reads {
-            self.say_what_the_close_left();
+            self.say_what_the_close_left(&mut super::direct::HoldersWait::new());
         }
         reads
     }

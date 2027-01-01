@@ -941,6 +941,9 @@ struct NetState {
     /// it (`Sim::reset_takes_unread`).
     #[cfg(feature = "push")]
     reset_takes_unread: bool,
+    /// Whether a stream its peer ended takes one write more (`Sim::takes_a_write_past_an_end`).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    takes_past_an_end: bool,
     /// Whether no acknowledgement of what a stream writes comes back
     /// ([`Sim::lose_acknowledgements`]).
     acknowledgements_lost: bool,
@@ -1827,6 +1830,19 @@ impl NetState {
         if self.reset_takes_unread && !self.streams.contains_key(&other) {
             self.reset_stream(id);
             return Ok(bytes.len());
+        }
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if ended && self.takes_past_an_end {
+            let end = self.streams.get_mut(&id).filter(|end| !end.shut);
+            if let Some(end) = end.filter(|_| !self.reset.contains(&id)) {
+                end.held = end.held.wrapping_add(bytes.len() as u32);
+                if self.recorded_from == Some(end.local.ip()) {
+                    self.recorded
+                        .push((id, self.clock.shown_us(), bytes.to_vec()));
+                }
+                self.reset_stream(id);
+                return Ok(bytes.len());
+            }
         }
         if ended
             || self
@@ -3593,10 +3609,13 @@ impl LinkWaits for SimWaits {
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
-                give_way_in_a_wait();
+                let slept = self.sleeps_in_a_wait(timeout_us);
                 let state = self.net.state();
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
+                }
+                if slept {
+                    return false;
                 }
             }
             return self.net.spend_waiting(&[on], timeout_us);
@@ -3923,7 +3942,7 @@ impl SimWaits {
                     let mut state = self.net.state();
                     state.names_closed += state.closed_of(on) - before;
                 }
-                give_way_in_a_wait();
+                self.sleeps_in_a_wait(timeout_us);
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_us != u64::MAX {
@@ -7849,6 +7868,26 @@ impl Sim {
     #[cfg(feature = "push")]
     pub(super) fn reset_takes_unread(&self) {
         self.net.state().reset_takes_unread = true;
+    }
+
+    /// A stream its peer ended takes one write more from now on, as a host's stack does, which learns of
+    /// a peer that went by the reset that answers that write: nothing of it is heard or acknowledged, and
+    /// the next one fails.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "declare",
+        feature = "interest-answer",
+        feature = "lease-beside-read",
+        feature = "listen",
+        feature = "liveliness",
+        feature = "model",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn takes_a_write_past_an_end(&self) {
+        self.net.state().takes_past_an_end = true;
     }
 
     /// From now on what a stream writes reaches its peer, and the peer's stack is heard to acknowledge

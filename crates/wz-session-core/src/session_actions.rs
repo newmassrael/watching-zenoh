@@ -6422,6 +6422,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Count lost with this session's link, which goes with the session, the messages staged for it still,
+    /// which no step of it writes: those the program's own thread was to write among them
+    /// (`Self::left_to_step`).
+    /// Each was answered as sent, so it is told as never left. The caller holds the link's send place, and
+    /// the link's send gate is closed (`LinkTx::sends_nowhere`).
+    #[cfg(feature = "link-loss-count")]
+    pub fn lose_staged(&self) {
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-tx-lend",
+            feature = "session-unicast",
+            wz_data_send
+        ))]
+        for idx in 0..crate::transport_tx::TX_CONDUITS {
+            let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            let lost = (self.tx.conduits)
+                .with_conduit(priority, |batch| batch.place.lose_batch_with_link());
+            if lost.all != 0 {
+                self.link.tx.count_lost_frame();
+                self.link.tx.count_lost_batch(lost);
+            }
+        }
+    }
+
     /// ARCHITECTURE section 9.1 -- a link leaving an aggregated session, or retired for the next
     /// link of a reconnect, takes its batch slots with it, so a frame open in one moves to the heap
     /// stage first, as it would have been staged had the link never lent it, and the surviving or
