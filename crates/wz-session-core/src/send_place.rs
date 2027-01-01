@@ -1166,6 +1166,30 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     })
 }
 
+/// What is left of `left_us`, the wait of a sender whose batch found no room on `wire`, once the wire was
+/// waited for: `None` where the sender waits no longer or the session ended.
+// Out of line: most batches find room, and what the wait keeps would lie in the frame each is sent from.
+#[cold]
+#[inline(never)]
+fn waited_for_room<W: PlaceWire + ?Sized>(wire: &W, left_us: u64) -> Option<u64> {
+    if left_us == 0 || wire.ended() {
+        return None;
+    }
+    // The gap of a fragment its link paces is no want of room: the policy that states it bounds it, and
+    // none of it is the sender's wait.
+    #[cfg(feature = "fragment-pacing")]
+    if wire.paced_due_us().is_some() {
+        let _ = wire.wait_room(u64::MAX);
+        return Some(left_us);
+    }
+    // At least a microsecond spent, so room its next offer does not find ends the wait too.
+    let waited = wire.wait_room(left_us);
+    Some(match waited.room {
+        true => left_us.saturating_sub(waited.waited_us.max(1)),
+        false => 0,
+    })
+}
+
 /// The lender, the wire and the numbers of one call of a [`SendPlace`], as the place's body reaches
 /// them: one set, so the body is compiled for its place's own lender and wire and each call it makes of
 /// them inlines where it is made.
@@ -1829,22 +1853,10 @@ impl PlaceState {
                 self.held = true;
                 return false;
             }
-            if left_us == 0 || io.wire.ended() {
+            let Some(left) = waited_for_room(io.wire, left_us) else {
                 break offered;
-            }
-            // The gap of a fragment its link paces is no want of room: the policy that states it
-            // bounds it, and none of it is the sender's wait.
-            #[cfg(feature = "fragment-pacing")]
-            if io.wire.paced_due_us().is_some() {
-                let _ = io.wire.wait_room(u64::MAX);
-                continue;
-            }
-            // At least a microsecond spent, so room its next offer does not find ends the wait too.
-            let waited = io.wire.wait_room(left_us);
-            left_us = match waited.room {
-                true => left_us.saturating_sub(waited.waited_us.max(1)),
-                false => 0,
             };
+            left_us = left;
         };
         // A build that counts no loss settles a frame that went out in as few steps.
         if cfg!(wz_place_loss) && offered == PlaceOffer::Sent && self.holds == Holds::Frame {

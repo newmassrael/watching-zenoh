@@ -214,7 +214,7 @@ pub(super) struct SendWait {
     turned: core::cell::Cell<bool>,
     /// The most fragments that left of a chain a face's link keeps for the send.
     #[cfg(wz_send_waits)]
-    sent: core::cell::Cell<usize>,
+    sent: Tally,
     /// Whether something of the message left on a face since the wait last read it.
     #[cfg(wz_send_waits)]
     left: core::cell::Cell<bool>,
@@ -240,7 +240,7 @@ pub(super) struct SendWait {
     /// The legs offered to the pass at hand that did not say yet what became of them
     /// ([`Self::offered`]).
     #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
-    legs: core::cell::Cell<usize>,
+    legs: Tally,
     /// Those of them whose send noted that its link is lost ([`Self::failed_on`]).
     #[cfg(all(
         feature = "push",
@@ -248,10 +248,10 @@ pub(super) struct SendWait {
         wz_waits_find_lost,
         not(wz_dial_alone)
     ))]
-    noted: core::cell::Cell<usize>,
+    noted: Tally,
     /// The legs offered to the pass at hand that no link was asked to send yet ([`Self::met`]).
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
-    unmet: core::cell::Cell<usize>,
+    unmet: Tally,
     /// What the passes say of their legs.
     #[cfg(wz_legs_said)]
     says: LegsSaid,
@@ -283,6 +283,27 @@ pub(super) struct SendWait {
     /// Whether the message is an answer ([`Self::of_an_answer`]).
     #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     answer: bool,
+}
+
+/// A count a wait keeps of its message's fragments or legs, in half a word: the wait lies in the frame of
+/// every message sent.
+#[cfg(any(wz_send_waits, all(wz_waits_find_lost, not(wz_dial_alone))))]
+struct Tally(core::cell::Cell<u32>);
+
+#[cfg(any(wz_send_waits, all(wz_waits_find_lost, not(wz_dial_alone))))]
+impl Tally {
+    // A new one each time it is named, which no other wait counts in.
+    #[allow(clippy::declare_interior_mutable_const)]
+    const NONE: Self = Self(core::cell::Cell::new(0));
+
+    fn get(&self) -> usize {
+        usize::try_from(self.0.get()).unwrap_or(usize::MAX)
+    }
+
+    /// No message is cut in as many fragments, nor sent on as many faces, as it cannot hold.
+    fn set(&self, count: usize) {
+        self.0.set(u32::try_from(count).unwrap_or(u32::MAX));
+    }
 }
 
 /// The faces that refused a message, kept in the frame that judges them
@@ -550,7 +571,7 @@ impl SendWait {
             #[cfg(wz_promises)]
             turned: core::cell::Cell::new(false),
             #[cfg(wz_send_waits)]
-            sent: core::cell::Cell::new(0),
+            sent: Tally::NONE,
             #[cfg(wz_send_waits)]
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
@@ -564,16 +585,16 @@ impl SendWait {
             #[cfg(wz_waits_find_lost)]
             lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
-            legs: core::cell::Cell::new(0),
+            legs: Tally::NONE,
             #[cfg(all(
                 feature = "push",
                 feature = "call-cause",
                 wz_waits_find_lost,
                 not(wz_dial_alone)
             ))]
-            noted: core::cell::Cell::new(0),
+            noted: Tally::NONE,
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
-            unmet: core::cell::Cell::new(0),
+            unmet: Tally::NONE,
             #[cfg(wz_legs_said)]
             says: LegsSaid::OfAPut,
             #[cfg(wz_judges_later)]
