@@ -16,7 +16,7 @@
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 
-use wz_session_core::bounded::ZeroEmpty;
+use wz_session_core::bounded::{rows_of, ZeroEmpty};
 use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 use wz_session_core::row_callback::CDrop;
 
@@ -165,8 +165,7 @@ impl MissListeners {
         // SAFETY: the caller's: the turn's thread alone reaches the table, and no reference of it
         // stands across this.
         unsafe {
-            let Some((index, row)) = self
-                .rows
+            let Some((index, row)) = rows_of(&self.rows)
                 .iter()
                 .enumerate()
                 .find(|(_, row)| (*row.get()).seq == 0)
@@ -210,7 +209,7 @@ impl MissListeners {
     /// # Safety
     /// As [`Self::insert`]'s.
     pub(crate) unsafe fn retract_all(&self, taken: &mut Taken) {
-        for (row, out) in self.rows.iter().zip(taken.iter_mut()) {
+        for (row, out) in rows_of(&self.rows).iter().zip(taken.iter_mut()) {
             // SAFETY: the caller's.
             unsafe {
                 let row = &mut *row.get();
@@ -249,7 +248,7 @@ impl MissListeners {
         loop {
             // The next row by order, read with no reference kept: a call may write any row.
             let mut next: Option<(u64, usize)> = None;
-            for (index, row) in self.rows.iter().enumerate() {
+            for (index, row) in rows_of(&self.rows).iter().enumerate() {
                 // SAFETY: the caller's.
                 let (seq, leaving) = unsafe { ((*row.get()).seq, (*row.get()).leaving) };
                 let due = seq >= from && seq <= last && !leaving;

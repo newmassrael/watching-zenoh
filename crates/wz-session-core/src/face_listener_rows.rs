@@ -37,6 +37,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_platform::os::{mutex_in, CalledGuard, Mutex};
 
+use crate::bounded::{room, rows_of};
 use crate::caps::{MAX_LINK_EVENTS_LISTENERS, MAX_TRANSPORT_EVENTS_LISTENERS};
 use crate::face::{FaceEventKind, FaceLinkRow, NumberedRow};
 use crate::face_plane::FaceListeners;
@@ -123,7 +124,7 @@ const FIRST_LINK_ROW: usize = if MAX_LINK_EVENTS_LISTENERS == 0 {
 
 /// The plane whose listeners the row at `at` is of.
 fn plane_of(at: usize) -> ListenerPlane {
-    if at < MAX_TRANSPORT_EVENTS_LISTENERS {
+    if at < room::<MAX_TRANSPORT_EVENTS_LISTENERS>() {
         ListenerPlane::Transports
     } else {
         ListenerPlane::Links
@@ -377,7 +378,11 @@ impl<P: FaceListener> ListenerRows<P> {
             ListenerPlane::Links => links,
         };
         let mut within = 0_usize;
-        for (at, (id, place)) in self.ids.iter().zip(&self.gates).enumerate() {
+        for (at, (id, place)) in rows_of(&self.ids)
+            .iter()
+            .zip(rows_of(&self.gates))
+            .enumerate()
+        {
             if plane_of(at) != plane {
                 continue;
             }
@@ -455,7 +460,7 @@ impl<P: FaceListener> FaceListeners for ListenerRows<P> {
     }
 
     fn listening(&self) -> bool {
-        self.ids
+        rows_of(&self.ids)
             .iter()
             .any(|id| id.load(Ordering::Relaxed) > MAKING)
     }
@@ -482,7 +487,7 @@ impl<P: FaceListener> FaceListeners for ListenerRows<P> {
 
     fn close(&self) {
         // A free row's gate too: a declare under way holds it until its listener is written.
-        for row in (0..ROWS).filter_map(|at| self.made(at)) {
+        for row in (0..room::<ROWS>()).filter_map(|at| self.made(at)) {
             row.retire(None);
         }
     }
