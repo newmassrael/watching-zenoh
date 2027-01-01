@@ -937,7 +937,9 @@ mod tests {
         let (data, ahead) = (Priority::Data, Priority::RealTime);
         let of = |place| (data, Carried::fragment(place, data));
         let beside = (ahead, Carried::messages(1));
-        let cases: [(&str, &[(Priority, Carried)], (u32, u64)); 3] = [
+        // What is published, and the messages and the bytes counted of it.
+        type Case<'a> = (&'a str, &'a [(Priority, Carried)], (u32, u64));
+        let cases: [Case<'_>; 3] = [
             ("whole", &[of(First), beside, of(Later), of(Last)], (2, 4)),
             ("cut", &[of(First), beside, of(Later)], (1, 1)),
             (
