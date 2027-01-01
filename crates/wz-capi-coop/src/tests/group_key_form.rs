@@ -37,7 +37,12 @@ use super::group_wire::{hand_in, hand_in_from, params, walk_datagram};
 use super::sim::each_seed;
 use crate::{BuiltCallback, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds};
 
-#[cfg(feature = "liveliness")]
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "liveliness",
+    feature = "push"
+))]
 mod keyed_ask;
 #[cfg(feature = "session-counts")]
 mod silent_member;
