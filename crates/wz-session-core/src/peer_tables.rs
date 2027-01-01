@@ -989,11 +989,22 @@ pub enum TokenRow {
 /// No row of the session's tables is written, or let go of, while the rows are read.
 #[cfg(wz_token_lists)]
 pub unsafe fn tokens_on(keys: &crate::key_arena::LentKeys, key: &str) -> TokenRows {
-    TokenRows {
-        space: crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations),
-        // SAFETY: the caller's.
-        rows: keys.space().map(|keys| unsafe { keys.rows_on(key) }),
-    }
+    // SAFETY: the caller's.
+    TokenRows::read(keys, keys.space().map(|keys| unsafe { keys.rows_on(key) }))
+}
+
+/// [`tokens_on`] of the key `key`, one of `keys`' that a row holds: its list is read from it, and the
+/// arena is not searched for its text.
+///
+/// # Safety
+/// As [`tokens_on`]'s.
+#[cfg(wz_token_lists)]
+pub(crate) unsafe fn tokens_of(
+    keys: &crate::key_arena::LentKeys,
+    key: &crate::key_arena::KeyRef,
+) -> TokenRows {
+    // SAFETY: the caller's.
+    TokenRows::read(keys, keys.space().map(|keys| unsafe { keys.rows_of(key) }))
 }
 
 /// The walk of [`tokens_on`]: a type of its own, so whoever asks something of the rows of a key reads
@@ -1002,6 +1013,19 @@ pub unsafe fn tokens_on(keys: &crate::key_arena::LentKeys, key: &str) -> TokenRo
 pub struct TokenRows {
     space: crate::row_pool::RowSpace<DeclarationKind>,
     rows: Option<crate::key_arena::postings::KeyRows>,
+}
+
+#[cfg(wz_token_lists)]
+impl TokenRows {
+    fn read(
+        keys: &crate::key_arena::LentKeys,
+        rows: Option<crate::key_arena::postings::KeyRows>,
+    ) -> Self {
+        Self {
+            space: crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations),
+            rows,
+        }
+    }
 }
 
 #[cfg(wz_token_lists)]
@@ -3189,6 +3213,7 @@ mod lent_tests {
     fn a_keys_list_names_the_rows_a_walk_of_them_all_finds_on_it() {
         use crate::declare::liveliness_subscriber::TokenNews;
         use crate::declare::remote::DeclKind;
+        use crate::slot_map::finds;
         use crate::transport_profile::owned::DeclareOwnedVariant;
         use std::collections::BTreeMap;
         use wz_session_core_test_support::{decl_token, undecl_token};
@@ -3280,22 +3305,35 @@ mod lent_tests {
                         let on_key = held.iter().filter(|(_, on)| **on == key);
                         walked.extend(on_key.map(|(id, _)| (*place, *id)));
                     }
+                    let listed = |rows: TokenRows| -> std::vec::Vec<(usize, u64)> {
+                        let mut listed: std::vec::Vec<(usize, u64)> = rows
+                            .map(|row| match row {
+                                TokenRow::Peer {
+                                    face,
+                                    id,
+                                    gone: false,
+                                } => (face, id),
+                                other => panic!("order {order}: {other:?}"),
+                            })
+                            .collect();
+                        listed.sort_unstable();
+                        listed
+                    };
                     // SAFETY: no row changes while the list is read.
-                    let mut listed: std::vec::Vec<(usize, u64)> = unsafe { tokens_on(&keys, text) }
-                        .map(|row| match row {
-                            TokenRow::Peer {
-                                face,
-                                id,
-                                gone: false,
-                            } => (face, id),
-                            other => panic!("order {order}: {other:?}"),
-                        })
-                        .collect();
-                    listed.sort_unstable();
-                    assert_eq!(listed, walked, "order {order}, after {step:?} on {text}");
+                    let found = listed(unsafe { tokens_on(&keys, text) });
+                    assert_eq!(found, walked, "order {order}, after {step:?} on {text}");
                     for (face, held) in faces.iter().zip(&held) {
                         for (id, _) in held.iter().filter(|(_, on)| **on == key) {
                             assert_eq!(said_alone(face, *id), walked.len() == 1);
+                            // SAFETY: as above.
+                            let beside = finds::of_texts(|| {
+                                listed(unsafe { known(face, *id).rows_on_key(&keys) })
+                            });
+                            assert_eq!(beside, (0, walked.clone()), "read from its row alone");
+                            let tokens = face.tokens();
+                            let held = tokens.known_token(*id, text).map(|token| token.id);
+                            assert_eq!(held, Some(*id));
+                            assert!(tokens.known_token(*id, "demo/other").is_none());
                         }
                     }
                 }
@@ -3315,12 +3353,21 @@ mod lent_tests {
     /// says.
     #[cfg(all(feature = "codec-declare", feature = "declare-token", wz_token_lists))]
     fn said_alone(face: &PeerTables<Lent>, id: u64) -> bool {
+        known(face, id).said_alone()
+    }
+
+    /// The token `face` holds under `id`, not 0, as a walk reads it.
+    #[cfg(all(feature = "codec-declare", feature = "declare-token", wz_token_lists))]
+    fn known(
+        face: &PeerTables<Lent>,
+        id: u64,
+    ) -> crate::declare::liveliness_subscriber::KnownToken<'_> {
         let every = crate::keyexpr_match::AskedKey::new("**");
         let past = crate::wire_id::EntityId::MAX;
         let token = face.tokens().next_known_token(&every, past, Some(id - 1));
         let token = token.expect("a token past the id before its own");
         assert_eq!(token.id, id);
-        token.said_alone()
+        token
     }
 
     /// The rows of a peer whose tables are let go of whole leave the lists of their keys, which another

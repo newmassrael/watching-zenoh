@@ -61,6 +61,8 @@ use wz_session_core::bounded::{At, Laid};
 
 use crate::RowPolicy;
 use wz_capi_port::EngineCallbacks;
+#[cfg(feature = "liveliness")]
+use wz_session_core::declare::liveliness_subscriber::KnownToken;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::face_table::Strided;
 use wz_session_core::key_arena::KeySpace;
@@ -4658,16 +4660,16 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-to-self")]
     if from & OWN_TOKENS != 0 {
         let mut row = from & !OWN_TOKENS;
-        while let Some((token, key)) = (known.own)
+        while let Some(token) = (known.own)
             .then(|| next_own_token(app, &known.pattern, known.given, &mut row))
             .flatten()
         {
             *cursor = HistoryCursor {
                 place: OWN_TOKENS | row,
-                after: Some(token),
+                after: Some(token.id),
             };
-            if !read_before(app, faces, keys, known, *cursor, key) {
-                return Some(key);
+            if token.said_alone() || !read_before(app, faces, keys, known, *cursor, &token) {
+                return Some(token.key);
             }
         }
         from = 0;
@@ -4682,7 +4684,7 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         while let Some(token) = tokens.next_known_token(&known.pattern, known.given, after) {
             after = Some(token.id);
             let at = HistoryCursor { place, after };
-            if !token.said_alone() && read_before(app, faces, keys, known, at, token.key) {
+            if !token.said_alone() && read_before(app, faces, keys, known, at, &token) {
                 continue;
             }
             *cursor = at;
@@ -4692,12 +4694,12 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     None
 }
 
-/// Whether a walk of `known` read what it reads at `at`, a token on `key`, under a row before that
+/// Whether a walk of `known` read what it reads at `at`, `token`, under a row before that
 /// one. A token its node tells over another link, or at another address, the walk reads there too is
 /// one token. And what a session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot
 /// is each key once, whoever says it (`KnownTokens::keys_once`), as zenoh's tables answer one from the
 /// set of the keys they hold (`zenoh/src/net/routing/dispatcher/interests.rs` @
-/// `.collect::<HashSet<_>>();`). Read from the rows on the key alone ([`tokens_on`]), so nothing is kept
+/// `.collect::<HashSet<_>>();`). Read from the rows on the key alone ([`tokens_beside`]), so nothing is kept
 /// of what was handed: the walk reads the session's own by their rows and then the peers' by the places
 /// of their faces and their ids, and one of those before `at` that it reads was handed.
 // Out of line: asked of a token whose key another row holds, which few are.
@@ -4709,7 +4711,7 @@ fn read_before<Abi: EngineCallbacks>(
     keys: &LentKeys,
     known: KnownTokens<'_>,
     at: HistoryCursor,
-    key: &str,
+    token: &KnownToken<'_>,
 ) -> bool {
     use wz_session_core::peer_tables::TokenRow;
     #[cfg(feature = "liveliness-to-self")]
@@ -4738,7 +4740,8 @@ fn read_before<Abi: EngineCallbacks>(
         next.filter(|(place, _)| *place == face).map(|(_, set)| set)
     };
     // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
-    let mut on_key = unsafe { tokens_on(keys, key) };
+    let mut on_key = unsafe { tokens_beside(keys, token) };
+    let key = token.key;
     on_key.any(|token| match token {
         #[cfg(wz_own_snapshot)]
         TokenRow::Own(place) => {
@@ -4771,7 +4774,7 @@ fn read_before<Abi: EngineCallbacks>(
     _: &LentKeys,
     _: KnownTokens<'_>,
     _: HistoryCursor,
-    _: &str,
+    _: &KnownToken<'_>,
 ) -> bool {
     false
 }
@@ -4865,6 +4868,10 @@ std::thread_local! {
     pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
 
+    /// How many keys this thread looked for by their text to find who says them ([`tokens_on`]), each
+    /// a search of what the session keeps of every key.
+    pub(crate) static KEYS_SOUGHT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+
     /// How many times this thread read the node at the other end of a link (`FaceRec::peer_at`).
     pub(crate) static NODES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
@@ -4882,8 +4889,34 @@ pub(super) unsafe fn tokens_on(
     keys: &LentKeys,
     key: &str,
 ) -> impl Iterator<Item = wz_session_core::peer_tables::TokenRow> {
+    #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
+    KEYS_SOUGHT.set(KEYS_SOUGHT.get() + 1);
     // SAFETY: the caller's.
-    let rows = unsafe { wz_session_core::peer_tables::tokens_on(keys, key) };
+    counted(unsafe { wz_session_core::peer_tables::tokens_on(keys, key) })
+}
+
+/// [`tokens_on`] of the key `token` is on, which its row names: no text is looked for.
+///
+/// # Safety
+/// As [`tokens_on`]'s.
+#[cfg(all(feature = "liveliness", any(wz_counts_others, wz_own_snapshot)))]
+unsafe fn tokens_beside(
+    keys: &LentKeys,
+    token: &KnownToken<'_>,
+) -> impl Iterator<Item = wz_session_core::peer_tables::TokenRow> {
+    // SAFETY: the caller's.
+    counted(unsafe { token.rows_on_key(keys) })
+}
+
+/// `rows`, each counted as it is read by a test (`TOKEN_ROWS_READ`).
+#[cfg(all(
+    feature = "liveliness",
+    any(wz_counts_others, wz_own_snapshot, feature = "liveliness-by-key")
+))]
+#[inline(always)]
+fn counted(
+    rows: wz_session_core::peer_tables::TokenRows,
+) -> impl Iterator<Item = wz_session_core::peer_tables::TokenRow> {
     #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
     let rows = rows.inspect(|_| TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1));
     rows
@@ -5088,7 +5121,7 @@ pub(super) struct Named {
     pub(super) doubts: bool,
 }
 
-/// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
+/// The next of the session's own tokens, from the row `row` of `app`'s tables
 /// on, that meets `pattern` and whose id is none past `given`, `row` moved past it. The ids are
 /// handed out in order, so a token declared since the reader took the id after `given` is not read,
 /// whichever row it took.
@@ -5098,13 +5131,13 @@ fn next_own_token<'a, Abi: EngineCallbacks>(
     pattern: &AskedKey<'_>,
     given: wz_session_core::wire_id::EntityId,
     row: &mut usize,
-) -> Option<(u64, &'a str)> {
+) -> Option<KnownToken<'a>> {
     while let Some(token) = app.tables.tokens().next_from(row) {
         #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
         TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1);
-        let key = token.key().as_str();
-        if token.id() <= given && pattern.meets(key) {
-            return Some((u64::from(token.id()), key));
+        let key = token.key();
+        if token.id() <= given && pattern.meets(key.as_str()) {
+            return Some(key.token(token.id()));
         }
     }
     None
@@ -5124,22 +5157,29 @@ fn own_token_at<Abi: EngineCallbacks>(
     token.is_some_and(|token| row == place.saturating_add(1) && token.id() <= given)
 }
 
-/// Whether a token of the session's own declared before the entity `asked` was stands on `key` in
-/// `app`'s tables, whose keys `keys` makes: read off the rows on the key alone ([`tokens_on`]).
+/// Whether a token of the session's own declared before the entity `asked` was stands in `app`'s
+/// tables, whose keys `keys` makes, on the key a peer says: read off the rows on the key alone. A
+/// peer that declared its token gave it a row, `held`, which names them (`tokens_beside`); the key of
+/// one that said it in its answer alone is looked for ([`tokens_on`]).
 #[cfg(wz_own_snapshot)]
 pub(super) fn own_token_stood<Abi: EngineCallbacks>(
     app: &App<Abi>,
     keys: &LentKeys,
     asked: wz_session_core::wire_id::EntityId,
-    key: &str,
+    (held, key): (Option<KnownToken<'_>>, &str),
 ) -> bool {
     use wz_session_core::peer_tables::TokenRow;
-    // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
-    let mut on_key = unsafe { tokens_on(keys, key) };
-    on_key.any(|token| match token {
+    let own = |token| match token {
         TokenRow::Own(place) => own_token_at(app, place, asked),
         TokenRow::Peer { .. } => false,
-    })
+    };
+    // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
+    unsafe {
+        match held {
+            Some(token) => !token.said_alone() && tokens_beside(keys, &token).any(own),
+            None => tokens_on(keys, key).any(own),
+        }
+    }
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -6330,7 +6370,7 @@ mod tests {
             keys_once: true,
             ..KnownTokens::of_faces(AskedKey::new("demo/**"), RowLinks::ANY)
         };
-        let before = TOKEN_ROWS_READ.get();
+        let (before, sought) = (TOKEN_ROWS_READ.get(), KEYS_SOUGHT.get());
         let keys = LentKeys::from(held.state.keys);
         let mut walk = KnownWalk::new();
         let mut read = Vec::new();
@@ -6351,9 +6391,14 @@ mod tests {
                 "demo/6/3",
             ]
         );
-        // Each of the session's own once by the walk; one of them alone on its key; and two rows for
-        // each of four tokens, on the two keys that two rows say.
-        assert_eq!(TOKEN_ROWS_READ.get() - before, 2 + 9);
+        // Each of the session's own once by the walk, and two rows for each of four tokens, on the two
+        // keys that two rows say; of one alone on its key no row beside it is read.
+        assert_eq!(TOKEN_ROWS_READ.get() - before, 2 + 8);
+        assert_eq!(
+            KEYS_SOUGHT.get(),
+            sought,
+            "each token's row names those on its key"
+        );
 
         let row = DeclaredRow::of(own[1]);
         let mut gone = wz_session_core::session_tables::RowGone::of(row);
@@ -6372,8 +6417,8 @@ mod tests {
         assert_eq!(read, 8, "its key is said by the peer alone");
         assert_eq!(
             TOKEN_ROWS_READ.get() - before,
-            1 + 5,
-            "the own one left, by the walk and on its key, and one key of two rows"
+            1 + 4,
+            "the own one left, by the walk, and one key of two rows"
         );
     }
 

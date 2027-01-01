@@ -553,7 +553,7 @@ pub(crate) use registry::NODES_READ;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use registry::TOKEN_ROWS_READ;
+pub(crate) use registry::{KEYS_SOUGHT, TOKEN_ROWS_READ};
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
