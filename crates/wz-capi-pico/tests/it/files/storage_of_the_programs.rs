@@ -35,11 +35,6 @@ use wz_capi_pico::entropy::{
     zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
     zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
-#[cfg(any(
-    feature = "advanced-lent-storage",
-    feature = "e2e-supervision",
-    feature = "replay-cache"
-))]
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
     zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
@@ -51,6 +46,8 @@ use wz_capi_pico::{
     z_session_move, zp_config_insert, ZResult, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_host_test_support::program_storage::{LentStorage, ProgramStorage};
+#[cfg(feature = "multi-thread")]
+use wz_host_test_support::stall::until;
 
 /// zenoh-pico's `Z_CONFIG_MULTICAST_SCOUTING_KEY`
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
@@ -520,22 +517,17 @@ fn a_refused_close_and_what_outlives_the_session_keep_no_storage() {
 #[cfg(feature = "multi-thread")]
 #[test]
 fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
-    use std::sync::Condvar;
-
     use wz_capi_pico::{
         z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
         z_declare_subscriber, z_loaned_sample_t, z_owned_bytes_t, z_owned_subscriber_t, z_put,
         z_session_loan, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
         z_view_keyexpr_loan, z_view_keyexpr_t, Z_CONFIG_CONNECT_KEY,
     };
-    /// How often the other session puts until it is heard, in milliseconds.
-    const AGAIN_MS: u64 = 10;
     struct Ends {
         session: Mutex<Option<z_owned_session_t>>,
         supplied: *const Supplied,
         /// How often each storage went back by the end of the drop in the callback.
         inside: Mutex<Option<[usize; 3]>>,
-        ran: Condvar,
     }
     unsafe extern "C" fn end(_: *const z_loaned_sample_t, context: *mut c_void) {
         // SAFETY: the test's own, which outlives the subscriber.
@@ -549,7 +541,6 @@ fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
             .each_ref()
             .map(LentStorage::backs);
         *ends.inside.lock().unwrap() = Some(backs);
-        ends.ran.notify_all();
     }
     let _program = crate::programs::admit();
     let (port, locator) = on_the_loopback();
@@ -578,7 +569,6 @@ fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
             session: Mutex::new(None),
             supplied: &*supplied,
             inside: Mutex::new(None),
-            ran: Condvar::new(),
         };
         let mut hears = core::mem::zeroed();
         assert_eq!(
@@ -603,8 +593,8 @@ fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
         );
         *ends.session.lock().unwrap() = Some(session);
         supplied.let_go();
-        let mut inside = ends.inside.lock().unwrap();
-        while inside.is_none() {
+        // The other session puts until the callback ran.
+        let [time, source, _] = until("the session's drop in its callback", || {
             let mut payload: z_owned_bytes_t = core::mem::zeroed();
             assert_eq!(z_bytes_copy_from_str(&mut payload, c"end".as_ptr()), Z_OK);
             // A put after the listener's end finds no peer, and says so or not.
@@ -614,11 +604,8 @@ fn a_session_dropped_in_its_own_callback_holds_them_until_its_thread_left() {
                 z_bytes_move(&mut payload),
                 core::ptr::null(),
             );
-            let again = std::time::Duration::from_millis(AGAIN_MS);
-            inside = ends.ran.wait_timeout(inside, again).unwrap().0;
-        }
-        let [time, source, _] = inside.expect("the callback ran");
-        drop(inside);
+            *ends.inside.lock().unwrap()
+        });
         assert_eq!([time, source], [0, 0], "held by the thread in the callback");
         let here = std::thread::current().id();
         let [time, source, _] = &supplied.lent;

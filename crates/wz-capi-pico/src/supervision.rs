@@ -239,16 +239,13 @@ mod tests {
         unsafe { zext_supervision_set_callback(null_mut()) }
     }
 
-    /// Have `checkpoint` miss a deadline of a millisecond, which a sleep of two outlasts on any
-    /// host, and be looked at once.
+    /// Have `checkpoint` miss a deadline of a millisecond, looked at until it has.
     fn expire(checkpoint: u8) {
         assert_eq!(zext_supervision_start(checkpoint, 1), Z_OK);
-        wz_host_sync::sleep_ms(2);
-        assert_eq!(zext_supervision_check(), Z_OK);
-        assert_eq!(
-            zext_supervision_get_state(checkpoint),
-            ZEXT_SUPERVISION_EXPIRED
-        );
+        wz_host_test_support::stall::until("the checkpoint's expiry", || {
+            assert_eq!(zext_supervision_check(), Z_OK);
+            zext_supervision_get_state(checkpoint) == ZEXT_SUPERVISION_EXPIRED
+        });
         assert_eq!(zext_supervision_stop(checkpoint), Z_OK);
     }
 

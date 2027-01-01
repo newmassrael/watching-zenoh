@@ -259,6 +259,8 @@ SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     ("wz-capi-coop", "wz_path_tasks"): ("any", [("feature", "link-tasks"), ("feature", "lease-beside-read")]),
     # crates/wz-session-core/build.rs: who asks which rows say a key asks it of a pool of the peers' rows.
     ("wz-session-core", "wz_token_lists"): ("all", [("feature", "peer-row-pools"), ("feature", "liveliness-subscriber")]),
+    # crates/wz-capi-pico/build.rs: a door that answers what an open takes, a plan's or a region's.
+    ("wz-capi-pico", "wz_open_measured"): ("any", [("feature", "config-plan"), ("feature", "object-pool-region")]),
     # crates/wz-capi-pico-ext/build.rs: the library of the additional doors, whatever its features.
     ("wz-capi-pico-ext", "wz_additional_library"): ("is", True),
 }
