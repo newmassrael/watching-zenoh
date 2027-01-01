@@ -27174,26 +27174,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None if self.leaves(let_go_later::LetGoLater::Row(row, word)) => {
                     return wz_capi_port::Retraction::Unsent;
                 }
-                // On a session a step ended the row goes all the same, through the same body, through
-                // legs that tell no one.
-                None => self.unreleased().map(|mut core| {
-                    // Past the program's close, which had not let go of the row yet, it is answered
-                    // as one that close ended.
-                    closed |= self.is_closing();
-                    let mut untold = Legs::untold(self.unheld_tx());
-                    let taken = &mut going.taken;
-                    let removed = core
-                        .0
-                        .undo(row, word, Going::Told, joins, taken, &mut untold)?;
-                    Ok(removed.map(|joined| {
-                        going.joined = joined;
-                        going.under_way = Some(self.under_way());
-                        #[cfg(all(feature = "router", feature = "open-plan"))]
-                        going
-                            .retired
-                            .extend(core.0.engine.aggregation.take_retired());
-                    }))
-                }),
+                // On a session a step ended the row goes all the same.
+                None => self.take_row_untold(row, word, joins, &mut going, &mut closed),
             };
             // A write filter's matching listeners go first, each as an entity's undeclaration lets
             // it go: its callback let go of after the lock and waited for, as zenoh-pico's filter
@@ -27275,6 +27257,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_decl_watches();
         }
         retraction
+    }
+
+    /// [`Self::take_row`] on a session a step ended and its program's close did not release yet, through
+    /// legs that tell no one. `None` once that close has; `closed` is set where it began.
+    // Out of line: its legs would lie under every undeclaration.
+    #[cold]
+    #[inline(never)]
+    fn take_row_untold<'s>(
+        &'s self,
+        row: DeclaredRow,
+        word: Option<u64>,
+        joins: bool,
+        going: &mut RowGoing<'s, Abi>,
+        closed: &mut bool,
+    ) -> Option<Result<Result<(), MatchingListenerHandle>, StaleWord>> {
+        let mut core = self.unreleased()?;
+        *closed |= self.is_closing();
+        let mut untold = Legs::untold(self.unheld_tx());
+        let taken = &mut going.taken;
+        let removed = core
+            .0
+            .undo(row, word, Going::Told, joins, taken, &mut untold);
+        Some(removed.map(|removed| {
+            removed.map(|joined| {
+                going.joined = joined;
+                going.under_way = Some(self.under_way());
+                #[cfg(all(feature = "router", feature = "open-plan"))]
+                going
+                    .retired
+                    .extend(core.0.engine.aggregation.take_retired());
+            })
+        }))
     }
 
     /// Take `row` out under the hold `core` is read in, its retraction owed to each it was told to

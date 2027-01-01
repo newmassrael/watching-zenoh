@@ -5528,7 +5528,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
         let (push_id, owed) = (self.push_id, self.owed);
         let ended = &mut self.sends_ended;
-        (self.reach).send(self.wire, Some(change), key, push_id, owed, ended)
+        (self.reach).send_here(self.wire, Some(change), key, push_id, owed, ended)
     }
 
     /// [`Self::change`] of one an operation made, over what its rows are told over: named by
