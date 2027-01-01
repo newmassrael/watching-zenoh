@@ -607,6 +607,107 @@ fn a_close_waits_for_the_room_of_what_its_window_holds() {
     }
 }
 
+/// A flush and a stop inside a callback of the session's read wait for no room, as no send there does, and
+/// a window that holds a message that may not be dropped is late there and not lost: the call answers as
+/// sent, and what the window held is heard once, behind the next put of its conduit or by the session's
+/// close, which waits for its room as for a window's that is open. Only where that room never comes is it
+/// lost, and counted. A window whose every message may be dropped is dropped there, as a put of one is:
+/// the call answers that it was not written, the loss is counted, and no room that comes has it heard.
+/// The CONTROLs are the callback, made once, and that it waited for nothing. Turned red by a step that
+/// answers a window it keeps as one not written, and by a close that passes what a closed window left.
+#[cfg(all(wz_windows_wait, feature = "declare", feature = "send-wait"))]
+#[test]
+fn a_window_a_callback_finds_no_room_for_is_late_or_dropped_as_its_messages_are() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{BatchStep, ListenerAsk, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
+
+    /// How what the callback left goes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Then {
+        /// Behind the next put, made once the socket has room.
+        Put,
+        /// By the close, whose wait the room comes within.
+        Close,
+        /// Nowhere: the close's wait ends with no room.
+        Lost,
+    }
+    let scene = |congestion: CongestionControl, step: BatchStep, then: Then, seed: u64| {
+        let case = format!("{congestion:?}, {step:?}, {then:?}, seed {seed:#x}");
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (session, clock, tells) = (
+            EngineHold::downgrade(&client),
+            sim.clock(),
+            Arc::clone(&told),
+        );
+        client
+            .declare_entity_on_wire(
+                "demo/call",
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let client = session.upgrade().expect("the session calls");
+                        let began_us = clock.now_us();
+                        let written = client.batch_step(step).written;
+                        let took_us = clock.now_us() - began_us;
+                        tells.lock().unwrap().push((written, took_us));
+                    }),
+                ),
+            )
+            .expect("an open session declares a subscriber");
+        sim.rest(&client);
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        let held = put_in_window(&sim, &client, 1, congestion);
+        assert_eq!(held, (Ok(0), 0), "CONTROL: the window holds it, {case}");
+        let lost = client.messages_lost();
+        sim.fill_datagrams_of(SESSION_HOST);
+        router.push("demo/call", b"call");
+        sim.turn();
+        SessionDrive::step_once(&*client, 0).expect("the session is stepped");
+        let late = congestion == CongestionControl::Block;
+        assert_eq!(*told.lock().unwrap(), [(late, 0)], "{case}");
+        let dropped = lost.map(|lost| lost + u64::from(!late));
+        assert_eq!(client.messages_lost(), dropped, "{case}");
+        assert_eq!(heard(&router), [], "CONTROL: {case}");
+
+        let mut sent = if late { vec![1] } else { Vec::new() };
+        match then {
+            Then::Put => {
+                sim.drain_datagrams_of(SESSION_HOST);
+                assert_eq!(put(&sim, &client, 2, congestion).0, Ok(0), "{case}");
+                assert_eq!(client.batch_all(BatchStep::Stop), 1, "{case}");
+                sim.rest(&client);
+                sent.push(2);
+            }
+            Then::Close => sim.fill_datagrams_for(SESSION_HOST, wait_of(congestion) / 2),
+            Then::Lost => sent.clear(),
+        }
+        SessionDrive::close(&*client);
+        sim.turns_to_rest();
+        assert_eq!(heard(&router), sent, "{case}");
+        let gone = u64::from(!late || then == Then::Lost);
+        assert_eq!(
+            client.messages_lost(),
+            lost.map(|lost| lost + gone),
+            "{case}"
+        );
+    };
+    for step in [BatchStep::Flush, BatchStep::Stop] {
+        for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+            each_seed(|seed| scene(congestion, step, Then::Put, seed));
+        }
+        // The looks of a close's whole wait are many, and no seed moves one of them.
+        let seed = wz_host_test_support::seeds::SEEDS[0];
+        scene(CongestionControl::Block, step, Then::Close, seed);
+    }
+    let seed = wz_host_test_support::seeds::SEEDS[0];
+    scene(CongestionControl::Block, BatchStep::Stop, Then::Lost, seed);
+}
+
 /// A declaration its host refuses the datagram of is one thing to its program and its peer both. One the
 /// socket had no room for is late and not lost: it is answered as taken, and its peer hears it once and no
 /// retraction of it. One the link lost is refused, and its peer hears nothing of it, then or later.

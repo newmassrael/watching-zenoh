@@ -163,7 +163,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 use wz_session_core::atomic_tx::LegRoom;
-#[cfg(any(feature = "liveliness", feature = "group"))]
+#[cfg(any(feature = "group", feature = "interest-answer", feature = "liveliness"))]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "declare")]
@@ -8101,12 +8101,18 @@ impl HoldersWait {
     }
 
     /// No wait for a place: each is tried.
+    #[cfg(wz_close_waits_place)]
     pub(crate) const fn none() -> Self {
         Self {
-            #[cfg(wz_close_waits_place)]
             waits: false,
             ..Self::new()
         }
+    }
+
+    /// No wait for a place: where no close waits for one, the wait holds nothing to say so.
+    #[cfg(not(wz_close_waits_place))]
+    pub(crate) const fn none() -> Self {
+        Self::new()
     }
 
     /// The waits of a close that begins as the session's clock reads `clock_us` and is given
@@ -25847,7 +25853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Session::window_step`): the fence here, after the link was placed and its
         // session established, has the step find the link or this read find its word.
         crate::atomic::fence(Ordering::SeqCst);
-        if self.batching.load(Ordering::SeqCst) {
+        if self.batching.load(Ordering::SeqCst) & super::WINDOW_OPEN != 0 {
             // A start opens the window and sends nothing, so it has no loss to answer.
             let _ = actions.batch_start();
         }
@@ -26633,15 +26639,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         #[cfg(wz_beats_wait)]
         let beats = self.beats_owed.load(Ordering::Acquire);
-        #[cfg(wz_beats_wait)]
-        let (mut ready, mut ended) = (DroppedOn::none(0), DroppedOn::none(0));
         while let Some(at) = self.next_owed_place(from) {
             #[cfg(wz_looks_again)]
             let owes = self.direct.get(at).is_some_and(|face| {
                 let _waited = self.answers_owed.take_puts(&face.words.owes);
                 #[cfg(wz_beats_wait)]
                 if _waited && beats {
-                    self.look_at_owed_beat(at, face, (&mut ready, &mut ended));
+                    self.look_at_owed_beat(at, face);
                 }
                 face.words.owes.word().answers_left()
             });
@@ -26657,10 +26661,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_asks_again)]
         if self.leaves_unasked() {
             self.look_unasked();
-        }
-        #[cfg(wz_beats_wait)]
-        if !(ready.is_empty() && ended.is_empty()) {
-            self.look_for_beats(&ready, &ended);
         }
     }
 
@@ -28939,7 +28939,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let turn = owed.turn;
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         if keeps
-            && !owed.owes()
+            && owed.head.is_none()
             && read.is_some_and(|record| held.0.hand().end_one_for(face, record))
         {
             held.0

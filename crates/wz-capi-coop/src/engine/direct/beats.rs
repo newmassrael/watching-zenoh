@@ -145,16 +145,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn told_of_a_pass(
         &self,
         put: &PutOn<'_>,
-        made: FilteredPut,
+        mut made: FilteredPut,
     ) -> FilteredPut {
-        if self.beats_owed.load(Ordering::Acquire)
-            && put.restates()
-            && matches!(made, FilteredPut::Sent(Ok(_)))
-            && self.passed_over_here()
-        {
-            return FilteredPut::Sent(Err(FanoutError::NoRoom));
+        if self.beats_owed.load(Ordering::Acquire) {
+            self.tell_a_pass(put, &mut made);
         }
         made
+    }
+
+    /// [`Self::told_of_a_pass`] where some job is owed a word.
+    // Out of line: no put of a session that owes none carries it in its door.
+    #[cold]
+    #[inline(never)]
+    fn tell_a_pass(&self, put: &PutOn<'_>, made: &mut FilteredPut) {
+        if put.restates() && matches!(made, FilteredPut::Sent(Ok(_))) && self.passed_over_here() {
+            *made = FilteredPut::Sent(Err(FanoutError::NoRoom));
+        }
     }
 
     #[cold]
@@ -195,23 +201,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// What the look at `face`, whose mark the reader took, comes to for the jobs that owe it: it is one
-    /// of `ready` where its link owes its stack nothing now, and of `ended` where its link went. One
-    /// that owes still is looked at again once it has room.
+    /// What the look at `face`, whose mark the reader took, comes to for the jobs that owe it: the one
+    /// whose turn it is comes due where its link owes its stack nothing now, and none owes a link that
+    /// went (`Self::look_for_beats`). One that owes still is looked at again once it has room.
     #[cold]
     #[inline(never)]
-    pub(super) fn look_at_owed_beat(
-        &self,
-        at: usize,
-        face: &DirectFace<L, C, Abi>,
-        (ready, ended): (&mut DroppedOn, &mut DroppedOn),
-    ) {
+    pub(super) fn look_at_owed_beat(&self, at: usize, face: &DirectFace<L, C, Abi>) {
         let facts = face.site.facts();
         if !facts.read().established {
-            ended.insert(at);
+            self.look_for_beats(at, None);
         // Asked for room, the link writes what it owes first.
         } else if self.has_room(at) && !facts.owes_write() {
-            ready.insert(at);
+            self.look_for_beats(at, Some(face.words.beat_turn.load(Ordering::Relaxed)));
         } else if facts.owes_write() {
             self.look_again(face, false);
         } else {
@@ -220,23 +221,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The links of `ready` have room for what the jobs owe them: the job whose turn each is comes due
-    /// now. Those of `ended` went, and are owed nothing. Made by the reader's look, with nothing of the
-    /// session held.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn look_for_beats(&self, ready: &DroppedOn, ended: &DroppedOn) {
+    /// The link at place `at` has room for what the jobs owe it: the one whose turn it is, after the
+    /// turn `after`, comes due now. One that went, `None`, is owed nothing. Made by the reader's look,
+    /// with nothing of the session held.
+    fn look_for_beats(&self, at: usize, after: Option<u32>) {
         let Some(mut core) = self.live() else {
             return;
         };
-        for (at, face) in self.direct.slots().enumerate() {
-            let Some(face) = face else { continue };
-            if ended.contains(at) {
-                core.0.engine.tickers.forget_link(at);
-            } else if ready.contains(at) {
-                let after = face.words.beat_turn.load(Ordering::Relaxed);
+        match after {
+            Some(after) => {
                 core.0.engine.tickers.come_due(at, after);
             }
+            None => core.0.engine.tickers.forget_link(at),
         }
         #[cfg(feature = "threads")]
         let wakes = self.job_due_in_a_wait(&core.0).is_some();

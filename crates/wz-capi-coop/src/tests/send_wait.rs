@@ -40,11 +40,16 @@ const KEEPS_REST: bool = cfg!(wz_runtime_link_owes);
 /// A session of the world that dialled the stand-in over TCP, at rest after its open, and the
 /// stand-in. A lane of its links holds one batch, so each put is written behind the one before.
 fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
+    opened_as(sim, WhatAmI::Peer)
+}
+
+/// [`opened`], the session a `whatami`.
+fn opened_as(sim: &Sim, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
+                whatami,
                 tx_queue: TxQueueConf {
                     sizes: [1; wz_session_core::qos::Priority::NUM],
                     ..config.tx_queue
@@ -342,6 +347,60 @@ fn a_wait_inside_a_callback_looks_once() {
         );
         SessionDrive::close(&*engine);
     });
+}
+
+/// A flush and a stop inside a callback of the session's wait for no stream that is full either: what
+/// the link keeps of the window is late, so the call answers at once and as sent, and the peer hears the
+/// put once it reads again. The CONTROL is the put, kept by the link as the callback returns. Turned red
+/// by a step that waits there for its link's write, or that answers what its link kept as not written.
+#[test]
+fn a_window_a_callback_hands_a_full_stream_is_late_and_not_lost() {
+    use wz_capi_port::BatchStep;
+    if !KEEPS_REST {
+        return;
+    }
+    for step in [BatchStep::Flush, BatchStep::Stop] {
+        each_seed(|seed| {
+            let case = format!("{step:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened_as(&sim, WhatAmI::Client);
+            let found = Arc::new(Mutex::new(Vec::new()));
+            let (session, clock, at) = (
+                EngineHold::downgrade(&engine),
+                sim.clock(),
+                Arc::clone(&found),
+            );
+            engine
+                .declare_entity_on_wire(
+                    "demo/call",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            let engine = session.upgrade().expect("the session calling back");
+                            let from_us = clock.now_us();
+                            let written = engine.batch_step(step).written;
+                            at.lock().unwrap().push((written, clock.now_us() - from_us));
+                        }),
+                    ),
+                )
+                .expect("an open session declares a subscriber");
+            sim.rest(&engine);
+            assert_eq!(engine.batch_all(BatchStep::Start), 1, "{case}");
+            put(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            router.push("demo/call", b"call");
+            sim.turn();
+            SessionDrive::step_once(&*engine, 0).expect("the session is stepped");
+            assert_eq!(*found.lock().unwrap(), [(true, 0)], "{case}");
+            assert_eq!(heard(&router), 0, "CONTROL: {case}");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            assert_eq!(heard(&router), 1, "{case}");
+            SessionDrive::close(&*engine);
+        });
+    }
 }
 
 /// A wait writes what the program's open batch holds and leaves the batch open: the put made before it

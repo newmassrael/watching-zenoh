@@ -1111,7 +1111,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * a record at a time, and over a serial line a frame at a time. That a part
  * counts is since revision @abi-revision(part-of-an-answer-counts). Where the
  * history of a source that is not sequenced takes longer than ten times
- * query_timeout_ms, the live samples are delivered first. The history of a
+ * query_timeout_ms, the live samples are delivered first. That time begins anew
+ * with each new sample of it older than the live ones, however slowly they come
+ * one by one, since revision @abi-revision(history-in-parts-heard-first). The
+ * history of a
  * sequenced source is waited for as long as its samples come, each new one
  * beginning that time anew; where none comes for ten times query_timeout_ms
  * while the query goes on, for the answers of other publishers say, its live
@@ -1119,8 +1122,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * what is held of the publisher is then delivered in order, a hole told. What is
  * late of the history is not delivered: a sequenced source's is told to the miss
  * listeners, any other is counted (zext_advanced_subscriber_get_losses), and a
- * history none of which came by then counts one. That there is an end is since
- * revision @abi-revision(history-wait-bounded). One its
+ * history none of which came by then counts one, as does one of a source that
+ * is not sequenced each answer to which lost something at one place. That there
+ * is an end is since revision @abi-revision(history-wait-bounded). One its
  * link was cut from is asked for again of the next node that comes, and a history
  * with an error among its replies, one of them longer than the longest message
  * the session takes, or on whose link or in whose group a message was lost, at
