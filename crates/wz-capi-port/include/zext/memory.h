@@ -844,7 +844,13 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * THE LAST SAMPLE. A subscriber learns that a sample was lost from what comes
  * after it: turn on the publisher's heartbeat (sample_miss_detection) and the
  * subscriber's last_sample_miss_detection, or the last sample a publisher
- * puts may be lost untold.
+ * puts may be lost untold. Since revision @abi-revision(heartbeat-on-room) a
+ * heartbeat a link had no room for is sent on it as soon as it has, the
+ * publishers in turn, and a sporadic one counts as sent once each link took
+ * it. A group, and every link in a library built without queryables, is told
+ * again at the heartbeat's period alone. A heartbeat goes behind what its link
+ * still holds to write, so on a link that never rests it waits while samples
+ * are put there, whose own numbers tell a loss before them.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
