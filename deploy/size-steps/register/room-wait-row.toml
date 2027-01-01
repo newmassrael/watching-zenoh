@@ -1,0 +1,12 @@
+title = "a put's wait for room is the step's wait: one list of what it sleeps on; it never steps"
+design = "docs/size/steps/size-030-structural.md"
+section = "R3"
+status = "not-started"
+families = ["publish-tx", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "size-030"
+# Library .text of the delivered form: gross MT 41,359, ST 28,575; net MT 3,400 to 16,500, ST 800
+# to 11,400, estimated, not built. A put shares the wait and never the step. Conditional (R3.2, after
+# pump_wait's frame is measured): sleep_for_room, sleep_on_what_is_named, read_on_by.
+deletes = ["Session::sleep_for_room", "Session::sleep_reading_on", "Session::sleep_on_what_is_named", "Session::read_on_by", "Session::rest_for_group", "Session::rest_for_room", "LaterPass", "EachPass"]
+after = ["ONE-group"]

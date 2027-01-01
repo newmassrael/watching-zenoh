@@ -75,6 +75,9 @@ Merging copies of one generic instance is worth 2,678 B at most.
 
 ## 4. The bodies to replace
 
+A later note, [size-030-structural.md](size-030-structural.md), reads the delivered form again by
+body, names seven replacements with their rows and corrects the figures below where it says so.
+
 **A later reading** of the x64 Windows text at 893ee4e977f8 against 92d19565c30 puts the growth at
 +129,984 B (1,705,846 to 1,835,830): group +25,132, sending +24,224, the step +23,803, queries
 +14,021, unattributed +8,735, declarations +8,294, receiving +6,667, key ids +6,084, and the channels
@@ -88,7 +91,8 @@ elsewhere in the library, whether or not they grew: deleting one offsets growth 
    [group-by-the-links-bodies.md](group-by-the-links-bodies.md) section 7: 134,391 B at 0.2.0 against
    180,555 B now (Linux MT). That is a target and not a forecast; whether the design reaches it is
    not settled there.
-2. **The open table (R1)**, a change to the delivered form's feature list and no code: zenoh-pico has
+2. **The open table (R1).** Ruled: not done by switching the feature off; it lands only together with
+   a separate host library that carries the tool, which is the transfer lane's work. zenoh-pico has
    no twin, wz's own DLL form names neither capability, and only `open-table-tool` brings
    `open-table` in. The delivered figure is of a pinning repository's form, which names both. Leaving
    the maker of tables out of that form takes its bytes (`zext_open_table_from_config` 10,186 on
