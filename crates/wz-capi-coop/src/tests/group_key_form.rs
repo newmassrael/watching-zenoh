@@ -37,6 +37,8 @@ use super::group_wire::{hand_in, hand_in_from, params, walk_datagram};
 use super::sim::each_seed;
 use crate::{BuiltCallback, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds};
 
+#[cfg(feature = "liveliness")]
+mod keyed_ask;
 #[cfg(feature = "session-counts")]
 mod silent_member;
 
@@ -933,6 +935,9 @@ struct Asked {
     id: u64,
     /// Whether for the key expressions.
     keys: bool,
+    /// Whether for the subscribers, as [`silent_member`] reads.
+    #[cfg(feature = "session-counts")]
+    entities: bool,
     /// Whether for the tokens, as [`silent_member`] reads.
     #[cfg(feature = "session-counts")]
     tokens: bool,
@@ -957,6 +962,8 @@ fn asked_for(world: &World) -> Vec<Asked> {
                 asks.push(Asked {
                     id: ask.interest_id,
                     keys: body.ke(),
+                    #[cfg(feature = "session-counts")]
+                    entities: body.su(),
                     #[cfg(feature = "session-counts")]
                     tokens: body.to(),
                     #[cfg(feature = "session-counts")]
