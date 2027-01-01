@@ -1128,7 +1128,10 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
         }
         world.passes(100);
         let anew = join(PICO_LEASE_MS, 0);
-        if let Some(Reopens { at, unread: true }) = scene {
+        if let Some(Reopens {
+            at, unread: true, ..
+        }) = scene
+        {
             hand_in_from(&world.network, 1, at, &anew);
         }
         let (issued, leg) = ask(&world.session, WATCHED, 0, None);
@@ -1168,7 +1171,10 @@ fn a_liveliness_get_is_asked_a_node_that_opened_anew_once_more_behind_the_next_j
             [NEW],
             "{scene:?}: CONTROL: the member that heard"
         );
-        if let Some(Reopens { at, unread: false }) = scene {
+        if let Some(Reopens {
+            at, unread: false, ..
+        }) = scene
+        {
             hears(&world, at, &anew);
         }
         world.passes_heard(GONE_MS);
