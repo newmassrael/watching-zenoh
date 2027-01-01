@@ -602,6 +602,40 @@ impl Held {
         least
     }
 
+    /// Keep of the notes from `first` on those that begin before `time`, and let no answer go on with one:
+    /// whether any is left.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    #[cold]
+    pub(crate) fn keep_notes_before(&mut self, first: NonZeroU32, time: u64) -> bool {
+        let (mut next, mut any) = (Some(first), false);
+        while let Some(id) = next {
+            // SAFETY: as [`Self::each_note`]'s, no other reference to a note of it. One let go of gives its
+            // place to the block's last, and a note is looked for in all of its block.
+            unsafe {
+                let words = self.notes_at(id);
+                let count = words.add(1).read();
+                let (mut nth, mut len) = (0, count as u32 as usize);
+                while nth < len {
+                    let note = words.add(NOTES_HEAD + nth * NOTE).cast::<[u64; NOTE]>();
+                    let [of, earliest, latest] = note.read();
+                    if earliest < time {
+                        note.write([of & !(goes_on(true) | goes_on(false)), earliest, latest]);
+                        nth += 1;
+                    } else {
+                        len -= 1;
+                        note.write(words.add(NOTES_HEAD + len * NOTE).cast().read());
+                    }
+                }
+                words
+                    .add(1)
+                    .write(count & !u64::from(u32::MAX) | len as u64);
+                any |= len != 0;
+                next = self.listed_notes(id);
+            }
+        }
+        any
+    }
+
     /// Let go of the notes from `first` on: the latest time handed on beside them, if any was.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn let_go_notes(&mut self, first: Option<NonZeroU32>) -> Option<u64> {

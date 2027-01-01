@@ -1398,8 +1398,8 @@ impl SourceState {
 
     /// Whether the late sample `of` names, by the name of who put it and its time, came late for the first
     /// time ([`Self::came_late`]), so that it is lost once however many answers bring it, to a get of the
-    /// source's `own` or not. Noted for as long as any get is out, which may bring it
-    /// too ([`Self::settles_late`]); one there is no room to note is new each time.
+    /// source's `own` or not. Noted from then on, as one asked later may bring it too,
+    /// until the room is wanted ([`Self::gives_notes`]); one there is no room to note is new each time.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn late_is_new(&mut self, held: &mut Held, of: (u64, u64), own: bool) -> bool {
         if self.noted().is_none() {
@@ -1414,17 +1414,31 @@ impl SourceState {
         new
     }
 
-    /// No get is out that may bring what came late of this timestamped source again: its notes go, and the
-    /// earliest of them stands for all, as what a later answer brings from there on was counted.
+    /// No get is out that an answer of this timestamped source is still to come by, and nothing it let go of
+    /// is to be asked for: of its notes those of what came late stay ([`Self::late_is_new`]), a run for
+    /// each part of a cache's answer.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    fn settles_late(&mut self, held: &mut Held) {
+    fn keeps_late(&mut self, held: &mut Held) {
+        let (noted, first) = (self.noted(), self.first_heard().unwrap_or(0));
+        if noted.is_some_and(|noted| held.keep_notes_before(noted, first)) {
+            self.went.set(Self::KEEPS_ALL, false);
+            self.went.set(Self::UNNOTED, false);
+            self.went.set(Self::LEFT_ANSWER, false);
+        } else {
+            let _ = self.let_go_notes(held);
+        }
+    }
+
+    /// The notes of what came late of this timestamped source, which waits for nothing, give their room to
+    /// samples: the earliest of them stands for all from here on, so one that comes for the first time from
+    /// there on is counted no more.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn gives_notes(&mut self, held: &mut Held) {
         let earliest = self.noted().map(|noted| held.earliest_noted(noted));
         if let (Some(earliest), Some(first)) = (earliest, self.first_heard()) {
             self.none_went_before(earliest.min(first));
         }
-        if let Some(latest) = self.let_go_notes(held) {
-            self.last = self.last.max(latest);
-        }
+        let _ = self.let_go_notes(held);
     }
 
     /// Whether the words of [`Self::let_go_from`] hold what [`Self::first_heard`] reads instead.
@@ -1497,7 +1511,8 @@ impl SourceState {
         }
         self.marks.set(Self::ASKED_REST, false);
         self.marks.set(Self::BROUGHT, false);
-        (u64::from(core::mem::take(&mut self.untold)), false)
+        // What the wait noted beside that goes as the last get is over ([`Self::keeps_late`]).
+        (u64::from(core::mem::take(&mut self.untold)), late)
     }
 
     /// The wait of this timestamped source is over but for the samples let go of: whether its history
@@ -3083,6 +3098,29 @@ const fn row_bit(slot: usize) -> u32 {
     1 << (slot % u32::BITS as usize)
 }
 
+/// Let go of what `held` notes of late samples of the sources that wait for nothing, while every publisher's
+/// history is out or not (`history_pending`): whether that made any room
+/// ([`SourceState::gives_notes`]).
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[cold]
+#[inline(never)]
+fn late_notes_go(
+    sources: &mut Sources<SourceKey, SourceState>,
+    held: Option<&mut Held>,
+    history_pending: bool,
+) -> bool {
+    let (Some(held), mut slot, mut gave) = (held, 0, false) else {
+        return false;
+    };
+    while let Some((_, source, state)) = sources.next_held(&mut slot) {
+        if state.said.has(SourceState::LATE) && !state.waits(source, history_pending) {
+            state.gives_notes(held);
+            gave = true;
+        }
+    }
+    gave
+}
+
 /// The source a full hold-back makes room in for a sample of `bytes` bytes of the source `own` names,
 /// and which it hands on for it, its newest let go of instead for none: the one that holds the most, so a source that holds little keeps
 /// it while another's samples fill the room.
@@ -4066,9 +4104,9 @@ impl State {
         let (mut slot, mut waits) = (0, false);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             #[cfg(feature = "engine-host")]
-            if state.said.has(SourceState::LATE) {
+            if state.said.has(SourceState::LATE) && state.let_go_from().is_none() {
                 if let (false, 0, Some(held)) = (history_pending, out, self.held.as_mut()) {
-                    state.settles_late(held);
+                    state.keeps_late(held);
                 } else {
                     waits = true;
                 }
@@ -4845,6 +4883,14 @@ impl State {
                         && matches!(source, SourceKey::Sequenced(_))
                         && state.delivers()
                         && state.waits(&source, held_for_history);
+                    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+                    if late_notes_go(sources, out.held.as_mut(), history_pending) {
+                        run.lent = Handed::Again;
+                        if !live {
+                            self.comes_again(tag);
+                        }
+                        return run;
+                    }
                     // Another's samples are given up for none under this rule.
                     let alone = out.overflow == Overflow::RefuseNew;
                     let gives = match (out.held.as_mut(), Record::bytes(sample.0, 0)) {
