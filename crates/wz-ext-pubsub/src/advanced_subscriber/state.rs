@@ -1228,8 +1228,8 @@ impl SourceState {
     /// often that is asked for.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const TELLS: Marks = Marks(1 << 7);
-    /// The source's token was told gone, and neither a token nor a live sample of it came since: a sample
-    /// that comes ahead of the token of a publisher that is back is the first word of it.
+    /// The last of the source's tokens was told gone, and neither a token nor a live sample of it came since:
+    /// a sample that comes ahead of the token of a publisher that is back is the first word of it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const GONE: Marks = Marks(1);
     /// A get of the source's history that a sample of it asked ahead of its token
@@ -5948,12 +5948,13 @@ impl State {
         self.links_at_first = links;
     }
 
-    /// The token of `source` was told gone: the next live sample of it, or one over the link of the node
-    /// it is, stops ([`Self::admit_first`]).
+    /// The token of `source` was told gone, the last of it or not: past the `last` one the next live
+    /// sample of it, or one over the link of the node it is, stops ([`Self::admit_first`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn token_gone(&mut self, source: &SourceKey) {
+    pub(super) fn token_gone(&mut self, source: &SourceKey, last: bool) {
         if let Some((_, state)) = self.sources.get_mut(source) {
-            state.said = SourceState::GONE;
+            state.said = Marks::NONE;
+            state.said.set(SourceState::GONE, last);
         }
     }
 

@@ -2595,6 +2595,28 @@ unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
     }
 }
 
+/// Whether the node of `source`, ordered by time and a token of which was told gone, holds another: it is
+/// reached still, and what it declares anew is told ahead of what it puts. One with numbers is a source of
+/// its own, whatever else its node declares.
+#[cold]
+#[inline(never)]
+fn declares_still<E: SubscriberHost>(shared: &Shared<E>, source: &SourceKey) -> bool {
+    if !matches!(source, SourceKey::Timestamped(_)) {
+        return false;
+    }
+    let mut key = FixedKey::new();
+    let every = GetOn::Of {
+        source,
+        token: None,
+        whole: true,
+        to: None,
+        within: 0,
+    };
+    let every = get_key(&mut key, shared.contract, shared.base(), every);
+    let engine = E::upgrade(&shared.engine);
+    every.is_ok_and(|key| engine.is_some_and(|engine| engine.token_stands(key)))
+}
+
 /// A late publisher's liveliness token, walked: on a `Put`, open a slot for the detected publisher
 /// and ask its history get; on a `Delete`, only mark it gone. The token's key is read once, by
 /// the one reader of the `@adv` key ([`parse_heartbeat_source`]), and a key it refuses asks
@@ -2619,6 +2641,8 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
         return;
     };
     let key = SourceKey::of_publisher(&source);
+    let declares_still = token.kind != LivelinessSampleKind::Put
+        && (key.as_ref()).is_some_and(|key| declares_still(shared, key));
     // SAFETY: the caller's.
     let links = unsafe { decide(shared, |state| state.links_at_first()) };
     let nodes = E::upgrade(&shared.engine).and_then(|engine| {
@@ -2643,7 +2667,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
                 // sweep learns it is not alive any more.
                 mark_alive(state, &source, false);
                 if let Some(key) = &key {
-                    state.token_gone(key);
+                    state.token_gone(key, !declares_still);
                 }
                 return None;
             }

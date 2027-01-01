@@ -1212,6 +1212,15 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether a liveliness token of another node, on a key that meets `keyexpr`, stands as the links
+    /// of the session tell it: one told gone stands no more by the time its going is told. The provided
+    /// answer is no, for an engine that does not know it: its machine takes a node for gone with any of
+    /// its tokens.
+    fn token_stands(&self, keyexpr: &str) -> bool {
+        let _ = keyexpr;
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
