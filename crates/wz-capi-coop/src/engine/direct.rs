@@ -24431,7 +24431,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }) = stop
                 {
                     walk.go_on(left.at, |rx| {
-                        rx.rest = TakeRest::of(left.unit, left.unread, self.reader_of(face, pass));
+                        rx.rest.go_on(left.unit, left.unread);
                     });
                 }
                 *stop = None;
