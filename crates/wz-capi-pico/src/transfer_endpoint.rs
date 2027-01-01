@@ -163,46 +163,28 @@ mod port {
     /// whose options state no locality has no word for it.
     pub(super) const HEARS_OTHERS_ALONE: bool = cfg!(feature = "locality-options-sub");
 
-    /// Whether the log was told of what a binding says once. A build that hands its log to no sink
-    /// (`log-sink`) tells nobody, and keeps nothing here.
-    pub(super) struct ToldOnce {
-        #[cfg(feature = "log-sink")]
-        told: bool,
-    }
+    /// What a binding keeps of whether its log was told of what it says once. A build that hands its
+    /// log to no sink (`log-sink`) tells nobody, and keeps nothing.
+    #[cfg(feature = "log-sink")]
+    pub(super) type Told = bool;
+    /// As above: nothing kept.
+    #[cfg(not(feature = "log-sink"))]
+    pub(super) type Told = ();
 
-    impl ToldOnce {
-        /// Whether the log is told of any.
-        pub(super) const TELLS: bool = cfg!(feature = "log-sink");
-
-        /// Nothing told.
-        pub(super) const fn new() -> Self {
-            Self {
-                #[cfg(feature = "log-sink")]
-                told: false,
-            }
-        }
-
-        /// Whether this is the one the log is to be told of.
-        pub(super) fn is_first(&mut self) -> bool {
-            #[cfg(feature = "log-sink")]
-            {
-                !core::mem::replace(&mut self.told, true)
-            }
-            #[cfg(not(feature = "log-sink"))]
-            false
-        }
-    }
+    /// Whether the log is told of any.
+    pub(super) const TELLS: bool = cfg!(feature = "log-sink");
 
     /// Write `text` to the core's log as a warning: the log a library beside the core links is not
     /// the one the program's sink is given.
     pub(super) fn warn(text: &str) {
         #[cfg(feature = "log-sink")]
         {
-            // SAFETY: the text's own bytes, for the call.
-            let warn = || unsafe {
-                crate::ext_interface::zext_interface_warn(text.as_ptr().cast(), text.len())
-            };
-            let _ = crate::ffi::aside(warn);
+            let _ = crate::ffi::aside(|| {
+                // SAFETY: the text's own bytes, for the call.
+                unsafe {
+                    crate::ext_interface::zext_interface_warn(text.as_ptr().cast(), text.len())
+                }
+            });
         }
         #[cfg(not(feature = "log-sink"))]
         let _ = text;

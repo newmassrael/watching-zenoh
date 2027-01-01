@@ -20,7 +20,9 @@ use wz_session_core::frame_encode::encode_frame_with_interest;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, build_interest_final, InterestKinds};
 use wz_session_core::join_decode::read_join;
-use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
+use wz_session_core::multicast_dispatch::{
+    JOINS_ANSWERED, JOINS_BEGUN, JOIN_AGAIN_MS, JOIN_APART_MS,
+};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::EntityId;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
@@ -31,7 +33,7 @@ use super::group_wire::Ask;
 use super::group_wire::{
     asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
 };
-use super::sim::{each_seed, Sim};
+use super::sim::{each_seed, Sim, OPENING_MS};
 use super::{rejoined_after, CatchAll};
 use crate::EngineHold;
 
@@ -270,9 +272,9 @@ fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
 }
 
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
-/// say the JOIN a member opens with and one for each that opens after it at the most, so eight at one
-/// time say sixty-four at the very most, and never one for each ask but the one that leaves with it in
-/// its datagram (`super::is_beacon`); at rest the beats alone, however many the members. One member asks again at the next beat of one that opened after it asked, which heard
+/// say the JOIN a member opens with, one for each that opens after it at the most and those close behind,
+/// and never one for each ask but the one that leaves with it in its datagram (`super::is_beacon`); at rest
+/// the beats alone, however many the members. One member asks again at the next beat of one that opened after it asked, which heard
 /// nothing of that ask, and those that hear it ask take the ask as their own, where each answers its own
 /// ask too (`GroupFace::asks_for_all`); in any other build each asks again for itself. The CONTROL is every member's token told to
 /// each member. Turned red by a JOIN ahead of every answer (`DirectSink::answer_member`), for every
@@ -294,14 +296,16 @@ fn members_that_open_together_say_no_join_for_each_ask() {
                     .map(|member| network.beacons_of(member))
                     .collect()
             };
-            turns.for_ms(1_000);
+            turns.for_ms(OPENING_MS);
             let opened = said();
-            // The one it opened with, and one for each member that opened behind it.
-            let within =
-                (opened.iter().enumerate()).all(|(nth, joins)| *joins <= usize::from(count) - nth);
+            // The one it opened with and one for each member that opened behind it, those close behind
+            // the first, and those behind its last answer where the others opened later.
+            let behind = JOINS_BEGUN + if apart_ms == 0 { 0 } else { JOINS_ANSWERED };
+            let most = usize::from(count + behind);
+            let within = (opened.iter().enumerate()).all(|(nth, joins)| *joins <= most - nth);
             assert!(
                 within,
-                "{count} members {apart_ms} ms apart, the first second: {opened:?}"
+                "{count} members {apart_ms} ms apart, as they open: {opened:?}"
             );
             turns.for_ms(6_000);
             let settled = said();
@@ -347,9 +351,9 @@ fn members_that_open_together_say_no_join_for_each_ask() {
     });
 }
 
-/// A session says one JOIN for the first of a node, none for the next, and none apart for each ask of a
-/// node that answers none, which it asks on and on, each with the one in its datagram
-/// (`super::is_beacon`); and members that open together say what they do as they
+/// A session says one JOIN for the first of a node and those close behind it, 200, 600 and 1,400 ms on,
+/// none for the next, and none apart for each ask of a node that answers none, which it asks on and on, each
+/// with the one in its datagram (`super::is_beacon`); and members that open together say what they do as they
 /// open and none for asking one another again. The groups' own beats lie past what the test reads. The
 /// CONTROLs are the asks. Turned red by a datagram of a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
 /// `MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
@@ -378,7 +382,7 @@ fn an_ask_made_again_takes_no_join_ahead() {
                 joins.push(network.beacons_of(1) - before);
             }
             let mut expected = vec![0; joins.len()];
-            expected[0] = 1;
+            expected[..2].copy_from_slice(&[3, 1]);
             assert_eq!(joins, expected, "a lease of {lease_ms} ms");
             let asks = asks_of(&network, 1);
             assert!(asks > 5, "CONTROL: {asks} asks, a lease of {lease_ms} ms");
@@ -388,9 +392,9 @@ fn an_ask_made_again_takes_no_join_ahead() {
             network.keeps.store(true, Ordering::SeqCst);
             let members: Vec<_> = (1..=COUNT).map(|nth| opens(&network, nth)).collect();
             let joins = || (1..=COUNT).map(|member| network.beacons_of(member));
-            turns.for_ms(WINDOW_MS);
+            turns.for_ms(OPENING_MS);
             let opened: Vec<usize> = joins().collect();
-            let most = (1..=usize::from(COUNT)).rev();
+            let most = (1..=usize::from(COUNT + JOINS_BEGUN)).rev();
             assert!(
                 opened.iter().zip(most).all(|(joins, most)| *joins <= most),
                 "as they open: {opened:?}, a lease of {lease_ms} ms"
@@ -1229,9 +1233,10 @@ impl Stock {
 }
 
 /// A node that takes the group by either upstream's rules, and asks it for the tokens right behind
-/// its first JOIN, is answered whole by each of eight members, each behind one JOIN; it asks again
-/// and is answered with no JOIN more; and once it opened its transport anew at its address, having
-/// forgotten every member, it is answered whole behind one JOIN of each. Turned red by an answer
+/// its first JOIN, is answered whole by each of eight members, each behind one JOIN, said again three
+/// times within 1,400 ms; it asks again and is answered with no JOIN more; and once it opened its
+/// transport anew at its address, having forgotten every member, it is answered whole behind one JOIN
+/// of each, said again so. Turned red by an answer
 /// ahead of the JOIN of its meeting, by a JOIN for each ask (`DirectSink::answer_member`), or by an
 /// opening anew taken for a beat (`MulticastDispatcher::meet_join_seated`). Run under each seed of
 /// `SEEDS`.
@@ -1245,7 +1250,7 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
             network.keeps.store(true, Ordering::SeqCst);
             // No beat of a member falls inside what the test reads.
             let members = open_members(&turns, &network, COUNT, 0, 60_000);
-            turns.for_ms(1_000);
+            turns.for_ms(OPENING_MS);
             let joins = || -> Vec<usize> {
                 (1..=COUNT)
                     .map(|member| network.beacons_of(member))
@@ -1273,7 +1278,7 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
                 )
                 .expect("an Interest");
                 to_all(&encode_frame_with_interest(number, asked, true));
-                turns.for_ms(200);
+                turns.for_ms(150);
                 stock.reads(&network);
                 let mut told = (stock.tokens.clone(), stock.ends.clone());
                 told.0.retain(|(asked, _)| *asked == id);
@@ -1282,14 +1287,24 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
                 told.1.sort_unstable();
                 let each: Vec<(u64, u8)> = (1..=COUNT).map(|member| (id, member)).collect();
                 assert_eq!(told, (each.clone(), each), "ask {id}, reseeds {reseeds}");
-                let said: Vec<usize> = joins()
-                    .iter()
-                    .zip(&before)
-                    .map(|(now, then)| now - then)
-                    .collect();
+                let said = || -> Vec<usize> {
+                    let now = joins();
+                    now.iter()
+                        .zip(&before)
+                        .map(|(now, then)| now - then)
+                        .collect()
+                };
+                let once = usize::from(opens);
                 assert_eq!(
-                    said,
-                    [usize::from(opens); COUNT as usize],
+                    said(),
+                    [once; COUNT as usize],
+                    "ask {id}, reseeds {reseeds}"
+                );
+                turns.for_ms(OPENING_MS);
+                let again = once * usize::from(1 + JOINS_ANSWERED);
+                assert_eq!(
+                    said(),
+                    [again; COUNT as usize],
                     "ask {id}, reseeds {reseeds}"
                 );
             }
@@ -1335,7 +1350,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             let network = Arc::new(Network::default());
             network.keeps.store(true, Ordering::SeqCst);
             let members = open_members(&turns, &network, 1, 0, 60_000);
-            turns.for_ms(1_000);
+            turns.for_ms(OPENING_MS);
             let joins = || network.beacons_of(1);
             // The number whose id the next node opens under, another at each opening.
             let named = Cell::new(0);
@@ -1447,7 +1462,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 left_ms.len() as u64 >= lasts_ms / (JOIN_APART_MS + 2 * TURN_MS),
                 "CONTROL: each interval has its JOIN, at {left_ms:?}"
             );
-            turns.for_ms(2 * JOIN_APART_MS);
+            turns.for_ms(OPENING_MS);
             for stock in read.iter_mut().filter(|_| asks) {
                 stock.reads(&network);
                 // Of every ask, as each names the one id: whole answers behind the last JOIN, and
@@ -2989,7 +3004,7 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
 
 /// A member whose socket took nothing for longer than its lease, so that the others let go of it,
 /// says a JOIN ahead of the first value it has room for, made before the member steps again: every
-/// value is heard, behind the one JOIN. So where it kept putting all the while and where it did not,
+/// value is heard, behind the one JOIN, which is said again 200 ms on. So where it kept putting all the while and where it did not,
 /// where a beacon came due meanwhile and where the KeepAlives alone did. The CONTROL is the member
 /// let go of. Turned red by a JOIN the socket refused that waits for the next step
 /// (`GroupTx::join_if_awaited`), or by a KeepAlive refused that owes none (`GroupTx::own_sends`). Run
@@ -3044,13 +3059,16 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             });
             turns.for_ms(LEASE_MS / 2);
             network.full.lock().unwrap().push(1);
+            let mut let_go = false;
             for _ in 0..(2 * LEASE_MS).div_ceil(TURN_MS) {
                 if puts_on {
                     let _ = put(0);
                 }
                 turns.turn();
+                let_go |= said.group_member_zids().is_empty();
             }
             assert!(hears.group_member_zids().is_empty(), "CONTROL: {case}");
+            assert_eq!(let_go, puts_on, "CONTROL: {case}");
             heard.lock().unwrap().clear();
             let since = network.beacons.lock().unwrap().len();
             network.full.lock().unwrap().clear();
@@ -3058,11 +3076,14 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             for value in 1..=3 {
                 put(value).expect("a put the group has room for");
             }
+            let joins = || {
+                let beacons = network.beacons.lock().unwrap();
+                beacons[since..].iter().filter(|of| **of == 1).count()
+            };
+            assert_eq!(joins(), 1, "{case}");
             turns.for_ms(LEASE_MS / 8);
             assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "{case}");
-            let beacons = network.beacons.lock().unwrap();
-            let joins = beacons[since..].iter().filter(|of| **of == 1).count();
-            assert_eq!(joins, 1, "{case}");
+            assert_eq!(joins(), 2, "{case}");
             for session in &opened {
                 SessionDrive::close(&**session);
             }
@@ -3070,9 +3091,96 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
     });
 }
 
+/// The JOIN a member says behind a silence of its lease, by which the others let go of it, is said again
+/// soon, 200, 600 and 1,400 ms on: where a network loses the first of them, the values it puts are heard
+/// from the next on, and not from its beacon on, which is ten leases away here. So where its socket took
+/// nothing for that long and where no thread ran it, and whether its next step says the JOIN or a put
+/// does. The CONTROLs are the member let go of, that it let go of none itself, whose return it would
+/// answer, and that nothing is heard while the JOIN is lost. Turned red by a JOIN said once there
+/// (`GroupTx::join_at_once`), or by a silence forgotten while the socket refuses the JOIN that ends it
+/// (`GroupHost::dues_stand`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "push", feature = "group-host"))]
+#[test]
+fn the_join_behind_a_members_silence_is_said_again_soon() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    const LEASE_MS: u64 = 4_000;
+    /// How long the words behind the silence are lost, and when the next JOIN has come.
+    const LOST_MS: u64 = 150;
+    const HEARD_MS: u64 = 300;
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        for (stood, puts_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("stood {stood}, a put first {puts_first}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let opened = [1, 2].map(|member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = LEASE_MS * 10;
+                config.groups[0].profile.lease_ms = LEASE_MS;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            });
+            let [said, hears] = &opened;
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            let ask = ListenerAsk::subscriber(Locality::Any, sink);
+            hears
+                .declare_entity_on_wire("demo/value", WireKey::literal(), None, ask)
+                .expect("a session with ids left declares");
+            let options = PublishOptions::put().with_locality(Locality::Remote);
+            let put = |value: u8| {
+                let _ =
+                    said.publish_on_wire_all("demo/value", &WireKey::literal(), &[value], &options);
+            };
+            turns.for_ms(OPENING_MS + LEASE_MS / 2);
+            if stood {
+                turns.for_ms_without(0, 2 * LEASE_MS);
+            } else {
+                network.full.lock().unwrap().push(1);
+                turns.for_ms(2 * LEASE_MS);
+            }
+            assert!(hears.group_member_zids().is_empty(), "CONTROL: {case}");
+            network.unheard.lock().unwrap().push((1, 2));
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            if puts_first {
+                put(0);
+            }
+            for ms in 0..HEARD_MS + 300 {
+                turns.turn_of(1, 1);
+                assert_eq!(said.group_member_zids().len(), 1, "CONTROL: {ms}, {case}");
+                if ms == LOST_MS {
+                    assert_eq!(*heard.lock().unwrap(), [0; 0], "CONTROL: {case}");
+                    network.unheard.lock().unwrap().clear();
+                }
+                if ms >= HEARD_MS && ms % 100 == 0 {
+                    put(u8::try_from(ms / 100).expect("a few puts"));
+                }
+            }
+            turns.turn();
+            let heard = heard.lock().unwrap().clone();
+            if heard != [3, 4, 5] {
+                wrong.push(format!("heard {heard:?}: {case}"));
+            }
+            for session in &opened {
+                SessionDrive::close(&**session);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    });
+}
+
 /// A member no thread ran for longer than its lease, so that the others let go of it, says a JOIN
 /// ahead of the first value it puts, made before the member steps again: every value is heard, behind
-/// one JOIN, and the step behind them sends no second. The CONTROL is the member let go of. Turned red
+/// one JOIN, and the steps behind them send no second for 200 ms. The CONTROL is the member let go of. Turned red
 /// by a put judged by no clock in the form whose sends share a lock (`GroupTx::join_if_awaited`), or
 /// by a step that judges the silence by its own dues alone (`GroupHost::let_go_ms`). Run under each
 /// seed of `SEEDS`.
@@ -3125,13 +3233,15 @@ fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
             said.publish_on_wire_all("demo/value", &WireKey::literal(), &[value], &options)
                 .expect("a put the group has room for");
         }
-        turns.for_ms(LEASE_MS / 8);
+        let joins = || {
+            let beacons = network.beacons.lock().unwrap();
+            beacons[since..].iter().filter(|of| **of == 1).count()
+        };
+        turns.for_ms(190);
         assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "seed {seed:#x}");
-        let joins = network.beacons.lock().unwrap()[since..]
-            .iter()
-            .filter(|of| **of == 1)
-            .count();
-        assert_eq!(joins, 1, "seed {seed:#x}");
+        assert_eq!(joins(), 1, "seed {seed:#x}");
+        turns.for_ms(LEASE_MS / 8 - 190);
+        assert_eq!(joins(), 2, "seed {seed:#x}");
         for session in &opened {
             SessionDrive::close(&**session);
         }
@@ -4410,7 +4520,7 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         let network = Arc::new(Network::default());
         network.keeps.store(true, Ordering::SeqCst);
         let members = open_members(&turns, &network, 2, 0, 60_000);
-        turns.for_ms(1_000);
+        turns.for_ms(OPENING_MS);
         let joins = || [1, 2].map(|member| network.beacons_of(member));
         let lasts_ms = u64::from(OPENINGS) * APART_MS;
         // At most: one an interval, and those the interval widens by.
@@ -4481,7 +4591,7 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
             assert!(said[1] >= apart / 2, "CONTROL: {said:?}, seed {seed:#x}");
         }
         assert!(missed.is_empty(), "seed {seed:#x}: {missed:#?}");
-        turns.for_ms(2 * JOIN_APART_MS);
+        turns.for_ms(OPENING_MS);
         let before = joins();
         turns.for_ms(2_000);
         assert_eq!(joins(), before, "the node stays, seed {seed:#x}");
@@ -4735,5 +4845,254 @@ fn what_a_callback_says_to_a_node_that_opened_anew_goes_behind_a_join() {
             );
             SessionDrive::close(&*members[0]);
         }
+    });
+}
+
+/// A node that comes back, started again under its id, and whose first words a network drops for a while, with those said to it or alone, is known and heard soon after that: a session's
+/// matching listener stands matched, the node hears each value put, and each get is answered, whenever
+/// the others' beacons fall, whether the row of its life before stands, ends meanwhile or ended long
+/// before, and whether its port may have been another session's. A beacon alone would leave it unknown
+/// for up to the time between two. The CONTROLs are the match ahead of its end, and that none of it is
+/// heard while the words are dropped. Turned red by a JOIN said once as a session opens
+/// (`GroupTx::join_at_once`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_node_whose_first_words_are_lost_is_known_and_heard_soon() {
+    comes_back_soon(&[&[(2, 1)], &[(2, 1), (1, 2)]]);
+}
+
+/// The same of a node that is heard and hears nothing of what it is answered: the JOIN that answers its own
+/// is dropped with the rest.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_node_that_lost_the_answer_to_its_join_hears_the_group_soon() {
+    comes_back_soon(&[&[(1, 2)]]);
+}
+
+/// The JOIN of a member that is known is answered by none, however often it comes, so what two say as they
+/// meet ends. The CONTROL is the member's own beacons. Turned red by a JOIN answered whoever said it
+/// (`MulticastDispatcher::take_owed_join`), or said close behind each (`GroupTx::join_at_once`).
+#[test]
+fn the_join_of_a_member_that_is_known_is_answered_by_none() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let members = [(1, 60_000), (2, 100)].map(|(member, join_ms)| {
+            let mut config = member_config(member, GROUP);
+            config.groups[0].profile.join_interval_ms = join_ms;
+            config.groups[0].profile.lease_ms = 180_000;
+            turns.open(&network, member, config).expect("it joins")
+        });
+        turns.for_ms(OPENING_MS);
+        let before = [1, 2].map(|member| network.beacons_of(member));
+        turns.for_ms(5_000);
+        let said =
+            [1, 2].map(|member| network.beacons_of(member) - before[usize::from(member) - 1]);
+        assert_eq!(said[0], 0, "seed {seed:#x}: {said:?}");
+        assert!(said[1] >= 40, "CONTROL: {said:?}, seed {seed:#x}");
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    });
+}
+
+/// What the JOINs said close together come to in a group of 2, 8 and 16: as all start in one instant, each
+/// says those of its opening and one for each that joins behind it at the most; as one comes to those that
+/// stand, each says the JOIN that answers it and three behind it, and the one that comes those of its
+/// opening. Turned red by a count that goes by the members met (`RowCells::come_nearer`).
+#[test]
+fn a_node_that_comes_has_each_member_say_four_joins_however_many_they_are() {
+    const OPENING: usize = 1 + JOINS_BEGUN as usize;
+    for count in [2, 8, 16] {
+        let turns = Turns::new(1);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, Ordering::SeqCst);
+        let open = |member| {
+            let mut config = member_config(member, GROUP);
+            config.groups[0].profile.join_interval_ms = 600_000;
+            config.groups[0].profile.lease_ms = 2_400_000;
+            turns.open(&network, member, config).expect("it joins")
+        };
+        let mut members: Vec<_> = (1..count).map(open).collect();
+        // Turns as long as leave each of those JOINs its own.
+        let pass = |ms: u64| (0..ms / 10).for_each(|_| turns.turn_of(1, 10));
+        let said = || -> Vec<usize> {
+            let said = network.beacons.lock().unwrap();
+            let of = |member| said.iter().filter(|from| **from == member).count();
+            (1..=count).map(of).collect()
+        };
+        pass(OPENING_MS);
+        let began = said();
+        let within = |(nth, joins): (usize, &usize)| *joins < OPENING + usize::from(count) - nth;
+        assert!(began.iter().enumerate().all(within), "{count}: {began:?}");
+        members.push(open(count));
+        pass(OPENING_MS);
+        let came: Vec<usize> = said()
+            .iter()
+            .zip(&began)
+            .map(|(now, then)| now - then)
+            .collect();
+        let (own, each) = came.split_last().expect("one that comes");
+        let answers = usize::from(1 + JOINS_ANSWERED);
+        assert_eq!(each, vec![answers; each.len()], "{count}");
+        assert!(*own <= OPENING + 1, "{count}: {own}");
+        pass(1_000);
+        let rest: usize = said().iter().sum();
+        assert_eq!(
+            rest,
+            began.iter().chain(&came).sum::<usize>(),
+            "{count}: at rest"
+        );
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    }
+}
+
+/// A node, 2, comes back to a session, 1, the words of each pair of `dropped`, from whom to whom, unheard
+/// for its first 200 ms.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+fn comes_back_soon(dropped: &[&[(u8, u8)]]) {
+    use wz_capi_port::{GetOf, SubscriberSink};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+    use wz_session_core::reply_sink::ReplyKind;
+    use wz_session_core::sink::SampleRef;
+    const JOIN_MS: u64 = 2_500;
+    const LEASE_MS: u64 = 10_000;
+    /// How long the words are dropped, and when the node is known and heard, from its return on.
+    const LOST_MS: u64 = 200;
+    const KNOWN_MS: u64 = 400;
+    const VALUE: &str = "demo/value";
+    const ASKED: &str = "demo/asked";
+    /// How long the node is down before it starts again: within its lease, and so that the lease ends as
+    /// its first words are dropped, or before. One that joins again in the session it had is none of
+    /// them: its JOIN goes on from the numbers it said, so no member that holds it tells it from a beat.
+    const COMES_MS: [u64; 3] = [50, LEASE_MS - 700, LEASE_MS + 500];
+    let config = |member| {
+        let mut config = member_config(member, GROUP).under(rejoined_after(100));
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = LEASE_MS;
+        config
+    };
+    let hears = |node: &EngineHold<WorldMember>, heard: &Arc<Mutex<Vec<u8>>>| {
+        let into = Arc::clone(heard);
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().push(sample.payload[0]);
+        });
+        let answer = |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+            let _ = out.send(AnswerParts::keyed(query.keyexpr, b"answer"));
+        };
+        let answer = super::answering(node, answer);
+        for (key, ask) in [
+            (VALUE, ListenerAsk::subscriber(Locality::Any, sink)),
+            (
+                ASKED,
+                ListenerAsk::queryable(Locality::Remote, false, false, answer),
+            ),
+        ] {
+            let declared = node.declare_entity_on_wire(key, WireKey::literal(), None, ask);
+            declared.expect("a row is free");
+        }
+    };
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        let of_ports = |(down_ms, dropped)| [false, true].map(|again| (down_ms, dropped, again));
+        for (down_ms, dropped, again) in (COMES_MS.iter())
+            .flat_map(|down_ms| dropped.iter().map(move |dropped| (*down_ms, *dropped)))
+            .flat_map(of_ports)
+        {
+            let _again = again.then(crate::engine::seams::ports_again);
+            for past_beacon_ms in (0..JOIN_MS).step_by(500) {
+                let case = format!(
+                    "{down_ms}, {dropped:?}, again {again}, {past_beacon_ms}, seed {seed:#x}"
+                );
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns.open(&network, 1, config(1)).expect("it joins");
+                let mut node = turns.open(&network, 2, config(2)).expect("it joins");
+                let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+                hears(&node, &heard);
+                let matches = watch_matching(&session, VALUE);
+                turns.for_ms(2 * JOIN_MS + past_beacon_ms);
+                assert_eq!(*matches.lock().unwrap(), [true], "CONTROL: {case}");
+                network.unheard.lock().unwrap().push((2, 1));
+                SessionDrive::close(&*node);
+                turns.for_ms(down_ms);
+                *network.unheard.lock().unwrap() = dropped.to_vec();
+                node = (turns.open_again(&network, 2, config(2))).expect("it starts again");
+                heard.lock().unwrap().clear();
+                hears(&node, &heard);
+                let mut ask = QueryOptions::get();
+                ask.allowed_destination = Locality::Remote;
+                ask.timeout_ms = 300;
+                let options = PublishOptions::put().with_locality(Locality::Remote);
+                let mut gets = Vec::new();
+                for ms in 0..KNOWN_MS + 500 {
+                    if ms == LOST_MS {
+                        let heard = heard.lock().unwrap().clone();
+                        if dropped.contains(&(1, 2)) {
+                            assert_eq!(heard, [0; 0], "CONTROL: dropped, {case}");
+                        }
+                        network.unheard.lock().unwrap().clear();
+                    }
+                    if ms % 100 == 50 {
+                        let value = u8::try_from(ms / 100).expect("a few puts");
+                        session
+                            .publish_on_wire_all(VALUE, &WireKey::literal(), &[value], &options)
+                            .expect("a put the group carries");
+                    }
+                    if ms == KNOWN_MS {
+                        let matched = matches.lock().unwrap().last().copied();
+                        if matched != Some(true) {
+                            wrong.push(format!("unmatched: {case}"));
+                        }
+                    }
+                    if ms >= KNOWN_MS && ms % 100 == 0 {
+                        gets.push(get(&session, ASKED, GetOf::Query(ask.ask())));
+                    }
+                    turns.turn_of(3, 1);
+                }
+                let known = u8::try_from(KNOWN_MS / 100).expect("a few puts");
+                let mut heard = heard.lock().unwrap().clone();
+                heard.retain(|value| *value >= known);
+                if heard != [4, 5, 6, 7, 8] {
+                    wrong.push(format!("heard {heard:?}: {case}"));
+                }
+                turns.for_ms(400);
+                for asked in gets {
+                    let answers = asked.lock().unwrap().0.clone();
+                    if !answers.contains(&(ReplyKind::Put, b"answer".to_vec())) {
+                        wrong.push(format!("answered {answers:?}: {case}"));
+                    }
+                }
+                if matches.lock().unwrap().last() != Some(&true) {
+                    wrong.push(format!("unmatched later: {case}"));
+                }
+                SessionDrive::close(&*session);
+                SessionDrive::close(&*node);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
     });
 }

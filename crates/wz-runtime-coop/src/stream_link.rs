@@ -556,44 +556,6 @@ pub trait StreamSocket: Sized {
         PostedRead::None
     }
 
-    /// Whether a write of this stream by its link may leave the rest of a record standing on the
-    /// stack, posted from where its bytes lie in the link's ring and taken from there after the
-    /// call returns, as a socket on a completion port does once its stack has no room
-    /// (docs/size/win-budget/win-io-structure.md section 4.2): the link then writes the records of
-    /// its ring through [`Self::write_posted`], keeps a record where it lies while a write of it
-    /// stands, and ends one still standing ([`Self::end_posted_write`]) before it lets the record
-    /// go. The provided answer is no; a build whose streams all answer so leaves out the
-    /// `posted-writes` feature and compiles none of it, and such a build refuses a stream that says
-    /// yes.
-    const COMPLETES_FROM_BUFFER: bool = false;
-
-    /// Write `bytes`, the rest of a record of the link's ring, as far as the stack takes them now,
-    /// and leave what it has no room for standing, or take what the write standing completed with:
-    /// `Ok(Some(n))` for `n` bytes taken, a write of `bytes[n..]` standing after it where the
-    /// stack took fewer than all; `Ok(None)` while a write of `bytes` stands and none of them is
-    /// taken yet. Asked only of a stream that completes from the buffer
-    /// ([`Self::COMPLETES_FROM_BUFFER`]); the provided form is [`Self::write`].
-    ///
-    /// # Safety
-    ///
-    /// While a write stands the stack may read the bytes it stands for, until a later call answers
-    /// what it completed with, [`Self::end_posted_write`] answers `true`, or the stream is dropped.
-    /// Until then the caller hands the next call exactly those bytes, the same address and length,
-    /// writes none of them, keeps them where they lie, writes nothing else to the stream, and lets
-    /// them go only after one of the three; the stream's drop ends a write still standing before it
-    /// returns.
-    unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, Self::Error> {
-        self.write(bytes).map(Some)
-    }
-
-    /// End a write still standing ([`Self::write_posted`]), as the stream's drop does: cancel it
-    /// and wait for it to complete. `true` once none stands, the bytes it stood for the caller's
-    /// again; `false` where it did not complete in time, and they stay the stream's until its
-    /// drop. The provided form has none standing.
-    fn end_posted_write(&self) -> bool {
-        true
-    }
-
     /// Whether a connection begun without waiting ([`StreamDial::dial_started`]) has been made:
     /// `Ok(true)` once it carries bytes, `Ok(false)` while it is still being made, the failure once
     /// the other end or the stack refused it. Asked without waiting. Once made, the stream is read
@@ -2467,6 +2429,19 @@ const fn is_close(priority: Priority, len: usize) -> bool {
     matches!(priority, Priority::Control) && is_close_len(len)
 }
 
+/// How a frame is handed over (`StreamFlow::hand_over`): a word of a few bytes, so that a call made
+/// under every send is made of registers.
+#[derive(Clone, Copy)]
+struct Handed {
+    reliability: Reliability,
+    priority: Priority,
+    /// Whether it is left to the ring and waits for no room: the link's last frame, its question ahead
+    /// of it (`StreamFlow::tx_last`), or one its sender keeps.
+    left: bool,
+    /// What the frame carries of its session's.
+    carried: Carried,
+}
+
 /// Whether a link's last write of `len` bytes is what its session asks its peer ahead of the Close
 /// (`StreamFlow::tx_last`): never, in a build that asks nothing.
 const fn is_question(len: usize) -> bool {
@@ -2582,8 +2557,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// says which flows it carries, and the link lays out the state of those alone (`FlowKind`).
 pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`) and the ring (`tx`): a read the stream posted into
-    /// the buffer ([`StreamSocket::read_posted_by`]), and a write it left standing on a record of the
-    /// ring ([`StreamSocket::write_posted`]), end in the stream's drop, before their bytes go.
+    /// the buffer ([`StreamSocket::read_posted_by`]) ends in the stream's drop, before its bytes go.
     /// Held as a socket of either flow, and read as the one its kind says it is
     /// ([`Self::stream_socket`], `Self::datagram_socket`).
     socket: ErasedSocket<P, C, AnySide>,
@@ -5323,10 +5297,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// a read that found none, and what is there ends that wait at once.
     #[inline(always)]
     fn unit_after_read(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
-        #[cfg(not(any(test, wz_readers_wait)))]
+        #[cfg(not(any(test, wz_readers_wait, feature = "session-unicast-accept")))]
         let _ = by;
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
+        }
+        // Another link of the pool waits for a buffer, and this one just gave its own back: what it
+        // holds yet is its next turn's.
+        #[cfg(feature = "session-unicast-accept")]
+        if by.leaves_buffer() && self.gave_back() {
+            cold_path();
+            return Err(true);
         }
         #[cfg(any(test, wz_readers_wait))]
         if let Some(looks) = self.looks_behind(by) {
@@ -5343,6 +5324,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return next.ok_or_else(|| self.none_after());
         }
         self.next_unit().ok_or_else(|| self.none_after())
+    }
+
+    /// Whether the link reads into a pool's buffers and holds none now.
+    #[cfg(feature = "session-unicast-accept")]
+    fn gave_back(&self) -> bool {
+        !self.reads_in_place()
+            && self
+                .rx
+                .reading
+                .try_borrow()
+                .is_ok_and(|reading| reading.buf.is_idle())
     }
 
     /// What a receive behind a unit that handed none says of the link: it holds input, or it ended
@@ -5674,15 +5666,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.framing().seal(slot, start, end)
     }
 
-    /// Drop what was published unwritten, the link having ended, once a write the stream left
-    /// standing on a record of it has ended ([`StreamSocket::end_posted_write`]): one that did not
-    /// end keeps the records where they lie, for the stream's drop to end it first. What was
-    /// dropped, which is none of those it keeps.
+    /// Drop what was published unwritten, the link having ended: what was dropped.
     fn discard(&self, tx: &TxHold<'_, C>) -> Unwritten {
-        #[cfg(feature = "posted-writes")]
-        if !self.stream_socket().end_posted_write() {
-            return Unwritten::default();
-        }
         tx.ring_moves().discard()
     }
 
@@ -5989,22 +5974,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         keeps: bool,
     ) -> Option<LinkSendOutcome> {
         if let Some(peer) = self.datagram() {
-            return self.hand_datagram_frame(
+            let sent = self.hand_datagram_frame(
                 peer,
                 slot,
                 start..start.wrapping_add(len),
-                carried,
-                keeps,
+                (carried, keeps),
             );
+            return (!keeps || sent != datagram::NO_ROOM).then_some(sent);
         }
         if keeps && !self.takes_now() {
             return None;
         }
-        let (at, left) = (
-            start..start.wrapping_add(len),
-            is_close(priority, len) || keeps,
-        );
-        Some(self.hand_over(slot, at, reliability, priority, left, carried))
+        let how = Handed {
+            reliability,
+            priority,
+            left: is_close(priority, len) || keeps,
+            carried,
+        };
+        Some(self.hand_over(slot, start..start.wrapping_add(len), how))
     }
 
     /// Let the datagrams handed over next wait `wait_us` at most between them for the socket's room
@@ -6114,16 +6101,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`StreamSocket::write_gather`): once the ring has no such room, once a frame that may not
     // wait is handed over behind them, or once the link's KeepAlive or Close would follow them.
     // A frame the link could not write in that one write is handed over as any frame is: one of a
-    // stream whose writes stand or that carries lanes, one before the link's opening is answered,
+    // stream that carries lanes, one before the link's opening is answered,
     // and one behind a unit of the framing's own.
-    #[cfg(any(
-        wz_link_parks,
-        all(
-            test,
-            wz_many_records,
-            not(any(feature = "quic", feature = "posted-writes"))
-        )
-    ))]
+    #[cfg(any(wz_link_parks, all(test, wz_many_records, not(feature = "quic"))))]
     // Inlined in the body's entry (`LinkBody::ring_offer`), its one caller, which asks it of a stream:
     // the body moves there.
     #[inline(always)]
@@ -6136,14 +6116,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         carried: Carried,
     ) -> LinkSendOutcome {
-        let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
-        if cfg!(any(feature = "quic", feature = "posted-writes")) {
-            return self.hand_over(slot, at, reliability, priority, last, carried);
+        let at = start..start.wrapping_add(len);
+        let how = Handed {
+            reliability,
+            priority,
+            left: is_close(priority, len),
+            carried,
+        };
+        if cfg!(feature = "quic") {
+            return self.hand_over(slot, at, how);
         }
         let tx = self.tx.hold();
         if self.unwritable() || self.holds_frames_back() {
             drop(tx);
-            return self.hand_over(slot, at, reliability, priority, last, carried);
+            return self.hand_over(slot, at, how);
         }
         let ring = tx.ring_moves();
         let (slot, _) = Self::record_of(slot);
@@ -6234,10 +6220,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.hand_over(
             lent.grant.slot,
             start..start.wrapping_add(len),
-            Reliability::Reliable,
-            Priority::Control,
-            true,
-            Carried::NONE,
+            Handed {
+                reliability: Reliability::Reliable,
+                priority: Priority::Control,
+                left: true,
+                carried: Carried::NONE,
+            },
         )
     }
 
@@ -6262,15 +6250,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// `if (!ztu->_common._transmitted) {`). What the frame carries (`carried`) is the link's to
     /// count where it is answered sent and dropped unwritten (`Self::take_unwritten`), and its
     /// sender's where it is answered dropped.
-    fn hand_over(
-        &self,
-        slot: TxSlot,
-        at: core::ops::Range<usize>,
-        reliability: Reliability,
-        priority: Priority,
-        left: bool,
-        carried: Carried,
-    ) -> LinkSendOutcome {
+    fn hand_over(&self, slot: TxSlot, at: core::ops::Range<usize>, how: Handed) -> LinkSendOutcome {
+        let Handed {
+            reliability,
+            priority,
+            left,
+            carried,
+        } = how;
         let (start, len) = (at.start, at.end.wrapping_sub(at.start));
         let (slot, droppable) = Self::record_of(slot);
         #[cfg(feature = "quic")]
@@ -7865,17 +7851,11 @@ mod tests {
         OneOf<OneStream<Pipe<true, false>>, OneStream<Pipe<false, false>>>,
     >;
     /// The place of the tests' links: each stream they hold one in, as a composer states it, the
-    /// pipes and, where the build posts its reads or its writes, the stream that posts them.
-    #[cfg(all(feature = "posted-reads", feature = "posted-writes"))]
-    type Tested = OneOf<Pipes, OneOf<OneStream<Posting>, OneStream<Sending>>>;
-    /// See the form that posts both.
-    #[cfg(all(feature = "posted-reads", not(feature = "posted-writes")))]
+    /// pipes and, where the build posts its reads, the stream that posts them.
+    #[cfg(feature = "posted-reads")]
     type Tested = OneOf<Pipes, OneStream<Posting>>;
-    /// See the form that posts both.
-    #[cfg(all(not(feature = "posted-reads"), feature = "posted-writes"))]
-    type Tested = OneOf<Pipes, OneStream<Sending>>;
-    /// See the form that posts both.
-    #[cfg(not(any(feature = "posted-reads", feature = "posted-writes")))]
+    /// See the form that posts them.
+    #[cfg(not(feature = "posted-reads"))]
     type Tested = Pipes;
 
     /// The link the tests make, over the streams of [`Tested`].
@@ -9880,6 +9860,55 @@ mod tests {
         assert!(!control.holds_input(), "CONTROL: so the link waits");
     }
 
+    /// A link that gave its buffer back while another of the pool waits for one ends its walk there,
+    /// holding input, and the other takes the buffer; it reads on at its next turn. CONTROL: with none
+    /// waiting, and where the buffer holds a batch more, the walk goes on. Turned red by a walk that
+    /// takes the buffer it gave back again (`Self::unit_after_read`), or by one that ends with part of
+    /// its buffer unread, which would keep the buffer from the other.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_link_leaves_the_buffer_it_gave_back_to_one_that_waits() {
+        let full = batch(&[1; POOL_BUFFER_BYTES - 2]);
+        for awaited in [true, false] {
+            let by = WalkedBy::READER.awaited(awaited);
+            let buffers = pool(1);
+            let (link, other) = (pooled(buffers), pooled(buffers));
+            queue(&link, &full);
+            queue(&link, &full);
+            queue(&other, &batch(b"other"));
+            let unit = link.next_unit().expect("the first batch");
+            assert!(other.next_unit().is_none(), "the one buffer is held");
+            assert!(other.waits_for_buffer(), "the other waits for it");
+            match link.unit_after(unit, by) {
+                Ok(next) => {
+                    assert!(!awaited, "took the buffer it gave back again");
+                    assert!(other.waits_for_buffer(), "CONTROL: the other waits on");
+                    let _ = link.unit_over(next, AfterUnit::Passed);
+                }
+                Err(more) => {
+                    assert!(awaited, "CONTROL: a walk nobody waits behind goes on");
+                    assert!(more, "the next batch is its next turn's");
+                    assert_eq!(buffers.in_use(), 0, "the buffer is free");
+                }
+            }
+            assert_eq!(received(&other).as_deref(), Some(&b"other"[..]));
+            assert_eq!(
+                received(&link),
+                awaited.then(|| full[2..].to_vec()),
+                "read on at its next turn"
+            );
+        }
+        let buffers = pool(1);
+        let link = pooled(buffers);
+        queue(&link, &[batch(b"one"), batch(b"two")].concat());
+        let unit = link.next_unit().expect("the first batch");
+        assert!(
+            link.unit_after(unit, WalkedBy::READER.awaited(true))
+                .is_ok(),
+            "CONTROL: a buffer that holds a batch more is read on"
+        );
+    }
+
     /// Over a pool of one buffer, a link whose only buffer a payload keeps cannot leave it: it
     /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
     /// buffer even where its part fills the buffer to its end; once the share goes it reads the
@@ -11015,217 +11044,6 @@ mod tests {
         assert_eq!(link.held::<Posting>().posts.get(), 1);
         assert_eq!(link.held::<Posting>().posted_read(), PostedRead::None);
         assert!(!link.holds_input());
-    }
-
-    /// A stream whose writes stand on its stack once the stack has no room, as a socket's on a
-    /// completion port do: a write takes as much as the stack has room for (`takes`, `None` for
-    /// all) and leaves the rest standing until the test completes it ([`Sending::complete`]), which
-    /// the next write handed the same bytes takes. What the stack took, in order, is `sent`. The
-    /// state lies apart, as a [`Pipe`]'s does, so the socket fits the test's place.
-    #[cfg(feature = "posted-writes")]
-    #[derive(Default)]
-    pub(super) struct Sending(std::boxed::Box<SendingState>);
-
-    #[cfg(feature = "posted-writes")]
-    impl core::ops::Deref for Sending {
-        type Target = SendingState;
-
-        fn deref(&self) -> &SendingState {
-            &self.0
-        }
-    }
-
-    /// What a [`Sending`] took and what stands on it.
-    #[cfg(feature = "posted-writes")]
-    #[derive(Default)]
-    pub(super) struct SendingState {
-        pub(super) takes: Cell<Option<usize>>,
-        /// The write standing: where its bytes lie, their length, and whether it completed.
-        standing: Cell<Option<(*const u8, usize, bool)>>,
-        pub(super) sent: RefCell<Vec<u8>>,
-        /// The writes left standing.
-        pub(super) posts: Cell<u32>,
-        /// The calls handed bytes other than those the write standing stands for.
-        pub(super) moved_under: Cell<u32>,
-        /// What the bytes of a write ended while it stood held as it was ended.
-        pub(super) ended_with: RefCell<Option<Vec<u8>>>,
-        /// The table the link's ring was lent from, where the test says so.
-        ring_table: Cell<Option<&'static wz_session_core::byte_cells::LentByteCells>>,
-        /// What that table had lent as the stream went with a write standing.
-        dropped_standing: std::rc::Rc<Cell<Option<usize>>>,
-    }
-
-    #[cfg(feature = "posted-writes")]
-    impl Sending {
-        /// Take as much of `bytes` as the stack has room for: how many.
-        fn take_now(&self, bytes: &[u8]) -> usize {
-            let taken = self
-                .takes
-                .get()
-                .map_or(bytes.len(), |left| left.min(bytes.len()));
-            if let Some(left) = self.takes.get() {
-                self.takes.set(Some(left - taken));
-            }
-            self.sent.borrow_mut().extend_from_slice(&bytes[..taken]);
-            taken
-        }
-
-        /// Complete the write standing, as the stack does once its peer has read.
-        pub(super) fn complete(&self) {
-            let Some((at, len, false)) = self.standing.get() else {
-                panic!("no write stands");
-            };
-            self.standing.set(Some((at, len, true)));
-        }
-
-        /// The bytes the write standing stands for, as they lie now.
-        pub(super) fn stood_for(&self) -> Option<Vec<u8>> {
-            self.standing.get().map(|(at, len, _)| {
-                // SAFETY: the link keeps the bytes a write stands for where they lie, untouched,
-                // until the write is taken or ended (`StreamSocket::write_posted`).
-                unsafe { core::slice::from_raw_parts(at, len) }.to_vec()
-            })
-        }
-    }
-
-    #[cfg(feature = "posted-writes")]
-    impl StreamSocket for Sending {
-        type Error = Broken;
-        type Carried = crate::erased_socket::Present;
-
-        const WRITES_NOW: bool = true;
-
-        const CLOSE_WITH_UNREAD_RESETS: bool = false;
-
-        const COMPLETES_FROM_BUFFER: bool = true;
-
-        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
-            wz_session_core::link::LostCause::OsError(0)
-        }
-
-        fn ends(&self) -> StreamEnds<'_> {
-            StreamEnds::Ip {
-                proto: LinkProto::Tcp,
-                local: SocketAddr::from(([10, 0, 0, 2], 40_000)),
-                peer: SocketAddr::from(([10, 0, 0, 1], 7447)),
-            }
-        }
-
-        fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
-            assert!(
-                self.standing.get().is_none(),
-                "nothing else is written to the stream while a write stands"
-            );
-            Ok(self.take_now(bytes))
-        }
-
-        unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, Broken> {
-            if let Some((at, len, done)) = self.standing.get() {
-                if at != bytes.as_ptr() || len != bytes.len() {
-                    self.moved_under.set(self.moved_under.get() + 1);
-                }
-                if !done {
-                    return Ok(None);
-                }
-                self.standing.set(None);
-                self.sent.borrow_mut().extend_from_slice(bytes);
-                return Ok(Some(len));
-            }
-            let taken = self.take_now(bytes);
-            let rest = &bytes[taken..];
-            if rest.is_empty() {
-                return Ok(Some(taken));
-            }
-            self.posts.set(self.posts.get() + 1);
-            self.standing.set(Some((rest.as_ptr(), rest.len(), false)));
-            Ok(Some(taken).filter(|&taken| taken > 0))
-        }
-
-        fn end_posted_write(&self) -> bool {
-            if let Some(bytes) = self.stood_for() {
-                *self.ended_with.borrow_mut() = Some(bytes);
-            }
-            self.standing.set(None);
-            true
-        }
-
-        fn wait_readable(&self, _timeout_ms: c_int) {}
-
-        fn try_read_by(
-            &self,
-            _right: crate::read_right::ReadRight<'_>,
-            _buf: &mut [u8],
-        ) -> Result<Option<usize>, Broken> {
-            Ok(None)
-        }
-
-        fn shutdown(&self) {}
-    }
-
-    #[cfg(feature = "posted-writes")]
-    impl Drop for Sending {
-        fn drop(&mut self) {
-            if self.standing.get().is_some() {
-                self.dropped_standing.set(Some(
-                    self.ring_table
-                        .get()
-                        .map_or(usize::MAX, |table| table.in_use()),
-                ));
-            }
-        }
-    }
-
-    /// A link over [`Sending`] with a test's buffers.
-    #[cfg(feature = "posted-writes")]
-    pub(super) fn sending() -> StreamFlow {
-        StreamFlow::over(Sending::default(), buffer(), slots())
-            .expect("the place holds the socket's type")
-    }
-
-    /// Hand `link` a frame of `bytes` it lends ([`lend`]).
-    #[cfg(feature = "posted-writes")]
-    pub(super) fn send_frame(link: &StreamFlow, bytes: &[u8]) -> LinkSendOutcome {
-        let grant = lend(link, bytes);
-        link.tx_slot_send(
-            grant.slot,
-            grant.headroom,
-            bytes.len(),
-            Reliability::Reliable,
-            Priority::DEFAULT,
-        )
-    }
-
-    /// A link dropped while a write of a record stands drops its stream first, which ends the write
-    /// while the ring it stands on is still the link's; the ring goes back to its table after.
-    /// Turned red by a link whose ring goes before its stream (the field order of `StreamFlow`).
-    #[cfg(feature = "posted-writes")]
-    #[test]
-    fn a_link_dropped_while_a_write_stands_ends_it_before_its_ring_goes() {
-        let len = 64;
-        let bytes =
-            wz_session_core::bounded::Arena::byte_cells_bytes(len, 1).expect("a test's table fits");
-        let table: &'static wz_session_core::byte_cells::LentByteCells =
-            std::boxed::Box::leak(std::boxed::Box::new(
-                crate::link_storage::tests::arena_of(bytes)
-                    .lend_byte_cells(len, 1)
-                    .expect("the table"),
-            ));
-        let stream = Sending::default();
-        stream.ring_table.set(Some(table));
-        stream.takes.set(Some(0));
-        let seen = std::rc::Rc::clone(&stream.dropped_standing);
-        let ring = TxRegion::slotted(table.claim().expect("its buffer"), 32);
-        let link: StreamFlow =
-            StreamFlow::over(stream, buffer(), ring).expect("the place holds the socket's type");
-        assert_eq!(send_frame(&link, b"stand"), LinkSendOutcome::Sent);
-        assert_eq!(link.held::<Sending>().posts.get(), 1);
-        drop(link);
-        assert_eq!(
-            seen.get(),
-            Some(1),
-            "the stream went with its write standing while the ring was still lent"
-        );
-        assert_eq!(table.in_use(), 0, "and the ring went back after");
     }
 
     /// A pooled buffer is read in the call, never posted into, so it goes back to the pool when
@@ -13318,7 +13136,7 @@ mod tests {
     /// record at a time (`TxRegion::write_first` in `StreamFlow::write_owed`). A build whose
     /// streams post their writes or carry lanes, or whose ring keeps one record, writes a record
     /// at a time.
-    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[cfg(all(wz_many_records, not(feature = "quic")))]
     #[cfg(feature = "keeps-rest")]
     #[test]
     fn frames_owed_together_leave_in_one_write() {
@@ -13344,7 +13162,7 @@ mod tests {
 
     /// Hand `link` a frame of `bytes` it lends ([`lend`]) as a batch a window filled, which may
     /// wait in the ring for the batches behind it.
-    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[cfg(all(wz_many_records, not(feature = "quic")))]
     fn park_lent(link: &StreamFlow, bytes: &[u8]) -> LinkSendOutcome {
         let grant = lend(link, bytes);
         link.tx_slot_park(
@@ -13362,7 +13180,7 @@ mod tests {
     /// writes both in one write. Turned red by a park that writes while the ring has room
     /// (`TxRegion::park`), by a parked batch the service writes (`StreamFlow::owes_held` that
     /// counts it), or by a frame behind it written on its own.
-    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[cfg(all(wz_many_records, not(feature = "quic")))]
     #[test]
     fn a_batch_left_for_later_leaves_with_the_frame_behind_it() {
         let link = trying();
@@ -13392,7 +13210,7 @@ mod tests {
     /// that leaves it none writes them all, in the order they were lent, in one write. Turned red
     /// by a park that answers room where the ring has none, which leaves the window's next batch
     /// no room to be lent, or by a write of the last batch alone.
-    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[cfg(all(wz_many_records, not(feature = "quic")))]
     #[test]
     fn a_ring_full_of_batches_left_for_later_writes_them_in_one_write() {
         let link = trying();
@@ -13415,7 +13233,7 @@ mod tests {
     /// A KeepAlive behind parked batches is let go and they are written in its place: a
     /// stream that sent nothing for a lease's quarter speaks the line with them. Turned red by a
     /// KeepAlive let go with the batches still waiting.
-    #[cfg(all(wz_many_records, not(any(feature = "quic", feature = "posted-writes"))))]
+    #[cfg(all(wz_many_records, not(feature = "quic")))]
     #[test]
     fn a_keep_alive_behind_a_batch_left_for_later_writes_the_batch() {
         let link = trying();
@@ -13882,11 +13700,7 @@ mod tests {
         /// A batch left in the ring that takes the room past what the link promised is waited for as its
         /// asker may wait. CONTROL: the ring without it has that room. Turned red by an ask told there is
         /// no room at once, or by one that waits the link's own wait for the batch.
-        #[cfg(all(
-            wz_room_promises,
-            wz_many_records,
-            not(any(feature = "quic", feature = "posted-writes"))
-        ))]
+        #[cfg(all(wz_room_promises, wz_many_records, not(feature = "quic")))]
         #[test]
         fn a_batch_that_takes_the_room_past_a_promise_is_waited_for_as_its_asker_may() {
             const DROP_US: u64 = 5 * SERVICE_WAIT_US;

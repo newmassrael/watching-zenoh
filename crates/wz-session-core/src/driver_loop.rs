@@ -600,6 +600,10 @@ pub enum IterationEvent<'a, 'f> {
     /// Whoever asked, by what the answer's first bytes say, is being answered. A group names the member
     /// just before, as of the message whole. `Copy`.
     AnswerComes(crate::network_message::Answered),
+    /// A part of a message came that answers nothing, or does not say so yet, told of as
+    /// [`Self::AnswerComes`] is to a host that hears parts: an answer its peer sent after it is behind it
+    /// on the link, for as long as it takes to come. `Copy`.
+    PartComes,
     /// Numbers of the peer's reliable channel were jumped over where what carries them may lose a
     /// message, a datagram link or a group: what they carried is lost and nothing says what it was,
     /// an answer to whoever asked that peer it may be. Told, in a build whose gets may be told of it
@@ -2490,7 +2494,7 @@ pub trait EventSink {
 
     /// Whether someone is waited for by when its answers last came, so that the receive tells of a part
     /// of an answer that came and is not whole yet ([`IterationEvent::AnswerComes`]), which it then
-    /// reads the part for. Asked of a part alone, where the link has nothing else to hand. A sink
+    /// reads the part for, and of one of anything else ([`IterationEvent::PartComes`]). Asked of a part alone, where the link has nothing else to hand. A sink
     /// around another asks that one. Defaults to `false`.
     #[cfg(feature = "reply-loss-marks")]
     fn hears_parts(&mut self) -> bool {

@@ -438,6 +438,8 @@ impl AfterUnit {
 pub struct WalkedBy {
     #[cfg(any(test, wz_readers_wait))]
     waits_next: bool,
+    #[cfg(feature = "session-unicast-accept")]
+    awaited: bool,
 }
 
 impl WalkedBy {
@@ -446,13 +448,43 @@ impl WalkedBy {
     pub const READER: Self = Self {
         #[cfg(any(test, wz_readers_wait))]
         waits_next: false,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
     };
 
     /// A reader whose next act on the link, where the link tells of no input, is a wait on its socket
     /// that input already there ends at once (a level-triggered one), or a read of it. What the link does
     /// not know may be left to that wait: none is lost by it.
     #[cfg(any(test, wz_readers_wait))]
-    pub const WAITER: Self = Self { waits_next: true };
+    pub const WAITER: Self = Self {
+        waits_next: true,
+        #[cfg(feature = "session-unicast-accept")]
+        awaited: false,
+    };
+
+    /// The same reader, `awaited` saying whether another link it reads waits for a receive buffer of
+    /// the pool they share (`SessionDatagramLink::waits_for_buffer`): the walk then ends where its link
+    /// gives its buffer back, so the reader turns to the one that waits before this one takes a buffer
+    /// again. Gone on with, a link whose peer keeps sending would take the buffer it just gave back,
+    /// and the other would find none for as long as that peer sends.
+    #[cfg(feature = "session-unicast-accept")]
+    #[must_use]
+    pub const fn awaited(mut self, awaited: bool) -> Self {
+        self.awaited = awaited;
+        self
+    }
+
+    /// Whether the walk ends where its link gives its buffer back ([`Self::awaited`]).
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        self.awaited
+    }
+
+    /// Never: the links of a session that only dials hold their buffers for their life.
+    #[cfg(not(feature = "session-unicast-accept"))]
+    pub(crate) const fn leaves_buffer(self) -> bool {
+        false
+    }
 
     /// Whether the reader waits on the link's socket next ([`Self::WAITER`]).
     #[cfg(any(test, wz_readers_wait))]
@@ -1368,6 +1400,12 @@ const fn face_tag(row: usize) -> u16 {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub const LOOK_US: u64 = 1_000;
 
+/// Whether a link of this build may be left owing its stack the rest of what it was handed, so that a
+/// wait of the session's may ask for its room ([`LinkWait::room`]): a stack that keeps something of its own
+/// to tell of room keeps it only where this says so.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LINKS_OWE: bool = cfg!(wz_link_owes);
+
 /// A wait's bound in microseconds ([`LinkWaits::wait`]) as the whole milliseconds a platform's
 /// wait takes: rounded up, so the wait never ends short of the due it was read off and a bound
 /// under a millisecond is no look of no time; past what a `u32` holds, its most.
@@ -1518,6 +1556,13 @@ pub trait LinkWaits: Send + Sync {
     /// wake of these wakes it no more, since what it is for is looked at after that wait ends. The
     /// provided form does nothing, as a stack that names no waker beside its links.
     fn beside_waited(&self) {}
+
+    /// The close of the session these waits are of began: each bounded wait made from now on ends on
+    /// the host's time as well as on the session's clock. The program may move that clock itself and
+    /// move it no more until the close it called returns, which would leave a wait past a look
+    /// ([`LOOK_US`]) to what it names alone. Called by the close ahead of its first wait. The provided
+    /// form does nothing, as a stack whose waits the host's time ends.
+    fn close_began(&self) {}
 
     /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
@@ -6284,6 +6329,11 @@ impl<
                 }
             }
             None if !turn.ready() => return TakeEnd::Nothing,
+            // A walk that served the session's time let go of its unit, and the buffer with it.
+            None if on && rest.by.leaves_buffer() => {
+                core::hint::cold_path();
+                return TakeEnd::Nothing;
+            }
             None => {
                 let Some(unit) = self.link.next_unit() else {
                     core::hint::cold_path();
@@ -6293,9 +6343,12 @@ impl<
                         // Before the stamp, which the part is read by.
                         #[cfg(feature = "hears-parts")]
                         if on_event.hears_parts() {
-                            if let Some(part) = self.link.held_part() {
+                            match self.link.held_part() {
                                 // SAFETY: the link stands, and receives nothing before this returns.
-                                turn.hear_part(unsafe { part.bytes() }, actions, on_event);
+                                Some(part) => {
+                                    turn.hear_part(unsafe { part.bytes() }, actions, on_event);
+                                }
+                                None => on_event.event(IterationEvent::PartComes),
                             }
                         }
                         // At an instant of its own: a callback may have run since the walk's.
@@ -9496,7 +9549,7 @@ mod wake_budget_tests {
             #[cfg(feature = "hears-parts")]
             fn held_part(&self) -> Option<HeldUnit> {
                 // SAFETY: as above.
-                Some(unsafe { HeldUnit::at(&self.unit, 0) })
+                (!self.shut.get()).then(|| unsafe { HeldUnit::at(&self.unit, 0) })
             }
 
             fn holds_input(&self) -> bool {
@@ -9787,8 +9840,9 @@ mod wake_budget_tests {
         }
 
         /// A take that finds a part of an answer tells a sink that hears parts of it, and no other sink;
-        /// one that no part came to tells nothing. Turned red by a part told to a sink that hears none,
-        /// or by what the link held before told again.
+        /// one that no part came to tells nothing. Of a part its link cannot lend, that it came is told.
+        /// Turned red by a part told to a sink that hears none, by what the link held before told again,
+        /// or by a part that is not lent passed over.
         #[cfg(feature = "hears-parts")]
         #[test]
         fn a_part_of_an_answer_is_told_to_a_sink_that_hears_parts() {
@@ -9797,13 +9851,15 @@ mod wake_budget_tests {
 
             struct Hearing {
                 hears: bool,
-                told: Vec<Answered>,
+                told: Vec<Option<Answered>>,
             }
 
             impl EventSink for Hearing {
                 fn event(&mut self, event: IterationEvent<'_, '_>) {
-                    if let IterationEvent::AnswerComes(answered) = event {
-                        self.told.push(answered);
+                    match event {
+                        IterationEvent::AnswerComes(answered) => self.told.push(Some(answered)),
+                        IterationEvent::PartComes => self.told.push(None),
+                        _ => {}
                     }
                 }
 
@@ -9816,14 +9872,16 @@ mod wake_budget_tests {
 
             // The answer's head alone: its key and its value are still to come.
             let part = alloc::vec![T_MID_FRAME | FLAG_T_FRAME_R, 0, N_MID_RESPONSE | 0x20, 9];
-            let answered = alloc::vec![Answered::Request(9)];
-            for (hears, came, told) in [
-                (true, true, answered),
-                (false, true, Vec::new()),
-                (true, false, Vec::new()),
+            let answered = alloc::vec![Some(Answered::Request(9))];
+            for (hears, came, lent, told) in [
+                (true, true, true, answered),
+                (true, true, false, alloc::vec![None]),
+                (false, true, true, Vec::new()),
+                (true, false, true, Vec::new()),
             ] {
                 let link = Whole::of_unit(0, part.clone());
                 link.part.set(came);
+                link.shut.set(!lent);
                 over(&link, |SessionPump { record, peer, .. }| {
                     let mut sink = Hearing {
                         hears,
@@ -9838,7 +9896,7 @@ mod wake_budget_tests {
                     for _ in 0..2 {
                         read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
                     }
-                    assert_eq!(sink.told, told, "hears {hears}, came {came}");
+                    assert_eq!(sink.told, told, "hears {hears}, came {came}, lent {lent}");
                 });
             }
         }

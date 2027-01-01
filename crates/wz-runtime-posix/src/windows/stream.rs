@@ -683,9 +683,7 @@ impl StreamSocket for WindowsTcpSocket {
     // taken in part is offered again until Winsock takes it or says it has no room, so a link
     // that owes the rest waits for room only when the stack has none. A write longer than a `u32`
     // offers that much at a time, and what it took says so. A failure after a part was taken
-    // answers the part, and the next write meets it. Out of line: the write in the call and a
-    // posted write's first part are this one body.
-    #[inline(never)]
+    // answers the part, and the next write meets it.
     fn write(&self, bytes: &[u8]) -> Result<usize, WindowsNetError> {
         let mut taken = 0usize;
         while let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) {
@@ -772,8 +770,7 @@ impl StreamSocket for WindowsTcpSocket {
         poll_readable(self.socket, timeout_ms);
     }
 
-    // Timed on the host's monotonic clock, as the session's timers are. A send left standing is
-    // the room: its completion on the session's port ends the wait, with no poll.
+    // Timed on the host's monotonic clock, as the session's timers are.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let started = super::WindowsClock.now_us();
         let room = super::wait_for_room(self.socket, timeout_us);
@@ -822,43 +819,6 @@ impl StreamSocket for WindowsTcpSocket {
         self.posted.standing()
     }
 
-    const COMPLETES_FROM_BUFFER: bool = super::Standing::POSTS;
-
-    // As much as Winsock has room for is taken in the call (`Self::write`), and the rest is left
-    // standing as an overlapped `WSASend` on the session's port, whose completion is the room a
-    // wait for it ends on, so no wait polls for room while it stands
-    // (docs/size/win-budget/win-io-structure.md section 4.2). A stack that refuses another
-    // standing send (`WSAEWOULDBLOCK`) leaves the rest to the waits' look.
-    unsafe fn write_posted(&self, bytes: &[u8]) -> Result<Option<usize>, WindowsNetError> {
-        if let Some(stood) = self.posted.take_write() {
-            return stood.map_err(|code| WindowsNetError::Write(self.failed("posted send", code)));
-        }
-        let taken = self.write(bytes)?;
-        let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) else {
-            return Ok(Some(taken));
-        };
-        // SAFETY: no send stands (`take_write` answered none), and the caller keeps the trait's
-        // contract for `bytes`, of which `rest` is what the next call is handed.
-        let posted = unsafe { self.posted.post_write(rest) };
-        if let Some(Ok(_)) = posted {
-            self.count_handed(rest.len());
-        }
-        match posted {
-            Some(Ok(None)) if taken == 0 => Ok(None),
-            Some(Ok(sent)) => Ok(Some(taken.saturating_add(sent.unwrap_or(0)))),
-            Some(Err(code)) if taken == 0 && code != ws::WSAEWOULDBLOCK => {
-                Err(WindowsNetError::Write(self.failed("posted send", code)))
-            }
-            // A failure after a part was taken answers the part, as a write does, and the next
-            // write meets it.
-            Some(Err(_)) | None => Ok(Some(taken)),
-        }
-    }
-
-    fn end_posted_write(&self) -> bool {
-        self.posted.end_write()
-    }
-
     // The sending half alone: the peer reads what was sent, then the FIN. Winsock resets a
     // connection whose receiving half is shut while input is queued on it or arrives after
     // (`SD_RECEIVE`), and a reset throws away what the stream had still to send.
@@ -880,7 +840,7 @@ impl StreamSocket for WindowsTcpSocket {
     // the stream and every byte before it. A system before Windows 10 1703 answers no such request
     // and is read as holding some.
     fn holds_sent(&self) -> bool {
-        self.tcp_info().is_none_or(|info| {
+        tcp_info(self.socket).is_none_or(|info| {
             !matches!(
                 info.State,
                 ws::TCPSTATE_FIN_WAIT_2 | ws::TCPSTATE_TIME_WAIT | ws::TCPSTATE_CLOSED
@@ -892,7 +852,7 @@ impl StreamSocket for WindowsTcpSocket {
     // stack counts sent though the peer takes none. What is held is read off the stack's own count: more
     // than is left would name a count the peer never comes to.
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
-        self.tcp_info().map(|info| {
+        tcp_info(self.socket).map(|info| {
             let sent = (info.BytesOut as u32).wrapping_sub(info.BytesInFlight);
             let held = self.handed.load(Ordering::Relaxed).wrapping_sub(sent);
             wz_runtime_coop::session_drive::PeerCounts {
@@ -917,34 +877,42 @@ impl StreamSocket for WindowsTcpSocket {
     }
 }
 
+/// What the system reports of the connection of `socket`; `None` from one before Windows 10 1703, which
+/// answers no such request.
+fn tcp_info(socket: ws::SOCKET) -> Option<ws::TCP_INFO_v0> {
+    let version: u32 = 0;
+    let mut info = ws::TCP_INFO_v0::default();
+    let mut returned: u32 = 0;
+    // SAFETY: the input is a live `DWORD` and the output a live, writable structure, each of the
+    // length passed; no overlapped call.
+    let rc = unsafe {
+        ws::WSAIoctl(
+            socket,
+            ws::SIO_TCP_INFO,
+            (&version as *const u32).cast(),
+            core::mem::size_of::<u32>() as u32,
+            (&mut info as *mut ws::TCP_INFO_v0).cast(),
+            core::mem::size_of::<ws::TCP_INFO_v0>() as u32,
+            &mut returned,
+            core::ptr::null_mut(),
+            None,
+        )
+    };
+    (rc == 0).then_some(info)
+}
+
+/// Whether the connection of `socket` is gone, reset or ended both ways, and not one whose peer ended
+/// its half alone. A system that reports no state is read as saying so: the write that follows tells.
+// Out of line: what a system reports is on no frame of a wait that asks of none.
+#[inline(never)]
+pub(super) fn is_gone(socket: ws::SOCKET) -> bool {
+    tcp_info(socket).is_none_or(|info| info.State == ws::TCPSTATE_CLOSED)
+}
+
 impl WindowsTcpSocket {
     /// The stack was handed `bytes` more.
     fn count_handed(&self, bytes: usize) {
         self.handed.fetch_add(bytes as u32, Ordering::Relaxed);
-    }
-
-    /// What the system reports of the connection; `None` from one before Windows 10 1703, which
-    /// answers no such request.
-    fn tcp_info(&self) -> Option<ws::TCP_INFO_v0> {
-        let version: u32 = 0;
-        let mut info = ws::TCP_INFO_v0::default();
-        let mut returned: u32 = 0;
-        // SAFETY: the input is a live `DWORD` and the output a live, writable structure, each of the
-        // length passed; no overlapped call.
-        let rc = unsafe {
-            ws::WSAIoctl(
-                self.socket,
-                ws::SIO_TCP_INFO,
-                (&version as *const u32).cast(),
-                core::mem::size_of::<u32>() as u32,
-                (&mut info as *mut ws::TCP_INFO_v0).cast(),
-                core::mem::size_of::<ws::TCP_INFO_v0>() as u32,
-                &mut returned,
-                core::ptr::null_mut(),
-                None,
-            )
-        };
-        (rc == 0).then_some(info)
     }
 
     // The socket does not block (it is made so at its connect and its accept), so the read is
@@ -1085,350 +1053,229 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
+        use core::time::Duration;
         use std::io::Read as _;
-        #[cfg(feature = "owner-ports")]
-        use wz_host_test_support::stall::until;
+        use wz_host_test_support::stall::{lasted_at_least, until};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
         /// A bound for a wait whose test says what ends it.
         const HOUR_US: u64 = 3_600_000_000;
 
-        /// A write to a stream the session's waits hold, once its stacks are full, stands for what
-        /// Winsock has no room for; the waits for room end at its completion as the far end reads,
-        /// and every byte arrives in order, with no poll for room on this thread. CONTROL: with no
-        /// reader, a write stands within the bytes the stacks can hold. Turned red by a write that
-        /// leaves nothing standing (`write_posted` answering in the call alone), which never stands,
-        /// or whose waits poll for room.
-        #[test]
-        fn a_write_larger_than_the_send_buffer_completes_whole_with_no_poll() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-            // A whole count of the pattern's period, so the byte at each offset of the stream is
-            // that offset's place in the period, whichever part of the chunk a write starts at.
-            const PERIOD: usize = 251;
-            const CHUNK: usize = PERIOD * 4096;
-            // Declared before the stream, so it outlives any write standing on it.
-            let chunk: std::vec::Vec<u8> = (0..CHUNK).map(|at| (at % PERIOD) as u8).collect();
-            let (near, mut far) = pair();
-            let waits = super::super::WindowsWaits::holding(8);
-            waits.attach(WaitOn::Socket(near.socket));
-            let polls = super::super::writable_polls();
-            // Winsock takes a whole send in the call while its stacks have room: with no reader,
-            // they fill, and the next write stands.
-            let mut taken = 0usize;
-            loop {
-                // SAFETY: the rest of the chunk is handed again until the write standing for it
-                // is taken, nothing else is written meanwhile, and the chunk outlives the stream.
-                match unsafe { near.write_posted(&chunk[taken % CHUNK..]) }.expect("a sound stream")
-                {
-                    Some(n) if n > 0 => taken += n,
-                    Some(_) => panic!("a write to a full stream left nothing standing"),
-                    None => break,
-                }
-                assert!(
-                    taken < 256 << 20,
-                    "CONTROL: the stream took {taken} bytes and no write stood"
-                );
-            }
-            let total = taken + (CHUNK - taken % CHUNK) + 8 * CHUNK;
-            let reader = std::thread::spawn(move || {
-                let mut got = std::vec![0u8; total];
-                far.read_exact(&mut got).expect("the bytes");
-                got.iter()
-                    .enumerate()
-                    .all(|(at, byte)| usize::from(*byte) == at % PERIOD)
-            });
-            while taken < total {
-                // SAFETY: as above; `total` ends at the chunk's end, so each write's part of the
-                // chunk lies within it.
-                match unsafe { near.write_posted(&chunk[taken % CHUNK..]) }.expect("a sound stream")
-                {
-                    Some(n) if n > 0 => taken += n,
-                    _ => {
-                        waits.wait_ready(
-                            &mut [LinkWait::room(WaitOn::Socket(near.socket))],
-                            HOUR_US,
-                        );
-                    }
-                }
-            }
-            assert!(reader.join().expect("the reader"), "every byte, in order");
-            assert_eq!(super::super::writable_polls(), polls, "no poll for room");
+        /// The pattern a stream is filled with: a whole count of its period, so the byte at each
+        /// offset of the stream is that offset's place in the period, whichever part of the chunk a
+        /// write starts at.
+        const PERIOD: usize = 251;
+        const CHUNK: usize = PERIOD * 4096;
+
+        fn pattern() -> std::vec::Vec<u8> {
+            (0..CHUNK).map(|at| (at % PERIOD) as u8).collect()
         }
 
-        /// A wait for room on a stream whose write stands ends at that write's completion and not
-        /// at a look: it sleeps in a dequeue asked for all of its time, and once the far end reads
-        /// it ends with the room, which a look for input alone does not take for input. CONTROL:
-        /// while the far end reads nothing a look finds no room. Turned red by a wait that looks
-        /// for room where a write stands (`WindowsWaits::waited`), whose dequeue is asked for the
-        /// look's time, or by a send's completion marked as input (`Port::mark_taken`).
-        #[test]
-        fn a_wait_for_room_ends_at_the_writes_completion_and_not_at_a_look() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-            let chunk = std::vec![0x3cu8; 1 << 20];
-            let (mut near, mut far) = pair();
-            let waits = super::super::WindowsWaits::holding(8);
-            let on = WaitOn::Socket(near.socket);
-            waits.attach(on);
-            let (sent, at) = stand_a_send(&near, &chunk);
-            let room = |timeout_us| waits.wait_ready(&mut [LinkWait::room(on)], timeout_us);
-            assert_eq!(room(0), 0, "CONTROL: the far end reads nothing: no room");
-            let total = sent + (chunk.len() - at);
-            // The far end is handed back, not closed: its close would end a receive of no bytes
-            // here, which is input.
-            let reader = std::thread::spawn(move || {
-                let mut got = std::vec![0u8; total];
-                far.read_exact(&mut got).expect("the bytes");
-                (got.len(), far)
-            });
-            let before = super::super::completion::dequeues();
-            assert_eq!(room(HOUR_US), 1, "the write's completion is the room");
-            // Half the hour is time enough for the wait to reach its dequeue.
-            let asked = super::super::completion::asked_since(before);
-            assert!(
-                asked.first().is_none_or(|&ms| u64::from(ms) > HOUR_US / 2_000),
-                "the wait slept for the completion and did not look: {asked:?}"
-            );
-            let mut buf = [0u8; 16];
-            assert_eq!(near.try_read(&mut buf), Ok(None), "nothing came");
-            assert_eq!(
-                waits.wait_ready(&mut [LinkWait::input(on)], 0),
-                0,
-                "a completed write is not input"
-            );
-            // SAFETY: the bytes the write stood for, handed again.
-            let taken = unsafe { near.write_posted(&chunk[at..]) };
-            assert_eq!(taken, Ok(Some(chunk.len() - at)), "the write took what it stood for");
-            let (read, _far) = reader.join().expect("the reader");
-            assert_eq!(read, total);
-        }
-
-        /// Write `chunk` round to `near` until a send stands: the bytes taken before it, and where
-        /// in the chunk the bytes it stands for start.
-        fn stand_a_send(near: &WindowsTcpSocket, chunk: &[u8]) -> (usize, usize) {
-            let mut at = 0usize;
-            let mut sent = 0usize;
+        /// Write the pattern to `near`, of which it took `sent` bytes, until its stacks take no more:
+        /// how many it took in all.
+        fn fill(near: &WindowsTcpSocket, chunk: &[u8], mut sent: usize) -> usize {
             loop {
-                // SAFETY: the bytes a send stands for are handed again by the caller's next write,
-                // and `chunk` outlives the stream.
-                match unsafe { near.write_posted(&chunk[at..]) }.expect("a sound stream") {
-                    None => return (sent, at),
-                    Some(n) => {
-                        sent += n;
-                        at = (at + n) % chunk.len();
-                    }
+                let rest = &chunk[sent % CHUNK..];
+                let taken = near.write(rest).expect("a sound stream");
+                sent += taken;
+                if taken < rest.len() {
+                    return sent;
                 }
                 assert!(sent < 256 << 20, "the stream took {sent} bytes and never filled");
             }
         }
 
-        /// Read `total` bytes off `far` on a thread of its own, which hands back what the read
-        /// ended with (the system's code of a failure) and the far end, not closed.
-        fn read_on_a_thread(
-            mut far: TcpStream,
-            total: usize,
-        ) -> std::thread::JoinHandle<(Result<(), Option<i32>>, TcpStream)> {
-            std::thread::spawn(move || {
-                let mut got = std::vec![0u8; total];
-                let read = far.read_exact(&mut got).map_err(|error| error.raw_os_error());
-                (read, far)
-            })
-        }
-
-        /// A send left standing completes whole once the far end reads, whichever thread posted
-        /// it: one that lives on (CONTROL) or one that ended while it stood. The connection
-        /// stands after, with no abort here (`WSAECONNABORTED`) and none at the far end. Turned
-        /// red by a send that the end of the thread that posted it cancels, which completes as
-        /// aborted (`WSA_OPERATION_ABORTED`) and aborts the connection.
-        #[test]
-        fn a_standing_send_outlives_the_thread_that_posted_it() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-            for ended in [false, true] {
-                let chunk = std::vec![0x3cu8; 1 << 20];
-                let (mut near, far) = pair();
-                let waits = super::super::WindowsWaits::holding(8);
-                let on = WaitOn::Socket(near.socket);
-                waits.attach(on);
-                let (sent, at) = if ended {
-                    std::thread::scope(|scope| {
-                        // The join is the thread's end, by which the system has cancelled what
-                        // it cancels of a thread that ends.
-                        scope
-                            .spawn(|| stand_a_send(&near, &chunk))
-                            .join()
-                            .expect("the writer")
-                    })
-                } else {
-                    stand_a_send(&near, &chunk)
-                };
-                let total = sent + (chunk.len() - at);
-                let reader = read_on_a_thread(far, total);
-                assert_eq!(
-                    waits.wait_ready(&mut [LinkWait::room(on)], HOUR_US),
-                    1,
-                    "ended {ended}: the send's completion is the room"
-                );
-                // SAFETY: the bytes the send stood for, handed again.
-                let taken = unsafe { near.write_posted(&chunk[at..]) };
-                assert_eq!(
-                    taken,
-                    Ok(Some(chunk.len() - at)),
-                    "ended {ended}: the send took what it stood for"
-                );
-                let (read, _far) = reader.join().expect("the reader");
-                assert_eq!(read, Ok(()), "ended {ended}: every byte arrived");
-                let mut buf = [0u8; 16];
-                assert_eq!(
-                    near.try_read(&mut buf),
-                    Ok(None),
-                    "ended {ended}: the connection stands"
-                );
-            }
-        }
-
-        /// A send left standing on a live connection and cancelled leaves the connection standing:
-        /// the far end reads what the stack took, the bytes before the send at least, and then what
-        /// is written after the cancel, neither a reset nor the end of the stream before it, and
-        /// nothing fails here. Turned red by a system that aborts the connection when a send is
-        /// cancelled.
-        #[test]
-        fn a_cancelled_standing_send_leaves_the_connection_standing() {
-            use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
-            const SAID: u8 = 0x3c;
-            const AFTER: u8 = 0x7e;
-            let chunk = std::vec![SAID; 1 << 20];
-            let (mut near, mut far) = pair();
-            let waits = super::super::WindowsWaits::holding(8);
-            waits.attach(WaitOn::Socket(near.socket));
-            let (sent, _) = stand_a_send(&near, &chunk);
-            assert!(near.end_posted_write(), "the cancelled send ended in time");
-            let reader = std::thread::spawn(move || {
-                let mut buf = std::vec![0u8; 1 << 16];
-                let mut read = 0usize;
-                // It ends: the byte written after the cancel, a reset or the end of the stream comes.
-                let saw = loop {
-                    match far.read(&mut buf) {
-                        Ok(n) if n > 0 && buf.get(n - 1) == Some(&SAID) => read += n,
-                        Ok(0) => break Ok(None),
-                        Ok(n) => {
-                            read += n - 1;
-                            break Ok(buf.get(n - 1).copied());
-                        }
-                        Err(error) => break Err(error.raw_os_error()),
-                    }
-                };
-                (read, saw, far)
+        /// Write the pattern to `near`, of which it took `sent` bytes, until its stacks take no more and
+        /// `none` answers that no wait is told of room: how many it took in all. The stacks go on
+        /// moving bytes from the near one to the far one for a while after a write found no room, so
+        /// one look may find some again; the far end reads nothing, so they come to an end.
+        #[track_caller]
+        fn filled(
+            near: &WindowsTcpSocket,
+            chunk: &[u8],
+            mut sent: usize,
+            mut none: impl FnMut() -> bool,
+        ) -> usize {
+            until("a full stream, of whose room no wait is told", || {
+                sent = fill(near, chunk, sent);
+                none()
             });
-            near.write_all(&[AFTER])
-                .expect("a write after the cancel, which waits for room");
-            let (read, saw, _far) = reader.join().expect("the reader");
-            assert_eq!(
-                saw,
-                Ok(Some(AFTER)),
-                "neither a reset nor the end of the stream at the far end"
-            );
-            assert!(read >= sent, "the far end read what was taken before the send");
-            let mut buf = [0u8; 16];
-            assert_eq!(near.try_read(&mut buf), Ok(None), "nothing failed here");
+            sent
         }
 
-        /// A stream an owner's set let go of while a send of it stood stays on the owner's port
-        /// until that send ended, which nothing cancels, and is back on its session's port at the
-        /// session's first look after, with no write of the link: every byte arrives and the send
-        /// is taken whole. CONTROL: the set moved it off the session's port, and while the far end
-        /// reads nothing it is not back. Turned red by a let-go that leaves the stream on the
-        /// owner's port for good when the move is refused for the send standing, or by a return
-        /// that waits for the link's next write.
-        #[cfg(feature = "owner-ports")]
-        #[test]
-        fn a_stream_let_go_of_while_its_send_stands_goes_back_to_its_sessions_port() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, ReadySet, WaitOn};
-            let chunk = std::vec![0x3cu8; 1 << 20];
-            let (near, far) = pair();
-            let waits = super::super::WindowsWaits::holding(8);
-            let on = WaitOn::Socket(near.socket);
-            waits.attach(on);
-            let port = waits.port.as_ref().expect("a port");
-            let set = super::super::posted::OwnerSet::made()
-                .expect("this host moves sockets between ports");
-            assert!(set.hold(on, 7, true), "CONTROL: the set holds it");
-            assert!(!port.holds(near.socket), "CONTROL: off the session's port");
-            let (sent, at) = stand_a_send(&near, &chunk);
-            set.let_go(on);
-            waits.wait(&[LinkWait::input(on)], 0);
-            assert!(
-                !port.holds(near.socket),
-                "CONTROL: not back while the send stands"
-            );
-            let reader = read_on_a_thread(far, sent + (chunk.len() - at));
-            // It comes once the send ended, with no write.
-            until("the stream back on its session's port", || {
-                waits.wait(&[LinkWait::input(on)], 0);
-                port.holds(near.socket)
-            });
-            // SAFETY: the bytes the send stood for, handed again.
-            let taken = unsafe { near.write_posted(&chunk[at..]) };
-            assert_eq!(
-                taken,
-                Ok(Some(chunk.len() - at)),
-                "the send was not cancelled"
-            );
-            let (read, _far) = reader.join().expect("the reader");
-            assert_eq!(read, Ok(()), "every byte arrived");
+        /// Read `count` bytes off `far`, of which `read` were read before: whether each is the
+        /// pattern's.
+        fn drained(far: &mut TcpStream, read: usize, count: usize) -> bool {
+            let mut got = std::vec![0u8; count];
+            far.read_exact(&mut got).expect("the bytes");
+            got.iter()
+                .enumerate()
+                .all(|(at, byte)| usize::from(*byte) == (read + at) % PERIOD)
         }
 
-        /// A stream returning to its session's port reads what the far end sent meanwhile, in the
-        /// call, with nothing lost: its session's wait looks at it and its read takes the bytes
-        /// while its send still stands. CONTROL: it is off the session's port with its send
-        /// standing. Turned red by a returning stream that posts its receive on the owner's port,
-        /// which no wait of its session dequeues, so the bytes never reach its read.
-        #[cfg(feature = "owner-ports")]
+        /// A stream whose stacks are full is written on as its far end reads: each wait for room,
+        /// asked for an hour, ends with the room and takes nothing off the session's port, so what
+        /// came for the reader is there after it. CONTROL: a full stream has no room, and the
+        /// reader's input came before the waits. Turned red by a wait for room that dequeues the
+        /// port, or one a stream's room does not end.
         #[test]
-        fn a_returning_stream_reads_what_comes_meanwhile() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, ReadySet, WaitOn};
-            const SAID: &[u8] = b"meanwhile";
-            // Declared before the stream, which may read into it until it goes.
-            let mut buf = [0u8; 64];
-            let chunk = std::vec![0x3cu8; 1 << 20];
+        fn a_full_stream_is_written_on_with_nothing_taken_off_the_port() {
+            let chunk = pattern();
             let (near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             let on = WaitOn::Socket(near.socket);
             waits.attach(on);
-            let port = waits.port.as_ref().expect("a port");
+            let room = |within_us| waits.wait_ready(&mut [LinkWait::room(on)], within_us);
+            // CONTROL: neither a look nor a wait finds room.
+            let mut sent = filled(&near, &chunk, 0, || room(0) == 0 && room(1) == 0);
+            let mut read = 0;
+            let before = super::super::completion::dequeues();
+            for _ in 0..4 {
+                assert!(drained(&mut far, read, sent - read), "every byte, in order");
+                read = sent;
+                assert_eq!(room(HOUR_US), 1, "read, so there is room");
+                sent = fill(&near, &chunk, sent);
+                assert!(sent > read, "the room took more");
+            }
+            assert_eq!(
+                super::super::completion::dequeues(),
+                before,
+                "the port is its reader's"
+            );
+            assert_eq!(
+                waits.wait_ready(&mut [LinkWait::input(on)], HOUR_US),
+                1,
+                "the mark of the association is there for the reader"
+            );
+        }
+
+        /// The reader's wait for its links' input and the room of one it owes is told of the room in
+        /// its dequeue. CONTROL: with no room the wait ends at its time with neither. Turned red by a
+        /// room the port is not told of.
+        #[test]
+        fn the_readers_wait_is_told_of_the_room_of_a_stream_it_owes() {
+            let chunk = pattern();
+            let (mut near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            let on = WaitOn::Socket(near.socket);
+            waits.attach(on);
+            assert_eq!(near.try_read(&mut [0u8; 16]), Ok(None), "nothing came");
+            let wait = |within_us| {
+                let mut both = [LinkWait::input(on), LinkWait::room(on)];
+                let found = waits.wait_ready(&mut both, within_us);
+                (found, both.first() == Some(&LinkWait::room(on)))
+            };
+            // CONTROL: neither input nor room.
+            let sent = filled(&near, &chunk, 0, || wait(1).0 == 0);
+            assert!(drained(&mut far, 0, sent), "every byte, in order");
+            assert_eq!(wait(HOUR_US), (1, true), "the room alone");
+        }
+
+        /// A peer that ends its half of the stream makes no room on it: a wait for room goes on until
+        /// the peer reads. CONTROL: a wait that asks for the peer's end is told of it. Turned red, as a
+        /// hang, by a wait that takes the end of the peer's half for room, whose write takes nothing.
+        #[test]
+        fn a_peers_end_is_no_room() {
+            let chunk = pattern();
+            let (near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            let on = WaitOn::Socket(near.socket);
+            waits.attach(on);
+            far.shutdown(std::net::Shutdown::Write).expect("its half ended");
+            // CONTROL: the end comes to a wait that asks for it, room having been used up first.
+            let mut before = 0;
+            until("the peer's end", || {
+                before = fill(&near, &chunk, before);
+                near.wait_to_write(HOUR_US, false).0 == WriteWake::PeerLeft
+            });
+            let room = |within_us| waits.wait_ready(&mut [LinkWait::room(on)], within_us);
+            let sent = filled(&near, &chunk, before, || room(1) == 0);
+            assert!(drained(&mut far, 0, sent), "every byte, in order");
+            assert_eq!(room(HOUR_US), 1, "read, so there is room");
+        }
+
+        /// A wait for room on a full stream no session's port holds lasts its time though its peer ended
+        /// its half, which a poll tells of at once. CONTROL: once the peer read, it has room. Turned red
+        /// by a wait that ends with that poll, whose writer goes round for as long as the peer reads
+        /// nothing.
+        #[test]
+        fn a_wait_beside_no_port_lasts_past_a_peers_end() {
+            // Long beside what filling the stream takes, so a wait that ends with the poll ends short.
+            const WAIT_US: u64 = 200_000;
+            let chunk = pattern();
+            let (near, mut far) = pair();
+            far.shutdown(std::net::Shutdown::Write).expect("its half ended");
+            let mut sent = 0;
+            // Half of it: the host's clocks may round a wait down, by less than that. The stacks move
+            // bytes on for a while after the stream was full, so a wait that finds room fills again.
+            lasted_at_least(
+                "a wait for no room",
+                Duration::from_micros(WAIT_US / 2),
+                || {
+                    until("a wait that finds no room", || {
+                        sent = fill(&near, &chunk, sent);
+                        (!super::super::wait_for_room(near.socket, WAIT_US)).then_some(())
+                    })
+                },
+            );
+            assert!(drained(&mut far, 0, sent), "every byte, in order");
+            assert!(super::super::wait_for_room(near.socket, HOUR_US), "read, so there is room");
+        }
+
+        /// What a thread wrote before it ended goes out whole: a write that ended in its call is the
+        /// stack's, whatever becomes of the thread. Turned red by a write left standing as an operation of
+        /// the thread's, which the system cancels as the thread ends.
+        #[test]
+        fn what_a_thread_wrote_before_it_ended_goes_out_whole() {
+            let chunk = pattern();
+            let (mut near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            waits.attach(WaitOn::Socket(near.socket));
+            // The join is the thread's end, by which the system has cancelled what it cancels of
+            // a thread that ends.
+            let sent = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| fill(&near, &chunk, 0))
+                    .join()
+                    .expect("the writer")
+            });
+            assert!(drained(&mut far, 0, sent), "every byte, in order");
+            assert_eq!(near.try_read(&mut [0u8; 16]), Ok(None), "the connection stands");
+        }
+
+        /// The room of a stream an owner's set holds is told to the owner's wait and to a send's of its
+        /// session, each on the port the stream is on now, and to the send again once the stream is
+        /// back. CONTROL: full, neither is told. Turned red by a send that waits on its session's
+        /// port alone, by a move that leaves the stream telling the port it left, or, as a hang, by a
+        /// wait that answers a stream its own port does not hold with no look at it.
+        #[cfg(feature = "owner-ports")]
+        #[test]
+        fn a_stream_an_owner_holds_tells_the_owner_and_the_sends_of_its_room() {
+            use wz_runtime_coop::session_drive::ReadySet;
+            const HOUR_MS: u32 = 3_600_000;
+            const KEY: usize = 7;
+            let chunk = pattern();
+            let (mut near, mut far) = pair();
+            let waits = super::super::WindowsWaits::holding(8);
+            let on = WaitOn::Socket(near.socket);
+            waits.attach(on);
             let set = super::super::posted::OwnerSet::made()
                 .expect("this host moves sockets between ports");
-            assert!(set.hold(on, 9, true), "CONTROL: the set holds it");
-            let (sent, at) = stand_a_send(&near, &chunk);
+            assert!(set.hold(on, KEY, true), "the set holds it");
+            assert_eq!(near.try_read(&mut [0u8; 16]), Ok(None), "nothing came");
+            let mut keys = [0usize; 4];
+            let room = |within_us| waits.wait_ready(&mut [LinkWait::room(on)], within_us);
+            // CONTROL: neither the owner nor a send is told.
+            let mut sent = filled(&near, &chunk, 0, || set.wait(&mut keys, 0) == 0 && room(1) == 0);
+            assert!(drained(&mut far, 0, sent), "every byte, in order");
+            assert_eq!(set.wait(&mut keys, HOUR_MS), 1, "the owner is told");
+            assert_eq!(keys.first(), Some(&KEY));
+            assert_eq!(room(HOUR_US), 1, "and a send");
+            let read = sent;
+            sent = fill(&near, &chunk, sent);
             set.let_go(on);
-            assert!(!port.holds(near.socket), "CONTROL: returning");
-            far.write_all(SAID).expect("the far end writes");
-            let mut got = std::vec::Vec::new();
-            until("what the far end said", || {
-                waits.wait(&[LinkWait::input(on)], 0);
-                // SAFETY: `buf` is handed to every read and outlives the stream.
-                match unsafe { near.read_posted_by(wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) } {
-                    Ok(Some(n)) => {
-                        assert_ne!(n, 0, "the stream ended");
-                        got.extend_from_slice(&buf[..n]);
-                    }
-                    Ok(None) => {}
-                    Err(error) => panic!("the read failed: {error:?}"),
-                }
-                got.len() >= SAID.len()
-            });
-            assert_eq!(got, SAID, "what came meanwhile, whole");
-            assert!(
-                !port.holds(near.socket),
-                "read while the send still stood"
-            );
-            let reader = read_on_a_thread(far, sent + (chunk.len() - at));
-            until("the stream back on its session's port", || {
-                waits.wait(&[LinkWait::input(on)], 0);
-                port.holds(near.socket)
-            });
-            // SAFETY: the bytes the send stood for, handed again.
-            let taken = unsafe { near.write_posted(&chunk[at..]) };
-            assert_eq!(taken, Ok(Some(chunk.len() - at)), "the send went whole");
-            let (read, _far) = reader.join().expect("the reader");
-            assert_eq!(read, Ok(()), "every byte arrived");
+            assert!(drained(&mut far, read, sent - read), "every byte, in order");
+            assert_eq!(room(HOUR_US), 1, "and once it is back");
         }
     }
 }

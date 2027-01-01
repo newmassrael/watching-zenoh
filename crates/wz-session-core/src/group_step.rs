@@ -140,6 +140,11 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
+    /// The next beacon, due at `next_join_ms`, may be due sooner for a JOIN that left so
+    /// ([`crate::multicast_dispatch::JOINS_ANSWERED`]).
+    fn beacon_behind(&mut self, next_join_ms: &mut u64) {
+        let _ = next_join_ms;
+    }
     /// How many liveliness subscribers asked the group for the tokens that stand since the last step
     /// ([`MulticastDispatcher::note_history_asked`]), told once.
     fn asked_beside(&mut self) -> u8 {
@@ -1135,6 +1140,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             if to_all && now >= self.beacon_due_ms {
                 self.beacon_due_ms = next_due(0, now, params.join_interval_ms);
             }
+            host.beacon_behind(&mut self.beacon_due_ms);
         }
         match host.asked_beside() {
             0 => {}

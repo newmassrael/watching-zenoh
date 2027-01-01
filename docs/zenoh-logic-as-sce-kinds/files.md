@@ -447,6 +447,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_interest.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/best_matching.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/buffer_turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/traffic_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/warnings.rs` | excluded: test | Test-only file by its name. |
@@ -1007,6 +1008,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/forms.rs` | S9 | |
 | `crates/wz-heap/src/kept.rs` | S9 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
+| `crates/wz-heap/src/lent.rs` | S9 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-heap/src/test_heap.rs` | excluded: test | The allocator of a unit test binary, which counts and refuses allocations a test asks it to; compiled only under `#[cfg(any(test, feature = "test-doors"))]` (`lib.rs`). |
 | `crates/wz-heap/src/tlsf.rs` | S3 | |
@@ -1393,6 +1395,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/windows/mod.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/net.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/posted.rs` | S9 | |
+| `crates/wz-runtime-posix/src/windows/posted/rooms.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/serial.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/ws.rs` | S9 | |
@@ -1685,6 +1688,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/lent_share.rs` | S12 | |
 | `crates/wz-session-core/src/receiver_ledger.rs` | S12 | |
 | `crates/wz-session-core/src/receiver_ledger/said.rs` | S12 | |
+| `crates/wz-session-core/src/send_as.rs` | S2 | |
 | `crates/wz-session-core/src/send_lane.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_hold.rs` | S1 | |

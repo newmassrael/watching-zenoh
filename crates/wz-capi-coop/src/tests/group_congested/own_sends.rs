@@ -98,6 +98,7 @@ fn members(sim: &Sim, pace: KeepAlivePace, linked: bool) -> [EngineHold<MemberEn
         )
         .expect("the member declares the subscriber");
         sim.turns_to_rest();
+        sim.opening_passes(|| sim.turns_to_rest());
     }
     sim.spend_idle_waits();
     [own, mate]

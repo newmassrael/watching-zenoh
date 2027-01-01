@@ -170,13 +170,17 @@ mod wait_parked {
     /// no wake, and takes no memory of its own.
     const RUNG: u32 = 1 << 30;
 
+    /// The bit of the same word that says the close of the links' session began
+    /// ([`Waits::close_began`]).
+    const CLOSES: u32 = 1 << 29;
+
     /// The count of a link's wakes and the threads that sleep until it moves. A wake that finds no
     /// waiter counted raises the count and takes no lock; one that finds a waiter takes the lock
     /// the waiters sleep under, so a waiter between its count and its sleep has gone to sleep
     /// before the notification, and notifies them.
     struct Gate<O: Orders = ()> {
         wakes: AtomicU32,
-        /// The waiters counted, in the bits below [`RUNG`], that bit and [`BESIDE`].
+        /// The waiters counted, in the bits below [`CLOSES`], that bit, [`RUNG`] and [`BESIDE`].
         waiting: AtomicU32,
         lock: Mutex<(), RawLock>,
         changed: Condvar<RawLock>,
@@ -205,7 +209,7 @@ mod wait_parked {
         fn wake(&self) -> u32 {
             self.wakes.fetch_add(1, O::COUNT);
             let waiting = self.waiting.load(O::LOOK);
-            if waiting & !(BESIDE | RUNG) != 0 {
+            if waiting & !(BESIDE | RUNG | CLOSES) != 0 {
                 drop(self.lock.lock());
                 self.changed.notify_all();
             }
@@ -252,6 +256,17 @@ mod wait_parked {
             // What a wake that reads the mark wakes is read under the lock of the wake beside,
             // which the naming took and let go of before it: the mark orders nothing of its own.
             self.waiting.fetch_or(BESIDE, Ordering::Relaxed);
+        }
+
+        /// Mark the close of the links' session begun.
+        fn close_began(&self) {
+            // Read by the waits of the thread that closes alone: it orders nothing of another's.
+            self.waiting.fetch_or(CLOSES, Ordering::Relaxed);
+        }
+
+        /// Whether it was ([`Self::close_began`]).
+        fn closes(&self) -> bool {
+            self.waiting.load(Ordering::Relaxed) & CLOSES != 0
         }
 
         /// Mark the bell rung, for the wake that follows: a waiter that finds the wake counted finds
@@ -402,17 +417,30 @@ mod wait_parked {
     /// with `std` or without. A session has one source of time, so a due on a clock the program
     /// moves never reads the host's. A look is no due: its waiter bounds it because nothing
     /// announces what it looks for, so it ends on the host's clock however long the program leaves
-    /// its own where it stands.
+    /// its own where it stands. Nor is one of a session that closes ([`Waits::close_began`]): the
+    /// program moves its clock no more until the close it waits in returns, so the wait ends on
+    /// whichever of the two clocks passes its bound first.
     struct Deadline {
         clock: Option<super::LinkClock>,
         at_ns: u64,
+        /// When it ends on the host's clock as well, of a wait on the session's in its close.
+        host_at_ns: Option<u64>,
     }
 
     impl Deadline {
-        fn after_ms(clock: Option<super::LinkClock>, timeout_ms: u64) -> Self {
+        /// The end of a wait of `timeout_ms` begun now, of a session whose close began where
+        /// `closes`.
+        fn after_ms(clock: Option<super::LinkClock>, timeout_ms: u64, closes: bool) -> Self {
             let clock = clock.filter(|_| timeout_ms > LOOK_MS);
-            let at_ns = Self::now_ns(clock).saturating_add(timeout_ms.saturating_mul(1_000_000));
-            Self { clock, at_ns }
+            let bound_ns = timeout_ms.saturating_mul(1_000_000);
+            let at_ns = Self::now_ns(clock).saturating_add(bound_ns);
+            let host_at_ns = (clock.is_some() && closes)
+                .then(|| wz_host_sync::monotonic_ns().saturating_add(bound_ns));
+            Self {
+                clock,
+                at_ns,
+                host_at_ns,
+            }
         }
 
         fn now_ns(clock: Option<super::LinkClock>) -> u64 {
@@ -425,14 +453,21 @@ mod wait_parked {
         /// left, a deadline past what the clock counts leaving the longest wait it counts; on the
         /// session's, no bound of the host's (`Some(None)`), since each move of that clock wakes
         /// the wait through the session's watch of it, which wakes the links' wake, and it reads
-        /// the clock again.
+        /// the clock again. In the session's close the host's time left bounds that one too.
         fn left(&self) -> Option<Option<Duration>> {
             let now = Self::now_ns(self.clock);
-            (now < self.at_ns).then(|| {
-                self.clock
-                    .is_none()
-                    .then(|| Duration::from_nanos(self.at_ns.saturating_sub(now)))
-            })
+            if now >= self.at_ns {
+                return None;
+            }
+            let host_left = |at_ns: u64, now: u64| match at_ns.saturating_sub(now) {
+                0 => None,
+                left => Some(Some(Duration::from_nanos(left))),
+            };
+            match (self.clock, self.host_at_ns) {
+                (None, _) => host_left(self.at_ns, now),
+                (Some(_), None) => Some(None),
+                (Some(_), Some(at_ns)) => host_left(at_ns, wz_host_sync::monotonic_ns()),
+            }
         }
     }
 
@@ -516,6 +551,28 @@ mod wait_parked {
         /// through the session's watch of it.
         pub(super) fn count_on(&mut self, clock: super::LinkClock) {
             self.clock = Some(clock);
+        }
+
+        /// The session's close began: each bounded wait made from now on over this wake ends on the
+        /// host's clock as well as on the session's ([`Deadline`]). Nothing where no wait counts on
+        /// the session's.
+        pub(super) fn close_began(&self) {
+            if self.clock.is_none() {
+                return;
+            }
+            if let Some((_, wake)) = self.lent() {
+                wake.gate.close_began();
+            }
+        }
+
+        /// Whether a wait of `timeout_ms` made now ends on the host's clock.
+        #[cfg(test)]
+        pub(super) fn ends_by_the_host(&self, timeout_ms: u64) -> bool {
+            let closes = self.lent().is_some_and(|(_, wake)| wake.gate.closes());
+            matches!(
+                Deadline::after_ms(self.clock, timeout_ms, closes).left(),
+                Some(Some(_))
+            )
         }
     }
 
@@ -644,7 +701,7 @@ mod wait_parked {
                 let _ = look.pending(None);
                 return;
             }
-            let deadline = Deadline::after_ms(self.clock, timeout_ms);
+            let deadline = Deadline::after_ms(self.clock, timeout_ms, wake.gate.closes());
             loop {
                 // The wakes counted before the look, so a wake between its answer and the wait
                 // ends the wait at once.
@@ -972,6 +1029,9 @@ mod wait_turns {
 
         /// Nothing chained, so nothing to lower.
         pub(super) fn beside_waited(&self) {}
+
+        /// An image's waits end by their turns, on no clock.
+        pub(super) fn close_began(&self) {}
 
         /// Look while what `look` looks for is pending, for a bounded number of turns whatever the
         /// clock: an image's loop comes back, and an open's own deadline on the session's clock is
@@ -1796,6 +1856,10 @@ impl LinkWaits for AppWaits {
 
     fn beside_waited(&self) {
         self.wake.beside_waited();
+    }
+
+    fn close_began(&self) {
+        self.wake.close_began();
     }
 
     // Asked as a wait is (`LinkWaits::wait`): each link asked that has nothing keeps the
@@ -3740,7 +3804,7 @@ mod tests {
                 };
                 match end {
                     StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
-                    StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                    StreamEnd::Failed(cause) => transport.closed(handle, Some(cause)).unwrap(),
                     // The send the program answers is the reach that meets the end first.
                     StreamEnd::Send(answer) => {
                         *script.answers.lock().unwrap() = vec![answer];
@@ -3790,7 +3854,7 @@ mod tests {
             let handle = stream.held.handle;
             match end {
                 StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
-                StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                StreamEnd::Failed(cause) => transport.closed(handle, Some(cause)).unwrap(),
                 StreamEnd::Send(answer) => {
                     *script.answers.lock().unwrap() = vec![answer];
                     let _ = told_by_write(&stream);
@@ -5228,6 +5292,39 @@ mod tests {
             WAKES + 1,
             "every wake was looked at, and only what came ended the wait"
         );
+    }
+
+    /// A bounded wait on links counted on the session's clock ends on the host's as well once the
+    /// session's close began, whose program moves that clock no more until the close returns, and on
+    /// the session's still where that one passes first. The CONTROLs are the same wait before the
+    /// close, which the host's time does not end, and a look, which it ends then too. Turned red by a
+    /// close that leaves the waits' clock alone (`Deadline::after_ms`), or by one that takes it away
+    /// (`Deadline::left`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_wait_of_a_session_that_closes_ends_on_the_hosts_clock_as_well() {
+        const BOUND_MS: u64 = 60_000;
+        // The looks after which a wait still going has missed its bound.
+        const STALL: usize = 64;
+        let until = Until::new();
+        let mut waits = wait::Waits::heap();
+        waits.count_on(until.clock());
+        let _watch = until.watched_by(waits.stack_waker().expect("the stack's waker"));
+        assert!(waits.ends_by_the_host(1), "CONTROL: a look");
+        assert!(!waits.ends_by_the_host(BOUND_MS), "CONTROL: no close yet");
+        waits.close_began();
+        assert!(waits.ends_by_the_host(BOUND_MS), "the clock stands");
+        let mut looks = 0;
+        waits.wait_while(BOUND_MS, &mut |_: Option<&core::task::Waker>| {
+            looks += 1;
+            if looks == 1 {
+                until.move_to((BOUND_MS + 1).saturating_mul(1_000_000));
+            } else {
+                until.wake_moves();
+            }
+            looks < STALL
+        });
+        assert_eq!(looks, 1, "the session's clock passed the bound");
     }
 
     /// Every bounded open of one session's links, its dials of either kind and its listens, made

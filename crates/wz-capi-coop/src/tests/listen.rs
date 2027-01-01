@@ -41,6 +41,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::buffer_turns::{passed_over, passes_of_three_faces, Backlog};
 #[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
 use super::ended_look::hold_the_ended_look;
 use super::get::remote_get;
@@ -3917,111 +3918,6 @@ fn links_that_never_run_dry_hold_no_connection_off_their_port() {
     });
 }
 
-/// What each pass of the reads of a listener with three client faces hands out, in the order it hands
-/// it: the client of each run of puts, a run a step of the client's face. The listener shares
-/// `pool` receive buffers among its faces where the build lends its links their buffers
-/// (`LINKS_SHARE_POOLS`). Each client writes [`TURN_PUTS`] puts before the listener reads, more
-/// than one step of its face takes, so every face holds input until its last put is read; the
-/// listener is read on the test's thread. Each client's puts are checked handed once, in order.
-fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
-    const CLIENTS: u8 = 3;
-    // The client and the put's place in its order, and nothing more: each put is a batch small
-    // enough that a receive buffer read to its end holds more of them than one run of a face's
-    // walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends at its bound
-    // with the rest of its buffer held, and the face keeps that buffer into the next read.
-    const PAYLOAD: usize = 2;
-    let sim = Sim::new(seed);
-    let (listener, endpoint) = world_reader(&sim, |config| {
-        config.max_faces = usize::from(CLIENTS);
-        config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
-    });
-    // Each put with the pass that handed it, which a read of what is there makes several of.
-    type Handed = Vec<(usize, Vec<u8>)>;
-    let heard: Arc<wz_host_sync::Mutex<Handed>> = Arc::default();
-    let (into, hears) = (heard.clone(), EngineHold::downgrade(&listener));
-    listener
-        .declare_entity_on_wire(
-            "demo/f/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let listener = hears.upgrade().expect("the listener stands");
-                    let pass = listener.takes.passes_ended.load(Ordering::SeqCst);
-                    into.lock().push((pass, sample.payload.to_vec()));
-                }),
-            ),
-        )
-        .expect("the listener declares the subscriber");
-    let clients: Vec<HandedSession> = (0..CLIENTS)
-        .map(|at| {
-            arrived(&sim, &listener, usize::from(at) + 1, || {
-                world_client(&sim, &endpoint, 3 + at, 0xc1 + at)
-            })
-        })
-        .collect();
-    for seq in 0..TURN_PUTS {
-        for (at, client) in (0u8..).zip(&clients) {
-            let mut payload = vec![b'.'; PAYLOAD];
-            payload[0] = at;
-            payload[1] = seq;
-            put(client, "demo/f/x", &payload);
-        }
-    }
-    let all = usize::from(TURN_PUTS) * usize::from(CLIENTS);
-    let mut reads = 0;
-    while heard.lock().len() < all {
-        let so_far = heard.lock().len();
-        assert!(
-            reads < all,
-            "every put within as many reads as puts (pool {pool}, seed {seed:#x}): {so_far}"
-        );
-        let _ = SessionDrive::read(&*listener, false);
-        reads += 1;
-    }
-    let heard = heard.lock();
-    // From the first pass that handed a put to the last, one that handed none among them.
-    let (first, last) = (heard[0].0, heard[all - 1].0);
-    let passes: Vec<Vec<u8>> = (first..=last)
-        .map(|pass| {
-            let of_it = heard.iter().filter(|(at, _)| *at == pass);
-            let mut runs: Vec<u8> = of_it.map(|(_, payload)| payload[0]).collect();
-            runs.dedup();
-            runs
-        })
-        .collect();
-    let heard: Vec<&Vec<u8>> = heard.iter().map(|(_, payload)| payload).collect();
-    for at in 0..CLIENTS {
-        let seqs: Vec<u8> = heard
-            .iter()
-            .filter(|payload| payload[0] == at)
-            .map(|payload| payload[1])
-            .collect();
-        assert_eq!(
-            seqs,
-            (0..TURN_PUTS).collect::<Vec<u8>>(),
-            "client {at}'s puts each handed once, in order (pool {pool}, seed {seed:#x})"
-        );
-    }
-    passes
-}
-
-/// The puts each client of [`passes_of_three_faces`] writes.
-const TURN_PUTS: u8 = 48;
-
-/// The passes, of those [`passes_of_three_faces`] recorded, in which client `at` still had puts
-/// waiting when the pass began and was handed none.
-fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
-    let last = passes
-        .iter()
-        .rposition(|runs| runs.contains(&at))
-        .unwrap_or_default();
-    (0..last)
-        .filter(|&pass| !passes[pass].contains(&at))
-        .collect()
-}
-
 /// A listener's read steps each face whose link holds input in its turn, whatever the others hold:
 /// with a receive buffer for each face, every pass of a read steps every face that holds input, once, so
 /// no client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
@@ -4038,8 +3934,17 @@ fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// `SEEDS`.
 #[test]
 fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
+    // Each put a batch small enough that a receive buffer read to its end holds more of them than one
+    // run of a face's walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends
+    // at its bound with the rest of its buffer held, and the face keeps that buffer into the next
+    // read. A callback takes no time.
+    const SMALL: Backlog = Backlog {
+        payload: 2,
+        batch: None,
+        cost_ms: 0,
+    };
     each_seed(|seed| {
-        let own = passes_of_three_faces(seed, 3);
+        let own = passes_of_three_faces(seed, 3, SMALL);
         for at in 0..3 {
             assert!(
                 own.iter().filter(|runs| runs.contains(&at)).count() > 1,
@@ -4062,7 +3967,7 @@ fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
                 "pass {pass} stepped a face twice: {own:?} (seed {seed:#x})"
             );
         }
-        let pooled = passes_of_three_faces(seed, 2);
+        let pooled = passes_of_three_faces(seed, 2, SMALL);
         let mut contended = false;
         for at in 0..3 {
             let over = passed_over(&pooled, at);
@@ -4335,7 +4240,13 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 /// No wait of a droppable put for its turn on a held place: it finds one held and is dropped there.
 #[cfg(all(
     feature = "push",
-    all(debug_assertions, feature = "std", wz_face_places)
+    all(debug_assertions, feature = "std", wz_face_places),
+    any(
+        not(wz_lays_puts),
+        feature = "link-facts",
+        feature = "admission-retry",
+        all(feature = "shared-key-ids", not(feature = "host-sys"))
+    )
 ))]
 fn no_wait_for_a_turn(config: &mut crate::tests::Stated) {
     config.tx_queue.wait_before_drop_us = 0;

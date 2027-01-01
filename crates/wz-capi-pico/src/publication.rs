@@ -4935,16 +4935,12 @@ mod sessions {
                     );
                 }
                 #[cfg(feature = "publication-reached-targets")]
-                silence.refused(
-                    "zext_put, a way to a set not named",
-                    ZEXT_ERR_UNSUPPORTED,
-                    || {
-                        put_stated(&zext_put_options_t {
-                            targets_mode: 7,
-                            ..zext_put_options_t::default()
-                        })
-                    },
-                );
+                silence.refused("zext_put, a way to a set not named", Z_EINVAL, || {
+                    put_stated(&zext_put_options_t {
+                        targets_mode: 7,
+                        ..zext_put_options_t::default()
+                    })
+                });
                 #[cfg(feature = "publication-fallback")]
                 silence.refused(
                     "zext_put, a fallback with no destination",

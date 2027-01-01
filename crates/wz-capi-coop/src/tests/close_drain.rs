@@ -156,9 +156,12 @@ fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
 
 /// A session closed from inside a callback of its read leaves its peers to that read, which reads
 /// one that speaks without pause for the whole linger of the session's clock too. The CONTROL is the
-/// call that closed it. Turned red by a read that lets a closed link go with its peer unread, whose
+/// call that closed it. What the close left is not known in that call, and is once the read returned.
+/// Turned red by a read that lets a closed link go with its peer unread, whose
 /// drop counts each wait as what it asked for (`Session::read_ends`): it lets go in a tenth of the
-/// linger.
+/// linger; and by a report that takes a link not let go of for none (`Session::close_report`), or counts
+/// the subscriber let go of before its link as a message the peer was owed
+/// (`Session::count_untold_links`).
 #[test]
 fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
     use std::sync::{Arc, Mutex};
@@ -184,6 +187,8 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
                     at.lock().unwrap().push(now.now_us());
                     let engine = session.upgrade().expect("the session calling back");
                     SessionDrive::close(&*engine);
+                    #[cfg(feature = "link-facts")]
+                    assert_eq!(engine.close_report(), crate::CloseReport::Pending);
                 }),
             ),
         )
@@ -205,6 +210,11 @@ fn a_read_whose_callback_closed_the_session_reads_its_peer_for_the_linger() {
     let closed_at = closed_at.lock().unwrap().clone();
     assert_eq!(closed_at.len(), 1, "CONTROL: closed there");
     assert_eq!(clock.now_us() - closed_at[0], LINGER_US);
+    #[cfg(feature = "link-facts")]
+    assert_eq!(
+        engine.close_report(),
+        crate::CloseReport::Over(Default::default())
+    );
 }
 
 /// A close whose stream never has room again ends within the link's linger, told or not: the close waits for a slow peer and not for one that
@@ -306,6 +316,48 @@ fn a_get_is_let_go_of_before_the_close_waits_for_its_links_room() {
             Some(before_us),
             "seed {seed:#x}: the get went before that wait"
         );
+    });
+}
+
+/// A get's callback that closes the session as the close lets go of it: both closes return, the
+/// callback goes once, and the peer is told the session's end. Turned red by a close that waits for
+/// the drop it is made in, or whose nested close ends nothing and leaves the outer one nothing to do.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_from_a_gets_drop_in_the_close_ends_the_session_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Closes the session as the get's callback is let go of.
+    struct Closes(EngineHold<IpEngine>, Arc<AtomicUsize>);
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            SessionDrive::close(&*self.0);
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, true, WhatAmI::Client);
+        let dropped = Arc::<AtomicUsize>::default();
+        let held = Closes(engine.clone(), Arc::clone(&dropped));
+        let opts = super::get::remote_get();
+        let issued = engine.issue_get(
+            &GetOrder::plain("demo/ask", &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(1), "CONTROL: seed {seed:#x}");
+        SessionDrive::close(&*engine);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "seed {seed:#x}: once");
+        assert!(SessionDrive::is_closed(&*engine), "seed {seed:#x}");
+        sim.turns_to_rest();
+        assert!(router.ended(), "seed {seed:#x}: the peer was told");
     });
 }
 

@@ -30,7 +30,7 @@ use super::group_said::subscribe;
 use super::group_stack::{
     member_config, open_member, profile, source, Engine, Network, Turns, WorldMember, GROUP,
 };
-use super::sim::each_seed;
+use super::sim::{each_seed, OPENING_MS};
 use super::DoorPut;
 use crate::tests::{app_links, AppLinks};
 #[cfg(any(
@@ -75,6 +75,8 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
             let engine = turns
                 .open_under(&network, member, config, policy)
                 .expect("the member joins");
+            turns.for_ms(OPENING_MS);
+            assert_eq!(network.beacons_of(member), OPENING_JOINS, "CONTROL");
             Some((network, engine))
         };
         let keep_alives = |network: &Network, member: u8| {
@@ -91,13 +93,14 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
         let pico = quiet(1, GroupJoinRule::Pico);
         let zenoh = quiet(2, GroupJoinRule::Zenoh);
         if let Some((pico_network, _)) = &pico {
+            let before = keep_alives(pico_network, 1);
             turns.until("two KeepAlives of the quiet pico group", || {
-                keep_alives(pico_network, 1) >= 2
+                keep_alives(pico_network, 1) >= before + 2
             });
             assert_eq!(
                 pico_network.beacons_of(1),
-                1,
-                "CONTROL: the first JOIN alone"
+                OPENING_JOINS,
+                "CONTROL: the JOINs of the open alone"
             );
         }
         if let Some((zenoh_network, _)) = &zenoh {
@@ -110,8 +113,8 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
             );
             assert_eq!(
                 zenoh_network.beacons_of(2),
-                1,
-                "CONTROL: the first JOIN alone"
+                OPENING_JOINS,
+                "CONTROL: the JOINs of the open alone"
             );
         }
         assert!(
@@ -385,9 +388,12 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
     });
 }
 
+/// The JOINs a session says as it opens: the first, and those close behind it.
+const OPENING_JOINS: usize = 1 + wz_session_core::multicast_dispatch::JOINS_BEGUN as usize;
+
 /// A JOIN asked of the session between two beacons is sent at once, and the cadence goes on from
-/// it: a member whose beacon is due every minute sends its first at the open, none more while
-/// nothing asks, and a second when the session is asked for one. A session that closed asks no
+/// it: a member whose beacon is due every minute sends those of its opening, none more while
+/// nothing asks, and one when the session is asked for it. A session that closed asks no
 /// group. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
@@ -398,9 +404,14 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
         let member = turns.open(&network, 1, config).expect("the member joins");
-        turns.until("the beacon of the open", || network.beacons_of(1) == 1);
+        turns.for_ms(OPENING_MS);
+        assert_eq!(network.beacons_of(1), OPENING_JOINS);
         turns.for_ms(300);
-        assert_eq!(network.beacons_of(1), 1, "no beacon is due within a minute");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS,
+            "no beacon is due within a minute"
+        );
 
         assert_eq!(
             member.send_join_on_groups(),
@@ -410,11 +421,15 @@ fn a_join_asked_between_two_beacons_is_sent_at_once() {
         turns.turn();
         assert_eq!(
             network.beacons_of(1),
-            2,
+            OPENING_JOINS + 1,
             "the JOIN asked for left at the next step"
         );
         turns.for_ms(300);
-        assert_eq!(network.beacons_of(1), 2, "and the cadence runs from it");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS + 1,
+            "and the cadence runs from it"
+        );
 
         SessionDrive::close(&*member);
         assert_eq!(
@@ -2455,13 +2470,18 @@ fn closes_of(network: &Network, member: u8) -> usize {
         .count()
 }
 
-/// A member whose beacon falls due no more while a test runs, so no step of its own owes a send.
+/// A member whose beacon falls due no more while a test runs, the JOINs of its opening said, so no step
+/// of its own owes a send.
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
     config.groups[0].profile.join_interval_ms = 60_000;
-    open_member(network, 1, config).expect("the member joins")
+    let member = open_member(network, 1, config).expect("the member joins");
+    while network.beacons_of(1) < OPENING_JOINS {
+        SessionDrive::read(&*member, false).expect("the session reads");
+    }
+    member
 }
 
 /// A close that comes while the program's read is in a step of the group, which began before the
@@ -2940,8 +2960,9 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 
 /// A put laid for a group whose place another thread holds, and whose join ends before that thread lets go,
 /// is counted lost once and heard by nobody, on the join made after it neither. The CONTROL is the put
-/// answered as sent. Turned red by a join let go of with what is laid for it uncounted (`let_go_laid`), or
-/// by one whose puts the next join sends (`GroupTx::send_laid`).
+/// answered as sent. The log's line of what never left counts the put's bytes with it. Turned red by a join
+/// let go of with what is laid for it uncounted (`let_go_laid`), by one that counts its messages and no byte
+/// of them (`retire_laid`), or by one whose puts the next join sends (`GroupTx::send_laid`).
 #[cfg(all(
     wz_lays_on_groups,
     not(wz_put_marks),
@@ -2952,8 +2973,11 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
 ))]
 #[test]
 fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
+    use super::warnings;
     use wz_session_core::qos::CongestionControl;
 
+    warnings::keep();
+    drop(warnings::take_of_links());
     let network = Arc::new(Network::default());
     let member = quiet_member(&network);
     let engine: &Engine = &member;
@@ -2975,8 +2999,22 @@ fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
             })
             .expect("the group's row holds its send part");
     });
-    SessionDrive::start_read_task(engine).expect("the read task starts");
-    until("the group to be joined again", || network.joins_of(1) == 2);
+    // Stepped here, as the log's line is kept for the thread that says it.
+    until("the group to be joined again", || {
+        let _ = SessionDrive::step_once(engine, 0);
+        network.joins_of(1) == 2
+    });
+    let told = warnings::take_of_links();
+    let never_left = told.iter().find_map(|line| {
+        let (bytes, _) = line
+            .strip_prefix("1 messages of ")?
+            .split_once(" bytes, ")?;
+        bytes.parse::<usize>().ok()
+    });
+    assert!(
+        never_left.is_some_and(|bytes| bytes > b"laid-for-the-join".len()),
+        "{told:?}"
+    );
     put(engine, "demo/group/after", b"for-the-next-join");
     let heard = |payload: &[u8]| {
         let sent = network.datagrams.lock().unwrap();
@@ -3231,10 +3269,16 @@ fn a_groups_beacon_states_the_terms_of_its_profile_and_keeps_its_interval() {
         stated.req_id_res = 0x01;
         stated.batch_size = 1_024;
         let member = turns.open(&network, 1, config).expect("the member joins");
-        turns.for_ms(450);
-        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's beacon alone");
+        // The last of those close behind the first comes an interval behind the one before it, at
+        // 1,250 ms: no two are further apart than the group's own.
+        turns.for_ms(1_700);
+        assert_eq!(network.beacons_of(1), OPENING_JOINS, "CONTROL: the open's");
         turns.for_ms(100);
-        assert_eq!(network.beacons_of(1), 2, "one more past the interval");
+        assert_eq!(
+            network.beacons_of(1),
+            OPENING_JOINS + 1,
+            "one more past the interval"
+        );
         for (_, datagram) in network.datagrams.lock().unwrap().iter() {
             let Some(join) = decode_join(datagram) else {
                 continue;
@@ -5622,6 +5666,8 @@ mod asked {
                 config
             });
             members_know_each_other(&turns, &first, &second);
+            // No JOIN of the opening falls due while the place is held.
+            turns.for_ms(super::OPENING_MS);
 
             let (held, released) = (Parker::new(), Parker::new());
             let waited_out = core::sync::atomic::AtomicBool::new(false);
@@ -9475,7 +9521,8 @@ mod mapped {
 
     use super::{
         each_seed, member_config, members_know_each_other, open_member, subscribe, world_put,
-        Engine, EngineHold, Network, OpenError, Turns, WorldMember, GROUP,
+        Engine, EngineHold, Network, OpenError, Turns, WorldMember, GROUP, OPENING_JOINS,
+        OPENING_MS,
     };
 
     /// A member of the group, told the session's keyexprs.
@@ -10090,11 +10137,12 @@ mod mapped {
                     .iter()
                     .all(|member| member.group_member_zids().len() == 3)
             });
-            turns.for_ms(200);
+            turns.for_ms(OPENING_MS);
             let sent = || [1, 2, 3, 4].map(|member| network.beacons_of(member));
             let at_rest = sent();
-            // Its own, one for each of the three it meets, and one for each that joins behind it.
-            let most = [7, 6, 5, 4];
+            // Those of its opening, one for each of the three it meets, and one for each that joins
+            // behind it.
+            let most = [6, 5, 4, 3].map(|met| OPENING_JOINS + met);
             assert!(
                 at_rest.iter().zip(most).all(|(sent, most)| *sent <= most),
                 "{at_rest:?}"
@@ -14229,7 +14277,7 @@ mod member_interest {
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core::transport_profile::owned::InterestOwned;
 
-    use super::{member_config, open_member, subscribe, Engine, Network, GROUP};
+    use super::{member_config, open_member, subscribe, Engine, Network, Turns, GROUP, OPENING_MS};
     use crate::tests::group_said::{
         ask, declarations, read_until, said, subscribers_on, Said, ASKING,
     };
@@ -14469,6 +14517,7 @@ mod member_interest {
     #[test]
     fn an_interest_has_a_join_pushed_for_a_node_that_heard_none_alone() {
         const INTEREST: u64 = 9;
+        let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.groups[0].declarations = GroupDeclarations::Entities;
@@ -14476,22 +14525,21 @@ mod member_interest {
         // the member that answers it none.
         config.groups[0].profile.join_interval_ms = 600_000;
         config.groups[0].profile.lease_ms = 2_400_000;
-        let session = open_member(&network, 1, config).expect("the member joins");
+        let session = turns.open(&network, 1, config).expect("the member joins");
         let _asked = subscribe(&session, "demo/answer/a");
+        turns.for_ms(OPENING_MS);
         let joins = |since: usize| {
             let sent = network.datagrams.lock().unwrap();
             let joins = |(_, datagram): &&(u8, Vec<u8>)| crate::tests::is_beacon(datagram);
             sent[since..].iter().filter(joins).count()
         };
-        let reads = || {
-            for _ in 0..8 {
-                SessionDrive::read(&*session, false).expect("the session reads");
-            }
-        };
+        let reads = || turns.for_ms(40);
         let since = network.datagrams.lock().unwrap().len();
         hand_in(&network, 1, ASKING, &beacon(ASKING));
         reads();
         assert_eq!(joins(since), 1, "CONTROL: the JOIN of the meeting");
+        // Those close behind it are said for no Interest.
+        turns.for_ms(OPENING_MS);
         let since = network.datagrams.lock().unwrap().len();
         let asks = || {
             let future = build_interest_exact(

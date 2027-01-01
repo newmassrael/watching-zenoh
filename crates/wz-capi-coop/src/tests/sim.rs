@@ -146,6 +146,11 @@ use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 pub(super) const STAND_IN_AT: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 7447);
 
+/// A second router's place, beside [`STAND_IN_AT`].
+#[cfg(all(wz_beats_wait, wz_face_places, feature = "listen", feature = "push"))]
+pub(super) const BESIDE_STAND_IN_AT: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 7447);
+
 /// The host the session under test opens its links on.
 pub(super) const SESSION_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
 
@@ -396,6 +401,11 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 /// or a wait of the world spends its bound.
 #[derive(Clone, Default)]
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
+
+/// Past the last of the JOINs a session of a group says close together: 1,550 ms behind the first it
+/// says, and 1,400 ms behind one that answers a member met.
+#[cfg(feature = "group")]
+pub(super) const OPENING_MS: u64 = 1_600;
 
 impl SetClock {
     /// What the clock reads, asked by the world of its own: it moves nothing (`Self::move_as_read`), as
@@ -3520,6 +3530,19 @@ impl LinkWaits for SimWaits {
         uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    fn close_began(&self) {
+        WORLD.with(|world| world.close_told.set(Some(world.waits.borrow().len())));
+    }
+
     fn waits_for_room(&self, on: WaitOn) -> bool {
         let _ = on;
         !self.net.state().room_waits_at_once
@@ -5294,6 +5317,17 @@ struct World {
     #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
     responders: RefCell<Vec<Weak<ResponderInner>>>,
     waits: RefCell<Vec<AskedWait>>,
+    /// How many of them were asked as the session's close told its waits it began.
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    close_told: Cell<Option<usize>>,
     quiet: Cell<u32>,
     /// The draws of the schedule the seed gives the world's turns.
     draws: Cell<u64>,
@@ -5870,6 +5904,16 @@ impl Sim {
             #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
             world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
+            #[cfg(all(
+                feature = "listen",
+                feature = "liveliness",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                wz_window_waits,
+                not(wz_told_at_once)
+            ))]
+            world.close_told.set(None);
             world.quiet.set(0);
             world.draws.set(seed ^ SCHEDULE_STREAM);
             world.turn_in.set(0);
@@ -9148,6 +9192,15 @@ impl Sim {
         WORLD.with(World::moved);
     }
 
+    /// Let [`OPENING_MS`] pass, a `step` of the sessions each ten milliseconds.
+    #[cfg(feature = "group")]
+    pub(super) fn opening_passes(&self, mut step: impl FnMut()) {
+        for _ in 0..OPENING_MS / 10 {
+            self.advance_ms(10);
+            step();
+        }
+    }
+
     /// Move the clock on by `us`: for a bound finer than a millisecond.
     #[cfg(any(
         feature = "paced-window",
@@ -9408,6 +9461,21 @@ impl Sim {
     /// inputs it named: what a test of what one wait covers reads.
     pub(super) fn take_asked_waits(&self) -> Vec<AskedWait> {
         WORLD.with(|world| core::mem::take(&mut *world.waits.borrow_mut()))
+    }
+
+    /// How many waits the session asked since the last take as its close told them it began
+    /// (`LinkWaits::close_began`); `None` where none did.
+    #[cfg(all(
+        feature = "listen",
+        feature = "liveliness",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_window_waits,
+        not(wz_told_at_once)
+    ))]
+    pub(super) fn close_told_after(&self) -> Option<usize> {
+        WORLD.with(|world| world.close_told.get())
     }
 
     /// Whether from here on each step the test or the world makes of a session is a read of the session's own
