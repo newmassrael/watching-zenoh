@@ -30652,6 +30652,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "read-team")]
             team,
         });
+        // Every thread of the run is made and none has read: what the first read brings finds the
+        // dispatch tasks' lanes taking samples in, however late the host runs their threads.
+        #[cfg(feature = "link-dispatch")]
+        self.open_dispatch_lanes();
         #[cfg(feature = "read-team")]
         self.tell_start(StartState::Stands);
         Ok(())

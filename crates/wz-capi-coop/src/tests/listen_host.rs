@@ -5514,6 +5514,8 @@ const PAST_LANE: u32 = 25;
 
 /// What a path's read brings before the thread of its dispatch task runs waits in the task's lane, up
 /// to its bound: the callbacks run on that thread once it begins, in order, and none on the read's.
+/// Turned red by a lane that takes samples in from its body's begin alone
+/// (`Session::open_dispatch_lanes`).
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
 fn a_dispatch_task_that_begins_late_is_handed_what_its_path_read_before() {

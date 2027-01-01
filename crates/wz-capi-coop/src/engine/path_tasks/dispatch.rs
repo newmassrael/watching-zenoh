@@ -11,9 +11,10 @@
 //! task to catch up before it reads again (`Session::wait_dispatched`): a slow callback holds
 //! back its path's peers by the links' own flow control, and the lane loses nothing.
 //!
-//! The lane takes a sample in while the task's body runs (`DispatchHeld::live`); until it does,
-//! and once it ended with nothing left, a Push is handed where it is read, as every other record
-//! of the path's links is. A Push of a path that asks the task is never handed apart from the
+//! The lane takes a sample in from the start that made the task's thread, before any read of the
+//! session's, or, on a thread of the program's, from the run of its body, until that body ends with
+//! nothing left (`DispatchHeld::live`); outside that a Push is handed where it is read, as every
+//! other record of the path's links is. A Push of a path that asks the task is never handed apart from the
 //! session's hold, nor repeated by a kept run (`pinned`), so every one goes through the one check
 //! of the lane and none overtakes one waiting in it. What waits past the area for room is held
 //! beside it, at most what one turn of the path's read brings in, and a sample larger than the
@@ -47,7 +48,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::super::pinned::Walk;
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{PathTask, PathTaskTable};
+use super::{PathRun, PathTask, PathTaskTable};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -72,9 +73,10 @@ pub(super) struct DispatchHeld {
     /// Push is handed, which a build without `push` hands none of.
     #[cfg(feature = "push")]
     overload: SubscriberOverload,
-    /// Whether the task's body takes samples out of the lane: set as it begins, cleared under the
-    /// lock once its run is over and the lane is empty, so a sample goes in only where a body
-    /// will take it out.
+    /// Whether the task's body takes samples out of the lane, or will: set as the start that made
+    /// its thread stands (`Session::open_dispatch_lanes`) or as it begins on the program's, cleared
+    /// under the lock once its run is over and the lane is empty, so a sample goes in only where a
+    /// body will take it out.
     live: bool,
 }
 
@@ -241,6 +243,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Have the lane of each dispatch task whose thread the library made take samples in, before the
+    /// start that made it stands: no thread of the run has read yet, and each of these has a body to
+    /// come, which hands what its lane took in even where its run is over before it begins.
+    pub(in super::super) fn open_dispatch_lanes(&self) {
+        let tasks = self.paths.tasks.get(self.paths.leases_end()..);
+        for task in tasks.unwrap_or_default() {
+            let mut held = lock(&task.held);
+            let made = matches!(held.run, Some(PathRun::Own(..)));
+            if let Some(dispatch) = held.dispatch.as_mut().filter(|_| made) {
+                dispatch.live = true;
+            }
+        }
+    }
+
     /// The body of the dispatch task `index` in the run `run`: each sample of its lane, in
     /// order, handed to the subscribers its key reaches, the lane completed and what waited
     /// beside it taken in after each, until the run is over and the lane is empty, or the session
@@ -258,9 +274,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(dispatch) = held.dispatch.as_mut() else {
                 return;
             };
-            if !self.runs_in(run) {
-                return;
-            }
             dispatch.live = true;
         }
         task.on.store(os::current_word(), Ordering::Release);
