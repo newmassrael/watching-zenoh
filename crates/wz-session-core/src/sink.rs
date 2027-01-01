@@ -42,7 +42,7 @@ use crate::sample_kind::SampleKind;
 
 /// The node at the far end of the link a message came over, as the engine that read it states it
 /// (`link-peer`): the one fact of that link, held as one value by a sample and by every copy of it.
-#[cfg(feature = "link-peer")]
+/// Built in every build, as a keeper of samples is; only a sample's field is the capability's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkPeer {
     /// The zid the link's handshake gave for the node.
@@ -53,7 +53,6 @@ pub struct LinkPeer {
     pub untold: bool,
 }
 
-#[cfg(feature = "link-peer")]
 impl LinkPeer {
     /// The peer `zid`, with nothing of what it told.
     pub const fn told(zid: crate::session_zid::SessionZid) -> Self {
