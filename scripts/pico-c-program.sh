@@ -274,6 +274,23 @@ PY
     exit 1
 }
 rm -f "$build_report"
+
+# A program that states `links-library: zext_tablegen` also calls the host's library of open
+# tables, which is built apart from the device's, in an invocation of its own so that neither takes
+# the other's features: a host's library with its default capabilities and the program's.
+tool_inc=""
+tool_dir=""
+tool_link=()
+if grep -q '^[[:space:]]*\*[[:space:]]*links-library: zext_tablegen[[:space:]]*$' "$src"; then
+    if ! (cd crates && cargo build -p wz-capi-open-table \
+        ${feature_args[@]+"${feature_args[@]}"}); then
+        say "pico-program-probe on ${os}: the library of open tables did not build NOT-MEASURED"
+        exit 1
+    fi
+    tool_inc="$PWD/crates/wz-capi-open-table/include"
+    tool_dir="$WZ_ARTIFACTS/target/debug"
+    tool_link=(-I"$tool_inc" -L"$tool_dir" -lzext_tablegen -Wl,-rpath,"$tool_dir")
+fi
 if command -v cygpath > /dev/null 2>&1; then
     inc="$(cygpath -u "$inc")"
 fi
@@ -331,7 +348,7 @@ compiler=none
 case "$os" in
     macOS)
         compiler=cc
-        cc -std=gnu11 -DZENOH_MACOS -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
+        cc -std=gnu11 -DZENOH_MACOS -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" ${tool_link[@]+"${tool_link[@]}"} && compiled=PASS
         ;;
     Linux)
         compiler=cc
@@ -360,7 +377,7 @@ case "$os" in
                     -Wl,--whole-archive "$runtime" -Wl,--no-whole-archive -Wl,--export-dynamic \
                     -lpthread -lm -ldl -lrt && compiled=PASS
         else
-            cc -std=gnu11 -DZENOH_LINUX -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" && compiled=PASS
+            cc -std=gnu11 -DZENOH_LINUX -I"$inc" -I"$ext_inc" -I"$example_inc" "$src" -o "$exe" -L"$lib_dir" -lwz_capi_pico -Wl,-rpath,"$lib_dir" ${tool_link[@]+"${tool_link[@]}"} && compiled=PASS
         fi
         ;;
     Windows)
@@ -372,10 +389,15 @@ case "$os" in
             printf '@echo off\r\n'
             printf 'call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat" > nul\r\n' "$vsroot"
             printf 'cd /d "%s"\r\n' "$(cygpath -w "$temp")"
-            printf 'cl /nologo /std:c11 /DZENOH_WINDOWS /I"%s" /I"%s" /I"%s" "%s" "%s" /Fe:"%s"\r\n' \
+            # The device's library is named first, so a name both declare is taken from it.
+            tool_cl=""
+            if [ -n "$tool_inc" ]; then
+                tool_cl="/I\"$(cygpath -w "$tool_inc")\" \"$(cygpath -w "$tool_dir/zext_tablegen.dll.lib")\""
+            fi
+            printf 'cl /nologo /std:c11 /DZENOH_WINDOWS /I"%s" /I"%s" /I"%s" "%s" "%s" %s /Fe:"%s"\r\n' \
                 "$(cygpath -w "$inc")" "$(cygpath -w "$ext_inc")" "$(cygpath -w "$example_inc")" \
                 "$(cygpath -w "$PWD/$src")" \
-                "$(cygpath -w "$lib_dir/wz_capi_pico.dll.lib")" "$(cygpath -w "$exe.exe")"
+                "$(cygpath -w "$lib_dir/wz_capi_pico.dll.lib")" "$tool_cl" "$(cygpath -w "$exe.exe")"
         } > "$bat"
         cmd.exe //c "$(cygpath -w "$bat")" && compiled=PASS
         exe="$exe.exe"
@@ -403,7 +425,7 @@ fi
 result=FAIL
 if [ -z "$roles" ]; then
     run_log="$temp/$(basename "${src%.c}").out"
-    PATH="$lib_dir:$PATH" "$exe" ${program_args[@]+"${program_args[@]}"} | tee "$run_log"
+    PATH="$lib_dir${tool_dir:+:$tool_dir}:$PATH" "$exe" ${program_args[@]+"${program_args[@]}"} | tee "$run_log"
     [ "${PIPESTATUS[0]}" -eq 0 ] && result=PASS
     for line in ${expected[@]+"${expected[@]}"}; do
         if ! tr -d '\r' < "$run_log" | grep -Fqx -- "$line"; then

@@ -387,6 +387,42 @@ ABI_CONTRACT: dict[str, str] = {
     ),
 }
 
+#: A feature of an `ABI_CONTRACT` package that gates no C name: a module one sibling crate of the
+#: workspace builds on, which is a library of the same C doors' code. Each row names that crate, and
+#: is held to it: the crate is unpublishable and is the only workspace package that turns the
+#: feature on by a non-dev edge, and the module is `#[doc(hidden)]`.
+SIBLING_DOORS: dict[tuple[str, str], str] = {
+    ("wz-capi-pico", "open-table-tool"): "wz-capi-open-table",
+}
+
+
+def sibling_door_why(
+    root: pathlib.Path,
+    rel: str,
+    at: int,
+    module: str,
+    pkg: str,
+    feat: str,
+    graph: tuple[dict[str, list[Dep]], set[str], set[str]] | None = None,
+) -> str | None:
+    """Why the gated `pub mod` at line `at` of `rel` is not the door of its `SIBLING_DOORS` row,
+    or `None`."""
+    sibling = SIBLING_DOORS[(pkg, feat)]
+    if module_file(root, rel, module, None) is None:
+        return f"the file for `pub mod {module}` was not found from `{rel}`"
+    lines = (root / rel).read_text(encoding="utf-8", errors="replace").split("\n")
+    item = item_at(lines, at)
+    if item is None or not any("#[doc(hidden)]" in line for line in lines[at:item]):
+        return f"`pub mod {module}` is not `#[doc(hidden)]`"
+    into, _libs, unpublishable = graph if graph is not None else dep_graph()
+    consumers = {d.consumer for d in into.get(pkg, []) if d.kind != "dev" and feat in d.features}
+    if consumers != {sibling}:
+        return f"its row names `{sibling}`, and the packages that turn it on are {sorted(consumers)}"
+    if sibling not in unpublishable:
+        return f"`{sibling}` may be published, so a registry consumer could turn the module on"
+    return None
+
+
 #: A strictly-`pub` `fn`, at any depth — the shape that would be a Rust caller's
 #: entry point if it were not an `extern "C"` one. `pub(crate)` is deliberately
 #: NOT matched: it is unreachable from outside the crate, the same line
@@ -2232,7 +2268,11 @@ def platform_gated_findings(
     return findings
 
 
-def abi_contract_findings(root: pathlib.Path, sites: dict[tuple[str, str], list[Shape]]) -> list[str]:
+def abi_contract_findings(
+    root: pathlib.Path,
+    sites: dict[tuple[str, str], list[Shape]],
+    graph: tuple[dict[str, list[Dep]], set[str], set[str]] | None = None,
+) -> list[str]:
     """R2260 — hold every `ABI_CONTRACT` package's `OFF_AXIS` reason to the source.
 
     The reason claims the crate's feature-gated public surface is a C ABI. This
@@ -2264,7 +2304,12 @@ def abi_contract_findings(root: pathlib.Path, sites: dict[tuple[str, str], list[
                 reached += 1
                 mod = ABI_PUB_MOD.match(item)
                 if mod:
-                    why = abi_module_is_abi(root, rel, mod.group(1))
+                    if (pkg, feat) in SIBLING_DOORS:
+                        why = sibling_door_why(
+                            root, rel, int(ln) - 1, mod.group(1), pkg, feat, graph
+                        )
+                    else:
+                        why = abi_module_is_abi(root, rel, mod.group(1))
                     if why:
                         findings.append(
                             f"`{pkg}` / `{feat}` is excused as a C ABI contract, but {why} "
@@ -3513,6 +3558,58 @@ def abi_selftest() -> int:
     return 0
 
 
+def sibling_door_selftest() -> int:
+    """Drive `sibling_door_why` through the door it admits and each way it refuses."""
+    gate = '#[cfg(feature = "x")]\n'
+    files = {
+        "demo/src/lib.rs": gate + "pub mod outer;\n",
+        "demo/src/outer.rs": gate + "#[doc(hidden)]\npub mod tool;\n",
+        "demo/src/outer/tool.rs": "pub fn make() {}\n",
+    }
+    one = ({"demo": [Dep("only", "normal", frozenset({"x"}))]}, set(), {"only"})
+    cases = {
+        "admitted": (files, one, None),
+        "second consumer": (
+            files,
+            (
+                {"demo": one[0]["demo"] + [Dep("other", "build", frozenset({"x"}))]},
+                set(),
+                {"only", "other"},
+            ),
+            "are ['only', 'other']",
+        ),
+        "no consumer": (files, ({}, set(), {"only"}), "are []"),
+        "publishable sibling": (files, (one[0], set(), set()), "may be published"),
+        "module shown": (
+            {**files, "demo/src/outer.rs": gate + "pub mod tool;\n"},
+            one,
+            "not `#[doc(hidden)]`",
+        ),
+        "module gone": (
+            {k: v for k, v in files.items() if k != "demo/src/outer/tool.rs"},
+            one,
+            "was not found",
+        ),
+    }
+    held = SIBLING_DOORS.copy()
+    SIBLING_DOORS[("demo", "x")] = "only"
+    try:
+        for name, (tree, graph, want) in cases.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                home = pathlib.Path(tmp)
+                for rel, body in tree.items():
+                    (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (home / rel).write_text(body, encoding="utf-8")
+                why = sibling_door_why(home, "demo/src/outer.rs", 0, "tool", "demo", "x", graph)
+            if (why is None) != (want is None) or (want is not None and want not in why):
+                print(f"feature-public-surface: SELFTEST FAIL -- sibling door, {name}: {why!r}")
+                return 1
+    finally:
+        SIBLING_DOORS.clear()
+        SIBLING_DOORS.update(held)
+    return 0
+
+
 def test_only_selftest() -> int:
     """R2266 — drive `test_only_reach_findings` through every way it refuses.
 
@@ -4020,6 +4117,8 @@ def selftest() -> int:
     # graph and for the same reason. The row this one replaces said "same
     # reason as the other one" while a `lib` target consumed it as a normal
     # dependency, so the shapes below are not hypothetical either.
+    if sibling_door_selftest() != 0:
+        return 1
     if test_only_selftest() != 0:
         return 1
     if test_only_feature_selftest() != 0:
