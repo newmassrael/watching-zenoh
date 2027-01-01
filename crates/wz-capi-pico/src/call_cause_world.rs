@@ -1243,12 +1243,13 @@ fn a_key_past_what_the_session_holds_tells_its_length() {
     assert_eq!(untold, []);
 }
 
-/// The flush of a batch over a link whose peer reads nothing, spent waiting for its room, tells the
-/// want of room. The CONTROL is the flushes the link took before. Turned red by a flush told as a
-/// failure of a cause unknown.
+/// Over a link whose peer reads nothing, a flush whose batch the link holds is late and no failure: it
+/// answers as sent once its wait is spent and leaves no cause. The put the link then has no room for is
+/// refused, and tells the want of room. The CONTROL is the flushes before. Turned red by a flush that
+/// answers as refused what its link writes later, or by a put refused for a cause unknown.
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
-fn a_flush_a_full_link_refuses_tells_the_room() {
+fn a_put_behind_a_late_flush_tells_the_room() {
     /// More flushes than a link of any test build holds unsent.
     const FILL_AT_MOST: usize = 5_000;
     /// How far the world's time moves at each look.
@@ -1270,11 +1271,10 @@ fn a_flush_a_full_link_refuses_tells_the_room() {
             let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
             assert_eq!(copied, Z_OK);
             let put = z_put(zs, &key("demo/full"), z_bytes_move(&mut payload), null());
-            assert_eq!(put, Z_OK, "after {taken} taken");
-            let code = zp_batch_flush(zs);
-            if code != Z_OK {
-                break (code, taken);
+            if put != Z_OK {
+                break (put, taken);
             }
+            assert_eq!(zp_batch_flush(zs), Z_OK, "late after {taken} taken");
             taken += 1;
             assert!(taken < FILL_AT_MOST, "the link fills");
         }
