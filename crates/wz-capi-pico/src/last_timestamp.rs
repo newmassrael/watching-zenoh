@@ -506,6 +506,56 @@ mod tests {
         );
     }
 
+    /// A let go of the history clock waits for no thread that holds the clock's place, stopped there
+    /// for as long as it is: that one lets go of the clock as it leaves, so the clock is dropped once
+    /// whichever of the two comes last. Turned red by a let go that waits for the place, and by a hold
+    /// that leaves without reading what it was left.
+    #[cfg(all(feature = "advanced", feature = "model"))]
+    #[test]
+    fn a_let_go_of_the_history_clock_waits_for_no_holder_of_its_place() {
+        use super::HistoryReadFn;
+        use alloc::sync::Arc;
+        use core::ffi::c_void;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_node_time::node_clock::NodeHlc;
+        use wz_node_time::program_closure::{Closure, Locked};
+
+        unsafe extern "C" fn read(_: *mut u64, _: *mut u32, _: *mut c_void) -> i8 {
+            0
+        }
+        unsafe extern "C" fn dropped(context: *mut c_void) {
+            // SAFETY: the count the scene keeps past every drop.
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
+        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let time = Arc::new(SessionTime::new());
+            let held = Arc::new(wz_host_sync::Parker::new());
+            let closed = Arc::new(wz_host_sync::Parker::new());
+            let context = Arc::as_ptr(&drops).cast_mut().cast();
+            // SAFETY: the count outlives the times, which drop the clock at the latest.
+            let clock = unsafe { Closure::new(read as HistoryReadFn, Some(dropped), context) };
+            time.set_history_clock(Some(clock), NodeHlc::disabled().view());
+            let holder = {
+                let (time, held, closed) =
+                    (Arc::clone(&time), Arc::clone(&held), Arc::clone(&closed));
+                wz_host_sync::spawn_fn(move || {
+                    time.with(|_| {
+                        held.unpark();
+                        closed.park();
+                    });
+                })
+                .expect("a thread of the model")
+            };
+            held.park();
+            time.let_go_of_history_clock();
+            closed.unpark();
+            holder.join();
+            assert_eq!(drops.load(Ordering::SeqCst), 1, "by the last of the two");
+        });
+        assert!(runs > 1, "the search reached one schedule only");
+    }
+
     /// Threads that read the same instant at once are each given a time of their own, and each
     /// thread's own stamps go forward, in every schedule of them within the model checker's bound:
     /// the times given are exactly the run that starts at the reading, which a lost update would
