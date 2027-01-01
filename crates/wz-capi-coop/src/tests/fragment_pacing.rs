@@ -323,6 +323,69 @@ mod on_the_wire {
         lies_back_to_back(&group_fragment_times(DatagramFragmentPacing::Off));
     }
 
+    /// A paced fragment the host's socket has no room for at its due leaves as the socket has some: the
+    /// session's reads ask for no more waits however long it is full. The CONTROL is the put, a fragment
+    /// of it kept as the socket fills. Turned red by a kept fragment the link offers again each
+    /// millisecond (`StreamFlow::paced_due_us`).
+    #[cfg(all(feature = "push", wz_runtime_link_owes))]
+    #[test]
+    fn a_paced_fragment_waits_for_the_sockets_room_and_not_for_the_clock() {
+        use wz_capi_port::SessionDrive;
+        use wz_runtime_coop::ClockSource;
+
+        use super::super::sim::SESSION_HOST;
+
+        /// [`CHAIN`] and some more, so a fragment past a burst is kept as the put returns.
+        static LONGER: [u8; 4_500] = [b'f'; 4_500];
+        /// One in each bound of a read's wait, and a few for the fragments that leave by their dues.
+        const MOST_WAITS: usize = 20;
+        for full_us in [20 * GAP_US, 40 * GAP_US] {
+            let sim = Sim::new(SEED);
+            let _router = sim.stand_in(CatchAll::Held);
+            let mut config = sim.config();
+            pace(&mut config);
+            let engine = sim.open_ip_under(config, under(DatagramFragmentPacing::On));
+            sim.steps_until(&engine, 10, "the link to come up", || {
+                engine.faces_up() == 1
+            });
+            sim.spend_idle_waits();
+            sim.time_datagrams();
+            engine
+                .publish_on_wire_all(
+                    "demo/chain",
+                    &WireKey::literal(),
+                    &LONGER,
+                    &PublishOptions::put(),
+                )
+                .expect("a put the link carries");
+            let from_us = sim.clock().now_us();
+            sim.fill_datagrams_for(SESSION_HOST, full_us);
+            let left = fragments_of(sim.timed_to(STAND_IN_AT)).len();
+            let _ = sim.take_waits();
+            while sim.clock().now_us() < from_us + 2 * full_us {
+                SessionDrive::read(&*engine, false).expect("the session reads");
+            }
+            let asked = sim.take_waits();
+            let times = fragments_of(sim.timed_to(STAND_IN_AT));
+            let behind = &times[left..];
+            assert!(!behind.is_empty(), "CONTROL: none kept of {times:?}");
+            assert!(
+                behind.iter().all(|&at_us| at_us >= from_us + full_us),
+                "CONTROL: sent while full: {times:?}"
+            );
+            assert!(
+                behind[0] < from_us + full_us + GAP_US,
+                "full until {} us, sent at {times:?}",
+                from_us + full_us
+            );
+            assert!(
+                asked.len() <= MOST_WAITS,
+                "full for {full_us} us: waits asked for {asked:?} us"
+            );
+            SessionDrive::close(&*engine);
+        }
+    }
+
     /// With the policy off, as upstream's, the fragments leave back to back: no gap is left. The
     /// CONTROL of the test above. Turned red by a session that paces its link with the policy off
     /// (`SessionLinkActions::enter_established` reading the policy).
