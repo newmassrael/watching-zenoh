@@ -112,18 +112,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A put the session's own links carry (`to_links`) is refused here where the session holds
     /// no transport and its policy refuses such a write (`Answer::Unlinked`), read under the take
     /// every put's form makes, so the answer costs no take of its own.
+    ///
+    /// The record of a put it sends is made in `record`, in the frame its legs are sent from.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
     // carry it whole. Where every face shares the send lock one leg alone calls it
     // (`Self::put_on_faces`), whose body written with it came out larger than the two apart.
     #[inline(never)]
-    pub(in crate::engine) fn decide_put<'p>(
+    pub(in crate::engine) fn decide_put<'p, 't>(
         fresh: FreshState<'_, L, C, Abi>,
         put: &PutOn<'p>,
+        record: &'t mut Option<Publication<'p>>,
         to_links: bool,
         #[cfg(feature = "publish-targets")] own: OwnNode<'_>,
-    ) -> PutGoes<'p> {
+    ) -> PutGoes<'p, 't> {
         let core = fresh.0;
         let row = Self::filter_row(core, put.filter());
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
@@ -243,6 +246,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => Self::put_match(core, row, key.keyexpr, put.destination()),
         };
         let plans = plans && (cfg!(wz_prepared_puts) || matching.is_none());
-        PutGoes::Sent(put.decided(key, matching, facts, planned, plans))
+        PutGoes::Sent(put.decided(record, key, matching, facts, planned, plans))
     }
 }

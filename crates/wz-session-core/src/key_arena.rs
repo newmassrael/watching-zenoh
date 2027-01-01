@@ -178,12 +178,16 @@ const fn held_word(len: u32, kind: BlockKind, slack: u32) -> u32 {
 
 /// The length of the bytes the held block whose length word is `word` keeps.
 const fn held_len(word: u32) -> u32 {
-    let len = word >> LEN_SHIFT;
     if BlockKind::is_text(word) {
-        len & MAX_TEXT_LEN as u32
+        text_len(word)
     } else {
-        len
+        word >> LEN_SHIFT
     }
+}
+
+/// The length of the key's text the held block whose length word is `word` keeps.
+const fn text_len(word: u32) -> u32 {
+    (word >> LEN_SHIFT) & MAX_TEXT_LEN as u32
 }
 
 /// The bytes of a held block whose length word is `word`.
@@ -1661,6 +1665,23 @@ impl ArenaBytes {
         store.text(self.at, held_len(store.word(self.at, SIZE)))
     }
 
+    /// [`Self::as_bytes`] of a block of a key's text, as every key's is ([`KeyRef`]): its kind is not
+    /// asked at each of the reads a message makes of its key.
+    #[inline(never)]
+    fn as_text(&self) -> &[u8] {
+        if self.at == NIL {
+            return &[];
+        }
+        // SAFETY: as `as_bytes`.
+        let store = unsafe { self.store.as_ref() };
+        let word = store.word(self.at, SIZE);
+        debug_assert!(
+            BlockKind::is_text(word),
+            "a key's block is of the text's kind"
+        );
+        store.text(self.at, text_len(word))
+    }
+
     /// How many bytes there are, as their block says.
     fn len(&self) -> u32 {
         if self.at == NIL {
@@ -1942,7 +1963,7 @@ mod interned {
         pub fn as_str(&self) -> &str {
             // SAFETY: a key's block is of the text's kind, which only `KeySpace::key` makes, from the
             // bytes of a `str`; a key `KeySpace::kept` shares is of such a block too.
-            unsafe { core::str::from_utf8_unchecked(self.0.as_bytes()) }
+            unsafe { core::str::from_utf8_unchecked(self.0.as_text()) }
         }
 
         /// The bytes of the block the key holds, header included; none for the empty key.

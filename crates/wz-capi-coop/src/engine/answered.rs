@@ -46,7 +46,7 @@ use wz_platform::os::{self, Mutex};
 #[cfg(any(wz_prepared_puts, wz_owes_answers))]
 use wz_session_core::after_answer::LeftPut;
 #[cfg(wz_owes_answers)]
-use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
+use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, PutSettles, MOST_PUTS};
 use wz_session_core::after_answer::{AnswerWaits, OverAsk, MOST_QUERIES};
 #[cfg(wz_owes_answers)]
 use wz_session_core::wire_id::RequestId;
@@ -82,6 +82,11 @@ pub(super) struct FacesAsked<'a> {
 /// The faces a put waits for to come again, the set a write names of them.
 #[cfg(wz_owes_answers)]
 pub(super) type PutFaces = wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>;
+
+/// What the caller of a put of a run is told beside what its sends came to: `None` where that is what
+/// it is told, and `Ok` for one a link took in a run before.
+#[cfg(wz_owes_answers)]
+pub(super) type PutTold = Option<Result<(), FanoutError>>;
 
 /// How a put of the calling thread begins ([`Answered::begin_put`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -858,18 +863,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// saying whether a link or a group is up: one that went nowhere (`PutStands::went_nowhere`) is
     /// lost.
     #[cfg(wz_owes_answers)]
-    pub(super) fn end_put(
-        &self,
-        sent: Result<usize, FanoutError>,
-        up: bool,
-    ) -> Result<usize, FanoutError> {
+    pub(super) fn end_put(&self, sent: &Result<usize, FanoutError>, up: bool) -> PutTold {
         let mut stands = self.stands.lock();
-        let sent = if sent == Ok(0) && stands.went_nowhere(up) {
-            Err(FanoutError::LinkLost)
-        } else {
-            sent
-        };
-        stands.end_put(sent, FanoutError::ComesBack)
+        let lost = *sent == Ok(0) && stands.went_nowhere(up);
+        match stands.end_put(sent.is_ok() && !lost) {
+            PutSettles::AsSent => lost.then_some(Err(FanoutError::LinkLost)),
+            PutSettles::TakenBefore => Some(Ok(())),
+            PutSettles::ComesBack => Some(Err(FanoutError::ComesBack)),
+        }
     }
 
     /// End a put its filter held back: whether it is lost and not unwanted, `gone` saying whether a
@@ -895,17 +896,27 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// What the sends of the put on its links came to, as its caller reads on
-    /// (`PutStands::settle`).
+    /// (`PutStands::settles`).
     #[cfg(wz_owes_answers)]
     pub(super) fn settle(&self, sent: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        if let Some(run) = self.link_here() {
-            return if run.lacked() {
-                Err(FanoutError::ComesBack)
-            } else {
-                sent
-            };
+        match self.settles(sent.is_ok()) {
+            PutSettles::AsSent => sent,
+            PutSettles::TakenBefore => Ok(0),
+            PutSettles::ComesBack => Err(FanoutError::ComesBack),
         }
-        self.stands.lock().settle(sent, FanoutError::ComesBack)
+    }
+
+    /// [`Self::settle`] of sends that came to a count (`sent`) or failed.
+    // Out of line: a put of no run asks none of it.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    fn settles(&self, sent: bool) -> PutSettles {
+        match self.link_here() {
+            Some(run) if run.lacked() => PutSettles::ComesBack,
+            Some(_) => PutSettles::AsSent,
+            None => self.stands.lock().settles(sent),
+        }
     }
 
     /// The put found no room on `faces`, and a link or a group took it where `took`.
