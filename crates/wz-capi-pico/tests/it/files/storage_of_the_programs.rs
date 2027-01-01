@@ -35,11 +35,6 @@ use wz_capi_pico::entropy::{
     zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
     zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
-#[cfg(any(
-    feature = "advanced-lent-storage",
-    feature = "e2e-supervision",
-    feature = "replay-cache"
-))]
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
     zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,

@@ -159,6 +159,7 @@ pub unsafe extern "C" fn zext_snapshot_read(
 mod tests {
     use super::*;
     use core::cell::Cell;
+    use core::ptr::null_mut;
 
     use wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS;
     use wz_session_core::resource_snapshot::Snapshot;
@@ -219,9 +220,11 @@ mod tests {
                 zext_snapshot_set_source(Some(seven_tasks), Some(dropped), told.context()),
                 Z_OK
             );
-            let null = core::ptr::null_mut;
-            assert_eq!(zext_snapshot_read(null(), room, &mut length), Z_ERR_NULL);
-            assert_eq!(zext_snapshot_read(out, room, null()), Z_ERR_NULL);
+            assert_eq!(
+                zext_snapshot_read(null_mut(), room, &mut length),
+                Z_ERR_NULL
+            );
+            assert_eq!(zext_snapshot_read(out, room, null_mut()), Z_ERR_NULL);
             assert_eq!(zext_snapshot_read(out, room, &mut length), Z_ERR_GENERIC);
             assert!(snapshot::poll(|| None), "the first takes a snapshot");
             assert_eq!(told.reads.get(), 1);
@@ -231,7 +234,7 @@ mod tests {
             );
             assert_eq!(length, usize::MAX, "a refusal writes no length");
             assert_eq!(zext_snapshot_read(out, room, &mut length), Z_OK);
-            assert_eq!(zext_snapshot_set_source(None, None, null()), Z_OK);
+            assert_eq!(zext_snapshot_set_source(None, None, null_mut()), Z_OK);
         }
         assert_eq!((told.reads.get(), told.drops.get()), (1, 2));
         assert_eq!(length, room);
