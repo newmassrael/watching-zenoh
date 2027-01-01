@@ -1556,14 +1556,16 @@ pub const JOIN_AGAIN_MS: u64 = 5;
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
 
-/// How long after the Close a session begins in its group with its next beacon is due, in milliseconds,
+/// How long after the JOIN a session begins in its group with its next beacon is due, in milliseconds,
 /// each of the [`JOINS_BEGUN`] beacons from there on twice as long after the one before it, while that is
-/// less than the group's interval. A member of a build that reads any Close as its node's end, and that
-/// reads this one late, drops all the session sends until its next JOIN: for about as long as the Close
-/// was late, then, and not for an interval of 2,500 ms.
+/// less than the group's interval: a node that begins says so more than once, further apart each time, as
+/// RFC 6762 has a responder announce what it holds (section 8.3). A member that lost the first JOIN, or
+/// one of a build that reads any Close as its node's end and reads that of the first JOIN late, drops all
+/// the session sends until the next: for about as long as the loss or the delay lasts, then, and not for an
+/// interval of 2,500 ms.
 pub const JOIN_BEGUN_MS: u64 = 50;
 
-/// How many beacons are due by [`JOIN_BEGUN_MS`]: the last of them is 1,550 ms behind the Close.
+/// How many beacons are due by [`JOIN_BEGUN_MS`]: the last of them is 1,550 ms behind the first JOIN.
 pub const JOINS_BEGUN: u8 = 5;
 
 /// How many addresses a group's table holds of one node, each until its lease is over: an interface or two

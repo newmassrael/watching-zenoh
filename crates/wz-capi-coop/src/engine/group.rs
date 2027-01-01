@@ -5480,8 +5480,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// The JOIN the session begins with goes behind a Close (`SessionLinkActions::send_join`), and once
     /// more by itself: a node of the release before reads nothing of a datagram behind a Close. A Close
     /// goes once in the session, and a group joined again hears none: it would end the session's own
-    /// tokens. None goes from an address that no life before had, whose session costs its group nothing
-    /// more than its JOINs.
+    /// tokens. None goes from an address that no life before had.
+    ///
+    /// Behind the first, whatever its address, the next few go sooner than the group's interval
+    /// ([`JOIN_BEGUN_MS`]): a member that lost the first knows nothing of this node until another.
     fn join_at_once(&self) -> bool {
         let marks = self.cells().for_room.load(Ordering::Relaxed);
         let ends_former = marks & (BEGUN | NEW_PORT) == 0;
@@ -5504,7 +5506,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if !self.actions.is_established() {
             self.actions.enter_established();
         }
-        let near = if ends_former {
+        let near = if marks & BEGUN == 0 {
             (JOINS_BEGUN + 1) * BEACON_NEAR
         } else {
             0
@@ -6027,7 +6029,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// place and the session's lock.
     #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn say_tokens(&self, holds: bool) {
-        let begun = self.cells().beacons_near() != 0;
+        let begun = self.cells().beacons_near() != 0
+            && self.cells().for_room.load(Ordering::Relaxed) & NEW_PORT == 0;
         if holds {
             self.cells().say_tokens(if begun { 2 } else { 1 });
             self.arm_row();
