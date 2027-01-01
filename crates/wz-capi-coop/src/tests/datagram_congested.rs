@@ -615,6 +615,8 @@ fn a_close_waits_for_the_room_of_what_its_window_holds() {
 /// (`Session::planned_told`), which the undeclaration that took it back then told first.
 #[cfg(all(
     feature = "declare",
+    feature = "interest-answer",
+    feature = "listen",
     feature = "query",
     feature = "queryable",
     feature = "liveliness",
@@ -698,6 +700,8 @@ fn a_declaration_its_host_refuses_is_taken_and_heard_or_refused_and_never_heard(
 /// refused declaration taken back in a take of its own (`Session::planned_in`), which a read goes before.
 #[cfg(all(
     feature = "declare",
+    feature = "interest-answer",
+    feature = "listen",
     feature = "liveliness",
     feature = "model",
     feature = "query",
