@@ -1775,9 +1775,9 @@ enum AnswerNews {
     /// It is lost, and came from no member of the group.
     #[cfg(feature = "group")]
     Unread,
-    /// A part of it that is not its last came, read `at` this microsecond.
+    /// A part of it that is not its last came: a subscriber's own get waits on from it.
     #[cfg(feature = "advanced")]
-    Part { at: u64 },
+    Part,
 }
 
 /// What a Request's query is read off (`DirectSink::request_in`).
@@ -2925,17 +2925,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.of_answered(answered, news);
     }
 
-    /// A part of a reply to the get `answered` names came, and is not its last: a subscriber's own get
-    /// waits on from it.
-    // The clock read here: the calls of what the read handed before it may have run past the wait.
-    #[cfg(all(feature = "advanced", feature = "query"))]
-    #[cold]
-    #[inline(never)]
-    fn answer_comes(&mut self, answered: wz_session_core::network_message::Answered) {
-        let at = self.engine.due.now_us();
-        self.of_answered(answered, AnswerNews::Part { at });
-    }
-
     /// A part of something that answers nothing came: a subscriber's own get that this face owes an
     /// answer waits on for one behind it.
     #[cfg(all(feature = "advanced", feature = "query"))]
@@ -2983,8 +2972,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 AnswerNews::Lost => tables.lose_reply(get, answers, at, member),
                 #[cfg(feature = "group")]
                 AnswerNews::Unread => tables.lose_reply(get, answers, at, None),
+                // By the clock as it reads now: the calls of what the read handed before the part may
+                // have run past the wait.
                 #[cfg(feature = "advanced")]
-                AnswerNews::Part { at: now } => tables.hear_part(get, answers, at, member, now),
+                AnswerNews::Part => {
+                    tables.hear_part(get, answers, at, member, core.engine.now_us());
+                }
             }
         });
     }
@@ -5430,7 +5423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "advanced", feature = "query"))]
         if let IterationEvent::AnswerComes(answered) = event {
-            self.answer_comes(answered);
+            self.of_answered(answered, AnswerNews::Part);
             return;
         }
         #[cfg(all(feature = "advanced", feature = "query"))]
