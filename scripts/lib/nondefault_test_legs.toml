@@ -5444,6 +5444,7 @@
 "wz-capi-coop:tests::own_lease:::95ce875f time-base" = ""
 "wz-capi-coop:tests::own_lease:::d8eb237e" = "wz-capi-coop|hook|tests::own_lease::|"
 "wz-capi-coop:tests::own_lease:::d8eb237e declare" = ""
+"wz-capi-coop:tests::own_lease:::d8eb237e driven-reader" = ""
 "wz-capi-coop:tests::own_lease:::d8eb237e keep-alive-after-send" = ""
 "wz-capi-coop:tests::own_lease:::d8eb237e lease-beside-read" = ""
 "wz-capi-coop:tests::own_lease:::d8eb237e listen" = ""
@@ -5483,6 +5484,21 @@
 "wz-capi-coop:tests::owned_faces::a_job_:53b202ea transmit-hold" = ""
 "wz-capi-coop:tests::owned_faces::a_job_:53b202ea udp-listen" = ""
 "wz-capi-coop:tests::owned_faces::a_job_:53b202ea wz-session-core/limits-zenoh" = ""
+
+# A value a session's group brought is heard while a callback of another session stands: the one test of
+# `tests::owned_faces` that joins a group beside its links.
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d" = "wz-capi-coop|hook|tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group|"
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d driven-reader" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d group" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d listen" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d multicast-beside-unicast" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d query" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d queryable" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d read-team" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d ticker" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d transmit-hold" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d udp-listen" = ""
+"wz-capi-coop:tests::owned_faces::a_sessions_callback_holds_no_value_of_another_sessions_group:a58f880d wz-session-core/limits-zenoh" = ""
 
 # Whom an answer that waits for the room of a link another reader waits on wakes (`replay-cache`,
 # whose caches go on with their answers as the room comes), in the same form.

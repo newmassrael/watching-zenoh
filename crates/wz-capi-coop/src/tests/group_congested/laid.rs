@@ -10,6 +10,9 @@ use wz_host_sync::model::scope;
 use super::super::sim::drawn_schedules;
 use super::*;
 
+/// The key of the puts here.
+const KEY: &str = "demo/group/laid";
+
 /// A put of `marked`, a datagram of its own, on the group of `member`.
 fn put(
     member: &MemberEngine,
@@ -17,12 +20,24 @@ fn put(
     congestion: CongestionControl,
 ) -> Result<usize, FanoutError> {
     member.publish_on_wire_all(
-        "demo/group/laid",
+        KEY,
         &WireKey::literal(),
         &[marked; PAYLOAD.len()],
         &PublishOptions::put()
             .with_locality(Locality::Remote)
             .with_congestion_control(congestion),
+    )
+}
+
+/// A droppable delete on the group of `member`.
+fn delete(member: &MemberEngine) -> Result<usize, FanoutError> {
+    member.publish_on_wire_all(
+        KEY,
+        &WireKey::literal(),
+        &[],
+        &PublishOptions::del()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop),
     )
 }
 
@@ -215,6 +230,120 @@ fn a_close_sends_what_is_laid_for_its_group_or_counts_it_lost() {
             assert_eq!(member.messages_lost_on_the_books(), left as u64, "{case}");
         }
     });
+}
+
+/// The thread that stands still in [`beside_a_close`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stands {
+    Put,
+    Close,
+}
+
+/// A droppable put, or a delete, of a member the library drives or its program does, beside the close
+/// of the session, while this thread keeps the group's place past the put's wait: the thread that
+/// `stands` stands still for a second after `points` of the points it passes, and the close comes
+/// `after_ns` behind the put. Whether it did, and
+/// whether the put was sent: the group then heard it ahead of the Close and none is counted lost, and any
+/// other is told the close.
+fn beside_a_close(
+    deletes: bool,
+    by_the_library: bool,
+    stands: Stands,
+    (points, after_ns): (usize, u64),
+) -> (bool, bool) {
+    use super::super::sim::in_one_order;
+    use wz_host_sync::model::{stand_back_after, stood_back};
+    use wz_host_sync::Parker;
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    const STILL_NS: u64 = 1_000_000_000;
+    in_one_order(move |sim| {
+        let case =
+            format!("deletes {deletes}, library {by_the_library}, {stands:?} {points} {after_ns}");
+        let member = filling_member_of(sim, |_| {}, |_| {});
+        if by_the_library {
+            member.driven_by_the_library();
+        }
+        let mut reader = group_reader();
+        let (own, stood) = scope(|threads| {
+            let held = member.holding_the_group_place(|| {
+                let own = threads.spawn(|| {
+                    if stands == Stands::Put {
+                        stand_back_after(points, STILL_NS);
+                    }
+                    let own = if deletes {
+                        delete(&member)
+                    } else {
+                        put(&member, 0xd, CongestionControl::Drop)
+                    };
+                    (own, stood_back())
+                });
+                Parker::new().park_timeout_ns(after_ns);
+                let closed = threads.spawn(|| {
+                    if stands == Stands::Close {
+                        stand_back_after(points, STILL_NS);
+                    }
+                    SessionDrive::close(&*member);
+                    stood_back()
+                });
+                Parker::new().park_timeout_ns(2 * DROP_WAIT * 1_000);
+                (own, closed)
+            });
+            let (own, closed) = held.expect("the group's row holds its send part");
+            let ((own, stood), closed) = (own.join(), closed.join());
+            let stood = match stands {
+                Stands::Put => stood,
+                Stands::Close => closed,
+            };
+            (own, stood)
+        });
+        let heard = read_all(&mut reader);
+        let last = heard.last().map(|said| said[0] & 0x1f);
+        assert_eq!(last, Some(T_MID_CLOSE), "{case}: the Close is the last");
+        let named = |said: &&Vec<u8>| said.windows(KEY.len()).any(|at| at == KEY.as_bytes());
+        let sent = heard.iter().filter(named).count();
+        let lost = member.messages_lost_on_the_books();
+        assert_eq!(
+            sent,
+            usize::from(own.is_ok()),
+            "{case}: {own:?}, {lost} lost"
+        );
+        match own {
+            Ok(_) => assert_eq!(lost, 0, "{case}"),
+            Err(told) => assert_eq!(told, FanoutError::SessionClosed, "{case}"),
+        }
+        (stood, sent != 0)
+    })
+}
+
+/// A droppable put that finds its group's place taken as the session closes is on the group ahead of the
+/// Close where it was answered as sent, and told the close otherwise, wherever either of the two threads
+/// stands still. CONTROL: some order gives each. Turned red by a put laid once the close looked at what
+/// lies laid for the last time (`Session::end_kept_puts`).
+#[test]
+fn a_put_kept_out_of_the_groups_place_beside_a_close_leaves_before_it_or_is_told_it() {
+    for deletes in [false, true] {
+        for by_the_library in [false, true] {
+            for stands in [Stands::Put, Stands::Close] {
+                let mut came_to = [0; 2];
+                // The close comes as the put begins to wait for the place, or once its wait is over.
+                for after_ns in [1, (DROP_WAIT + 1) * 1_000] {
+                    for points in 0.. {
+                        let at = (points, after_ns);
+                        let (stood, sent) = beside_a_close(deletes, by_the_library, stands, at);
+                        came_to[usize::from(sent)] += 1;
+                        if !stood {
+                            break;
+                        }
+                    }
+                }
+                let case = format!("deletes {deletes}, library {by_the_library}, {stands:?}");
+                assert!(
+                    came_to.iter().all(|runs| *runs > 0),
+                    "CONTROL: {case}: {came_to:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A program's wait for what its session sent waits for a put laid for the group, and ends once it left.

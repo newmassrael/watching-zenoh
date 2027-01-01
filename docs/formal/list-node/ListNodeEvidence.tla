@@ -45,18 +45,32 @@
 (* number is never given twice, and its KeyExpr went out before the value  *)
 (* and after the copy. Either is heard, or its loss is seen by the value.  *)
 (*                                                                         *)
+(* What the state holds. What is over is not kept, so a run may be of any  *)
+(* length, with any number of declares, puts and asks:                     *)
+(*   - no reader looks at the number a message names, so a message is its  *)
+(*     kind alone. "lost" stands for one or more lost in a row, and        *)
+(*     nothing is laid behind a KeyExpr or an Undeclare ("key"), which     *)
+(*     ends what the session may take for proof;                           *)
+(*   - a number nothing is left of stands for the next one the node gives; *)
+(*   - of the asks only whether one is the last made is told apart, as no  *)
+(*     other answer's end says anything: its Final is not laid;            *)
+(*   - a JOIN ends what was sent before it unheard, so that is not laid;   *)
+(*   - with a "key" heard the run is over, in one state for all.           *)
+(* Each step of a node and a session that kept all of it is one step here, *)
+(* or none.                                                                *)
+(*                                                                         *)
 (* Taken as given: the Interest's id is the session's own (32 bits: a mark *)
 (* bit, 20 of a hash of the session's id and 11 counted; UniqueAsk = FALSE *)
 (* is one without them); no ring of numbers wraps within a run.            *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS Kinds,       \* the kinds the node may be of, among "own" and "list"
-          Nums,        \* the numbers of the list, 1..k; a node of its own gives the same
-          Putters,     \* the threads of the node that put
-          MaxSends,    \* how many reliable messages the node sends
+          Nums,        \* as many numbers as keys the node has at once
+          Putters,     \* how many threads of the node put
+          MaxOnWay,    \* how many reliable messages are on their way at once
           MaxAside,    \* how many best effort ones
-          MaxAsks,     \* how many times the session asks
+          MaxWaiting,  \* how many asks wait for the node at once
           FromStart,   \* the node's first message, heard with all after it, is proof as an answer is
           Before,      \* a value heard ahead of the ask is proof too, once the answer ended
           ReadsAside,  \* a best effort value is read as a reliable one is
@@ -66,62 +80,76 @@ CONSTANTS Kinds,       \* the kinds the node may be of, among "own" and "list"
           Overlap      \* a thread may let go of a handle that a put of another holds
 
 VARIABLES kind,
-          next, refs, live, declaring, retracting, hand, \* the node's table and its threads
+          live, declaring, retracting, hand,              \* the node's table and its threads
           inbox, answer,                                  \* the asks it has yet to answer
-          rel, aside, sends, asides,                      \* what is on its way, and how much was sent
-          foreign,                                        \* whether another node asked
+          rel, aside, spoke,                              \* what is on its way; what went before the JOIN
           met, gap,                                       \* the session's gate; gap is not seen yet
-          nask, asked, whole, named, once, onceAsked,     \* what it knows of the last ask
+          asked, whole, named, once, onceAsked,           \* what it knows of the last ask
           own, held,                                      \* what it holds proof of
           wrong                                           \* a value was handed under another's key
 
-nodeV == <<kind, next, refs, live, declaring, retracting, hand>>
-askV == <<inbox, answer, foreign>>
-wireV == <<rel, aside, sends, asides>>
-knownV == <<nask, asked, whole, named, once, onceAsked, own, held>>
+nodeV == <<kind, live, declaring, retracting, hand>>
+askV == <<inbox, answer>>
+wireV == <<rel, aside, spoke>>
+knownV == <<asked, whole, named, once, onceAsked, own, held>>
 vars == <<nodeV, askV, wireV, met, gap, knownV, wrong>>
 
-NoAnswer == [on |-> FALSE, left |-> {}, id |-> 0]
+Symmetry == Permutations(Nums)
+
+NoAnswer == [on |-> FALSE, left |-> {}, last |-> FALSE]
 Zero == [n \in Nums |-> 0]
 Handles == 2
 
 Init == /\ kind \in Kinds
-        /\ next = 1
-        /\ refs = Zero /\ live = Zero /\ declaring = Zero
+        /\ live = Zero /\ declaring = Zero
         /\ retracting = {}
-        /\ hand = [p \in Putters |-> 0]
-        /\ inbox = <<>> /\ answer = NoAnswer /\ foreign = FALSE
-        /\ rel = <<>> /\ aside = <<>> /\ sends = 0 /\ asides = 0
+        /\ hand = Zero
+        /\ inbox = <<>> /\ answer = NoAnswer
+        /\ rel = <<>> /\ aside = 0 /\ spoke = FALSE
         /\ met = FALSE /\ gap = FALSE
-        /\ nask = 0 /\ asked = FALSE /\ whole = FALSE /\ named = FALSE
+        /\ asked = FALSE /\ whole = FALSE /\ named = FALSE
         /\ once = FALSE /\ onceAsked = FALSE
         /\ own = FALSE /\ held = FALSE
         /\ wrong = FALSE
 
 (* What the node sends. A message is kept or lost as it is sent. *)
 
-Lost == [t |-> "lost", n |-> 0]
+Silent == "nothing"     \* a message that is no proof for or against, and is not laid
 
-SendsReliably(m) == /\ sends < MaxSends
-                    /\ sends' = sends + 1
-                    /\ rel' \in {Append(rel, m), Append(rel, Lost)}
-                    /\ UNCHANGED <<aside, asides>>
+Closed == rel # <<>> /\ rel[Len(rel)] = "key"
 
-SendsAside(m) == /\ asides < MaxAside
-                 /\ asides' = asides + 1
-                 /\ aside' \in {Append(aside, m), aside}
-                 /\ UNCHANGED <<rel, sends>>
+WithLost(q) == IF q # <<>> /\ q[Len(q)] = "lost" THEN q ELSE Append(q, "lost")
+
+SendsReliably(m) ==
+    IF ~met THEN spoke' = TRUE /\ UNCHANGED <<rel, aside>>
+    ELSE /\ UNCHANGED <<spoke, aside>>
+         /\ IF Closed THEN UNCHANGED rel
+            ELSE /\ Len(rel) < MaxOnWay
+                 /\ rel' \in {WithLost(rel), IF m = Silent THEN rel ELSE Append(rel, m)}
+
+SendsAside ==
+    /\ MaxAside > 0
+    /\ IF ~met THEN spoke' = TRUE /\ UNCHANGED <<rel, aside>>
+       ELSE /\ UNCHANGED <<rel, spoke>>
+            /\ \/ UNCHANGED aside
+               \/ aside < MaxAside /\ aside' = aside + 1
 
 Mine == UNCHANGED <<met, gap, knownV, wrong>>
 
 (* The node *)
 
+Refs(n) == live[n] + declaring[n]
+
+\* Nothing is left of the number: it stands for one the node never gave.
+Unused(n) == /\ Refs(n) = 0 /\ hand[n] = 0
+             /\ n \notin retracting /\ n \notin answer.left
+
+InHand == Cardinality({<<n, i>> \in Nums \X (1..Putters) : i <= hand[n]})
+
 \* A declare takes a number, or counts a handle more of a key that has one.
 Register(n) ==
     /\ kind = "own"
-    /\ \/ n = next /\ next' = next + 1
-       \/ refs[n] > 0 /\ refs[n] < Handles /\ UNCHANGED next
-    /\ refs' = [refs EXCEPT ![n] = @ + 1]
+    /\ Unused(n) \/ (Refs(n) > 0 /\ Refs(n) < Handles)
     /\ declaring' = [declaring EXCEPT ![n] = @ + 1]
     /\ UNCHANGED <<kind, live, retracting, hand, askV, wireV>>
     /\ Mine
@@ -129,73 +157,71 @@ Register(n) ==
 \* It sends the KeyExpr, and has its handle.
 Declared(n) ==
     /\ declaring[n] > 0
-    /\ SendsReliably([t |-> "decl", n |-> n])
+    /\ SendsReliably("key")
     /\ declaring' = [declaring EXCEPT ![n] = @ - 1]
     /\ live' = [live EXCEPT ![n] = @ + 1]
-    /\ UNCHANGED <<kind, next, refs, retracting, hand, askV>>
+    /\ UNCHANGED <<kind, retracting, hand, askV>>
     /\ Mine
 
 \* A put writes its key's number, and leaves in a later step.
-TakePut(p, n) ==
-    /\ hand[p] = 0
+TakePut(n) ==
+    /\ InHand < Putters
     /\ kind = "list" \/ live[n] > 0
-    /\ hand' = [hand EXCEPT ![p] = n]
-    /\ UNCHANGED <<kind, next, refs, live, declaring, retracting, askV, wireV>>
+    /\ hand' = [hand EXCEPT ![n] = @ + 1]
+    /\ UNCHANGED <<kind, live, declaring, retracting, askV, wireV>>
     /\ Mine
 
-SendPut(p) ==
-    /\ hand[p] # 0
-    /\ LET m == [t |-> "val", n |-> hand[p]] IN SendsReliably(m) \/ SendsAside(m)
-    /\ hand' = [hand EXCEPT ![p] = 0]
-    /\ UNCHANGED <<kind, next, refs, live, declaring, retracting, askV>>
+SendPut(n) ==
+    /\ hand[n] > 0
+    /\ SendsReliably("val") \/ SendsAside
+    /\ hand' = [hand EXCEPT ![n] = @ - 1]
+    /\ UNCHANGED <<kind, live, declaring, retracting, askV>>
     /\ Mine
 
 Retract(n) ==
     /\ live[n] > 0
-    /\ Overlap \/ Cardinality({p \in Putters : hand[p] = n}) < live[n]
+    /\ Overlap \/ hand[n] < live[n]
     /\ live' = [live EXCEPT ![n] = @ - 1]
-    /\ refs' = [refs EXCEPT ![n] = @ - 1]
-    /\ retracting' = IF refs[n] = 1 THEN retracting \cup {n} ELSE retracting
-    /\ UNCHANGED <<kind, next, declaring, hand, askV, wireV>>
+    /\ retracting' = IF Refs(n) = 1 THEN retracting \cup {n} ELSE retracting
+    /\ UNCHANGED <<kind, declaring, hand, askV, wireV>>
     /\ Mine
 
 Undeclared(n) ==
     /\ n \in retracting
-    /\ SendsReliably([t |-> "undecl", n |-> n])
+    /\ SendsReliably("key")
     /\ retracting' = retracting \ {n}
-    /\ UNCHANGED <<kind, next, refs, live, declaring, hand, askV>>
+    /\ UNCHANGED <<kind, live, declaring, hand, askV>>
     /\ Mine
 
 \* The answer goes by the table as it is now.
 TakeAsk ==
     /\ ~answer.on /\ inbox # <<>>
     /\ LET ask == Head(inbox)
-           keys == IF ask.keys /\ kind = "own" THEN {n \in Nums : refs[n] > 0} ELSE {}
-       IN answer' = [on |-> TRUE, left |-> keys, id |-> ask.id]
+           keys == IF ask.keys /\ kind = "own" THEN {n \in Nums : Refs(n) > 0} ELSE {}
+       IN answer' = [on |-> TRUE, left |-> keys, last |-> ask.last]
     /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<nodeV, foreign, wireV>>
+    /\ UNCHANGED <<nodeV, wireV>>
     /\ Mine
 
 AnswerKey(n) ==
     /\ answer.on /\ n \in answer.left
-    /\ SendsReliably([t |-> "decl", n |-> n])
+    /\ SendsReliably("key")
     /\ answer' = [answer EXCEPT !.left = @ \ {n}]
-    /\ UNCHANGED <<nodeV, inbox, foreign>>
+    /\ UNCHANGED <<nodeV, inbox>>
     /\ Mine
 
 AnswerEnds ==
     /\ answer.on /\ answer.left = {}
-    /\ SendsReliably([t |-> "final", n |-> answer.id])
+    /\ SendsReliably(IF answer.last THEN "final" ELSE Silent)
     /\ answer' = NoAnswer
-    /\ UNCHANGED <<nodeV, inbox, foreign>>
+    /\ UNCHANGED <<nodeV, inbox>>
     /\ Mine
 
 (* Another node of the group asks for something that is no key, by an id of its own. *)
 
 ForeignAsk ==
-    /\ ~foreign /\ foreign' = TRUE
-    /\ \E id \in (IF UniqueAsk THEN {0} ELSE 1..MaxAsks) :
-           inbox' = Append(inbox, [id |-> id, keys |-> FALSE])
+    /\ Len(inbox) < MaxWaiting
+    /\ inbox' = Append(inbox, [keys |-> FALSE, last |-> ~UniqueAsk])
     /\ UNCHANGED <<nodeV, answer, wireV>>
     /\ Mine
 
@@ -203,17 +229,30 @@ ForeignAsk ==
 
 \* What was sent before the JOIN it is met by is not heard, and no number after it is passed over.
 Meet == /\ ~met /\ met' = TRUE
-        /\ whole' = (FromStart /\ sends = 0 /\ asides = 0)
-        /\ rel' = <<>> /\ aside' = <<>>
-        /\ UNCHANGED <<nodeV, askV, sends, asides, gap, wrong>>
-        /\ UNCHANGED <<nask, asked, named, once, onceAsked, own, held>>
+        /\ whole' = (FromStart /\ ~spoke)
+        /\ spoke' = FALSE
+        /\ UNCHANGED <<nodeV, askV, rel, aside, gap, wrong>>
+        /\ UNCHANGED <<asked, named, once, onceAsked, own, held>>
 
-Ask == /\ met /\ ~own /\ nask < MaxAsks
-       /\ nask' = nask + 1
+\* What is on its way as another ask is made: the end of an answer to the one before says nothing.
+RECURSIVE Outdated(_)
+Outdated(q) ==
+    IF q = <<>> THEN <<>>
+    ELSE LET rest == Outdated(Tail(q)) IN
+         IF \/ Head(q) = "final"
+            \/ Head(q) = "lost" /\ rest # <<>> /\ Head(rest) = "lost"
+         THEN rest ELSE <<Head(q)>> \o rest
+
+Ask == /\ met
        /\ asked' = TRUE
-       /\ onceAsked' = once
-       /\ inbox' \in {Append(inbox, [id |-> nask + 1, keys |-> TRUE]), inbox}
-       /\ UNCHANGED <<nodeV, answer, foreign, wireV, met, gap, wrong>>
+       /\ onceAsked' = (Confirm = "final" /\ once)
+       /\ LET before == [i \in DOMAIN inbox |-> [inbox[i] EXCEPT !.last = FALSE]] IN
+            \/ inbox' = before
+            \/ /\ Len(inbox) < MaxWaiting
+               /\ inbox' = Append(before, [keys |-> TRUE, last |-> TRUE])
+       /\ answer' = [answer EXCEPT !.last = FALSE]
+       /\ rel' = Outdated(rel)
+       /\ UNCHANGED <<nodeV, aside, spoke, met, gap, wrong>>
        /\ UNCHANGED <<whole, named, once, own, held>>
 
 \* A hole seen: no answer asked for before it is whole, and nothing is known of what follows.
@@ -222,63 +261,71 @@ Missed == /\ whole' = FALSE /\ asked' = FALSE /\ named' = FALSE
 
 JoinTells == /\ met /\ gap /\ gap' = FALSE
              /\ Missed
-             /\ UNCHANGED <<nodeV, askV, wireV, met, nask, own, held, wrong>>
+             /\ UNCHANGED <<nodeV, askV, wireV, met, own, held, wrong>>
 
 Hands == wrong' = (wrong \/ kind = "own")
 Counts == UNCHANGED wrong
 
-\* The next reliable message, one before it lost or not.
-Hear ==
-    /\ met /\ rel # <<>>
+\* The next reliable message is lost: the next heard, or a JOIN, shows it. More may be lost behind it.
+HearLost ==
+    /\ met /\ rel # <<>> /\ Head(rel) = "lost"
+    /\ rel' \in {Tail(rel), rel}
+    /\ gap' = TRUE
+    /\ UNCHANGED <<nodeV, askV, aside, spoke, met, knownV, wrong>>
+
+\* It numbers its keys itself: nothing it says is read by the list from here on.
+HearKey ==
+    /\ met /\ rel # <<>> /\ Head(rel) = "key"
+    /\ own' = TRUE /\ held' = FALSE
+    /\ live' = Zero /\ declaring' = Zero /\ retracting' = {} /\ hand' = Zero
+    /\ inbox' = <<>> /\ answer' = NoAnswer
+    /\ rel' = <<>> /\ aside' = 0 /\ spoke' = FALSE
+    /\ met' = FALSE /\ gap' = FALSE
+    /\ Missed
+    /\ UNCHANGED <<kind, wrong>>
+
+HearFinal ==
+    /\ met /\ rel # <<>> /\ Head(rel) = "final"
     /\ rel' = Tail(rel)
-    /\ UNCHANGED <<nodeV, askV, aside, sends, asides, met, nask>>
-    /\ LET m == Head(rel)
-           w == whole /\ ~gap
-           a == asked /\ ~gap
-           nm == named /\ ~gap
+    /\ gap' = FALSE
+    /\ LET ends == asked /\ ~gap IN
+         /\ whole' = ((whole /\ ~gap) \/ ends)
+         /\ held' = (held \/ (ends /\ ((Before /\ named) \/ (Confirm = "final" /\ onceAsked))))
+    /\ asked' = FALSE
+    /\ named' = (named /\ ~gap)
+    /\ once' = (once /\ ~gap)
+    /\ onceAsked' = (onceAsked /\ ~gap)
+    /\ UNCHANGED <<nodeV, askV, aside, spoke, met, own>>
+    /\ Counts
+
+HearValue ==
+    /\ met /\ rel # <<>> /\ Head(rel) = "val"
+    /\ rel' = Tail(rel)
+    /\ gap' = FALSE
+    /\ LET w == whole /\ ~gap
            on == once /\ ~gap
-           oa == onceAsked /\ ~gap
-       IN CASE m.t = "lost" ->
-                 /\ gap' = TRUE
-                 /\ UNCHANGED <<asked, whole, named, once, onceAsked, own, held, wrong>>
-            [] m.t \in {"decl", "undecl"} ->
-                 /\ gap' = FALSE
-                 /\ own' = TRUE /\ held' = FALSE
-                 /\ asked' = a /\ whole' = w /\ named' = nm /\ once' = on /\ onceAsked' = oa
-                 /\ Counts
-            [] m.t = "final" ->
-                 /\ gap' = FALSE
-                 /\ LET ends == a /\ m.n = nask IN
-                      /\ whole' = (w \/ ends)
-                      /\ asked' = (a /\ ~ends)
-                      /\ held' = (held \/ (~own /\ ends /\ ((Before /\ nm) \/
-                                                            (Confirm = "final" /\ oa))))
-                 /\ named' = nm /\ once' = on /\ onceAsked' = oa
-                 /\ UNCHANGED own
-                 /\ Counts
-            [] m.t = "val" ->
-                 /\ gap' = FALSE
-                 /\ asked' = a /\ whole' = w /\ onceAsked' = oa
-                 /\ named' = (nm \/ ~w)
-                 /\ once' = (on \/ w)
-                 /\ UNCHANGED own
-                 /\ IF own THEN Counts /\ UNCHANGED held
-                    ELSE IF held THEN Hands /\ UNCHANGED held
-                    ELSE IF w /\ (Confirm = "one" \/ (Confirm = "two" /\ on))
-                         THEN Hands /\ held' = TRUE
-                         ELSE Counts /\ UNCHANGED held
+           proof == w /\ (Confirm = "one" \/ (Confirm = "two" /\ on))
+       IN /\ whole' = w
+          /\ named' = (Before /\ ((named /\ ~gap) \/ ~w))
+          /\ once' = (Confirm # "one" /\ (on \/ w))
+          /\ held' = (held \/ proof)
+          /\ IF held \/ proof THEN Hands ELSE Counts
+    /\ asked' = (asked /\ ~gap)
+    /\ onceAsked' = (onceAsked /\ ~gap)
+    /\ UNCHANGED <<nodeV, askV, aside, spoke, met, own>>
 
 HearAside ==
-    /\ met /\ aside # <<>>
-    /\ aside' = Tail(aside)
-    /\ IF ~own /\ (held \/ (ReadsAside /\ whole)) THEN Hands ELSE Counts
-    /\ UNCHANGED <<nodeV, askV, rel, sends, asides, met, gap, knownV>>
+    /\ met /\ aside > 0
+    /\ aside' = aside - 1
+    /\ IF held \/ (ReadsAside /\ whole) THEN Hands ELSE Counts
+    /\ UNCHANGED <<nodeV, askV, rel, spoke, met, gap, knownV>>
 
-Next == \/ \E n \in Nums : \/ Register(n) \/ Declared(n) \/ Retract(n) \/ Undeclared(n)
-                           \/ AnswerKey(n) \/ (\E p \in Putters : TakePut(p, n))
-        \/ \E p \in Putters : SendPut(p)
-        \/ TakeAsk \/ AnswerEnds \/ ForeignAsk
-        \/ Meet \/ Ask \/ JoinTells \/ Hear \/ HearAside
+Next == /\ ~own
+        /\ \/ \E n \in Nums : \/ Register(n) \/ Declared(n) \/ Retract(n) \/ Undeclared(n)
+                              \/ AnswerKey(n) \/ TakePut(n) \/ SendPut(n)
+           \/ TakeAsk \/ AnswerEnds \/ ForeignAsk
+           \/ Meet \/ Ask \/ JoinTells
+           \/ HearLost \/ HearKey \/ HearFinal \/ HearValue \/ HearAside
 
 Spec == Init /\ [][Next]_vars
 

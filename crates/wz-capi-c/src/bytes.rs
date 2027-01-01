@@ -1639,7 +1639,7 @@ impl WriterState {
     fn seal(&mut self) -> Result<(), CapacityFull<()>> {
         let end = self.buf.len();
         if end > self.sealed.last().copied().unwrap_or(0) {
-            push_heap_row(&mut self.sealed, end).map_err(|_| CapacityFull(()))?;
+            push_heap_row(&mut self.sealed, end)?;
         }
         Ok(())
     }

@@ -14,17 +14,17 @@
         {
           "config": "ListNodeEvidence.cfg",
           "expect": "holds",
-          "states": 1
+          "states": 654089
         },
         {
           "config": "ListNodeEvidence_two_threads.cfg",
           "expect": "holds",
-          "states": 1
+          "states": 1017815
         },
         {
           "config": "ListNodeEvidence_overlap_two.cfg",
           "expect": "holds",
-          "states": 1
+          "states": 1342269
         },
         {
           "config": "ListNodeEvidence_reads.cfg",

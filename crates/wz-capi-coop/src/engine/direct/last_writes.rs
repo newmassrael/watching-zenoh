@@ -103,6 +103,16 @@ impl LinksWait {
     pub(in crate::engine) fn left_us(&mut self, clock_us: u64) -> u64 {
         self.given_us.saturating_sub(self.clock.at(clock_us))
     }
+
+    /// What the close does as its links take no more and something beside them is waited for still, its
+    /// clock reading `clock_us`: rests a look, while any of its wait is left.
+    #[cfg(wz_put_rings)]
+    pub(in crate::engine) fn a_look_more(&mut self, clock_us: u64) -> NextLook {
+        match self.left_us(clock_us) {
+            0 => NextLook::Never,
+            left_us => NextLook::After(LOOK_US.min(left_us)),
+        }
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
