@@ -22,7 +22,7 @@ use wz_session_core::policy_document::DocumentTransport;
 use super::PolicyStatements;
 #[cfg(feature = "open-table-tool")]
 use super::{DocumentRows, DocumentSaid};
-use crate::open_table::frame::{absent, absent_part, Part, Row, NO_TABLE};
+use crate::open_table::frame::{Part, Row, ABSENT, NO_TABLE};
 use crate::result::ZResult;
 
 /// The answer of a heap with no room for a row.
@@ -35,39 +35,32 @@ const NO_ROOM: ZResult = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 
 impl PolicyStatements {
     /// `row` of `part` stated, one a document or a door of the policies states. What the library does
-    /// not have is refused by its name.
+    /// not have is refused ([`ABSENT`]).
     pub(crate) fn state_row(&mut self, part: Part, row: &Row<'_>) -> Result<(), ZResult> {
         let said = &mut self.document.said;
         match part {
             Part::Profile => {
-                let id = row.text(0);
-                let found = super::composed_profile(id)
-                    .ok_or_else(|| absent(format_args!("the profile {id}")))?;
-                said.profile = Some(found);
+                said.profile = Some(super::composed_profile(row.text(0)).ok_or(ABSENT)?);
             }
             Part::Policies => {
-                let (id, value) = (row.text(0), row.text(1));
-                self.state_policy(id.as_bytes(), value.as_bytes())
-                    .map_err(|_| absent(format_args!("the policy {id} as {value}")))?;
+                self.state_policy(row.text(0).as_bytes(), row.text(1).as_bytes())
+                    .map_err(|_| ABSENT)?;
             }
             Part::Limits => {
-                let (id, number) = (row.text(0), row.long(2));
-                let value = match (row.word(1), usize::try_from(number)) {
+                let value = match (row.word(1), usize::try_from(row.long(2))) {
                     (0, Ok(number)) => Some(LimitValue::Integer(number)),
                     (1, _) => Some(LimitValue::Unbounded),
                     _ => None,
                 };
                 value
-                    .and_then(|value| self.document.limits.admit(id, value).ok())
-                    .ok_or_else(|| absent(format_args!("the limit {id} as {number}")))?;
+                    .and_then(|value| self.document.limits.admit(row.text(0), value).ok())
+                    .ok_or(ABSENT)?;
             }
             Part::Transport => {
-                let id = row.text(0);
-                let transport = DocumentTransport::from_id(id).filter(|transport| {
+                let transport = DocumentTransport::from_id(row.text(0)).filter(|transport| {
                     cfg!(feature = "app-transport") || *transport == DocumentTransport::System
                 });
-                said.transport =
-                    Some(transport.ok_or_else(|| absent(format_args!("the transport {id}")))?);
+                said.transport = Some(transport.ok_or(ABSENT)?);
             }
             Part::OwnedAddress => said.owned_address = Some(owned_address(row.raw(0))?),
             Part::Waits => {
@@ -75,7 +68,7 @@ impl PolicyStatements {
                     1 => &mut said.waits.before_drop_us,
                     2 => &mut said.waits.drop_fragments_us,
                     3 => &mut said.waits.before_close_us,
-                    wait => return Err(absent(format_args!("the wait numbered {wait}"))),
+                    _ => return Err(ABSENT),
                 };
                 *wait = Some(row.long(1));
             }
@@ -98,13 +91,13 @@ impl PolicyStatements {
                 let shared = wz_session_core::kept::Shared::try_boxed(statement);
                 self.document.tables_mut().e2e = Some(shared.map_err(|_| NO_ROOM)?);
             }
-            part => return Err(absent_part(part)),
+            _ => return Err(ABSENT),
         }
         Ok(())
     }
 
-    /// The node's own address `address`, in place of one stated before: `ZEXT_ERR_UNSUPPORTED` for
-    /// one of IPv6, which no reader of an own address takes.
+    /// The node's own address `address`, in place of one stated before: [`ABSENT`] for one of IPv6,
+    /// which no reader of an own address takes.
     pub(crate) fn state_owned_address(&mut self, address: &[u8]) -> Result<(), ZResult> {
         self.document.said.owned_address = Some(owned_address(address)?);
         Ok(())
@@ -116,18 +109,15 @@ impl PolicyStatements {
         use wz_session_core::shared_key_ids::{form_in_domain, key_wire_form_named};
         let form = key_wire_form_named(id)
             .filter(|form| form_in_domain(*form))
-            .ok_or_else(|| absent(format_args!("the key form {id}")))?;
+            .ok_or(ABSENT)?;
         let key_ids = &mut self.document.tables_mut().key_ids;
         key_ids.set_link(locator, form).map_err(|_| NO_ROOM)
     }
 
-    /// `row`, a group's that `zext/groups` states.
+    /// The groups `zext/groups` states.
     #[cfg(feature = "session-groups")]
-    pub(crate) fn state_group(
-        &mut self,
-        row: crate::session_groups::GroupRow,
-    ) -> Result<(), ZResult> {
-        self.document.tables_mut().groups.state(row)
+    pub(crate) fn groups_mut(&mut self) -> &mut crate::session_groups::StatedGroups {
+        &mut self.document.tables_mut().groups
     }
 
     /// The dictionary `ids` and the nodes `holders` stated to hold it.
@@ -156,7 +146,7 @@ impl PolicyStatements {
                     ListHolders::new(holders).map_err(|_| NO_ROOM)?;
             }
             #[cfg(not(feature = "group-key-form"))]
-            return Err(absent_part(Part::KeyHolders));
+            return Err(ABSENT);
         }
         Ok(())
     }
@@ -171,7 +161,7 @@ impl PolicyStatements {
 fn owned_address(address: &[u8]) -> Result<[u8; 4], ZResult> {
     let address = match (<[u8; 4]>::try_from(address), address.len()) {
         (Ok(address), _) => address,
-        (Err(_), 16) => return Err(absent(format_args!("an own address of IPv6"))),
+        (Err(_), 16) => return Err(ABSENT),
         (Err(_), _) => return Err(NO_TABLE),
     };
     wz_session_core::zid_derivation::admit_address(address).map_err(|refused| {
@@ -204,7 +194,7 @@ fn link_set(row: &Row<'_>) -> Result<crate::link_table::StatedSet, ZResult> {
     }
     #[cfg(not(feature = "named-link-sets"))]
     match groups.next() {
-        Some(_) => Err(absent(format_args!("a set of links that names a group"))),
+        Some(_) => Err(ABSENT),
         None => Ok(crate::link_table::StatedSet { slots }),
     }
 }

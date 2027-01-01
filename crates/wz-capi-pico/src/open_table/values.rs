@@ -12,6 +12,7 @@
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::{c_char, CStr};
+use core::fmt::{self, Write};
 use core::marker::PhantomData;
 
 use wz_session_core::bounded::push_heap_row;
@@ -107,6 +108,39 @@ pub(crate) fn is_a_value(text: &str) -> bool {
     matches!(pieces.next(), Some(Ok(Piece::Named(_)))) && pieces.next().is_none()
 }
 
+/// A text on the heap. A heap with no room is the one thing a write of it fails for.
+#[cfg(any(
+    test,
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups",
+    feature = "open-table-tool"
+))]
+#[derive(Default)]
+pub(super) struct HeapText(pub(super) alloc::string::String);
+
+#[cfg(any(
+    test,
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups",
+    feature = "open-table-tool"
+))]
+impl Write for HeapText {
+    fn write_str(&mut self, piece: &str) -> fmt::Result {
+        wz_session_core::bounded::push_heap_text(&mut self.0, piece).map_err(|_| fmt::Error)
+    }
+}
+
+/// Where a text is filled to be judged alone.
+struct Nowhere;
+
+impl Write for Nowhere {
+    fn write_str(&mut self, _: &str) -> fmt::Result {
+        Ok(())
+    }
+}
+
 /// `Z_ERR_CONFIG_INVALID_VALUE`, and `why` in the log. What it says of a value is its name alone.
 #[cold]
 #[inline(never)]
@@ -193,24 +227,30 @@ impl<'v> Values<'v> {
         Some(value.text)
     }
 
-    /// Each piece of `text` handed to `write`, a value's text where one is named:
-    /// `Z_ERR_CONFIG_INVALID_VALUE` for a name that is none and for one the device did not bring.
-    pub(crate) fn fill(
-        &self,
-        text: &str,
-        write: &mut dyn FnMut(&str) -> Result<(), ZResult>,
-    ) -> Result<(), ZResult> {
+    /// `text` written to `out` with a value's text where it names one: `Z_ERR_CONFIG_INVALID_VALUE`
+    /// for a name that is none and for one the device did not bring, and
+    /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` where `out` takes no more.
+    // Out of line: a text is filled to be judged, to be kept and into a config's own.
+    #[inline(never)]
+    pub(crate) fn fill(&self, text: &str, out: &mut dyn Write) -> Result<(), ZResult> {
         for piece in pieces(text) {
-            match piece {
-                Ok(Piece::Text(text)) => write(text)?,
+            let piece = match piece {
+                Ok(Piece::Text(text)) => text,
                 Ok(Piece::Named(name)) => match self.text(name) {
-                    Some(text) => write(text)?,
+                    Some(text) => text,
                     None => return Err(refused(format_args!("{name} is not brought"))),
                 },
                 Err(()) => return Err(refused(format_args!("a text of it names none"))),
-            }
+            };
+            out.write_str(piece)
+                .map_err(|fmt::Error| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         }
         Ok(())
+    }
+
+    /// Whether `text` is one these values fill, as [`Self::fill`] answers.
+    pub(crate) fn judge(&self, text: &str) -> Result<(), ZResult> {
+        self.fill(text, &mut Nowhere)
     }
 
     /// `text` with the device's values in their places, itself where it names none: a locator a
@@ -221,17 +261,15 @@ impl<'v> Values<'v> {
         feature = "link-settings",
         feature = "session-groups"
     ))]
+    #[inline(never)]
     pub(crate) fn filled<'t>(&self, text: &'t str) -> Result<alloc::borrow::Cow<'t, str>, ZResult> {
         use alloc::borrow::Cow;
         if place_of(text, OPEN).is_none() {
             return Ok(Cow::Borrowed(text));
         }
-        let mut made = alloc::string::String::new();
-        self.fill(text, &mut |piece| {
-            wz_session_core::bounded::push_heap_text(&mut made, piece)
-                .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        })?;
-        Ok(Cow::Owned(made))
+        let mut made = HeapText::default();
+        self.fill(text, &mut made)?;
+        Ok(Cow::Owned(made.0))
     }
 
     /// Every value brought was named by the table: `Z_ERR_CONFIG_INVALID_VALUE` for one that was not,

@@ -74,9 +74,6 @@ pub(crate) enum Kind {
     Rows(&'static [Field]),
 }
 
-/// The most fields of a row.
-const FIELDS: usize = 8;
-
 /// Declares the parts, each its number, what a refusal calls it, and the fields of its rows. Every
 /// reader and writer of a table goes by this one list.
 macro_rules! parts {
@@ -111,7 +108,6 @@ macro_rules! parts {
                             name: stringify!($field),
                             kind: $kind,
                         }),+];
-                        const { assert!(ROW.len() <= FIELDS) };
                         ROW
                     })*
                 }
@@ -228,20 +224,24 @@ impl Part {
     }
 }
 
+/// The answer of a body that states a row, for one that says what this library does not have: the
+/// walk of the rows tells which ([`absent_row`]).
+pub(crate) const ABSENT: ZResult = ZEXT_ERR_UNSUPPORTED;
+
 /// The refusal of a table that states what this library does not have, told in the log by name.
 // Out of line and cold: a table a library opens is refused nothing.
 #[cold]
 #[inline(never)]
 pub(crate) fn absent(what: core::fmt::Arguments<'_>) -> ZResult {
     wz_session_core::diag_error!("the open table states {what}, which this library does not have");
-    ZEXT_ERR_UNSUPPORTED
+    ABSENT
 }
 
-/// [`absent`] of `part`.
+/// [`absent`] of `row`, one of `part`'s, told by what it says.
 #[cold]
 #[inline(never)]
-pub(crate) fn absent_part(part: Part) -> ZResult {
-    absent(format_args!("{}", part.says()))
+pub(crate) fn absent_row(part: Part, row: &Row<'_>) -> ZResult {
+    absent(format_args!("{} ({row})", part.says()))
 }
 
 /// Bytes of a table, read from the front.
@@ -271,7 +271,9 @@ impl<'t> Bytes<'t> {
         self.raw(len)
     }
 
-    /// The next field, of `kind`.
+    /// The next field, of `kind`, and nothing where there is none.
+    // Out of line: the walk that judges a row, the one that tells it and each reading of a field.
+    #[inline(never)]
     fn cell(&mut self, kind: Kind) -> Option<Cell<'t>> {
         Some(match kind {
             Kind::Text | Kind::Filled => Cell::Text(core::str::from_utf8(self.counted()?).ok()?),
@@ -306,63 +308,50 @@ pub(crate) enum Cell<'t> {
     Long(u64),
     /// At a multiple of 4 from the table's front.
     Raw(&'t [u8]),
-    #[cfg_attr(
-        not(any(
-            feature = "entity-link-table",
-            feature = "link-settings",
-            feature = "open-table-tool"
-        )),
-        expect(
-            dead_code,
-            reason = "no part of this build is read for a row's own rows"
-        )
-    )]
     Rows(Rows<'t>),
 }
 
-/// One row: a cell for each field of its part.
+/// One row: its bytes, every field of which was read as it was handed on, so each is read again where
+/// it is asked for.
 #[derive(Clone, Copy)]
 pub(crate) struct Row<'t> {
-    cells: [Cell<'t>; FIELDS],
+    bytes: Bytes<'t>,
     /// Its fields.
     fields: &'static [Field],
 }
 
 impl<'t> Row<'t> {
-    /// The row `bytes` are, of `fields`, refused for a field past those that says something.
-    fn of(bytes: Bytes<'t>, fields: &'static [Field]) -> Result<Self, ZResult> {
-        match Self::read(bytes, fields)? {
-            (row, 0) => Ok(row),
-            _ => Err(absent(format_args!("a field past those it reads"))),
-        }
-    }
-
     /// The row `bytes` are, of `fields`, with how many bytes lie past those fields where any of them
     /// says something, and 0 where none does.
-    fn read(mut bytes: Bytes<'t>, fields: &'static [Field]) -> Result<(Self, usize), ZResult> {
-        let mut cells = [Cell::Unsaid; FIELDS];
-        for (cell, field) in cells.iter_mut().zip(fields) {
-            if bytes.0.is_empty() {
+    fn read(bytes: Bytes<'t>, fields: &'static [Field]) -> Result<(Self, usize), ZResult> {
+        let mut left = bytes;
+        for field in fields {
+            if left.0.is_empty() {
                 break;
             }
-            *cell = bytes.cell(field.kind).ok_or(NO_TABLE)?;
+            left.cell(field.kind).ok_or(NO_TABLE)?;
         }
-        let past = if all_zero(bytes.0) { 0 } else { bytes.0.len() };
-        Ok((Self { cells, fields }, past))
+        let past = if all_zero(left.0) { 0 } else { left.0.len() };
+        Ok((Self { bytes, fields }, past))
     }
 
-    /// Each of its fields with what it holds, for a table's text.
-    #[cfg(feature = "open-table-tool")]
+    /// Each of its fields with what it holds.
     pub(crate) fn told(&self) -> impl Iterator<Item = (&'static Field, Cell<'t>)> + use<'t> {
-        self.fields.iter().zip(self.cells)
+        let mut left = self.bytes;
+        self.fields
+            .iter()
+            .map(move |field| (field, left.cell(field.kind).unwrap_or(Cell::Unsaid)))
     }
 
+    #[inline(never)]
     fn cell(&self, at: usize) -> Cell<'t> {
         debug_assert!(at < self.fields.len(), "a field of the row's part");
-        self.cells.get(at).copied().unwrap_or(Cell::Unsaid)
+        self.told().nth(at).map_or(Cell::Unsaid, |(_, cell)| cell)
     }
 
     /// The text of the field at `at` of its part's.
+    // Out of line, as the other readings of a field are: some fifty fields are read.
+    #[inline(never)]
     pub(crate) fn text(&self, at: usize) -> &'t str {
         match self.cell(at) {
             Cell::Text(text) => text,
@@ -371,6 +360,7 @@ impl<'t> Row<'t> {
     }
 
     /// Its number of 32 bits.
+    #[inline(never)]
     pub(crate) fn word(&self, at: usize) -> u32 {
         match self.cell(at) {
             Cell::Word(word) => word,
@@ -379,6 +369,7 @@ impl<'t> Row<'t> {
     }
 
     /// Its number of 64 bits.
+    #[inline(never)]
     pub(crate) fn long(&self, at: usize) -> u64 {
         match self.cell(at) {
             Cell::Long(long) => long,
@@ -387,6 +378,7 @@ impl<'t> Row<'t> {
     }
 
     /// Its bytes.
+    #[inline(never)]
     pub(crate) fn raw(&self, at: usize) -> &'t [u8] {
         match self.cell(at) {
             Cell::Raw(raw) => raw,
@@ -404,6 +396,32 @@ impl<'t> Row<'t> {
     }
 }
 
+/// What a refusal says of a row: its texts and its numbers, those of its own rows among them, and how
+/// many bytes its other fields are. A text the device fills may hold a secret and is left out.
+impl core::fmt::Display for Row<'_> {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut before = "";
+        for (field, cell) in self.told() {
+            match cell {
+                Cell::Text(_) if matches!(field.kind, Kind::Filled) => continue,
+                Cell::Unsaid => continue,
+                Cell::Text(text) => write!(out, "{before}{text}")?,
+                Cell::Word(word) => write!(out, "{before}{word}")?,
+                Cell::Long(long) => write!(out, "{before}{long}")?,
+                Cell::Raw(raw) => write!(out, "{before}{} bytes", raw.len())?,
+                Cell::Rows(rows) => {
+                    out.write_str(before)?;
+                    for row in rows.filter_map(Result::ok) {
+                        write!(out, "[{row}]")?;
+                    }
+                }
+            }
+            before = ", ";
+        }
+        Ok(())
+    }
+}
+
 /// Rows, one after another. A row that is none ends the walk behind its refusal.
 #[derive(Clone, Copy)]
 pub(crate) struct Rows<'t> {
@@ -418,16 +436,15 @@ impl<'t> Rows<'t> {
         fields: &[],
     };
 
-    /// The next row, as `read` reads its bytes.
-    fn next_as<R>(
-        &mut self,
-        read: impl FnOnce(Bytes<'t>, &'static [Field]) -> Result<R, ZResult>,
-    ) -> Option<Result<R, ZResult>> {
+    /// The next row and what [`Row::read`] says lies past its fields, for a table's text, which tells
+    /// what a later library wrote and does not refuse it.
+    #[inline(never)]
+    pub(crate) fn next_told(&mut self) -> Option<Result<(Row<'t>, usize), ZResult>> {
         if self.bytes.0.is_empty() {
             return None;
         }
         let row = match self.bytes.counted() {
-            Some(row) => read(Bytes(row), self.fields),
+            Some(row) => Row::read(Bytes(row), self.fields),
             None => Err(NO_TABLE),
         };
         if row.is_err() {
@@ -435,21 +452,22 @@ impl<'t> Rows<'t> {
         }
         Some(row)
     }
-
-    /// The next row and what [`Row::read`] says lies past its fields, for a table's text, which tells
-    /// what a later library wrote and does not refuse it.
-    #[cfg(feature = "open-table-tool")]
-    pub(crate) fn next_told(&mut self) -> Option<Result<(Row<'t>, usize), ZResult>> {
-        self.next_as(Row::read)
-    }
 }
 
 impl<'t> Iterator for Rows<'t> {
     type Item = Result<Row<'t>, ZResult>;
 
+    /// The next row, refused for a field past those it has that says something.
     #[inline(never)]
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_as(Row::of)
+        Some(match self.next_told()? {
+            Ok((row, 0)) => Ok(row),
+            Ok(_) => {
+                self.bytes = Bytes(&[]);
+                Err(absent(format_args!("a field past those it reads")))
+            }
+            Err(code) => Err(code),
+        })
     }
 }
 
@@ -815,8 +833,44 @@ mod tests {
 
     use super::*;
     use crate::open_table::format_1;
-    use crate::open_table::tests::{bringing, bytes_of, stated, value, word, words, LEN};
+    use crate::open_table::tests::{
+        bringing, bytes_of, counted, joined, part, stated, table, value, word, words, LEN,
+    };
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+
+    /// A refused row is told by its texts and its numbers, those of its own rows among them, by the length
+    /// of its bytes, and not by a text the device fills, which may hold a secret. Turned red by a field
+    /// left out, or by the text of such a one.
+    #[test]
+    fn a_refused_row_is_told_by_what_it_says() {
+        let member = joined(&[word(99), word(5), word(0)]);
+        for (number, row, says) in [
+            (
+                2,
+                [counted(b"sn-resolution"), counted(b"5")].to_vec(),
+                "sn-resolution, 5",
+            ),
+            (
+                3,
+                [counted(b"LIMIT"), word(1), word(7), word(0)].to_vec(),
+                "LIMIT, 1, 7",
+            ),
+            (4, [word(7), counted(b"a secret")].to_vec(), "7"),
+            (6, [counted(&[0x20; 16])].to_vec(), "16 bytes"),
+            (
+                13,
+                [counted(b"tcp/h:1#key=a secret"), counted(&member)].to_vec(),
+                "[99, 5]",
+            ),
+            (1, [].to_vec(), ""),
+        ] {
+            let of_row = table(&[part(number, &[joined(&row)])]);
+            let held = Table::of(&of_row).expect("a table");
+            let part = Part::of(number).expect("a part this library has");
+            let told = held.rows_of(part).next().expect("one row").expect("whole");
+            assert_eq!(alloc::format!("{told}"), says, "{number}");
+        }
+    }
 
     /// Every length a table is cut to is refused, by the open that is told it and whether its head says the
     /// whole length or the cut one, but where the cut falls between two parts, which is a table of the parts before it. Turned red by a

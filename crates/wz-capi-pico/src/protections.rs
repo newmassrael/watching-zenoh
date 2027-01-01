@@ -388,50 +388,50 @@ mod document {
 #[cfg(feature = "open-table")]
 mod table {
     use wz_session_core::endpoint::Scheme;
+    use wz_session_core::locator_grammar::split_byte;
 
     use super::document::link_bit;
-    use super::{name_at, within, Guard, Protections};
-    use crate::open_table::frame::{absent, Row};
+    #[cfg(feature = "open-table-tool")]
+    use super::name_at;
+    use super::{within, Guard, Protections, NAMES, USER};
+    use crate::open_table::frame::{Row, ABSENT};
     use crate::result::ZResult;
 
     const STATED: u32 = 1;
     const ASKS: u32 = 2;
     const LINK: u32 = 3;
 
-    /// The bit of `name` among those of a guard, by its whole path.
+    /// The bit of `name` among those of a guard, which [`NAMES`] has before the two keys', by its
+    /// whole path.
     fn bit_of(name: &str) -> Option<u32> {
-        let named = |bit: &u32| {
-            let place = bit.trailing_zeros() as usize;
-            name.strip_prefix(within(place)) == Some(name_at(place))
-        };
-        let of_guards = Guard::ALL
-            .iter()
-            .fold(0, |names, guard| names | guard.names());
-        (0..u32::BITS)
-            .map(|place| 1u32 << place)
-            .filter(|bit| of_guards & bit != 0)
-            .find(named)
+        let place = split_byte(NAMES, b'\n')
+            .take(USER.trailing_zeros() as usize)
+            .enumerate()
+            .position(|(place, named)| name.strip_prefix(within(place)) == Some(named))?;
+        1u32.checked_shl(u32::try_from(place).ok()?)
     }
 
+    // Every name a guard has is before the two keys'.
+    const _: () = assert!(Guard::Tls.names().leading_zeros() == USER.leading_zeros() + 1);
+
     impl Protections {
-        /// What `row` states. A protection this library knows no name of is refused: passed over, the
-        /// session would be opened less protected than its config says.
+        /// What `row` states. A protection this library knows no name of is refused ([`ABSENT`]):
+        /// passed over, the session would be opened less protected than its config says.
         pub(crate) fn state_row(&mut self, row: &Row<'_>) -> Result<(), ZResult> {
             let name = row.text(1);
-            let refused = || absent(format_args!("the protection {name}"));
             match row.word(0) {
                 STATED => {
                     let bit = bit_of(name);
                     let guard = Guard::ALL
                         .into_iter()
                         .find(|guard| bit == Some(guard.itself()));
-                    self.stated |= guard.ok_or_else(refused)?.bit();
+                    self.stated |= guard.ok_or(ABSENT)?.bit();
                 }
-                ASKS => self.names |= bit_of(name).ok_or_else(refused)?,
+                ASKS => self.names |= bit_of(name).ok_or(ABSENT)?,
                 // A link this library has no name for is one it opens none of, so its listing allows
                 // nothing here.
                 LINK => self.links |= link_bit(Scheme::named(name)).unwrap_or(0),
-                _ => return Err(refused()),
+                _ => return Err(ABSENT),
             }
             Ok(())
         }

@@ -194,6 +194,31 @@ fn a_name_this_library_does_not_have_is_refused() {
         (7, [word(9), word(1), word(0)].to_vec()),
         (9, [word(1), text("no-such-guard")].to_vec()),
         (9, [word(9), text("access_control")].to_vec()),
+        #[cfg(feature = "gossip")]
+        (8, [word(9), word(0), word(1)].to_vec()),
+        #[cfg(feature = "gossip")]
+        (8, [word(3), word(2), word(8)].to_vec()),
+        #[cfg(feature = "key-wire-forms")]
+        (12, named(&["tcp/192.0.2.1:7447", "no-such-form"])),
+        #[cfg(feature = "link-settings")]
+        (
+            13,
+            [
+                text("tcp/192.0.2.1:7447"),
+                counted(&joined(&[word(99), word(5), word(0)])),
+            ]
+            .to_vec(),
+        ),
+        #[cfg(feature = "link-settings")]
+        (
+            15,
+            [text("a"), counted(&[]), counted(&[]), word(4)].to_vec(),
+        ),
+        #[cfg(feature = "session-groups")]
+        (
+            16,
+            [word(9), text(""), text("udp/224.0.0.224:7447#iface=lo")].to_vec(),
+        ),
     ] {
         let refused = refusal(&[part(number, &[joined(&row)])]);
         assert_eq!(refused, ZEXT_ERR_UNSUPPORTED, "the part {number}");
