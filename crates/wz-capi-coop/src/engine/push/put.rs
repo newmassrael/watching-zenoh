@@ -799,7 +799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.on.no_link(at);
     }
 
-    #[cfg(wz_write_reports)]
+    #[cfg(any(wz_write_reports, wz_beats_wait))]
     fn dropped_at(&mut self, at: usize) {
         self.on.dropped_at(at);
     }
@@ -4560,9 +4560,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             report,
         };
-        // The put's one wait, which every pass of its legs spends and the groups beside its faces
-        // are told of as its faces are.
-        let wait = &SendWait::of(droppable).carrying(put.carries());
+        // The groups beside the put's faces are told of its wait as its faces are.
+        let wait = &put.wait(droppable);
         #[cfg(any(
             all(feature = "publish-targets", wz_promises),
             wz_atomic_tx,
@@ -5383,7 +5382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs.wait.drop_as_one();
         #[cfg(wz_beats_wait)]
         if legs.wait.restates() {
-            self.beat_fell_short(legs.reached);
+            let _ = self.beat_fell_short(legs.reached);
         }
     }
 
@@ -5603,11 +5602,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// wait: whoever takes the place next sends it, ahead of what is sent there after it
     /// (`OwedAnswers::lay`), and the face's reader is woken to. Whether it was laid, the put then sent as
     /// far as its caller is told; not one of a form the build writes from no parts, nor one the ring has no
-    /// room for, nor one the session's close came before, which is told that close.
+    /// room for, nor one that restates, which the face is owed once whatever its periods come to, nor one
+    /// the session's close came before, which is told that close.
     #[cfg(wz_lays_puts)]
     #[cold]
     #[inline(never)]
     fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> Result<(), direct::NoPlace> {
+        #[cfg(wz_beats_wait)]
+        if legs.wait.restates() {
+            return Err(direct::NoPlace::Held);
+        }
         let laid = self.laid_on(at, legs.reached, legs.leg, legs.sender);
         match laid {
             Ok(()) => {

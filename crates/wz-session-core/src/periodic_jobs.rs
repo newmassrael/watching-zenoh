@@ -494,16 +494,21 @@ impl<J, H, M: DueMoves, P: SeqsGrow, const N: usize> PeriodicJobs<J, H, M, P, N>
 
     /// The put the thread of the word `runner` makes for the job it runs did not go on the link at place
     /// `at`, though it was given it: another send took the room first. The job owes the link its word as
-    /// if it was passed over. Whether that thread runs a job.
+    /// if it was passed over, and whether it does: not one its run was never given ([`Self::to_link`]), as
+    /// no group is, nor one past those a job keeps.
     pub fn fell_short(&self, runner: usize, at: usize) -> bool {
         let Some(row) = self.run_by(runner) else {
             return false;
         };
-        if let Held::Runs { ahead, .. } = &row.job {
-            ahead.set(ahead.get().with(at, false));
-            row.owed.set(row.owed.get().with(at, true));
+        let Held::Runs { ahead, .. } = &row.job else {
+            return false;
+        };
+        if ahead.get().has(at) {
+            return false;
         }
-        true
+        let owed = row.owed.get().with(at, true);
+        row.owed.set(owed);
+        owed.has(at)
     }
 
     /// Whether the run under way on the thread of the word `runner` passed a link over, or fell short
@@ -1190,6 +1195,11 @@ mod tests {
         }
         assert!(!tickers.passed_over(ME), "CONTROL: given both");
         assert!(!tickers.fell_short(ME + 1, 1), "not its thread");
+        assert!(!tickers.fell_short(ME, 2), "not given to the run");
+        let past = 16 * 16;
+        assert_eq!(tickers.to_link(ME, past, false, 0), Some(ToLink::Goes(1)));
+        assert!(!tickers.fell_short(ME, past), "past those a job keeps");
+        assert!(!tickers.passed_over(ME), "CONTROL: owes none yet");
         assert!(tickers.fell_short(ME, 1) && tickers.passed_over(ME));
         assert!(tickers.rearm(id, tick, true, 11).is_none());
         assert!(!tickers.owes_link(0) && tickers.owes_link(1));

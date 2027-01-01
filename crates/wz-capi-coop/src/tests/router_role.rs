@@ -1777,7 +1777,7 @@ fn the_nodes_own_heartbeat_is_owed_a_face_that_fills_before_its_send() {
             let values = Arc::new(AtomicUsize::new(0));
             let fills = values.clone();
             let told = Arc::new(Mutex::new(Vec::new()));
-            let (slot, session) = (told.clone(), weak.clone());
+            let (slot, session) = (told.clone(), weak);
             hub.start_ticker(
                 PERIOD_MS,
                 Tick::shared(move || {

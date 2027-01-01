@@ -1695,12 +1695,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             }
         }
-        // One that restates waits in no line and is dropped nowhere: each link that had no room is owed
-        // it. A chain begun goes on, as nothing else ends it.
+        // One that restates waits for no link and is dropped on none: each that had no room is owed it,
+        // and the wait is for the groups alone. A chain begun goes on, as nothing else ends it.
         #[cfg(wz_beats_wait)]
         if wait.restates && wait.sent.get() == 0 {
-            self.beat_fell_short(&no_room);
-            return PassesEnded::Done;
+            no_room = self.beat_fell_short(&no_room);
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
         }
         if !wait.is_past_store() && self.waits_for_no_room() {
             #[cfg(feature = "push")]

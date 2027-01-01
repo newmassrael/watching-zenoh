@@ -81,13 +81,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The links of `short` did not take the put this thread makes for the job it runs: between the look
     /// that gave them to it and its send, another thread's send took their room or their place. The job
-    /// owes each its word, so what it is told is what the links took. With nothing of the session held.
+    /// owes each its word, so what it is told is what the links took. Those of `short` it owes none, a
+    /// group among them, whose put goes on as any other does. With nothing of the session held.
     #[cfg(not(wz_one_link))]
     #[cold]
     #[inline(never)]
-    pub(in crate::engine) fn beat_fell_short(&self, short: &DroppedOn) {
+    pub(in crate::engine) fn beat_fell_short(&self, short: &DroppedOn) -> DroppedOn {
+        let mut left = DroppedOn::none(short.as_of());
         let Some(core) = self.live() else {
-            return;
+            return left;
         };
         let me = seat::this_thread();
         let mut from = 0;
@@ -95,8 +97,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             from = at.saturating_add(1);
             if core.0.engine.tickers.fell_short(me, at) {
                 self.beats_owed.store(true, Ordering::Release);
+            } else {
+                left.insert(at);
             }
         }
+        left
     }
 
     /// [`Self::beat_fell_short`] of the one face at place `at`, dropped behind another send there.
@@ -106,7 +111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn beat_dropped_at(&self, at: usize) {
         let mut short = DroppedOn::none(0);
         short.insert(at);
-        self.beat_fell_short(&short);
+        let _ = self.beat_fell_short(&short);
     }
 
     /// [`Self::beat_passes`] of the dial role's one face, asked before anything is taken for `put`.
