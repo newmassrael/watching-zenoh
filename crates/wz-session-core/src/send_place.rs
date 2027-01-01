@@ -2280,8 +2280,10 @@ impl PlaceState {
                 self.held = true;
                 return Some(Batched::Done);
             }
-            let ended = L::OFFERS_FULL && io.wire.ended();
-            if L::OFFERS_FULL && until.wait_us != 0 && !ended {
+            // A kept batch may find no room whatever a plain offer of the lender answers.
+            let full = L::OFFERS_FULL || may_keep;
+            let ended = full && io.wire.ended();
+            if full && until.wait_us != 0 && !ended {
                 until.wait_us = waited_for_room(io.wire, until.wait_us);
                 return None;
             }
