@@ -328,6 +328,29 @@ fn only_the_faces_without_room_are_the_congestion() {
     assert_eq!(answers.asked(30), [0]);
 }
 
+/// A close's rest for room makes no wait of the stack's where the table rang since the look it follows:
+/// what was waited for may have gone, and its bound is no look. The CONTROL is the wait it makes where
+/// nothing rang. Turned red by a rest that does not ask the count its caller read
+/// (`LinkRooms::rest_in_stack`).
+#[cfg(all(wz_held_waits, wz_waits_beside, wz_behind_waiters, feature = "group"))]
+#[test]
+fn a_rest_rung_for_since_its_look_makes_no_wait() {
+    for rung in [false, true] {
+        let answers = Answers::default();
+        let rooms = rooms(&answers);
+        rooms.hold(0, answers.face(10, false));
+        let seen = rooms.rings_now();
+        if rung {
+            rooms.ring();
+        }
+        let mut on = crate::engine::WaitsOf::<2>::new_static();
+        assert!(on.push(LinkWait::room(WaitOn::Socket(10))).is_ok());
+        let moved = rooms.rest_in_stack(seen, &mut on, 1_000_000);
+        assert!(moved || !rung, "rung: {rung}");
+        assert_eq!(answers.slept_on(10), usize::from(!rung), "rung: {rung}");
+    }
+}
+
 /// A wait behind a full link holds it from its first look to its last, naming its socket in each sleep,
 /// and lets go of it once: the end of the link meanwhile closes the socket after the wait
 /// (`HeldLinks`). One that cannot be held is asked while its end cannot come, and no sleep names it.
