@@ -3426,30 +3426,33 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
-/// Ask the peer of `actions` for all it declares under `id`, its tokens where `tokens`, or, with `ends`, end that ask
-/// (`SessionLinkActions::ask_declarations`), with room asked for once: what the link did with it.
-#[cold]
-#[inline(never)]
-pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    actions: &LinkActions<C, D>,
-    id: EntityId,
-    ends: bool,
-    tokens: bool,
-) -> Wrote {
-    let ask = || actions.ask_declarations(id.into(), ends, tokens).is_ok();
-    tried(actions, Some(RoomAsk::Tries), &mut false, ask)
+/// What the peer of a link that may have lost a declaration is asked.
+#[derive(Clone, Copy)]
+pub(super) enum Reasks {
+    /// For all it declares, its tokens where `tokens`, under the Interest `id`
+    /// (`SessionLinkActions::ask_declarations`).
+    All { id: EntityId, tokens: bool },
+    /// Nothing more: the ask of this id ends.
+    End(EntityId),
+    /// For the key it declared under this number (`SessionLinkActions::ask_key`).
+    Key(wz_session_core::wire_id::ExprId),
 }
 
-/// Ask the peer of `actions` for the key it declared under `number`, under the Interest `id`
-/// (`SessionLinkActions::ask_key`), with room asked for once: what the link did with it.
+/// Ask the peer of `actions` what `asks` says, with room asked for once: what the link did with it.
 #[cold]
 #[inline(never)]
-pub(super) fn ask_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
+pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    id: u64,
-    number: wz_session_core::wire_id::ExprId,
+    asks: Reasks,
 ) -> Wrote {
-    let ask = || actions.ask_key(id, number).is_ok();
+    let ask = || {
+        let asked = match asks {
+            Reasks::All { id, tokens } => actions.ask_declarations(id.into(), false, tokens),
+            Reasks::End(id) => actions.ask_declarations(id.into(), true, true),
+            Reasks::Key(number) => actions.ask_key(wz_session_core::reask::key_ask(number), number),
+        };
+        asked.is_ok()
+    };
     tried(actions, Some(RoomAsk::Tries), &mut false, ask)
 }
 
