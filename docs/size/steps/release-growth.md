@@ -9,7 +9,9 @@ bodies each part deletes, and what the parts do not reach.
 The delivered form of the pico C ABI library (x86-64, thin wrapper of one pinning repository over
 `wz-capi-pico`, profile `capi-nostd`), stripped. MT is the threaded build, ST the single-threaded one.
 Base is 0.2.0 (92d19565c3); head is b02cb8c61ec. The wrapper's own layer changed by a few KB between
-the two and is not separated.
+the two and is not separated. The group step that builds a node's machine (4e40ccfa60c) is in neither
+head nor this note's branch; it was read at +38,828 B on the Windows verdict image, so the gap grows by
+about that when it lands.
 
 | image | 0.2.0 | head | growth |
 |---|---:|---:|---:|
@@ -24,7 +26,8 @@ Linux sections that moved (MT, ST): .text +180,896 / +146,976; .eh_frame +30,184
 
 Five switches that 0.2.0 did not have are on in the head (read at 1a9209fc63bd): with all five off the
 same comparison reads MT +139,096 and ST +102,560, so the switches are MT 82,952 and ST 79,656 and
-the rest is the same features grown, almost all of it the bodies of defect fixes.
+the rest is the same features grown. An earlier reading of the Windows verdict image laid almost all of
+such growth to the bodies of defect fixes; that was not read again here.
 
 ## 2. The same features, by family (.text, symbol sizes; five switches off against 0.2.0)
 
@@ -44,6 +47,9 @@ its neighbour. A body inlined into a caller counts in the caller.
 | the open table (a switch) | 0 | 0 | +40,077 |
 | everything else | +17,723 | +2,493 | +9,525 |
 
+"Everything else" was not split further: a body inlined into a caller was not attributed to its own
+source.
+
 ## 3. Targets
 
 Each image of section 1 at or under its 0.2.0 value, with no more instructions, no deeper stack and
@@ -53,18 +59,21 @@ Merging copies of one generic instance is worth 2,678 B at most.
 
 ## 4. The bodies to replace
 
-Estimates are read from names and sizes, not from an attempt; none is a measurement.
+Not yet a design of any one replacement: zenoh-pico's bodies have not been read line by line beside
+these, which the structural procedure asks first. Net figures compare the bodies of each part with the
+bodies that did their work at 0.2.0, so a renamed body is not read as growth.
 
-| part | bodies it deletes | new form | estimate, bytes off |
-|---|---|---|---:|
-| R1 the open table's per-field code (68 bodies, 43,285 B) | `state_config`, `state_row`, `state_path`, `state_group`, `state_link`, `state_device`, `PolicyStatements::state_row`, `StatementsOf::state_path`, `tell_row` | one static descriptor of the settings, read by one walk that writes, reads and prints | 10,000 to 20,000 |
-| R2 the waits for room (`pump_wait` 10,599, `passes_until_room` 4,673, `sleep_on_what_is_named` 3,760, `legs_until_room` 2,072, `room_within` 1,248) | the per-caller loops of these five | one wait over one list of named rooms | 3,000 to 6,000 |
-| R3 the history's asks (17 bodies, 17,524 B; 15,131 B at 0.2.0) | `ask_history`, `ask_recovery`, `ask_again` and the asks beside them | one table of asks and one body that sends and times one | up to 3,000 |
-| R4 the group step (the generated machine and its reads) | none in wz: the bytes are the generator's | a smaller emission, asked of the generator | not estimated |
+| part | head | 0.2.0 | net | new form and estimate |
+|---|---:|---:|---:|---|
+| R1 the open table (68 bodies; the largest: `zext_open_table_from_config` 10,169, `zext_open_table_to_text` 2,915, `state_config` 2,445, `state_row` 2,009) | 43,285 | 4,689 | +38,596 | unknown: the settings already have one list that the write, the read and the text walk, so a further fold has to be read in the source |
+| R2 the waits for room (`pump_wait`, `passes_until_room`, `sleep_on_what_is_named`, `legs_until_room`, `room_within`, what is left of `seat_wait` and `EachPass`) | 23,613 | 21,344 | +2,269 | unknown: mostly bodies that moved; `lead_read` beside them fell by 5,971 |
+| R3 the history's asks (`ask_history`, `ask_recovery`, `ask_again` and the asks beside them) | 17,524 | 15,131 | +2,393 | one table of asks and one body that sends and times one; up to 3,000 off |
+| R4 the group's step, beats and sockets (`read_one`, `step_group`, `groups_again`, `own_sends`, `settle_groups`, `lay_link_told` for `bind_link_told`, and the bodies beside them) | 43,776 | 30,775 | +13,001 | unknown: the growth is hand code in `group_step.rs` and `engine/direct.rs`, not the generator's (its chain walk is 3,232 B against 3,221) |
 
-R1 to R3 together are at most about 29,000 B. The Linux gap is 228,288 B and the Windows gap
-198,144 B. **Replacing bodies does not reach the target.** With the five switches off on top (about
-73,000 B on Windows) the remainder is still about 90,000 B.
+The only part with an estimate is R3. The rest of the group family's +38,906 is in bodies outside R4.
+**No set of bodies found so far closes the gap** (228,288 B on Linux MT, 198,144 B on Windows). With the
+five switches off, 198,144 - 73,216 = 124,928 B remain on Windows; R1 goes with the switches and is not
+counted again.
 
 ## 5. Not a replacement of code, and decided elsewhere
 
@@ -72,7 +81,8 @@ R1 to R3 together are at most about 29,000 B. The Linux gap is 228,288 B and the
   `.eh_frame_hdr` of 311,216 B (MT) and 285,416 B (ST), which `capi-discard-unwind-tables.toml`
   (part of the release form of `capi_library_build.py`, docs/c-abi-size-diet.md T7) moves to the
   debug file. By subtraction, not by a link, MT reads about 2,721,000 and ST about 2,466,600, both
-  under 0.2.0. The cost is the one T7 states: a stack walk through the library needs the debug file.
+  under 0.2.0. It takes the tables out and leaves the code's growth as it is. The cost is the one T7
+  states: a stack walk through the library needs the debug file.
 - Windows keeps its tables: the system's exception handling reads them. No such lever exists there.
 
 ## 6. What each step is judged on
