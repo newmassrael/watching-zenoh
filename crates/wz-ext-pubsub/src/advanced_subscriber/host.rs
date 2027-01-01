@@ -1845,6 +1845,9 @@ unsafe fn write_shared_part<E: SubscriberHost>(
 
 /// Declare the `@adv/sub` detection token by `declarer` when the caller asked for it, else
 /// `None`.
+// Out of line: the key's room lies on this frame alone, so the declaration's stands under none of
+// it and finds its own values at the same places whatever the room's size is.
+#[inline(never)]
 fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
     engine: &E,
     keyexpr: &str,
