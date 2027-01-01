@@ -306,6 +306,45 @@ fn what_a_publisher_that_came_back_puts_ahead_of_its_token_waits_for_its_history
     });
 }
 
+/// A value asks for no history and goes on at once where one publisher of its node took its token back and
+/// another's stands: the node is there, and a publisher it declares anew has its token told first. The
+/// CONTROL is the node whose last token was taken back, whose value waits for its history. Turned red by a
+/// node taken for gone with one of its publishers, whose others are then a round trip late.
+#[cfg(all(feature = "advanced", feature = "push"))]
+#[test]
+fn a_value_beside_a_withdrawn_publisher_of_its_node_goes_on_at_once() {
+    each_seed(|seed| {
+        for (another, asked) in [(true, 0), (false, 1)] {
+            let case = format!("seed {seed:#x}, another stands: {another}");
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let options = AdvancedSubscriberOptions::default()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+            sim.reads_until(
+                &engine,
+                "the router to see the startup get and the Interest",
+                || router.seen(|s| s.queries >= 1 && s.interests >= 1),
+            );
+            router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/uhlc/_"));
+            if another {
+                router.send(Command::DeclareToken(2, "demo/data/@adv/pub/2/uhlc/b"));
+            }
+            sim.rest(&engine);
+            router.send(Command::PushStampedBy("demo/data", &[1], 101, 2));
+            router.send(Command::UndeclareToken(1));
+            sim.rest(&engine);
+            assert_eq!(*delivered.lock().unwrap(), [1], "CONTROL, {case}");
+            let before = router.seen(|s| s.queries);
+            router.send(Command::PushStampedBy("demo/data", &[2], 102, 2));
+            sim.rest(&engine);
+            assert_eq!(*delivered.lock().unwrap(), [1, 2], "{case}");
+            assert_eq!(router.seen(|s| s.queries) - before, asked, "{case}");
+        }
+    });
+}
+
 /// Publishers that appear at once in a session with room for one get have their caches asked all the
 /// same: the histories refused for want of a row are asked for by one get of every publisher's once
 /// the first get is over, the one of a publisher that numbers nothing among them, and what the first
