@@ -3810,6 +3810,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         {
             return false;
         }
+        // The peer's subscriber is told of what it asked first: a put made as its declaration is
+        // read, from the program's watch of it among them, would pass an answer its frame put off,
+        // and a token the peer asked for would come behind the puts of its own publisher.
+        #[cfg(feature = "interest-answer")]
+        if self.records.owed_answer.put_off.any()
+            && DeclKind::named_by(&declare.view().body) == Some(DeclKind::Subscriber)
+        {
+            self.answer_link_put_off();
+        }
         let quiet = self.begins_quiet();
         // Used in the place it is taken to: a hold moved is written again and asked again whether
         // it is one, for each Declare of a peer's run.
