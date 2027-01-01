@@ -61,6 +61,8 @@ duties! {
     SweepRest,
     /// Each line of the life before that no word confirmed since is over.
     SweepFormer,
+    /// Each line of a token is counted as one let go of for want of a place.
+    CountLines,
     /// The lines are let go of.
     DropLines,
 }

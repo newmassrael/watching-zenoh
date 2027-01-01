@@ -3706,7 +3706,8 @@ mod tests {
     /// twice once and one it undeclared not at all; another member's stay, until the group's link
     /// takes every member's. A group that keeps no member apart has none to walk. Turned red by a
     /// walk out of order (`DeclKind::next`, the least id of `MemberRows::first`), or one that
-    /// reads past the member's ids (`MemberRows::of`'s range).
+    /// reads past the member's ids (`MemberRows::of`'s range), or by a count of its tokens that goes on
+    /// to its keyexprs (`MemberRows::tokens_of`).
     #[cfg(all(
         feature = "alloc",
         feature = "rx-control",
@@ -3751,6 +3752,8 @@ mod tests {
             "0 is no member"
         );
         let id = crate::wire_id::sender_entity_id;
+        let tokens = [0, 1, 2].map(|sender| MemberRows::tokens_of(sender, &f.peers));
+        assert_eq!(tokens, [0, 1, 0], "no row of another kind, or of no member");
         assert_eq!(
             retract(&mut f, MemberRows::of(1)),
             [

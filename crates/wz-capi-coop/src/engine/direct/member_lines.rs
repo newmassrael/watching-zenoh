@@ -40,6 +40,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Duty::SweepAsked => self.retract_rows(MemberRows::asked_of(member, every)),
             Duty::SweepRest => self.retract_rows(MemberRows::rest_of(member)),
             Duty::SweepFormer => self.retract_rows(MemberRows::former_of(member)),
+            Duty::CountLines => self.count_lines(member),
             Duty::DropLines => self.retract_rows(MemberRows::of(member)),
             Duty::Came
             | Duty::LeaseLines
@@ -49,6 +50,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             | Duty::StandOld
             | Duty::StandFormer
             | Duty::EndLine => {}
+        }
+    }
+
+    /// Count each token held of the node tagged `member` as a declaration let go of, and say so in the
+    /// log: another node took its row, whose name went with it.
+    fn count_lines(&mut self, member: u64) {
+        if !crate::engine::dropped::HEARD {
+            return;
+        }
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let face = self.records.face;
+        let Some(mut held) = self.engine.live() else {
+            return;
+        };
+        let core = &mut held.0;
+        let lost = (core.faces.get(face.at()))
+            .map_or(0, |place| MemberRows::tokens_of(member, &place.row.peer));
+        for _ in 0..lost {
+            crate::engine::dropped::tell(
+                core,
+                face,
+                #[cfg(wz_group_senders)]
+                None,
+                wz_session_core::dropped::Dropped::Declaration(DeclKind::Token),
+            );
         }
     }
 

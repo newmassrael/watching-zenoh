@@ -58,6 +58,7 @@ performs! {
     sweep_asked => SweepAsked,
     sweep_rest => SweepRest,
     sweep_former => SweepFormer,
+    count_lines => CountLines,
     drop_lines => DropLines,
 }
 

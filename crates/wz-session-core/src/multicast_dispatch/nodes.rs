@@ -2202,7 +2202,7 @@ mod tests {
         assert_eq!(met.outcome, JoinOutcome::Admitted);
         assert_eq!(
             (met.taken.sender, told(met.taken)),
-            (tag, [Duty::DropLines].into())
+            (tag, [Duty::CountLines, Duty::DropLines].into())
         );
         assert_eq!(told(met.duties), [Duty::Came]);
         assert_eq!(
@@ -2232,12 +2232,13 @@ mod tests {
                 (told(met.taken), told(met.duties), asked)
             };
             assert_eq!(meets(9, 0), (vec![], vec![Duty::Came], None));
+            let taken = vec![Duty::CountLines, Duty::DropLines];
             for other in 1..=others {
-                let first = (vec![Duty::DropLines], vec![Duty::Came], None);
+                let first = (taken.clone(), vec![Duty::Came], None);
                 assert_eq!(meets(other, 0), first, "CONTROL: {other} of {others}");
             }
             let back = vec![Duty::Came, Duty::LinesUnsure];
-            let asked = (vec![Duty::DropLines], back, Some(true));
+            let asked = (taken, back, Some(true));
             assert_eq!(meets(9, 3), asked, "past {others}");
         }
     }

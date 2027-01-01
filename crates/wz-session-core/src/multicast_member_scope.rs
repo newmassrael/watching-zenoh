@@ -234,6 +234,18 @@ impl MemberRows {
         }
     }
 
+    /// How many tokens `tables` hold of the member tagged `sender`.
+    #[cold]
+    pub fn tokens_of<P: crate::bounded::Storage>(
+        sender: u64,
+        tables: &crate::peer_tables::PeerTables<P>,
+    ) -> usize {
+        let mut rows = Self::of(sender);
+        rows.kind = rows.kind.map(|_| DeclKind::Token);
+        let token = |row: &Retraction| row.kind == DeclKind::Token;
+        core::iter::from_fn(|| rows.next_in(tables).filter(token)).count()
+    }
+
     /// The next declaration `tables` still hold of the walk's.
     pub fn next_in<P: crate::bounded::Storage>(
         &mut self,
