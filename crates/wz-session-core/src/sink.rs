@@ -40,6 +40,26 @@ use alloc::boxed::Box;
 use crate::reliability::Reliability;
 use crate::sample_kind::SampleKind;
 
+/// The node at the far end of the link a message came over, as the engine that read it states it
+/// (`link-peer`): the one fact of that link, held as one value by a sample and by every copy of it.
+/// Built in every build, as a keeper of samples is; only a sample's field is the capability's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkPeer {
+    /// The zid the link's handshake gave for the node.
+    pub zid: crate::session_zid::SessionZid,
+    /// Whether that node did not say, as the message was read, that it told all it declared as the
+    /// link came up, so word of it may come behind the message. `false` where the engine does not
+    /// say, and for a router, whose word of a node comes before what it passes on.
+    pub untold: bool,
+}
+
+impl LinkPeer {
+    /// The peer `zid`, with nothing of what it told.
+    pub const fn told(zid: crate::session_zid::SessionZid) -> Self {
+        Self { zid, untold: false }
+    }
+}
+
 /// The sample the session hands its subscribers, as one value: each part a borrow of where it
 /// lies (the datagram a link lent, a rejoined message, the session's key arena, a frame of the
 /// dispatch, an owned sample) or a value read off it. A producer makes one
@@ -97,12 +117,7 @@ pub struct SampleRef<'a> {
     /// routed message names as its source (`source_info`): the link's peer is the node that
     /// forwarded it.
     #[cfg(feature = "link-peer")]
-    pub link_peer: Option<crate::session_zid::SessionZid>,
-    /// Whether that node did not say, as the message was read, that it told all it declared as the link came
-    /// up, so word of it may come behind the message. `false` where the engine does not say, and for a
-    /// router, whose word of a node comes before what it passes on.
-    #[cfg(feature = "link-peer")]
-    pub link_untold: bool,
+    pub link_peer: Option<LinkPeer>,
     /// The storage `payload` lies in, when it lies in one a keeper may take a second reference to
     /// rather than copy the bytes out: the range of the frame a received sample arrived in.
     #[cfg(feature = "alloc")]
@@ -282,8 +297,6 @@ impl<'a> SampleRef<'a> {
             ts_stack: None,
             #[cfg(feature = "link-peer")]
             link_peer: None,
-            #[cfg(feature = "link-peer")]
-            link_untold: false,
             #[cfg(feature = "alloc")]
             payload_shared: None,
             #[cfg(feature = "alloc")]
@@ -339,7 +352,10 @@ impl<'a> SampleRef<'a> {
     pub const fn stated_link_peer(&self) -> Option<crate::session_zid::SessionZid> {
         #[cfg(feature = "link-peer")]
         {
-            self.link_peer
+            match self.link_peer {
+                Some(of) => Some(of.zid),
+                None => None,
+            }
         }
         #[cfg(not(feature = "link-peer"))]
         {
@@ -348,13 +364,17 @@ impl<'a> SampleRef<'a> {
     }
 
     /// The same sample as one whose link's node may still declare what it held
-    /// ([`Self::is_link_untold`]): unchanged in a build whose samples carry none of it.
+    /// ([`Self::is_link_untold`]): unchanged where no link's peer is stated, and in a build whose
+    /// samples carry none.
     pub const fn stating_link_untold(self) -> Self {
         #[cfg(feature = "link-peer")]
         {
-            Self {
-                link_untold: true,
-                ..self
+            match self.link_peer {
+                Some(of) => Self {
+                    link_peer: Some(LinkPeer { untold: true, ..of }),
+                    ..self
+                },
+                None => self,
             }
         }
         #[cfg(not(feature = "link-peer"))]
@@ -368,10 +388,11 @@ impl<'a> SampleRef<'a> {
     pub const fn stating_link_peer(self, peer: Option<crate::session_zid::SessionZid>) -> Self {
         #[cfg(feature = "link-peer")]
         {
-            Self {
-                link_peer: peer,
-                ..self
-            }
+            let link_peer = match peer {
+                Some(zid) => Some(LinkPeer::told(zid)),
+                None => None,
+            };
+            Self { link_peer, ..self }
         }
         #[cfg(not(feature = "link-peer"))]
         {
@@ -381,11 +402,11 @@ impl<'a> SampleRef<'a> {
     }
 
     /// Whether the node the sample's link reaches may still declare what it held as the link came up
-    /// (`link_untold`): no in a build whose samples carry none of it.
+    /// ([`LinkPeer::untold`]): no in a build whose samples carry none of it.
     pub const fn is_link_untold(&self) -> bool {
         #[cfg(feature = "link-peer")]
         {
-            self.link_untold
+            matches!(self.link_peer, Some(of) if of.untold)
         }
         #[cfg(not(feature = "link-peer"))]
         {
@@ -1249,15 +1270,25 @@ mod link_peer_tests {
         let bare = SampleRef::new("a/b", b"p", SampleKind::Put, Reliability::Reliable);
         assert_eq!(bare.link_peer, None, "none until the engine states one");
         let linked = SampleRef {
-            link_peer: Some(node(6)),
+            link_peer: Some(LinkPeer::told(node(6))),
             ..bare
         };
-        assert_eq!(linked.link_peer, Some(node(6)));
-        assert_eq!(linked.without_timestamp().link_peer, Some(node(6)));
+        assert_eq!(linked.link_peer, Some(LinkPeer::told(node(6))));
+        assert_eq!(linked.without_timestamp().stated_link_peer(), Some(node(6)));
         assert_eq!(linked.stated_link_peer(), Some(node(6)));
         assert_eq!(
-            bare.stating_link_peer(Some(node(6))).link_peer,
+            bare.stating_link_peer(Some(node(6))).stated_link_peer(),
             Some(node(6))
+        );
+        assert!(!linked.is_link_untold());
+        assert!(linked.stating_link_untold().is_link_untold());
+        assert_eq!(
+            linked.stating_link_untold().stated_link_peer(),
+            Some(node(6))
+        );
+        assert!(
+            !bare.stating_link_untold().is_link_untold(),
+            "no peer, nothing untold"
         );
         assert_eq!(linked.stating_link_peer(None).link_peer, None);
     }
@@ -1273,7 +1304,7 @@ mod link_peer_tests {
             let bare = SampleRef::new("a/b", b"", kind, Reliability::Reliable);
             for peer in [Some(node(6)), None] {
                 let kept = Sample::from_record(&bare.stating_link_peer(peer));
-                assert_eq!(kept.record().link_peer, peer, "{kind:?}");
+                assert_eq!(kept.record().stated_link_peer(), peer, "{kind:?}");
             }
         }
     }

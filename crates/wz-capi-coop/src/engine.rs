@@ -11144,30 +11144,28 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
     FaceRec::facts(place)?.peer
 }
 
-/// [`link_peer_of`], and whether that node may still tell what it declared as the link came up
-/// (`SampleRef::link_untold`), which only an advanced subscriber asks.
+/// [`link_peer_of`] as a sample states it: with whether that node may still tell what it declared
+/// as the link came up (`LinkPeer::untold`), which only an advanced subscriber asks.
 #[cfg(all(feature = "link-peer", feature = "push"))]
 fn link_told_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     face: registry::HeldFace,
-) -> (Option<SessionZid>, bool) {
-    let Some(place) = (core.faces.face(face.at())).filter(|place| place.id == face.id()) else {
-        return (None, false);
-    };
-    let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
+) -> Option<wz_session_core::sink::LinkPeer> {
+    let place = (core.faces.face(face.at())).filter(|place| place.id == face.id())?;
+    let zid = FaceRec::facts(place).and_then(|facts| facts.peer)?;
     #[cfg(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
-    let untold = peer.is_some() && may_still_declare(core.engine.config.whatami, place, true);
+    let untold = may_still_declare(core.engine.config.whatami, place, true);
     #[cfg(not(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     )))]
     let untold = false;
-    (peer, untold)
+    Some(wz_session_core::sink::LinkPeer { zid, untold })
 }
 
 /// The pool of the links' receive buffers as a read asks it, off the session's lock, which buffer a
@@ -35617,6 +35615,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The session's [`SessionApi::token_stands`]: read of its router's tables where it is one, and
+    /// of the faces its sends go to otherwise, so a token of a link that was lost stands no more though the
+    /// loss is still being told.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn token_stands(&self, keyexpr: &str) -> bool {
+        #[cfg(feature = "router")]
+        if let Some(role) = self.router.get() {
+            return role.token_stands(keyexpr);
+        }
+        self.live().is_some_and(|held| {
+            held.0.faces.placed().any(|(_, face)| {
+                FaceRec::sent_to(face).is_some() && face.row.peer.tokens().stand_on(keyexpr)
+            })
+        })
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -37183,6 +37199,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
         Session::one_answers(self, node, keyexpr)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "liveliness"))]
+    #[inline(always)]
+    fn token_stands(&self, keyexpr: &str) -> bool {
+        Session::token_stands(self, keyexpr)
     }
 
     #[cfg(feature = "query")]

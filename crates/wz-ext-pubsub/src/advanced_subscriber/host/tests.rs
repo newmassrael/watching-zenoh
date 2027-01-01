@@ -188,6 +188,8 @@ pub(crate) struct Script {
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
+    /// The keys a token stands on, as the subscriber asks of them.
+    standing: Mutex<Vec<String>>,
     /// Whether the node of an answer has one cache alone to answer with, and of whom and on what key that was
     /// asked.
     one_cache: AtomicBool,
@@ -1011,6 +1013,11 @@ impl wz_capi_port::SessionApi for Script {
         let mut asked = self.caches_asked.lock().unwrap();
         asked.push((node.to_vec(), keyexpr.to_owned()));
         self.one_cache.load(Ordering::SeqCst)
+    }
+
+    fn token_stands(&self, keyexpr: &str) -> bool {
+        // A build without the wildcards matches no key that has one.
+        (self.standing.lock().unwrap().iter()).any(|on| on == keyexpr)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -6032,6 +6039,45 @@ fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
     }
 }
 
+/// A node reached through a router is taken for gone with the last of its tokens: until then a value of
+/// another publisher of it, which its clock names alike, goes on at once. A publisher with numbers is gone
+/// with its own token, whatever else its node declares. Turned red by a node gone with one of its tokens,
+/// or by another node's taken for its own.
+#[test]
+fn a_node_is_gone_with_the_last_of_its_tokens() {
+    let (number, timed) = (NamedBy::Number, NamedBy::Time { direct: false });
+    let of = |zid: u8| format!("demo/data/@adv/*/{}/**", hex_of(zid));
+    for (by, stands, asks) in [
+        (timed, Some(of(0x02)), false),
+        (timed, Some(of(0x77)), true),
+        (timed, None, true),
+        (number, Some(of(0x02)), true),
+    ] {
+        if !NamedBy::each().any(|one| one == by) {
+            continue;
+        }
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = detecting(&script);
+        token_told(&script, LivelinessSampleKind::Put, &by.token());
+        script.answer_leg(1, 0);
+        by.puts(&script, 1);
+        (script.standing.lock().unwrap()).extend(stands.clone());
+        token_told(&script, LivelinessSampleKind::Delete, &by.token());
+        by.puts(&script, 2);
+        assert_eq!(
+            script.get_count(),
+            2 + usize::from(asks),
+            "{by:?}, {stands:?}: {:?}",
+            keys_asked(&script)
+        );
+        if asks {
+            assert_eq!(*delivered.lock().unwrap(), [1], "{by:?}, {stands:?}: held");
+            script.answer_leg(2, 0);
+        }
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "{by:?}, {stands:?}");
+    }
+}
+
 /// A subscriber that asks for no history, or asks its own session alone, waits for no node. Turned
 /// red by a wait made for either, which asks a get nobody chose.
 #[test]
@@ -10269,9 +10315,7 @@ mod link_gates {
 
     /// Hand `sample` to `live` as one that came over the link of `node`.
     fn over(live: &mut SampleFn, sample: &Sample, node: SessionZid) {
-        let mut record = sample.record();
-        record.link_peer = Some(node);
-        live(&record);
+        live(&sample.record().stating_link_peer(Some(node)));
     }
 
     /// A subscriber that asks the history of each new link, on an engine that tells its faces, with
@@ -10666,7 +10710,7 @@ mod link_gates {
             "demo/data",
             AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
             move |s: Delivery<'_>| {
-                let peer = s.with_view(|view| view.link_peer);
+                let peer = s.with_view(|view| view.stated_link_peer());
                 into.lock().unwrap().push((first_byte(&s), peer));
             },
             |_| (),

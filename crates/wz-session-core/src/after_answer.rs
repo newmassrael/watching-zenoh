@@ -372,13 +372,20 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// The place of `query` waited for its `room` or its end: the one it is waited for in already,
     /// else the first free, which is one given before or the next row.
     fn place_for(&mut self, query: WaitedQuery, room: bool) -> Option<u32> {
-        let places = || (0..u32::BITS).map(|at| 1_u32.rotate_left(at));
-        let waited =
-            |&mask: &u32| self.query(mask) == Some(query) && (self.rooms & mask != 0) == room;
-        if let Some(mask) = places().find(waited) {
-            return Some(mask);
+        let of_its_kind = if room { self.rooms } else { !self.rooms };
+        let mut left = self.used & of_its_kind;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            if self.query(mask) == Some(query) {
+                return Some(mask);
+            }
         }
-        let mask = places().find(|mask| self.used & mask == 0)?;
+        let free = self.used.trailing_ones();
+        if free == u32::BITS {
+            return None;
+        }
+        let mask = 1_u32.rotate_left(free);
         match self.queries.get_mut(mask.trailing_zeros() as usize) {
             Some(place) => *place = query,
             None => self.queries.push(query).ok()?,
@@ -828,6 +835,18 @@ impl RoomTurn {
     }
 }
 
+/// What a put of a run that puts is answered by ([`PutStands::settles`]).
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutSettles {
+    /// What its sends came to.
+    AsSent,
+    /// Sent: a link took it in a run before, though its sends failed in this one.
+    TakenBefore,
+    /// Not sent now: a link had no room for it, and it comes back.
+    ComesBack,
+}
+
 /// What the put of a run that puts stands on ([`AfterAnswer::putting`]): the faces whose links had no
 /// room for it, which it comes back for, across the runs it takes. A session has one, as one such
 /// node has its turn at a time.
@@ -930,16 +949,17 @@ impl<const WORDS: usize> PutStands<WORDS> {
         }
     }
 
-    /// What the put is answered whose sends came to `sent`: `back` where a link had no room, and sent
-    /// where a link took it in a run before, whatever became of the others.
-    pub fn settle<E>(&self, sent: Result<usize, E>, back: E) -> Result<usize, E> {
+    /// What the put is answered whose sends came to a count (`sent`) or failed: that it comes back where
+    /// a link had no room, and as sent where a link took it in a run before, whatever became of the
+    /// others.
+    pub const fn settles(&self, sent: bool) -> PutSettles {
         if self.lacked {
-            return Err(back);
+            PutSettles::ComesBack
+        } else if self.took && !sent {
+            PutSettles::TakenBefore
+        } else {
+            PutSettles::AsSent
         }
-        if self.took && sent.is_err() {
-            return Ok(0);
-        }
-        sent
     }
 
     /// The put's links took none of it, though none refused it.
@@ -970,14 +990,14 @@ impl<const WORDS: usize> PutStands<WORDS> {
         self.lost && !self.took
     }
 
-    /// The put ended with `sent`, answered as [`Self::settle`] says: one that no link lacked room for
-    /// stands on nothing more.
-    pub fn end_put<E>(&mut self, sent: Result<usize, E>, back: E) -> Result<usize, E> {
-        let told = self.settle(sent, back);
+    /// The put ended with its sends come to a count (`sent`) or failed, answered as [`Self::settles`]
+    /// says: one that no link lacked room for stands on nothing more.
+    pub fn end_put(&mut self, sent: bool) -> PutSettles {
+        let settles = self.settles(sent);
         if !self.lacked {
-            *self = self.after_a_put(told.is_ok() && !self.took);
+            *self = self.after_a_put(sent && !self.took);
         }
-        told
+        settles
     }
 
     /// What the run's next put stands on once one ended, `taken` where a link took it as it did.
@@ -1637,17 +1657,16 @@ mod tests {
             set
         };
         let places = |set: &FaceSlots<1>| (0..8).filter(|&at| set.contains(at)).collect::<Vec<_>>();
-        let sent = |sent| -> Result<usize, &str> { sent };
         let mut stands = Stands::NONE;
-        assert_eq!(stands.settle(sent(Ok(2)), "back"), Ok(2), "CONTROL");
+        assert_eq!(stands.settles(true), PutSettles::AsSent, "CONTROL");
         assert!(stands.stood_on().is_none(), "made the first time");
-        assert_eq!(stands.settle(sent(Err("lost")), "back"), Err("lost"));
+        assert_eq!(stands.settles(false), PutSettles::AsSent);
         assert!(stands.end_run().is_none() && stands.left(|_| true).is_none());
 
         stands.lacks(&set(&[1, 3]), true);
         stands.lacks(&set(&[5]), false);
         assert!(stands.lacked());
-        assert_eq!(stands.end_put(sent(Ok(1)), "back"), Err("back"));
+        assert_eq!(stands.end_put(true), PutSettles::ComesBack);
         let (faces, again) = stands.end_run().expect("it stands on three");
         assert_eq!((places(&faces), again), (vec![1, 3, 5], true));
         assert!(!stands.lacked() && stands.took_before());
@@ -1656,18 +1675,18 @@ mod tests {
         let stood = stands.stood_on().map(|faces| places(&faces));
         assert_eq!(stood, Some(vec![1, 3, 5]), "the chain of the one that went");
         stands.lacks(&set(&[5]), false);
-        assert_eq!(stands.end_put(sent(Ok(0)), "back"), Err("back"));
+        assert_eq!(stands.end_put(true), PutSettles::ComesBack);
         let (faces, again) = stands.end_run().expect("it stands on one");
         assert_eq!((places(&faces), again), (vec![5], true));
         let left = stands.left(|_| false).expect("a link took it");
         assert!(left.is_empty(), "no other link is sent it");
-        assert_eq!(stands.end_put(sent(Err("lost")), "back"), Ok(0));
+        assert_eq!(stands.end_put(false), PutSettles::TakenBefore);
         assert!(!stands.took_before() && stands.end_run().is_none());
 
         stands.lacks(&set(&[2]), false);
         assert!(stands.end_run().is_some());
         assert!(stands.left(|_| false).is_none(), "no link has any of it");
-        assert_eq!(stands.end_put(sent(Err("lost")), "back"), Err("lost"));
+        assert_eq!(stands.end_put(false), PutSettles::AsSent);
 
         stands.lacks(&set(&[2]), false);
         assert!(stands.end_run().is_some());
@@ -1690,7 +1709,7 @@ mod tests {
             let mut made = 0;
             while !stands.counted_out() && stands.begins() {
                 made += 1;
-                assert_eq!(stands.end_put(Ok::<_, &str>(1), "back"), Ok(1));
+                assert_eq!(stands.end_put(true), PutSettles::AsSent);
             }
             made
         };
@@ -1707,7 +1726,7 @@ mod tests {
         }
         assert_eq!(puts(&mut stands), MOST_PUTS);
         assert!(stands.begins(), "no link is up");
-        assert_eq!(stands.end_put(Ok::<_, &str>(1), "back"), Ok(1));
+        assert_eq!(stands.end_put(true), PutSettles::AsSent);
         assert_eq!(puts(&mut stands), MOST_PUTS - 1, "counted anew");
         assert!(stands.begins());
         stands.lacks(&on, false);
@@ -1733,7 +1752,7 @@ mod tests {
         let waits = |took: bool| {
             let mut stands = Stands::NONE;
             stands.lacks(&on(2), took);
-            assert_eq!(stands.end_put(Ok(0), "back"), Err("back"));
+            assert_eq!(stands.end_put(true), PutSettles::ComesBack);
             assert!(stands.end_run().is_some());
             stands
         };
@@ -1746,12 +1765,12 @@ mod tests {
         let mut stands = Stands::NONE;
         stands.untaken();
         assert!(stands.went_nowhere(true));
-        assert_eq!(stands.end_put(Err("lost"), "back"), Err("lost"));
+        assert_eq!(stands.end_put(false), PutSettles::AsSent);
         assert!(stands.lost(|_| false), "the one behind it");
         assert!(stands.drop_put().is_none(), "no link keeps any of that one");
         assert!(stands.lost(|_| false), "and the one after");
         assert!(!stands.went_nowhere(true), "a link took one");
-        assert_eq!(stands.end_put(Ok::<_, &str>(0), "back"), Ok(0));
+        assert_eq!(stands.end_put(true), PutSettles::AsSent);
         assert!(!stands.lost(|_| true));
 
         let mut stands = waits(false);
@@ -1762,7 +1781,7 @@ mod tests {
 
         let mut stands = waits(true);
         assert!(!stands.went_nowhere(false), "a link took it");
-        assert_eq!(stands.end_put(Err("lost"), "back"), Ok(0));
+        assert_eq!(stands.end_put(false), PutSettles::TakenBefore);
         assert!(stands.lost(|_| false), "none the one behind it");
     }
 

@@ -2890,6 +2890,12 @@
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 model" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 read-team" = ""
 
+# A session that dials alone and asks a subscriber's own gets: no listener and no group gives it a
+# clock beside its lock, so what its gets read of the time is read under it.
+"wz-capi-coop:tests::column:::4ee61830" = "wz-capi-coop|hook|tests::column::|"
+"wz-capi-coop:tests::column:::4ee61830 advanced" = ""
+"wz-capi-coop:tests::column:::4ee61830 query" = ""
+
 # The machine of a column (`advanced`) told of the last call that reads a sample's payload, which a
 # build with shared memory says (`transport-shm`), of the session's own put (`local-subscriber`).
 "wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:70c60612" = "wz-capi-coop|hook|tests::column::a_columns_machine_is_told_the_last_call_of_a_sample|"
@@ -4769,10 +4775,14 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373 ticker" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
-# (`router`), which the session handed it with the face.
-"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read|"
+# (`router`), which the session handed it with the face, and the tokens told over it where its router
+# holds them, which an advanced subscriber (`advanced`) asks.
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_|"
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 advanced" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-facts" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 liveliness" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 query" = ""
 "wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
 
 # A link lost before a turn of the declarations was made over it is not counted among those whose
