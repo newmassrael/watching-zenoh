@@ -4434,11 +4434,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let wire = wz_runtime_coop::faces::LinkWire::wire(&place.link)?;
                 let face = ToldFace::of(super::link_sets::face_link(&place.row));
                 let tables = tables(&core.app);
-                super::with_link(&wire, tx, |actions| {
+                let answers = |actions: &LinkActions<C, SinkOf<L>>| {
                     super::replay::answer_key(actions, asked.interest_id, number, |say| {
                         tables.say_keys_from(number, face, say)
                     });
-                })
+                    true
+                };
+                super::send_through(&wire, tx, &answers)
             });
         true
     }
@@ -27608,10 +27610,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED {
             return;
         }
-        let (Some(face), Some(due_us)) = (self.direct.get(at), reask_due(core, at)) else {
+        if let Some(due_us) = reask_due(core, at) {
+            self.looks_to_reask(at, due_us);
+        }
+    }
+
+    /// The step of [`Self::arm_reask`] due at `due_us`, of the face at `at`.
+    #[cold]
+    #[inline(never)]
+    fn looks_to_reask(&self, at: usize, due_us: u64) {
+        let Some(face) = self.direct.get(at) else {
             return;
         };
-        cold_path();
         face.words.read.due.life.lower(due_us);
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
@@ -27825,35 +27835,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The word that counts how often in a row the links to the peer `zid` were closed for new ones,
-    /// and its count, in whichever row, one that holds no face now among them. The session's lock is
-    /// held.
+    /// The word that counts how often in a row the links to the peer `zid`, of the row `at`, were closed
+    /// for new ones, and its count, in whichever row, one that holds no face now among them: with a
+    /// count of 0, one that counts no peer, or where each counts one the row `at`'s, whose peer starts
+    /// anew. The session's lock is held.
     #[cold]
-    fn reopened(&self, zid: &[u8]) -> Option<(&AtomicU32, u8)> {
-        self.direct.slots().flatten().find_map(|face| {
-            let word = face.words.reopened.first()?;
-            let kept = wz_session_core::reask::Reopened::read(word.load(Ordering::Relaxed));
-            Some((word, kept.times(zid)?))
-        })
-    }
-
-    /// The word the next count of the peer whose is `kept` ([`Self::reopened`]) goes in: its own, or
-    /// for a first count one that counts no peer. Where each counts one, the row `at`'s, whose peer
-    /// starts anew.
-    #[cold]
-    fn reopened_place<'a>(
-        &'a self,
-        kept: Option<(&'a AtomicU32, u8)>,
-        at: usize,
-    ) -> Option<&'a AtomicU32> {
-        let rows = || self.direct.slots().flatten();
-        kept.map(|(word, _)| word)
-            .or_else(|| {
-                rows()
-                    .filter_map(|face| face.words.reopened.first())
-                    .find(|word| word.load(Ordering::Relaxed) == 0)
-            })
-            .or_else(|| self.direct.get(at)?.words.reopened.first())
+    #[inline(never)]
+    fn reopened(&self, zid: &[u8], at: usize) -> (Option<&AtomicU32>, u8) {
+        let mut free = None;
+        for face in self.direct.slots().flatten() {
+            let Some(word) = face.words.reopened.first() else {
+                continue;
+            };
+            let kept = word.load(Ordering::Relaxed);
+            if let Some(times) = wz_session_core::reask::Reopened::read(kept).times(zid) {
+                return (Some(word), times);
+            }
+            if kept == 0 {
+                free = free.or(Some(word));
+            }
+        }
+        (
+            free.or_else(|| self.direct.get(at)?.words.reopened.first()),
+            0,
+        )
     }
 
     /// The steps of [`Self::reask_face`] taken under one hold of the face's link: whether what its
@@ -27866,7 +27871,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: LinkTxOf<'_, C, L>,
         swept: bool,
     ) -> bool {
-        use super::replay::{ask_declarations, ask_key};
+        use super::replay::{ask, Reasks};
+        use core::cell::Cell;
         use wz_session_control::owed::Wrote;
         use wz_session_core::reask::Turn;
         // An engine that reads no key a peer names by its number asks for none.
@@ -27889,13 +27895,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if swept {
             reask.swept();
         }
-        let Some((pace, asks, zid)) = super::with_link(&wire, tx, |actions| {
-            (
+        let read = Cell::new(None);
+        let reads = |actions: &LinkActions<C, SinkOf<L>>| {
+            read.set(Some((
                 actions.reask_pace(),
                 actions.asks_declarations(),
+                actions.adopted_lease_ms(),
                 actions.peer_session_zid(),
-            )
-        }) else {
+            )));
+            true
+        };
+        let _ = super::send_through(&wire, tx, &reads);
+        let Some((pace, asks, lease_ms, zid)) = read.into_inner() else {
             // Another holder has the link: the step is taken again.
             reask.put_off(now_us);
             self.arm_reask(core, at);
@@ -27905,19 +27916,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reask.stop();
             return false;
         };
-        let kept = self.reopened(&zid);
-        reask.reopened(kept.map_or(0, |(_, times)| times));
-        let ask = |id: EntityId, ends: bool, tokens: bool| {
-            super::with_link(&wire, tx, |actions| {
-                ask_declarations(actions, id, ends, tokens)
-            })
-            .unwrap_or(Wrote::NoRoom)
+        let (reopened, times) = self.reopened(&zid, at);
+        reask.reopened(times);
+        // What another holds the link from has no room either: the step is taken again.
+        let ask = |asks: Reasks<'_>| {
+            let wrote = Cell::new(Wrote::NoRoom);
+            let asks = |actions: &LinkActions<C, SinkOf<L>>| {
+                wrote.set(ask(actions, asks));
+                true
+            };
+            let _ = super::send_through(&wire, tx, &asks);
+            wrote.get()
         };
         loop {
-            let stopped = match reask.turn(now_us, &pace) {
+            let turn = reask.turn(now_us, &pace);
+            let stopped = match turn {
                 Turn::Idle => break,
                 Turn::Sweep => {
-                    if let Some((word, _)) = kept {
+                    if let Some(word) = reopened.filter(|_| times != 0) {
                         word.store(0, Ordering::Relaxed);
                     }
                     return true;
@@ -27929,21 +27945,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     false
                 }
                 Turn::Name(_) | Turn::Named(_) if known => reask.named(true, now_us, &pace),
-                Turn::Name(number) => {
-                    let id = wz_session_core::reask::key_ask(number);
-                    let asked = super::with_link(&wire, tx, |actions| ask_key(actions, id, number));
-                    if matches!(asked, None | Some(Wrote::NoRoom)) {
-                        reask.put_off(now_us);
-                        break;
+                Turn::Name(number) | Turn::Beside(number) => {
+                    let took = ask(Reasks::Key(number)) != Wrote::NoRoom;
+                    match turn {
+                        Turn::Beside(_) => reask.asked_beside(took, now_us, &pace),
+                        _ if took => reask.asked_key(now_us, &pace),
+                        _ => reask.put_off(now_us),
                     }
-                    reask.asked_key(now_us, &pace);
-                    false
-                }
-                Turn::Beside(number) => {
-                    let id = wz_session_core::reask::key_ask(number);
-                    let asked = super::with_link(&wire, tx, |actions| ask_key(actions, id, number));
-                    let took = !matches!(asked, None | Some(Wrote::NoRoom));
-                    reask.asked_beside(took, now_us, &pace);
                     false
                 }
                 Turn::Named(number) => {
@@ -27960,19 +27968,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     false
                 }
-                Turn::Ask if !asks => {
-                    reask.stop();
-                    break;
-                }
                 Turn::Ask => {
-                    let Some(id) = tables.take_entity_id() else {
+                    let Some(id) = asks.then(|| tables.take_entity_id()).flatten() else {
                         reask.stop();
                         break;
                     };
-                    let tokens = !cfg!(feature = "interceptors")
-                        || super::with_link(&wire, tx, |actions| actions.may_ask_tokens())
-                            .unwrap_or(true);
-                    if ask(id, false, tokens) == Wrote::Took {
+                    let tokens = Cell::new(true);
+                    let wrote = ask(Reasks::All {
+                        id,
+                        tokens: &tokens,
+                    });
+                    let tokens = tokens.get();
+                    if wrote == Wrote::Took {
                         // An answer to an ask that left the tokens out says nothing of them.
                         let asked = &mut |kind, _: Option<&str>| {
                             tokens || kind != wz_session_core::declare::remote::DeclKind::Token
@@ -27997,7 +28004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 Turn::End(id) => {
-                    if ask(id, true, true) == Wrote::NoRoom {
+                    if ask(Reasks::End(id)) == Wrote::NoRoom {
                         reask.put_off(now_us);
                         break;
                     }
@@ -28009,17 +28016,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     break;
                 }
                 Turn::Reopen(times) => {
-                    let Some(lease_ms) = super::with_link(&wire, tx, |actions| {
+                    let close = |actions: &LinkActions<C, SinkOf<L>>| {
                         actions.close_to_reopen();
-                        actions.adopted_lease_ms()
-                    }) else {
+                        true
+                    };
+                    if super::send_through(&wire, tx, &close).is_none() {
                         reask.put_off(now_us);
                         break;
-                    };
+                    }
                     reask.stop();
                     // A Close the link loses leaves its peer the old link until the lease ends it.
                     place.life.reopen(now_us, lease_ms.saturating_mul(1000));
-                    if let Some(word) = self.reopened_place(kept, at) {
+                    if let Some(word) = reopened {
                         let count = wz_session_core::reask::Reopened::of(&zid, times);
                         word.store(count.word(), Ordering::Relaxed);
                     }

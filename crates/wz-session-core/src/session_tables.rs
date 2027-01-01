@@ -6971,20 +6971,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const BESIDE: ExprId = 31;
         let told =
             |row: &KeyexprRow<'_, P::Key, P::KeyLen>| row.told() && face.hears(row.told_on());
-        let asked = keyexpr_row_by_id(self.keyexprs(), number).filter(|(_, row)| told(row));
-        let Some((_, asked)) = asked else {
-            return false;
-        };
-        if !say(number, asked.key()) {
-            return true;
-        }
-        for (_, row) in self.keyexpr_rows() {
-            let past = row.id().saturating_sub(number);
-            if (1..=BESIDE).contains(&past) && told(&row) && !say(row.id(), row.key()) {
+        // The one asked for before the rest, which are not said where it stands for none.
+        let mut stands = false;
+        for asked in [true, false] {
+            for (_, row) in self.keyexpr_rows() {
+                let past = row.id().checked_sub(number).filter(|past| *past <= BESIDE);
+                if past.is_some_and(|past| (past == 0) == asked) && told(&row) {
+                    stands = true;
+                    if !say(row.id(), row.key()) {
+                        return true;
+                    }
+                }
+            }
+            if !stands {
                 break;
             }
         }
-        true
+        stands
     }
 
     /// The form of an entity's key whose wire names the declaration `mapping_id` (`0` for none):
