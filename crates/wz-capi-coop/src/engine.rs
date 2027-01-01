@@ -256,7 +256,10 @@ use wz_session_core::placed::{ValuePlace, ValueWritten};
 // What a droppable put meets of a held face's place, a put's alone.
 #[cfg(feature = "call-cause")]
 use wz_session_core::endpoint_tries::Came;
-#[cfg(all(feature = "push", not(any(wz_one_link, wz_lock_turns))))]
+#[cfg(all(
+    feature = "push",
+    not(any(wz_one_link, wz_lock_turns, wz_session_turns))
+))]
 use wz_session_core::face_send::Behind;
 #[cfg(all(
     feature = "push",
@@ -3673,12 +3676,22 @@ pub struct Session<
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
     /// step, a timer or the drive, which it waits for.
-    sending_on: AtomicU64,
+    sending_on: SendMark,
+    /// The messages that may be dropped and were because the session was held for the whole of their
+    /// wait (`Session::live_in_turn`): they came to no link, so the session's totals alone count
+    /// them.
+    #[cfg(all(wz_session_turns, feature = "session-counts"))]
+    kept_out: core::sync::atomic::AtomicU32,
     /// Whether a read holds the session over a run of a peer's declarations (`direct`,
     /// `DirectSink::tells_run`): written under the session's lock by that read alone. A droppable
     /// publish that finds it waits for the session, blocked, as a hold of that kind waits on nothing
     /// and is let go of for a thread asleep on it (`Session::live_to_publish`).
-    #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+    #[cfg(all(
+        feature = "threads",
+        feature = "push",
+        feature = "tx-held-wait",
+        not(wz_session_turns)
+    ))]
     declares_run: AtomicBool,
     /// The session's send lock (`SendHeld`), where the faces share one send place beside a read
     /// task that steps them under the face's locks.
@@ -5946,6 +5959,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         guard
     }
 
+    /// [`Self::lock`] within `wait_ns` of waiting in the lock's line (`RawMutex::try_lock_for`):
+    /// `None` once that time ran out with another thread holding the session.
+    #[cfg(wz_session_turns)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
+    fn lock_within(&self, wait_ns: u64) -> Option<CoreGuard<'_, L, C, Abi>> {
+        #[cfg(all(test, feature = "std"))]
+        self.sites.note();
+        let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
+        let rank = crate::form::rank_waited(HoldRank::Session, self);
+        let guard = self.lock.try_lock_for(wait_ns)?;
+        let guard = CoreGuard::taken(guard, self, held, rank);
+        #[cfg(all(test, feature = "std"))]
+        self.takes.held_next();
+        Some(guard)
+    }
+
     #[cfg_attr(all(test, feature = "std"), track_caller)]
     #[cfg(any(wz_session_tries, all(test, feature = "std")))]
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
@@ -7230,21 +7259,73 @@ wz_session_core::thin_fn_mut! {
 /// stale mark does what it did before. A release store and an acquire load are enough, and on a
 /// host each is a plain move where the swap and the store were each a locked exchange.
 struct SendingOn<'a> {
-    mark: &'a AtomicU64,
+    mark: &'a SendMark,
     was: u64,
 }
 
 impl<'a> SendingOn<'a> {
-    fn enter(mark: &'a AtomicU64, holder: Holder) -> Self {
-        let was = mark.load(Ordering::Relaxed);
-        mark.store(holder.mark(), Ordering::Release);
-        Self { mark, was }
+    fn enter(mark: &'a SendMark, holder: Holder) -> Self {
+        Self {
+            mark,
+            was: mark.change(holder.mark()),
+        }
     }
 }
 
 impl Drop for SendingOn<'_> {
     fn drop(&mut self) {
-        self.mark.store(self.was, Ordering::Release);
+        self.mark.put_back(self.was);
+    }
+}
+
+/// The word [`SendingOn`] marks. None where a droppable publish waits for its turn on the session
+/// whoever holds it (`Session::live_in_turn`), as nothing reads the mark there.
+struct SendMark {
+    #[cfg(not(wz_session_turns))]
+    mark: AtomicU64,
+}
+
+impl SendMark {
+    /// The mark of a session no publish holds.
+    fn new() -> Self {
+        Self {
+            #[cfg(not(wz_session_turns))]
+            mark: AtomicU64::new(Holder::Step.mark()),
+        }
+    }
+
+    /// Make the mark `to`: what it was.
+    #[inline(always)]
+    fn change(&self, to: u64) -> u64 {
+        #[cfg(not(wz_session_turns))]
+        {
+            let was = self.mark.load(Ordering::Relaxed);
+            self.mark.store(to, Ordering::Release);
+            was
+        }
+        #[cfg(wz_session_turns)]
+        {
+            to
+        }
+    }
+
+    /// Make the mark `was` again, what [`Self::change`] answered.
+    #[inline(always)]
+    fn put_back(&self, was: u64) {
+        #[cfg(not(wz_session_turns))]
+        self.mark.store(was, Ordering::Release);
+        #[cfg(wz_session_turns)]
+        let _ = was;
+    }
+
+    /// Who holds the session now, as its holder marked itself.
+    #[cfg(all(
+        not(wz_session_turns),
+        any(test, all(feature = "push", not(any(wz_one_link, wz_lock_turns))))
+    ))]
+    fn holder(&self) -> Holder {
+        // Acquire, as the marks are released ([`SendingOn`] says why that is enough).
+        Holder::of_mark(self.mark.load(Ordering::Acquire))
     }
 }
 
@@ -21729,8 +21810,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 NonNull::new_unchecked(addr_of_mut!((*at).answered)),
                 waited,
             );
-            addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
-            #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+            addr_of_mut!((*at).sending_on).write(SendMark::new());
+            #[cfg(all(wz_session_turns, feature = "session-counts"))]
+            addr_of_mut!((*at).kept_out).write(core::sync::atomic::AtomicU32::new(0));
+            #[cfg(all(
+                feature = "threads",
+                feature = "push",
+                feature = "tx-held-wait",
+                not(wz_session_turns)
+            ))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
             #[cfg(wz_close_bounds_sends)]
             addr_of_mut!((*at).close_time).write(wz_session_core::close_time::CloseTime::new());
@@ -21978,7 +22066,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "replay-cache")]
                     answered: _,
                 sending_on: _,
-                #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
+                #[cfg(all(wz_session_turns, feature = "session-counts"))]
+                    kept_out: _,
+                #[cfg(all(
+                    feature = "threads",
+                    feature = "push",
+                    feature = "tx-held-wait",
+                    not(wz_session_turns)
+                ))]
                     declares_run: _,
                 #[cfg(wz_send_lock)]
                     send_lock: _,
@@ -29653,7 +29748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let send = core.send.take();
         drop(core);
         // Read by a droppable put that finds the send lock held, which is dropped behind a send on
-        // a face and waits behind any other holder (`Self::live_to_publish`).
+        // a face and waits behind any other holder (`Self::send_to_publish`).
         let sending = SendingOn::enter(
             &self.sending_on,
             Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
@@ -35585,19 +35680,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the links and the groups of a session counted since its open: its links' totals, those up
     /// and those let go of (`LinkSupervisor::link_totals`), the joins of its groups that ended among
     /// them, and its groups', those joined. Read under the session's lock, the one a link or a join is
-    /// let go of under, so one that goes meanwhile is counted once.
+    /// let go of under, so one that goes meanwhile is counted once. The messages lost are those a
+    /// held session kept from every link too (`Self::count_kept_out`).
     #[cfg(feature = "session-counts")]
-    fn totals_of(state: &EngineState<L, C, Abi>) -> wz_runtime_coop::faces::LinkTotals {
+    fn totals_of(&self, state: &EngineState<L, C, Abi>) -> wz_runtime_coop::faces::LinkTotals {
         let totals = state.engine.transport.links.link_totals(&state.faces);
+        #[cfg(any(feature = "group", wz_session_turns))]
+        let mut totals = totals;
         #[cfg(feature = "group")]
-        let totals = {
-            let mut totals = totals;
-            for group in groups_of(&state.faces).joins() {
-                totals.absorb(&group.totals());
-            }
-            totals
-        };
+        for group in groups_of(&state.faces).joins() {
+            totals.absorb(&group.totals());
+        }
+        #[cfg(wz_session_turns)]
+        {
+            let kept_out = self.kept_out.load(Ordering::Relaxed);
+            totals.lost_messages = totals.lost_messages.saturating_add(u64::from(kept_out));
+        }
         totals
+    }
+
+    /// Count one message that may be dropped and was, as the session was held for the whole of its
+    /// wait (`Self::live_in_turn`): lost by the session, and by no link, as the tables that name
+    /// its links were not read. One that comes back is dropped nowhere.
+    #[cfg(wz_session_turns)]
+    #[cold]
+    #[inline(never)]
+    fn count_kept_out(&self) {
+        #[cfg(feature = "session-counts")]
+        if !self.comes_back() {
+            // At the top the count stays there, as the links' do.
+            let _ = self
+                .kept_out
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
+                    lost.checked_add(1)
+                });
+        }
     }
 
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
@@ -35610,7 +35727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
         let core = self.live()?;
         let engine = &core.0.engine;
-        let totals = Self::totals_of(&core.0);
+        let totals = self.totals_of(&core.0);
         let counts = wz_capi_port::SessionCounts {
             links_lost: engine.links_lost,
             #[cfg(feature = "link-loss-detail")]
@@ -37837,7 +37954,10 @@ mod leg_deadline_tests {
 #[cfg(test)]
 mod sending_on_tests {
     //! The mark of who holds the session, as a publish and each of its sends make and let go of it.
-    use super::{Holder, SendingOn};
+    #[cfg(any(not(wz_session_turns), all(feature = "group", wz_face_places)))]
+    use super::Holder;
+    #[cfg(not(wz_session_turns))]
+    use super::{SendMark, SendingOn};
 
     /// A droppable put is judged on each group's row alone, as on each face: a group's send is
     /// marked at its row's place, a send's mark; the group's leg behind a send on its own row is
@@ -37879,8 +37999,6 @@ mod sending_on_tests {
             "the take that decides a put tries the session again behind a group's send"
         );
     }
-    use crate::atomic::portable::AtomicU64;
-    use core::sync::atomic::Ordering;
 
     /// A send inside a publish marks its face and puts the publish's mark back as it ends, and the
     /// publish puts back the mark it found: no send leaves its mark behind.
@@ -37889,26 +38007,20 @@ mod sending_on_tests {
     ///
     /// Keeping the new place as the mark to put back in `SendingOn::enter` reds the assertion
     /// made once the send has ended.
+    #[cfg(not(wz_session_turns))]
     #[test]
     fn a_send_puts_back_the_mark_it_found() {
-        let mark = AtomicU64::new(Holder::Step.mark());
+        let mark = SendMark::new();
         {
             let _publishing = SendingOn::enter(&mark, Holder::Publish);
-            assert_eq!(
-                Holder::of_mark(mark.load(Ordering::Relaxed)),
-                Holder::Publish
-            );
+            assert_eq!(mark.holder(), Holder::Publish);
             {
                 let _sending = SendingOn::enter(&mark, Holder::Sending(3));
-                assert_eq!(mark.load(Ordering::Relaxed), 3);
+                assert_eq!(mark.holder(), Holder::Sending(3));
             }
-            assert_eq!(
-                Holder::of_mark(mark.load(Ordering::Relaxed)),
-                Holder::Publish,
-                "the send has ended"
-            );
+            assert_eq!(mark.holder(), Holder::Publish, "the send has ended");
         }
-        assert_eq!(Holder::of_mark(mark.load(Ordering::Relaxed)), Holder::Step);
+        assert_eq!(mark.holder(), Holder::Step);
     }
 }
 

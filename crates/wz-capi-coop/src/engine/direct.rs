@@ -2638,9 +2638,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "threads")]
     #[inline(always)]
     fn tells_run(&self, run: bool) {
-        #[cfg(all(feature = "push", feature = "tx-held-wait"))]
+        #[cfg(all(feature = "push", feature = "tx-held-wait", not(wz_session_turns)))]
         self.engine.declares_run.store(run, Ordering::Relaxed);
-        #[cfg(not(all(feature = "push", feature = "tx-held-wait")))]
+        #[cfg(not(all(feature = "push", feature = "tx-held-wait", not(wz_session_turns))))]
         let _ = run;
     }
 
@@ -7041,10 +7041,10 @@ fn sent_of(took: bool) -> super::owed::Sent {
     }
 }
 
-/// The place the take that decides a publish holds (`FaceTx::deciding`): no row's, so behind a
-/// send on any row, a group's among them, the take tries the session again once that send is
-/// done (`Holder::room` answering it `Room::Free`) and is dropped on no face, and no face is asked
-/// for its room on its behalf; the publish meets each row's own place after the take, where it is
+/// The place the take that decides a publish holds (`FaceTx::deciding`): no row's, so, where the
+/// take reads who holds the session, behind a send on any row, a group's among them, it tries the
+/// session again once that send is done (`Holder::room` answering it `Room::Free`) and is dropped
+/// on no face, and no face is asked for its room on its behalf; the publish meets each row's own place after the take, where it is
 /// dropped on that row alone if at all. Past every face's place, and below the marks of the
 /// holders that send on no face.
 #[cfg(all(feature = "push", wz_face_places))]
