@@ -6947,6 +6947,23 @@ fn count_gone<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
     }
 }
 
+/// Count as never left the `messages` of `bytes` that lay laid for a link or a join that went, whose
+/// callers were told they went (`OwedAnswers::let_go_laid_at`). That they are lost is counted apart.
+#[cfg(all(wz_put_rings, feature = "link-facts"))]
+fn retire_laid<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    (messages, bytes): (u32, u64),
+) {
+    core.engine
+        .transport
+        .links
+        .retire_never_left(wz_session_core::link::NeverLeft {
+            messages: messages.into(),
+            bytes,
+            ..Default::default()
+        });
+}
+
 /// Send a reply held for its link's room as it was written, `written` and its `bytes`, over `actions`,
 /// asking as `ask` says. Under the face's send place the caller holds.
 #[cfg(wz_owes_answers)]
@@ -13259,7 +13276,7 @@ where
 }
 
 /// Take back the generation of the join the group's row `face` holds, as a link's end does
-/// (`DirectIo::lose`), and count lost each put that lies laid for it, whose caller was answered: the writer
+/// (`DirectIo::lose`), and count lost each put that lies laid for it ([`retire_laid`]): the writer
 /// of one laid meanwhile reads the generation behind the fence of its own (`Session::laid_for`), so one of the
 /// two finds the other.
 #[cfg(wz_lays_on_groups)]
@@ -13272,14 +13289,9 @@ fn let_go_laid<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
     crate::atomic::fence(Ordering::SeqCst);
     let laid = answers_owed.let_go_laid_at(face.at(), &face.words.owes);
     #[cfg(feature = "link-facts")]
-    if laid != 0 {
-        use wz_session_core::link::NeverLeft;
-        let links = &mut state.engine.transport.links;
-        links.retire_lost(laid.into());
-        links.retire_never_left(NeverLeft {
-            messages: laid.into(),
-            ..NeverLeft::default()
-        });
+    if laid.0 != 0 {
+        state.engine.transport.links.retire_lost(laid.0.into());
+        retire_laid(state, laid);
     }
     #[cfg(not(feature = "link-facts"))]
     let _ = (state, laid);
@@ -14850,8 +14862,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mark = &self.face.words.owes;
                 let laid = self.engine.answers_owed.let_go_laid_at(at, mark);
                 #[cfg(feature = "link-facts")]
-                if laid != 0 {
-                    count_gone(state, at, laid);
+                if laid.0 != 0 {
+                    count_gone(state, at, laid.0);
+                    retire_laid(state, laid);
                 }
                 #[cfg(not(feature = "link-facts"))]
                 let _ = laid;
@@ -26396,7 +26409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(face) = face else {
                     continue;
                 };
-                let lost = self.answers_owed.let_go_laid_at(at, &face.words.owes);
+                let (lost, _) = self.answers_owed.let_go_laid_at(at, &face.words.owes);
                 links = links.saturating_add(usize::from(lost != 0));
                 messages = messages.saturating_add(lost);
             }

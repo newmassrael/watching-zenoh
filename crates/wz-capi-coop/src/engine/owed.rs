@@ -1629,15 +1629,17 @@ impl OwedAnswers {
         left == 0 || left > u32::MAX / 2
     }
 
-    /// Let go of the puts laid for place `at`, whose link takes no more of them: how many.
+    /// Let go of the puts laid for place `at`, whose link takes no more of them: how many, and the
+    /// bytes of their messages.
     #[cfg(wz_put_rings)]
-    pub(super) fn let_go_laid_at(&self, at: usize, mark: &OwesMark) -> u32 {
-        let mut gone = 0u32;
+    pub(super) fn let_go_laid_at(&self, at: usize, mark: &OwesMark) -> (u32, u64) {
+        let (mut gone, mut bytes) = (0u32, 0u64);
         while let Some(put) = self.first_laid(at, mark, Priorities::NONE) {
+            bytes = bytes.saturating_add(put.bytes().len() as u64);
             put.sent();
             gone = gone.saturating_add(1);
         }
-        gone
+        (gone, bytes)
     }
 
     /// Let go of all that is held for place `at`, whose link its session's close ends: how many
@@ -1645,7 +1647,7 @@ impl OwedAnswers {
     #[cfg(not(feature = "link-facts"))]
     pub(super) fn let_go_at(&self, at: usize, mark: &OwesMark) -> u32 {
         #[cfg(wz_put_rings)]
-        let mut gone = self.let_go_laid_at(at, mark);
+        let (mut gone, _) = self.let_go_laid_at(at, mark);
         #[cfg(not(wz_put_rings))]
         let mut gone = 0u32;
         let mut held = self.held.lock();
@@ -2064,7 +2066,11 @@ mod tests {
             Some(Sent::Took)
         );
         assert!(goes(), "the one held after it does not");
-        assert_eq!(owed.let_go_laid_at(3, &mark), 1);
+        assert_eq!(
+            owed.let_go_laid_at(3, &mark),
+            (1, 4),
+            "the put and its bytes"
+        );
         assert!(!mark.holds_laid() && mark.holds_replies());
         assert_eq!(
             owed.send_first_at(3, &mark, &of, |_, _| Sent::Took),
@@ -2092,7 +2098,7 @@ mod tests {
         assert!(owed.end_lays(), "one lies laid");
         assert!(owed.lays_over() && !owed.laying() && owed.owing_any());
         assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb2)).is_none());
-        assert_eq!(owed.let_go_laid_at(3, &mark), 1);
+        assert_eq!(owed.let_go_laid_at(3, &mark).0, 1);
         assert!(!mark.owes() && !owed.owing_any() && !owed.laying());
         let of = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, of);
@@ -2886,7 +2892,7 @@ mod tests {
                     while owed.laying() {
                         Parker::new().park_timeout_ns(1);
                     }
-                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]));
+                    let found = [0, 1].map(|at| owed.let_go_laid_at(at, &marks[at]).0);
                     (found, [other.join(), one.join()])
                 });
                 assert_eq!(
