@@ -4974,7 +4974,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let sent = if !self.cells().awaits(near_a_join) {
             self.actions.send_message(message, ask)
         } else {
-            self.send_behind_join(message, ask)
+            match self.settle_join(message, ask) {
+                Ok((ask, laid)) => {
+                    let sent = self.actions.send_message(message, ask);
+                    self.end_settled_join(message, laid);
+                    sent
+                }
+                Err(refused) => refused,
+            }
         };
         // What was written holds its number, or takes it as the next JOIN sends the open frame
         // ahead of itself: no JOIN says of a change that its members may still be about to hear.
@@ -4989,8 +4996,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sent
     }
 
-    /// Send `message` behind the JOIN a member waits for, one asked of the session, or one that goes along
-    /// with it ([`Self::lays_join`]).
+    /// Put the JOIN a member waits for, one asked of the session, or one that goes along with it
+    /// ([`Self::lays_join`]) ahead of `message`: how the message asks for room behind it, and whether
+    /// the JOIN lies in its datagram ([`Self::end_settled_join`]), or what a message it holds up is
+    /// answered.
     ///
     /// Where the group's link had no room for the JOIN, `message` is answered with nothing
     /// offered, as a message that found none (`SessionLinkActions::refuse_message`), but for one that
@@ -4998,9 +5007,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// would for its own. One that may be dropped has spent its wait then. Where the link keeps a chain
     /// its sender goes on with, the message is offered as if no JOIN waited: the chain was begun before
     /// it, so its own message goes on or is cut there, and any other finds no room behind it.
+    // Returned before the message goes: the send, the deepest of a message's calls, stands on nothing
+    // of it.
     #[cold]
     #[inline(never)]
-    fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+    fn settle_join(
+        &self,
+        message: &OutboundMessage<'_>,
+        ask: RoomAsk,
+    ) -> Result<(RoomAsk, bool), PushOutcome> {
         let goes = self.join_if_awaited() || self.keeps_a_chain();
         let offered = goes.then_some(ask);
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
@@ -5027,16 +5042,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             (came && self.join_if_awaited()).then_some(if droppable { RoomAsk::Spent } else { ask })
         });
         let Some(ask) = offered else {
-            return self.actions.refuse_message(message, ask);
+            return Err(self.actions.refuse_message(message, ask));
         };
         #[cfg(feature = "group-key-form")]
         let laid = self.lays_join(message.outbound.conduit);
-        let sent = self.actions.send_message(message, ask);
+        #[cfg(not(feature = "group-key-form"))]
+        let laid = false;
+        Ok((ask, laid))
+    }
+
+    /// The message [`Self::settle_join`] answered for was sent: a JOIN `laid` in its datagram is
+    /// taken back where the message did not take it along.
+    #[inline(always)]
+    fn end_settled_join(&self, message: &OutboundMessage<'_>, laid: bool) {
         #[cfg(feature = "group-key-form")]
         if laid {
             self.actions.take_back_join(message.outbound.conduit);
         }
-        sent
+        #[cfg(not(feature = "group-key-form"))]
+        let _ = (message, laid);
     }
 
     /// `say`, which asks the group what its members hold, all of it reliable and the first of a window

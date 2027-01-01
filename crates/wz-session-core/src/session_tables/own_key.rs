@@ -340,30 +340,27 @@ impl KeyStated {
         }
     }
 
-    /// The key of an entity of `kind` named by its caller's declaration alone ([`Self::on_callers`]),
-    /// on a session whose `entity-key-declaration` is `keys`: under `zenoh` a key named by its text is
-    /// declared and announced as that library declares one of the kind
+    /// Rule the key of an entity of `kind` named by its caller's declaration alone
+    /// ([`Self::on_callers`]) where it stands, on a session whose `entity-key-declaration` is
+    /// `keys`: under `zenoh` a key named by its text is declared and announced as that library declares one of the kind
     /// ([`EntityKeyDeclaration::rule`]). Any other key goes as its caller named it: the declaration it
     /// names was made for it already, and the door of an entity declared as zenoh-pico does states its
     /// own rule.
-    pub const fn ruled(self, keys: EntityKeyDeclaration, kind: ListenerKind) -> Self {
+    pub const fn rule(&mut self, keys: EntityKeyDeclaration, kind: ListenerKind) {
         let keyed = match kind {
             ListenerKind::Samples => KeyedKind::Subscriber,
             ListenerKind::Queries => KeyedKind::Queryable,
             // A token and a liveliness subscriber declare no key of their own under `zenoh`, and
             // the other kinds are told to no peer.
-            _ => return self,
+            _ => return,
         };
         let by_text = matches!(self.held, Some(held) if held.declaration.id == 0);
         if !by_text || !matches!(in_build(keys), EntityKeyDeclaration::Zenoh) {
-            return self;
+            return;
         }
         let rule = keys.rule(keyed);
-        Self {
-            cut: rule.own,
-            announced: rule.on_callers_key,
-            ..self
-        }
+        self.cut = rule.own;
+        self.announced = rule.on_callers_key;
     }
 
     /// The declaration `key`, the entity's, goes on the wire by as the caller named it, the id
