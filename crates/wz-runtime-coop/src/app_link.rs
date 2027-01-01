@@ -3740,7 +3740,7 @@ mod tests {
                 };
                 match end {
                     StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
-                    StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                    StreamEnd::Failed(cause) => transport.closed(handle, Some(cause)).unwrap(),
                     // The send the program answers is the reach that meets the end first.
                     StreamEnd::Send(answer) => {
                         *script.answers.lock().unwrap() = vec![answer];
@@ -3790,7 +3790,7 @@ mod tests {
             let handle = stream.held.handle;
             match end {
                 StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
-                StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                StreamEnd::Failed(cause) => transport.closed(handle, Some(cause)).unwrap(),
                 StreamEnd::Send(answer) => {
                     *script.answers.lock().unwrap() = vec![answer];
                     let _ = told_by_write(&stream);
