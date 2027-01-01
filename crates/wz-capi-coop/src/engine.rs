@@ -4852,6 +4852,9 @@ pub(crate) struct Takes {
     /// past that (`Session::write_rows_left`).
     pub(crate) last_offers: core::sync::atomic::AtomicUsize,
     pub(crate) last_looks: core::sync::atomic::AtomicUsize,
+    /// The looks a wait for what was sent made at the links and groups (`Session::send_wait`).
+    #[cfg(feature = "send-wait")]
+    pub(crate) sent_looks: core::sync::atomic::AtomicUsize,
     /// The links the session counted what it held for as it let go of them
     /// (`Session::count_what_stays`).
     #[cfg(feature = "link-facts")]
@@ -6236,6 +6239,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.changed.notify_all();
     }
 
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    fn stood_up(&self) {
+        self.rooms.pass_ended();
+    }
+
     // A thread another keeps from running may hold the session, and the one that tells here may be its
     // close: the holder tells instead, as it lets go. What a waiter looks for was written before the note
     // was left, so one that looks under the lock after that holder finds it.
@@ -6642,6 +6651,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// A wait each pass of the session's readers rings for, until it goes (`LinkRooms::watch_passes`).
+#[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+pub(crate) struct PassesWatched<'r, W: LinkWaits>(&'r LinkRooms<W>);
+
+#[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+impl<W: LinkWaits> Drop for PassesWatched<'_, W> {
+    fn drop(&mut self) {
+        self.0.watched.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// How a sleep of a send that waits for its links' room ended (`LinkRooms::sleep`).
 #[cfg(wz_behind_waiters)]
 struct Slept {
@@ -6753,6 +6773,10 @@ pub(crate) struct LinkRooms<W: LinkWaits> {
     /// ordered before that join, which the lock would allow as well.
     #[cfg(wz_behind_waiters)]
     lined: AtomicBool,
+    /// How many waits for what was sent (`Session::send_wait`) a reader's pass rings for as it ends
+    /// (`Self::pass_ended`).
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    watched: crate::atomic::portable::AtomicU32,
 }
 
 /// What the faces that are up name for a wait for their room, each at its face's place, and the
@@ -7652,6 +7676,9 @@ impl<W: LinkWaits> LinkRooms<W> {
             core::ptr::addr_of_mut!((*at).rings).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).lined).write(AtomicBool::new(false));
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            core::ptr::addr_of_mut!((*at).watched)
+                .write(crate::atomic::portable::AtomicU32::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).bell).write(None);
             #[cfg(wz_behind_waiters)]
@@ -7705,7 +7732,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// What a wait for room on the link of the face at place `at` waits on, where it names one.
-    #[cfg(feature = "group")]
+    #[cfg(any(
+        feature = "group",
+        all(feature = "send-wait", wz_windows_wait, wz_window_waits)
+    ))]
     pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
         #[cfg(wz_held_waits)]
         {
@@ -7805,6 +7835,30 @@ impl<W: LinkWaits> LinkRooms<W> {
         self.ring_held(rooms);
     }
 
+    /// Have each pass a reader of the session ends ring (`Self::pass_ended`) until this goes: the caller
+    /// reads the count of rings (`Self::rings_now`) ahead of each look, and sleeps behind one only where
+    /// it still stands (an eventcount).
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    pub(crate) fn watch_passes(&self) -> PassesWatched<'_, W> {
+        self.watched.fetch_add(1, Ordering::Relaxed);
+        // Paired with a pass's (`Self::pass_ended`): either the looks after it find what the pass wrote,
+        // or the pass finds this count and rings.
+        crate::atomic::fence(Ordering::SeqCst);
+        PassesWatched(self)
+    }
+
+    /// A reader's pass ended, or the run of a read task: what it wrote is written and what it held let go
+    /// of. The waits that sleep behind the readers look again.
+    #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+    #[inline(always)]
+    pub(crate) fn pass_ended(&self) {
+        crate::atomic::fence(Ordering::SeqCst);
+        if self.watched.load(Ordering::Relaxed) != 0 {
+            cold_path();
+            self.ring();
+        }
+    }
+
     /// What a send waits for on a face may be there: what held it back went, or its link's stack took
     /// some of what the link owes. The sends that sleep look again. Called once the change is made,
     /// so a send that looked before it does not sleep past it (`RoomTable::rings`).
@@ -7814,6 +7868,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             feature = "queryable",
             wz_runtime_link_owes,
             feature = "group",
+            feature = "send-wait",
             all(test, feature = "model", feature = "listen")
         )
     ))]
@@ -8087,7 +8142,10 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The table's count of rings now, read before the look that a sleep follows (`Self::sleep_on`,
     /// `Self::rest_in_stack`).
-    #[cfg(all(wz_behind_waiters, any(feature = "group", wz_window_waits)))]
+    #[cfg(all(
+        wz_behind_waiters,
+        any(feature = "group", feature = "send-wait", wz_window_waits)
+    ))]
     pub(crate) fn rings_now(&self) -> u32 {
         self.table().map_or(0, |rooms| rooms.in_stack.rings())
     }
@@ -10791,7 +10849,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         came: &[usize],
         set: &wz_runtime_coop::session_drive::AnySet,
     ) -> owners::Pass {
-        Session::own_pass(self, member, run, base, mine, came, set)
+        let pass = Session::own_pass(self, member, run, base, mine, came, set);
+        #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+        self.rooms.pass_ended();
+        pass
     }
 
     fn release(
@@ -31883,6 +31944,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_path_tasks, not(feature = "read-team")))]
             self.halt_own_lease(false);
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
             #[cfg(feature = "read-team")]
             self.tell_start(StartState::Stands);
         })?;
@@ -32058,6 +32121,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn run_ended(&self, run: usize) {
         if self.run_now() == run {
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
+            #[cfg(all(wz_behind_waiters, feature = "send-wait"))]
+            self.rooms.pass_ended();
         }
     }
 

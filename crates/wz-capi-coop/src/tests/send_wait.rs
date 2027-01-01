@@ -69,8 +69,8 @@ fn put(engine: &IpEngine) {
 
 /// The wait of `engine`, stepped by it as a program steps its session.
 fn waited(engine: &IpEngine, given_ms: u32) -> Option<usize> {
-    engine.send_wait(given_ms, &|| {
-        let _ = SessionDrive::step_once(engine, 0);
+    engine.send_wait(given_ms, &|most_ms| {
+        SessionDrive::step_once(engine, most_ms)
     })
 }
 

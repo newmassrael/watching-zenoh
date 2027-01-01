@@ -699,8 +699,8 @@ fn a_wait_for_what_was_sent_waits_for_a_put_laid_for_the_group() {
     drawn_schedules(|sim| {
         let member = filling_member_of(sim, |_| {}, |_| {});
         let waited = |given_ms| {
-            member.send_wait(given_ms, &|| {
-                let _ = SessionDrive::step_once(&*member, 0);
+            member.send_wait(given_ms, &|most_ms| {
+                SessionDrive::step_once(&*member, most_ms)
             })
         };
         assert_eq!(waited(0), Some(0), "CONTROL");

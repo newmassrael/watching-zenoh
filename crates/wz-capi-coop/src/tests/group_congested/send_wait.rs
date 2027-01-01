@@ -12,8 +12,8 @@ const GIVEN_MS: u32 = 500;
 
 /// The wait of `member`, stepped by it as a program steps its session.
 fn waited(member: &MemberEngine, given_ms: u32) -> Option<usize> {
-    member.send_wait(given_ms, &|| {
-        let _ = SessionDrive::step_once(member, 0);
+    member.send_wait(given_ms, &|most_ms| {
+        SessionDrive::step_once(member, most_ms)
     })
 }
 

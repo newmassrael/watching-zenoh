@@ -400,6 +400,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_us: u64,
         by: &mut HoldersWait,
     ) {
+        #[cfg(wz_window_waits)]
         use wz_runtime_coop::session_drive::LinkWait;
         #[cfg(not(wz_behind_waiters))]
         use wz_runtime_coop::session_drive::LinkWaits;
@@ -445,17 +446,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !group.waits_for_room() {
                     continue;
                 }
-                let at = group.at();
-                let on = self.rooms.room_of(at);
-                let on = on.filter(|&on| self.rooms.parks_for_room(on));
-                #[cfg(wz_waits_beside)]
-                let on = on.filter(|_| held.hold(at));
-                match on {
-                    Some(on) => named &= rooms.push(LinkWait::room(on)).is_ok(),
-                    None => {
-                        named = false;
-                        asks = true;
-                    }
+                if !self.names_room_of(
+                    group.at(),
+                    &mut rooms,
+                    #[cfg(wz_waits_beside)]
+                    &mut held,
+                ) {
+                    named = false;
+                    asks = true;
                 }
             }
         }
@@ -482,6 +480,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait.room_came |= asks;
         }
         wait.rested(us, came);
+    }
+
+    /// Name in `rooms`, what one rest names, the room the face or the group at place `at` waits for, what
+    /// it belongs to held by `held`: whether the rest lasts until it comes. Asked with the session held.
+    #[cfg(any(
+        feature = "group",
+        all(feature = "send-wait", wz_windows_wait, wz_window_waits)
+    ))]
+    pub(in crate::engine) fn names_room_of<const N: usize>(
+        &self,
+        at: usize,
+        rooms: &mut crate::engine::WaitsOf<N>,
+        #[cfg(wz_waits_beside)] held: &mut crate::engine::HeldLinks<'_, Self>,
+    ) -> bool {
+        use wz_runtime_coop::session_drive::LinkWait;
+        let on = self.rooms.room_of(at);
+        let on = on.filter(|&on| self.rooms.parks_for_room(on));
+        #[cfg(wz_waits_beside)]
+        let on = on.filter(|_| held.hold(at));
+        on.is_some_and(|on| rooms.push(LinkWait::room(on)).is_ok())
     }
 
     /// As above, in a build whose links and groups name no room: a look.
