@@ -34,7 +34,7 @@ use core::ptr::NonNull;
 use crate::bounded::ZeroEmpty;
 use crate::caps;
 use crate::declare_form::DeclaredKind;
-use crate::get_legs::{clear_bit, first_bit_from, owed_bit, set_bit};
+use crate::get_legs::{first_bit_from, owed_bit, write_bit};
 use crate::locality::Locality;
 use crate::named_key::KeyShape;
 use crate::named_key::NamedKey;
@@ -78,12 +78,12 @@ impl<const WORDS: usize> FaceBits<WORDS> {
 
     /// Add place `at`: whether the words name it.
     pub fn set(&mut self, at: usize) -> bool {
-        set_bit(&mut self.0, at) || self.has(at)
+        write_bit(&mut self.0, at, true) || self.has(at)
     }
 
     /// Take place `at` out: whether it was in the set.
     pub fn clear(&mut self, at: usize) -> bool {
-        clear_bit(&mut self.0, at)
+        write_bit(&mut self.0, at, false)
     }
 
     /// Whether the set names no place.
@@ -991,11 +991,7 @@ impl RowPlaces {
         else {
             return;
         };
-        if named {
-            set_bit(bits, place);
-        } else {
-            clear_bit(bits, place);
-        }
+        write_bit(bits, place, named);
     }
 
     /// The places of `table` in the set, the lowest first.

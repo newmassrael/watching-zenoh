@@ -276,6 +276,13 @@
                                         its write or its drop: nothing
                                         changed */
 
+/* ---- -53 to -56: a session's open, scout, drive and step, continued ----- */
+
+/* zext_open_named and zext_open_from_named (behaviours.h): the config asks for
+ * a behaviour the program did not name. zext_open_refused_t says which. Nothing
+ * was bound, dialled or joined. */
+#define ZEXT_ERR_BEHAVIOUR_UNNAMED (-53)
+
 /* ---- -57 to -60: the process's instruments ------------------------------ */
 
 /* The functions of the event log and of the clock registry (node.h), which the

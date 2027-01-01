@@ -2019,6 +2019,20 @@ implies = ["open-declared", "config-document"]
 basis = "use: A program whose sessions are configured as it is built opens each of them from constant bytes, and reads no config text on the device."
 help = "A session opened from constant bytes that hold what a config states, made once as the program is built, with what one device brings handed beside them (zext_open_from, a wz-own door)."
 
+# A session opened with the behaviours the program names (zext_open_named): a config that asks for
+# one it did not name is refused by that behaviour's name. Off by default: zenoh-pico's open names
+# none. It changes nothing of z_open, zext_open and zext_open_from.
+[[capability]]
+id = "open-named"
+kconfig = "WZ_CAP_OPEN_NAMED"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-declared"]
+basis = "use: A program that runs with a known set of links and roles is refused at its open by name where a config asks for another."
+help = "A session opened with the behaviours the program names (zext_open_named, a wz-own door); a config that asks for another is refused by that behaviour's name."
+
 # A close that waits for its session's threads under one deadline (zext_close with
 # ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0), on session-state's close that leaves the
 # session closing: the first call that finds nothing to refuse the close sets the deadline, which

@@ -1817,6 +1817,10 @@ transmit-hold = ["multi-thread", "testing-doors", "wz-capi-coop?/transmit-hold"]
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
 # engine opens such a session.
 open-declared = ["wz-capi-coop?/close-undeclarations"]
+# `open-named`: `zext_open_named`, a session opened with the behaviours the program names, a
+# config that asks for another refused by that behaviour's name (`src/behaviours.rs`). Off by
+# default, as zenoh-pico has no such function. It refuses; it leaves no code out of the link.
+open-named = ["open-declared"]
 # `open-table`: `zext_open_from`, a session opened from constant bytes that hold what a config
 # states (`src/open_table.rs`), with no config text read on the device. Off by default, as zenoh-pico
 # has no such door; what the bytes state is held where a document's statements are.
@@ -2319,6 +2323,7 @@ pinning-lock = [
     "testing-doors",
     "transmit-hold",
     "open-declared",
+    "open-named",
     "open-table",
     "open-table-tool",
     "close-keep-closing",
@@ -2627,6 +2632,9 @@ required-features = ["query"]
 
 [lints]
 workspace = true
+
+[package.metadata.wz.basis]
+open-table-tool = "use: A host program makes the open table a device carries, and reads back as text what a table's bytes state."
 
 [dependencies]
 # The ABI stamp this artifact carries as an ELF note (`src/revision.rs`).

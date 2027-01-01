@@ -1,0 +1,16 @@
+title = "one asking of a history: one record for every source and for one, one body that issues it"
+design = "docs/size/steps/size-030-structural.md"
+section = "R4"
+status = "withdrawn"
+reason = "closed after its two built steps: the record measured small and the host's one issuer would delete little more than the shared start of two gets"
+families = ["advanced"]
+cases = ["*"]
+owner = "size-030"
+# Closed. Its steps adv-one-asking-1 and -2 stand and are judged by their own readings.
+# Estimate lowered from 3,000-12,000 B to what was measured: the two steps together read ship -64,
+# api +16 B (pdef and nostd 0), static RAM +0; the first fold's reading is confounded and not counted.
+# The rest was read and not built: ask_history and ask_recovery share the noting of the get, the
+# watch and the send; what they ask by, what they note of the answer and what a refusal owes differ by
+# kind, so one body holds both arms and deletes the shared start alone. A judgment from the source.
+estimate = [0, 64]
+deletes = ["State::silent_every", "State::asks_silent", "ask_again", "asks_begun", "ask_opening", "ask_node", "ask_silent", "ask_unasked", "ask_node_unasked", "ask_holed", "ask_detected", "ask_rests", "ask_recovery", "pay_history"]

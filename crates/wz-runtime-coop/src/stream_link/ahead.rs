@@ -22,7 +22,7 @@
 use wz_session_core::wire_const::T_MID_CLOSE;
 
 #[cfg(feature = "keeps-rest")]
-use crate::session_drive::{InputStore, ReadBy};
+use crate::session_drive::{InputStore, OnRoom, ReadBy};
 
 use super::*;
 
@@ -291,20 +291,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let least = if datagram.is_some() { most } else { 1 };
         loop {
             let mut read = Ok(None);
-            let kept = store.keep(least, datagram.is_some(), &mut |room| {
-                read = match datagram {
-                    Some(peer) => {
-                        let len = room.len().min(most);
-                        let room = room.get_mut(..len).unwrap_or_default();
-                        self.next_admitted(peer, right.lend(), room, true)
+            let kept = store.keep(
+                least,
+                datagram.is_some(),
+                OnRoom::new(&mut |room: &mut [u8]| {
+                    read = match datagram {
+                        Some(peer) => {
+                            let len = room.len().min(most);
+                            let room = room.get_mut(..len).unwrap_or_default();
+                            self.next_admitted(peer, right.lend(), room, true)
+                        }
+                        None => self.read_ended(right.lend(), room),
+                    };
+                    match read {
+                        Ok(Some(got)) => got,
+                        _ => 0,
                     }
-                    None => self.read_ended(right.lend(), room),
-                };
-                match read {
-                    Ok(Some(got)) => got,
-                    _ => 0,
-                }
-            });
+                }),
+            );
             match read {
                 _ if !kept => return Ok(false),
                 Ok(Some(0)) => return Err(SocketFault::PEER_LEFT),

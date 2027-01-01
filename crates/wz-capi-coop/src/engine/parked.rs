@@ -689,7 +689,7 @@ impl KeptRecords {
         least: usize,
         apart: bool,
         live: &dyn Fn(usize, u16) -> bool,
-        read: &mut dyn FnMut(&mut [u8]) -> usize,
+        mut read: wz_runtime_coop::session_drive::OnRoom<'_>,
     ) -> Option<usize> {
         let place = u16::try_from(at).ok()?;
         let mut kept = self.kept.lock();
@@ -732,7 +732,7 @@ impl KeptRecords {
         // store (`free`), written since the session's memory was made, and the lock held keeps every
         // other reader and writer of them off until `read` returned.
         let lent = unsafe { core::slice::from_raw_parts_mut(self.base().add(body), room) };
-        let got = read(lent).min(room);
+        let got = read.call(lent).min(room);
         let more = u16::try_from(got).ok()?;
         if more == 0 {
             return Some(0);
@@ -1123,10 +1123,12 @@ mod tests {
     /// Have `kept` keep `bytes` as input of the link `from` names, as a read into it does.
     #[cfg(wz_reads_on)]
     fn keep_input(kept: &KeptRecords, from: (usize, u16), apart: bool, bytes: &[u8]) -> bool {
-        let kept = kept.keep_input(from, bytes.len(), apart, &live, &mut |room| {
+        let mut copy = |room: &mut [u8]| {
             room[..bytes.len()].copy_from_slice(bytes);
             bytes.len()
-        });
+        };
+        let read = wz_runtime_coop::session_drive::OnRoom::new(&mut copy);
+        let kept = kept.keep_input(from, bytes.len(), apart, &live, read);
         kept.is_some_and(|got| got == bytes.len())
     }
 
@@ -1173,7 +1175,13 @@ mod tests {
     fn input_leaves_the_room_of_a_request_and_a_gone_link_s_is_taken_back() {
         let kept = store();
         assert_eq!(
-            kept.keep_input((1, 1), 1, false, &live, &mut |_| 0),
+            kept.keep_input(
+                (1, 1),
+                1,
+                false,
+                &live,
+                wz_runtime_coop::session_drive::OnRoom::new(&mut |_| 0)
+            ),
             Some(0)
         );
         assert!(!kept.any(), "nothing was read");
@@ -1183,7 +1191,13 @@ mod tests {
             room.len()
         };
         while kept
-            .keep_input((1, 1), 1, false, &live, &mut { fill })
+            .keep_input(
+                (1, 1),
+                1,
+                false,
+                &live,
+                wz_runtime_coop::session_drive::OnRoom::new(&mut { fill }),
+            )
             .is_some()
         {
             took += 1;
@@ -1203,10 +1217,10 @@ mod tests {
             other.len(),
             true,
             &|place, _| place != 1,
-            &mut |room| {
+            wz_runtime_coop::session_drive::OnRoom::new(&mut |room| {
                 room[..other.len()].copy_from_slice(&other);
                 other.len()
-            },
+            }),
         );
         assert_eq!(
             taken,
@@ -1697,10 +1711,16 @@ mod tests {
         #[cfg(wz_reads_on)]
         {
             let mut lent = 0;
-            let read = kept.keep_input((2, 1), 1, false, &live, &mut |room| {
-                lent = room.len();
-                0
-            });
+            let read = kept.keep_input(
+                (2, 1),
+                1,
+                false,
+                &live,
+                wz_runtime_coop::session_drive::OnRoom::new(&mut |room| {
+                    lent = room.len();
+                    0
+                }),
+            );
             assert_eq!((read, lent), (Some(0), BATCH - used - HEAD));
         }
         while let Some(record) = kept.lend((1, 1), Next::Past) {
