@@ -7272,6 +7272,17 @@ mod tests {
         #[cfg(feature = "multicast-send-hold")]
         use crate::session_drive::CloseTurn;
 
+        /// When a link told the time `told_us` offers what its socket refused again: as the socket has
+        /// room, which its reader waits for, or at the tick in a build whose links say nothing of what
+        /// they owe.
+        fn refused_due(told_us: u64) -> Option<u64> {
+            Some(if cfg!(feature = "keeps-rest") {
+                wz_session_core::due_word::NO_DUE
+            } else {
+                told_us + u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000
+            })
+        }
+
         /// The header of a transport Fragment (its message id), and of a Frame.
         const FRAGMENT: u8 = 0x06;
         const FRAME: u8 = 0x05;
@@ -7578,7 +7589,7 @@ mod tests {
         over_each_place!(a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all);
 
         /// A kept fragment, whose sender was answered sent, stays where the socket has no room for it
-        /// at its due: it is offered again at the link's tick, the fragment behind it waiting, and a
+        /// at its due: it is offered again at the next time told, the fragment behind it waiting, and a
         /// sender finds no room meanwhile, though the ring has some. Once the socket has room both
         /// leave in order, the gap between them. Turned red by a link that lets go of the refused
         /// fragment (`write_kept`), names no due for it (`paced_due_us`), or answers the ring's
@@ -7592,7 +7603,7 @@ mod tests {
             link.looped().refusing.set(Some(Refused::Full));
             link.pace_to(11_000);
             assert_eq!(tags(&link), [1], "CONTROL: the socket is full at the due");
-            assert_eq!(link.paced_due_us(), Some(11_000 + tick_us));
+            assert_eq!(link.paced_due_us(), refused_due(11_000));
             assert_eq!(
                 link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 0 }),
                 RoomAnswer::at_once(LinkRoom::Congested)
@@ -7675,19 +7686,19 @@ mod tests {
         }
 
         /// A datagram the socket has no room for is answered sent and kept, and is offered again at
-        /// the link's tick: still refused it stays, and once the socket has room it leaves. Turned
-        /// red by a link that drops the refused datagram (`keeps_refused`), or one that names no
-        /// due for it (`paced_due_us`).
+        /// the next time told: still refused it stays, and once the socket has room it leaves. Turned
+        /// red by a link that drops the refused datagram (`keeps_refused`), or one that asks for
+        /// another time than its reader waits for (`paced_due_us`).
         #[cfg(feature = "multicast-send-hold")]
-        fn a_refused_datagram_is_kept_and_offered_again_at_the_tick<P: LoopPlace>() {
+        fn a_refused_datagram_is_kept_and_offered_again<P: LoopPlace>() {
             let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
             let link = holding::<P>();
             assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
             assert!(tags(&link).is_empty());
-            assert_eq!(link.paced_due_us(), Some(10_000 + tick_us));
+            assert_eq!(link.paced_due_us(), refused_due(10_000));
             link.pace_to(10_000 + tick_us);
             assert!(tags(&link).is_empty(), "the socket is full still");
-            assert_eq!(link.paced_due_us(), Some(10_000 + 2 * tick_us));
+            assert_eq!(link.paced_due_us(), refused_due(10_000 + tick_us));
             link.looped().refusing.set(None);
             link.pace_to(10_000 + 2 * tick_us);
             assert_eq!(tags(&link), [1]);
@@ -7696,7 +7707,7 @@ mod tests {
             assert_eq!(tags(&link), [1, 2], "the next leaves at once");
         }
         #[cfg(feature = "multicast-send-hold")]
-        over_each_place!(a_refused_datagram_is_kept_and_offered_again_at_the_tick);
+        over_each_place!(a_refused_datagram_is_kept_and_offered_again);
 
         /// A sender behind a refused datagram waits on the socket for its whole wait, though the
         /// ring has room, and is answered congestion; one whose socket has room within its wait is

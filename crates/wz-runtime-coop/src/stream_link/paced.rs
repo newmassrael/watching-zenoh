@@ -87,11 +87,6 @@ pub(super) struct Paced {
     /// Whether the socket had no room for the first kept frame when it was last offered it: a
     /// word, as what the link's reader waits for is read off it (`StreamFlow::room_wait`).
     refused: AtomicBool,
-    /// Whether a frame the socket had no room for is offered again once it has (`app-link`), which
-    /// the read of the link waits for, and not at the tick. No session paces such a link
-    /// (`SessionLinks::GROUPS_HOLD`), so nothing it keeps has a time of its own.
-    #[cfg(feature = "app-link")]
-    by_room: Cell<bool>,
 }
 
 impl Paced {
@@ -105,8 +100,6 @@ impl Paced {
             #[cfg(feature = "multicast-send-hold")]
             holds: Cell::new(false),
             refused: AtomicBool::new(false),
-            #[cfg(feature = "app-link")]
-            by_room: Cell::new(false),
         }
     }
 
@@ -119,12 +112,6 @@ impl Paced {
     ))]
     pub(super) fn hold_refused(&self, holds: bool) {
         self.holds.set(holds);
-    }
-
-    /// Offer what the socket had no room for again once it has, where `by_room`.
-    #[cfg(all(feature = "app-link", feature = "alloc", not(feature = "session-slot")))]
-    pub(super) fn offer_by_room(&self, by_room: bool) {
-        self.by_room.set(by_room);
     }
 
     /// Whether the link keeps a frame its socket had no room for.
@@ -232,25 +219,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`): one the socket had no
-    /// room for is offered again at the tick a link is served by, or at no time
-    /// (`NO_DUE`) where its session waits for that room: of a link that says it owes its stack a write
-    /// until the socket has some (`Self::note_refused`), and of a group's
-    /// (`DatagramPeer::sends_to_a_group`).
+    /// room for is offered again at no time (`NO_DUE`) where the link's reader waits for that room: of a
+    /// link that says it owes its stack a write until the socket has some (`Self::owes_refused`), and of
+    /// a group's (`DatagramPeer::sends_to_a_group`). A build whose links say nothing of what they owe
+    /// offers it at the tick a link is served by.
     pub(crate) fn paced_due_us(&self) -> Option<u64> {
         let peer = self.datagram()?;
         let first = peer.paced.front()?;
         let told_us = peer.paced.told_us.get();
         if peer.paced.refused() {
-            let by_room = false;
+            const TICK_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
+            let by_room = cfg!(feature = "keeps-rest");
             #[cfg(wz_group_links)]
             let by_room = by_room || peer.sends_to_a_group();
-            #[cfg(feature = "app-link")]
-            let by_room = by_room || peer.paced.by_room.get();
-            if by_room {
-                return Some(wz_session_core::due_word::NO_DUE);
-            }
-            const TICK_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
-            return Some(told_us.saturating_add(TICK_US));
+            return Some(if by_room {
+                wz_session_core::due_word::NO_DUE
+            } else {
+                told_us.saturating_add(TICK_US)
+            });
         }
         let wait_us = peer.paced.pacer.get().map_or(0, |mut pacer| {
             pacer.wait_before(&self.kept_head(first), told_us)
@@ -334,19 +320,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 |_| 0,
             );
         }
-        self.note_refused(peer, false);
+        peer.paced.refused.store(false, Ordering::Release);
         peer.paced.count.store(WRITER_GONE, Ordering::Release);
         self.tx.hold().ring_moves().discard()
     }
 
-    /// Whether the first frame kept is one the socket had no room for as it was last offered, told
-    /// the send half where the link's reader is to wait for that room (`TxHold::note_for_room`).
-    fn note_refused(&self, peer: &DatagramPeer, refused: bool) {
-        #[cfg(feature = "app-link")]
-        if refused != peer.paced.refused() && peer.paced.by_room.get() {
-            self.tx.hold().note_for_room(refused);
-        }
-        peer.paced.refused.store(refused, Ordering::Release);
+    /// Whether the link keeps a frame its socket had no room for, which it owes its stack until the
+    /// socket has some. Apart from what its session keeps (`TxHold::note_for_room`): each says and
+    /// takes back its own.
+    #[cfg(feature = "keeps-rest")]
+    pub(super) fn owes_refused(&self) -> bool {
+        self.datagram().is_some_and(|peer| peer.paced.refused())
     }
 
     /// Offer the first kept frame `frame` to the socket, and let go of it unless the socket had no
@@ -369,7 +353,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return true;
         }
         let refused = written == NO_ROOM;
-        self.note_refused(peer, refused);
+        peer.paced.refused.store(refused, Ordering::Release);
         if refused {
             return false;
         }
@@ -430,7 +414,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .region()
                 .read(slot, start, len, |bytes| self.send_datagram(peer, bytes));
             let refused = written == Some(NO_ROOM);
-            self.note_refused(peer, refused);
+            peer.paced.refused.store(refused, Ordering::Release);
             if !refused {
                 peer.paced.pacer.set(pacer);
                 self.tx.hold().ring_moves().abort(slot);

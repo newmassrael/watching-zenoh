@@ -3179,10 +3179,6 @@ pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     /// [`Self::of_group`]).
     #[cfg(feature = "multicast-send-hold")]
     holds: bool,
-    /// Whether that frame is offered again once the socket has room, which the read of the link
-    /// waits for ([`Self::holding`]), and not at a tick.
-    #[cfg(feature = "app-link")]
-    by_room: bool,
     /// Whether the link sends to a group and reads nothing ([`Self::of_group`]).
     #[cfg(feature = "group")]
     reads_nothing: bool,
@@ -3212,8 +3208,6 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
-            #[cfg(feature = "app-link")]
-            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -3254,8 +3248,6 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
-            #[cfg(feature = "app-link")]
-            by_room: false,
             #[cfg(feature = "group")]
             reads_nothing: false,
         })
@@ -3284,7 +3276,6 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
     pub(crate) fn holding(self) -> Self {
         Self {
             holds: true,
-            by_room: true,
             ..self
         }
     }
@@ -4234,8 +4225,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             flow,
             #[cfg(feature = "multicast-send-hold")]
             holds,
-            #[cfg(feature = "app-link")]
-            by_room,
             #[cfg(feature = "group")]
             reads_nothing,
         } = over;
@@ -4245,8 +4234,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let peer = DatagramPeer::new(*P::Datagrams::held(peer));
                 #[cfg(feature = "multicast-send-hold")]
                 peer.paced.hold_refused(holds);
-                #[cfg(feature = "app-link")]
-                peer.paced.offer_by_room(by_room);
                 #[cfg(feature = "group")]
                 let peer = match reads_nothing {
                     true => peer.of_group(),

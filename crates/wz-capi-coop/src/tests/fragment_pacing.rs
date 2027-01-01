@@ -375,7 +375,7 @@ mod on_the_wire {
             );
             assert!(
                 behind[0] < from_us + full_us + GAP_US,
-                "full until {} us, sent at {times:?}",
+                "full until {} us, sent at {times:?}, waits asked for {asked:?} us",
                 from_us + full_us
             );
             assert!(
