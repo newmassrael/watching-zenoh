@@ -27301,7 +27301,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return wz_capi_port::Retraction::Unsent;
                 }
                 // On a session a step ended the row goes all the same.
-                None => self.take_row_untold(row, word, joins, &mut going, &mut closed),
+                None => self.take_row_untold(
+                    row,
+                    word,
+                    joins,
+                    &mut going,
+                    #[cfg(all(feature = "router", feature = "open-plan"))]
+                    &mut retired,
+                    &mut closed,
+                ),
             };
             // A write filter's matching listeners go first, each as an entity's undeclaration lets
             // it go: its callback let go of after the lock and waited for, as zenoh-pico's filter
@@ -27401,6 +27409,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         word: Option<u64>,
         joins: bool,
         going: &mut RowGoing<'s, '_, Abi>,
+        #[cfg(all(feature = "router", feature = "open-plan"))] retired: &mut Vec<DeclaredRow>,
         closed: &mut bool,
     ) -> Option<Result<Result<(), MatchingListenerHandle>, StaleWord>> {
         let mut core = self.unreleased()?;
@@ -27415,9 +27424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 going.joined = joined;
                 going.under_way = Some(self.under_way());
                 #[cfg(all(feature = "router", feature = "open-plan"))]
-                going
-                    .retired
-                    .extend(core.0.engine.aggregation.take_retired());
+                retired.extend(core.0.engine.aggregation.take_retired());
             })
         }))
     }
