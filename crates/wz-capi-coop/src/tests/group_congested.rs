@@ -781,9 +781,9 @@ fn a_groups_window_of_blocking_puts_leaves_whole_or_is_told_lost() {
                 }
                 assert_eq!(clock.now_us(), started, "CONTROL: {case}");
 
-                let written = member.batch_step(step).written;
+                let written = member.batch_door(step);
                 let took_us = clock.now_us() - started;
-                assert_eq!(written, left, "after {took_us} us, {case}");
+                assert_eq!(written, Ok(left), "after {took_us} us, {case}");
                 assert!(
                     (waits_us..waits_us + LOOKS).contains(&took_us),
                     "{took_us} us, {case}"
