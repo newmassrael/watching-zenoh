@@ -347,38 +347,51 @@ by the row without it (`admit_member_head`, and `judge_head` for one from an add
 met at last), and `node_due_ms` drops a due ask where members are not scoped.
 
 What the steps of section 4 still delete, as read in the tip's MT library (before step 2 moves any of
-them):
+them), each type whole:
 
 | step | bodies | B |
 |---|---|---:|
-| 2, receive half | `GroupStep::read_one` 8,990, `Session::step_group` 8,979, `group_step` 2,011, `group_turn` 880, `GroupRow`, `GroupPump`, `GroupRows`, `StepReads`, `SessionFsmMulticast` | 25,221 |
-| 3 | `LendTx`, `tell_group`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member` | 19,820 |
+| 2, receive half | `GroupStep` (`read_one` 8,990, `own_sends` 4,251), `StepReads` (`judge_owed` 1,832), `Session::step_group` 8,979, `group_step` 2,011, `group_turn` 880, `leave_group_row`, `GroupRow`, `GroupPump`, `GroupRows`, `SessionFsmMulticast` | 30,878 |
+| 3 | `LendTx`, `tell_group`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member` | 19,695 |
 | 4 | `Session::settle_groups` | 3,532 |
 | 5 | `parse_group_locator` | 1,323 |
-| **left** | | **49,896** |
+| **left** | | **55,428** |
+
+`MulticastDispatcher::meet_join_seated` (8,970 B) is not in it. Section 3.1 keeps that work as the
+group's own, about 1,100 B in the api image, while the register row `ONE-group` names it in
+`deletes`. Which of the two holds is decided when the receive half is written on the node machine's
+join.
+
+Send, sockets and what no job matched (+7,492, +5,480 and +5,791: +18,763 together) have no step that
+names a body of theirs, so the delete list of this design is not complete for the growth.
 
 ### 7.4 The node machine's bytes
 
 The register row `group-node-machine` states none. Two tables of the Windows verdict image, each over
 its own base:
 
-| base to tip | generated machine | dispatcher | `declare::remote` and tables | capi | total |
+| base to tip | generated machine | dispatcher | `declare::remote` and tables | capi | sum |
 |---|---:|---:|---:|---:|---:|
 | 7a1752918dd to 0f8973759a1 (first step) | +20,399 | +12,043 | +7,129 | | +38,828 |
-| fa3be043208 to cca0e45622d (the latest read) | +17,570 | +922 | +5,532 | -8,876 | +16,883 |
+| fa3be043208 to cca0e45622d (later) | +17,570 | +922 | +5,532 | -8,876 | +16,883 |
 
-The first total is the ship text of that step, the second the sum of the symbols that moved; the
-columns leave out `.rdata` and what is in none of them. No named deletion pays the latest +16,883 B.
+The first sum is the ship text of that step and the only reading of a whole image, from an older tip.
+The second is the sum of the 120 largest moves alone (none under 197 B); the total of that tip was not
+read. No named deletion is known to pay either.
 
 ### 7.5 What this says of the condition
 
-The bound is each job's 0.2.0 value. By 7.2 the group is 46,164 B over it before the node machine, and
-by 7.3 the steps left delete 49,896 B, so they would have to be replaced by at most 3,732 B. In the api
-image their replacements are set at about a fifth of what they delete, which would be about 10,000 B
-here. **So the group's replacement alone is not expected to reach 0.2.0**, and the node machine adds
-what 7.4 says on top. This is arithmetic over symbols of two forms, not a measured build. What is over
-is what 0.2.0 did not have: a node followed over its addresses, a life judged by a machine, an interface
-followed.
+The bound is each job's 0.2.0 value. By 7.2 and 7.3:
+
+- **Before the node machine** the group is 46,164 B over and the steps left delete 55,428 B, so what
+  replaces those bodies has 9,264 B. In the api image the replacements are set at about a fifth of what
+  they delete, about 11,000 B here. Where the JOIN's body goes too the room is 18,234 B. **This is
+  not settled either way.**
+- **With the node machine** what 7.4 reads comes on top. The two cannot be added: the forms differ, and
+  the machine's capi figure already takes `GroupNotes` bodies that step 3 counts. On these readings the
+  group alone is not likely to reach 0.2.0.
+
+This is arithmetic over symbols of two forms, not a measured build.
 
 ### 7.6 Order and owners
 
