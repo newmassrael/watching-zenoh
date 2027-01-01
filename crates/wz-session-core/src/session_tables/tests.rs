@@ -13090,7 +13090,7 @@ fn owes_member(
 /// An Interest a round hands on: its id, whether it asks for the subscribers, where a later declaration
 /// begins and the place it goes on from.
 #[cfg(wz_owes_interest)]
-type Handed = (u64, bool, Option<crate::wire_id::EntityId>, u32);
+type RoundAsk = (u64, bool, Option<crate::wire_id::EntityId>, u32);
 
 /// The Interests a round hands on, each answered whole but the one `stops` names, which stops at the place
 /// beside it.
@@ -13098,7 +13098,7 @@ type Handed = (u64, bool, Option<crate::wire_id::EntityId>, u32);
 fn answered(
     peer: &mut crate::table_view::TableViewMut<'_, crate::pubsub::SubscriberPeer>,
     stops: Option<(u64, usize)>,
-) -> (Vec<Handed>, crate::pubsub::MembersTold) {
+) -> (Vec<RoundAsk>, crate::pubsub::MembersTold) {
     let mut handed = Vec::new();
     let told = peer.answer_members(&mut |owed| {
         let asked = owed.asked;
