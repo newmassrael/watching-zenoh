@@ -10,6 +10,7 @@ use wz_capi_port::{EntityRow, GetOf, GetOrder, ReplyCallback};
 use wz_session_core::qos::CongestionControl;
 
 use super::*;
+use crate::tests::program_thread::elsewhere;
 
 /// Where a peer's links are of streams and of datagrams.
 const STREAM_AT: &str = AT;
