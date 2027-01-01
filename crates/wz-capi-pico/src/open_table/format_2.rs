@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A table of the layout 1, kept as it was written: every library that reads layout 1 opens it, whatever
-//! layouts come after (`super::tests`). It is never made anew; a later layout keeps one of its own beside
-//! it.
+//! A table of the layout 2, kept as it was written: every library that reads layout 2 opens it
+//! (`super::tests`). It is never made anew; a later layout keeps one of its own in its place.
 //!
 //! What it states, as a document says it:
 //!
@@ -21,7 +20,7 @@
 pub(super) static TABLE: [u32; 71] = [
     0x0000_0038,
     0x0000_0000,
-    0x0000_0001,
+    0x0000_0002,
     0x0000_011c,
     0x0000_0004,
     0x0302_0100,

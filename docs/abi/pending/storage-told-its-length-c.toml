@@ -10,6 +10,7 @@ let go, whether the table has a `drop` or not. `wz_capi_c_time_base_new`, `wz_ca
 length, so a library whose object had grown wrote past the storage of a program built before.
 '''
 change = "break"
+release = true
 reason = '''the owner approved this change on 2026-12-31'''
 approved_by = "the owner, 2026-12-31"
 adds = [

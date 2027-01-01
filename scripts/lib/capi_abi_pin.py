@@ -76,15 +76,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 # The pinned pair. Edit BOTH halves deliberately -- see the module doc.
-EXPECTED_VERSION = 77
+EXPECTED_VERSION = 78
 
 # R2108 (open-debt item 525) -- THE RECORD'S LAYOUT, pinned HERE and read from
 # the artifact through `wz_dissect_record_layout`.
 #
-# `size, align, offset(ts_ns), offset(flow_id), offset(list_id),
-# offset(anchor), offset(unit_len), offset(batch_index), offset(unit_offset),
-# offset(direction), offset(anchor_space), offset(origin), offset(kind),
-# offset(flags)`.
+# `size, align, offset(struct_size), offset(ts_ns), offset(flow_id),
+# offset(list_id), offset(anchor), offset(unit_len), offset(batch_index),
+# offset(unit_offset), offset(flags), offset(direction), offset(anchor_space),
+# offset(origin), offset(kind)`.
 #
 # ## Why the layout is pinned in this file and not only in the two tests
 #
@@ -99,7 +99,7 @@ EXPECTED_VERSION = 77
 # Two pins that move together are one pin. This third one is different in the
 # only way that matters -- it sits three lines from EXPECTED_VERSION, so the
 # layout and the revision are edited in one place or the gate reds.
-EXPECTED_LAYOUT = (56, 8, 0, 8, 16, 24, 32, 40, 44, 48, 49, 50, 51, 52)
+EXPECTED_LAYOUT = (64, 8, 0, 8, 16, 24, 32, 40, 48, 52, 56, 60, 61, 62, 63)
 EXPECTED_SYMBOLS: dict[str, int] = {
     "wz_dissect_abi_version": 1,
     # R2102 (open-debt item 524) — THE LIVE DOOR. Five symbols, and the first
@@ -492,6 +492,8 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # became the one that takes it, so 25 left this table and the ones that took
     # their arguments changed signature: a program built against 76 does not run
     # against 77, which is what the revision is for.
+    # (ABI 78) -- no symbol came or went. Nine public structs took `struct_size`
+    # first, so a program built against 77 does not run against 78.
     "wz_dissect_pcap_summary": 1,
     "wz_dissect_selector_diagnose": 4,
     "wz_dissect_string_free": 1,

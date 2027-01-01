@@ -424,11 +424,10 @@ mod tests {
     #[test]
     fn a_face_is_named_by_its_peers_row() {
         let mut row = PeerSlotRow {
-            zid_len: 4,
             slot: 63,
             ..PeerSlotRow::default()
         };
-        row.zid[..4].copy_from_slice(&[0xc1; 4]);
+        row.node[..4].copy_from_slice(&[0xc1; 4]);
         let rows = [row];
         let port = FaceLink::of(listen_row(0));
         let named = named_by_peer(port, &rows, Some(&[0xc1, 0xc1, 0xc1, 0xc1, 0][..]));
@@ -466,11 +465,10 @@ mod tests {
         use wz_session_core::link_restriction::LinkRule;
         let row = |byte: u8, at: u8| {
             let mut row = PeerSlotRow {
-                zid_len: 1,
                 slot: at,
                 ..PeerSlotRow::default()
             };
-            row.zid[0] = byte;
+            row.node[0] = byte;
             row
         };
         let rows = [row(0xc1, 63), row(0xc2, 62)];

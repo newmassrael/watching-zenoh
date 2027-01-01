@@ -3,8 +3,9 @@
 
 //! What a program held back for an answer and puts behind its Final (`AfterAnswer::putting`): none
 //! of it is lost for want of room, on whichever thread the answer ends, whatever its congestion
-//! control. A put a link has no room for is told so (`FanoutError::ComesBack`), the program's run
-//! comes again once the link has, and the same put goes to the links alone that did not take it.
+//! control. A put a link has no room for is told so (`FanoutError::ComesBack`), and one made behind it
+//! that it is not begun (`FanoutError::NotBegun`); the program's run comes again once the link has,
+//! and the same put goes to the links alone that did not take it.
 //!
 //! The tests run in the simulated world (`tests::sim`) under each seed of its list, a link with no
 //! room one whose room the world withholds, so a wait is read off the clock.
@@ -104,7 +105,7 @@ impl Program {
             };
             let told = (this.put)(&next);
             this.told.borrow_mut().push((next, told));
-            if told == Err(FanoutError::ComesBack) {
+            if is_back(&told) {
                 let behind = (this.put)(b"behind");
                 this.behind.borrow_mut().push(behind);
                 return;
@@ -142,8 +143,11 @@ impl Program {
             ended.iter().map(|(payload, _)| payload).eq(waits),
             "each put ends once, in its order"
         );
-        assert!(self.behind.borrow().iter().all(is_back));
-        assert_eq!(self.behind.borrow().len(), self.came_back());
+        let behind = self.behind.borrow();
+        assert!(behind
+            .iter()
+            .all(|told| *told == Err(FanoutError::NotBegun)));
+        assert_eq!(behind.len(), self.came_back());
         assert_eq!(self.runs.get(), self.came_back() + 1, "a run for each");
     }
 }
@@ -158,8 +162,9 @@ impl Drop for Closes<'_> {
     }
 }
 
+/// A put the program's run comes again for, whether or not a link was asked to take it.
 fn is_back(told: &Told) -> bool {
-    *told == Err(FanoutError::ComesBack)
+    matches!(told, Err(FanoutError::ComesBack | FanoutError::NotBegun))
 }
 
 /// `count` payloads of `len` bytes, each told from the others.

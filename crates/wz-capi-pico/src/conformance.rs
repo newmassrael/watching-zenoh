@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/conformance_digest.rs"));
 /// build that names nothing has and the zenoh-pico preset leaves out.
 #[cfg(feature = "conformance-digest")]
 #[no_mangle]
-pub extern "C" fn zext_conformance_digest() -> *const core::ffi::c_char {
+pub extern "C" fn zext_library_get_conformance_digest() -> *const core::ffi::c_char {
     CONFORMANCE_DIGEST.as_ptr()
 }
 
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn the_door_hands_out_the_digest() {
         // SAFETY: the door returns a pointer to a static NUL-terminated string.
-        let handed = unsafe { core::ffi::CStr::from_ptr(zext_conformance_digest()) };
+        let handed = unsafe { core::ffi::CStr::from_ptr(zext_library_get_conformance_digest()) };
         assert_eq!(handed, CONFORMANCE_DIGEST);
     }
 }

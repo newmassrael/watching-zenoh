@@ -518,7 +518,7 @@ pub(crate) fn poll_readable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
 }
 
 /// Whether one `WSAPoll` of `socket` for `events` found one, or an error, within `timeout_ms`
-/// milliseconds: the one body of the waits for input and for room.
+/// milliseconds.
 fn poll_one(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> bool {
     polled(socket, events, timeout_ms) != 0
 }
@@ -636,22 +636,61 @@ pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
 pub(crate) fn wait_to_write(socket: winsock::SOCKET, timeout_us: u64, input: bool) -> WriteWake {
     let asked = if input { winsock::POLLRDNORM } else { 0 };
     let told = told_within(socket, winsock::POLLWRNORM | asked, true, timeout_us);
-    if told == 0 {
-        WriteWake::Spent
-    } else if room_told(socket, told) {
-        WriteWake::Room
-    } else if told & winsock::POLLRDNORM != 0 {
-        WriteWake::Input
-    } else {
-        WriteWake::PeerLeft
+    if room_told(socket, told) {
+        return WriteWake::Room;
     }
+    windows_arith::woke_to_write(told, ROOM, winsock::POLLRDNORM)
 }
 
 /// Whether `socket` takes more bytes (or has failed, which the write that follows reports) within
 /// `timeout_ms` milliseconds; at once when it already does. A failed wait is a socket that did not
-/// become writable.
+/// become writable. Once a stream's peer has ended its half, a poll tells of that at once and waits
+/// for nothing more, so the rest of the time is `select`'s, whose set of sockets to write to tells of
+/// room alone.
 pub(crate) fn poll_writable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
-    room_told(socket, polled(socket, winsock::POLLWRNORM, timeout_ms))
+    let deadline = posted::deadline(u64::try_from(timeout_ms).unwrap_or(0).saturating_mul(1_000));
+    let told = polled(socket, winsock::POLLWRNORM, timeout_ms);
+    if told == 0 || timeout_ms == 0 || room_told(socket, told) {
+        return room_told(socket, told);
+    }
+    let left_ns = deadline.saturating_sub(wz_host_sync::monotonic_ns());
+    let (room, failed) = select_to_write(socket, left_ns.div_ceil(1_000));
+    room || failed
+}
+
+/// What a poll tells of a socket that takes more bytes, or has failed.
+const ROOM: i16 = winsock::POLLWRNORM | winsock::POLLERR | winsock::POLLNVAL;
+
+/// Whether `socket` takes more bytes, and whether a connect of it failed, within `wait_us`
+/// microseconds: one `select`, which an end of the peer's half does not end. `u64::MAX` bounds no
+/// wait, which a `TIMEVAL` cannot say.
+pub(crate) fn select_to_write(socket: winsock::SOCKET, wait_us: u64) -> (bool, bool) {
+    let mut made = winsock::FD_SET {
+        fd_count: 1,
+        fd_array: [0; 64],
+    };
+    made.fd_array[0] = socket;
+    let mut failed = winsock::FD_SET {
+        fd_count: 1,
+        fd_array: [0; 64],
+    };
+    failed.fd_array[0] = socket;
+    let wait = winsock::TIMEVAL {
+        tv_sec: i32::try_from(wait_us / 1_000_000).unwrap_or(i32::MAX),
+        tv_usec: i32::try_from(wait_us % 1_000_000).unwrap_or(0),
+    };
+    let bound: *const winsock::TIMEVAL = if wait_us == u64::MAX {
+        core::ptr::null()
+    } else {
+        &wait
+    };
+    // SAFETY: two live sets of one socket each, and a live timeout or none; the first argument
+    // is ignored by Winsock.
+    let ready = unsafe { winsock::select(0, core::ptr::null_mut(), &mut made, &mut failed, bound) };
+    if ready <= 0 {
+        return (false, false);
+    }
+    (made.fd_count > 0, failed.fd_count > 0)
 }
 
 /// The address an IPv4 address is in Winsock's form.

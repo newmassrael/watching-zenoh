@@ -34,11 +34,13 @@ fn call(pairs: &[(&str, &str)], text: &str) -> Result<String, c_int> {
     let entries: Vec<WzDissectProtoBinding> = texts
         .iter()
         .map(|(key, root)| WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: key.as_ptr(),
             root_message: root.as_ptr(),
         })
         .collect();
     let file = WzDissectProtoFile {
+        struct_size: core::mem::size_of::<WzDissectProtoFile>(),
         name: c"app.proto".as_ptr(),
         text: text.as_ptr(),
         text_len: text.len(),
@@ -97,12 +99,16 @@ pub(super) fn documents() -> Vec<String> {
 #[test]
 fn the_proto_binding_layout_is_pinned() {
     let word = core::mem::size_of::<usize>();
-    assert_eq!(core::mem::size_of::<WzDissectProtoBinding>(), 2 * word);
+    assert_eq!(core::mem::size_of::<WzDissectProtoBinding>(), 3 * word);
     assert_eq!(core::mem::align_of::<WzDissectProtoBinding>(), word);
-    assert_eq!(core::mem::offset_of!(WzDissectProtoBinding, key_pattern), 0);
+    assert_eq!(core::mem::offset_of!(WzDissectProtoBinding, struct_size), 0);
+    assert_eq!(
+        core::mem::offset_of!(WzDissectProtoBinding, key_pattern),
+        word
+    );
     assert_eq!(
         core::mem::offset_of!(WzDissectProtoBinding, root_message),
-        word
+        2 * word
     );
 }
 
@@ -207,11 +213,13 @@ fn a_refused_pair_is_a_row_and_a_refused_schema_is_the_verdict() {
 #[test]
 fn a_callers_bug_is_invalid_arg_and_hands_back_no_string() {
     let pair = WzDissectProtoBinding {
+        struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
         key_pattern: c"k".as_ptr(),
         root_message: c"M".as_ptr(),
     };
     let text = b"message M {}";
     let file = WzDissectProtoFile {
+        struct_size: core::mem::size_of::<WzDissectProtoFile>(),
         name: c"a.proto".as_ptr(),
         text: text.as_ptr(),
         text_len: text.len(),
@@ -245,18 +253,22 @@ fn a_callers_bug_is_invalid_arg_and_hands_back_no_string() {
     assert_eq!(call(&pair, 1, &file, 1, 1), WZ_DISSECT_ERR_INVALID_ARG);
     for bad in [
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: core::ptr::null(),
             ..pair
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             root_message: core::ptr::null(),
             ..pair
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: c"\xff".as_ptr(),
             ..pair
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             root_message: c"\xff".as_ptr(),
             ..pair
         },

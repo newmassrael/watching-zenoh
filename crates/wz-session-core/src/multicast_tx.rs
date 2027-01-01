@@ -243,7 +243,7 @@ pub fn multicast_tx_publication<'m, R>(
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     f(&crate::transport_tx::OutboundMessage::publication(
-        crate::publish_options::SendAs {
+        crate::send_as::SendAs {
             reliable,
             express: meta.is_express(),
             priority,
@@ -478,7 +478,7 @@ pub fn multicast_tx_offer_encoded<R>(
         };
         let qos = crate::sample::QosLevel::DEFAULT;
         Some(f(&crate::transport_tx::OutboundMessage::publication(
-            crate::publish_options::SendAs::by_qos(qos, offer.reliable, offer.priority),
+            crate::send_as::SendAs::by_qos(qos, offer.reliable, offer.priority),
             qos,
             crate::transport_tx::size_hint(|| {
                 crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&body))

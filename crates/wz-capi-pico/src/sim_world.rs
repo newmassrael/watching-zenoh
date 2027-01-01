@@ -536,13 +536,7 @@ impl Node {
                 feature = "face-send-places",
                 feature = "link-peer"
             ),
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            )
+            feature = "replay-cache"
         )
     ))]
     pub(crate) fn into_place(self) -> *mut z_owned_session_t {
@@ -566,13 +560,7 @@ impl Node {
                 feature = "face-send-places",
                 feature = "link-peer"
             ),
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            )
+            feature = "replay-cache"
         )
     ))]
     pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
@@ -753,7 +741,7 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         any(
-            all(feature = "replay-cache", feature = "advanced", feature = "query"),
+            feature = "replay-cache",
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -985,14 +973,7 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         any(
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            ),
-            all(feature = "replay-cache", feature = "advanced"),
+            feature = "replay-cache",
             feature = "call-cause",
             all(
                 feature = "multi-thread",
@@ -1022,14 +1003,7 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         any(
-            all(
-                feature = "segment-sender",
-                feature = "transfer-sender",
-                feature = "replay-cache",
-                feature = "link-facts",
-                feature = "config-limits"
-            ),
-            all(feature = "replay-cache", feature = "advanced"),
+            feature = "replay-cache",
             feature = "call-cause",
             all(
                 feature = "multi-thread",
@@ -1051,10 +1025,7 @@ impl World {
 
     /// [`Self::read_again`] of the one stream `node` dialled, the others read by none still.
     #[cfg(all(
-        test,
         not(wz_additional_apart),
-        feature = "advanced",
-        feature = "query",
         feature = "replay-cache",
         feature = "config-policy"
     ))]

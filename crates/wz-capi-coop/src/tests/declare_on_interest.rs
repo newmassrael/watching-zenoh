@@ -301,6 +301,44 @@ fn a_client_that_asks_is_told_the_key_an_entity_was_declared_on_before_the_link(
     });
 }
 
+/// A subscriber of the session's own messages alone, which no peer is told of, declares no key
+/// under `zenoh`'s `entity-key-declaration`, as upstream's session declares none for the queryables of
+/// its own admin space (`zenoh/src/api/admin.rs` @ `Locality::SessionLocal,`). CONTROL: one that hears
+/// the peers declares its key's prefix, and lets go of it as it ends. Turned red by the policy ruling
+/// the key of an entity told to no peer (`Session::declare_entity_on_links`).
+#[test]
+fn an_entity_told_to_no_peer_declares_no_key() {
+    each_seed(|seed| {
+        let mut policy = policy_of(KeyDeclarationDemand::SouthOnInterest);
+        if policy
+            .select_entity_key_declaration(EntityKeyDeclaration::Zenoh)
+            .is_err()
+        {
+            return;
+        }
+        let sim = Sim::new(seed);
+        let listener = listener_of(&sim, policy);
+        let declare = |origin| {
+            let sink =
+                wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {});
+            let ask = wz_capi_port::ListenerAsk::subscriber(origin, sink);
+            listener
+                .declare_entity_on_wire("lab/own/**", WireKey::literal(), None, ask)
+                .expect("an open session declares a subscriber")
+        };
+        let keys = || -> Vec<String> {
+            let declared = listener.keyexpr_declarations().into_iter();
+            declared.map(|(_, key)| key).collect()
+        };
+        let _own = declare(Locality::SessionLocal);
+        assert_eq!(keys(), [""; 0]);
+        let heard = declare(Locality::Any);
+        assert_eq!(keys(), ["lab/own"], "CONTROL");
+        listener.undeclare_entity(heard.id);
+        assert_eq!(keys(), [""; 0], "CONTROL");
+    });
+}
+
 /// An Interest the client ended asks for nothing more: the keys go whole again. Turned red by an
 /// Interest kept past its end.
 #[test]

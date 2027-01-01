@@ -213,7 +213,10 @@ impl Drop for RegionClaim {
 
 impl RegionClaim {
     /// The code of an open refused for want of the region's bytes, told with how many it lacks;
-    /// `None` for one the region did not refuse.
+    /// `None` for one the region did not refuse. Out of line, as the open that asks lies under the
+    /// engine's prepare.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn short(&self) -> Option<ZResult> {
         let (asked, len) = self.head.with(|held| (held.asked, held.len));
         (asked > len).then(|| crate::ffi::short_storage(asked, len))

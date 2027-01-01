@@ -405,7 +405,7 @@ Door unit tests, `crates/wz-capi-pico/src/transfer_receiver.rs` and
 `transfer_sender.rs`: the sized structs (short, longer with a zero tail,
 longer with a non-zero tail), NULL and dropped handles, storage short, a
 stream past the shape, the moved protection dropped on a refusal, the phase
-family answering `ZEXT_TRANSFER_NO_RECEIVER`, the closure told once per
+door's code for no receiver and no stream, the closure told once per
 completed or ended transfer.
 
 Loopback, `crates/wz-capi-pico/tests/it/files/transfer_doors.rs`: the

@@ -1601,11 +1601,10 @@ mod world {
     /// The row that gives the node of `config_zid(byte)` the slot `slot`, leaked for the session.
     fn named(byte: u8, slot: u8) -> &'static [PeerSlotRow] {
         let mut row = PeerSlotRow {
-            zid_len: 4,
             slot,
             ..PeerSlotRow::default()
         };
-        row.zid[..4].copy_from_slice(&[byte; 4]);
+        row.node[..4].copy_from_slice(&[byte; 4]);
         Box::leak(Box::new([row]))
     }
 
@@ -3100,11 +3099,10 @@ fn a_subscriber_on_a_peers_slot_is_told_the_peers_key_gone_with_its_link() {
     type Told = std::sync::Arc<wz_host_sync::Mutex<Vec<LivelinessSampleKind>>>;
     let named = |byte: u8, slot: u8| {
         let mut row = PeerSlotRow {
-            zid_len: 4,
             slot,
             ..PeerSlotRow::default()
         };
-        row.zid[..4].copy_from_slice(&[byte; 4]);
+        row.node[..4].copy_from_slice(&[byte; 4]);
         row
     };
     let rows: &'static [PeerSlotRow] = Box::leak(Box::new([

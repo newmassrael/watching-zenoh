@@ -110,9 +110,12 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_message_catalog_new(zext_owned_message_catalog_t *this_, const char *text,
                          z_owned_string_t *refusal);
 
-/* How many messages it declares; 0 for a NULL catalog. */
-ZEXT_API size_t ZEXT_CALL
-zext_message_catalog_len(const zext_loaned_message_catalog_t *this_);
+/* How many messages it declares, written to out (zeroed on every error). Z_OK;
+ * ZEXT_ERR_NULL for a NULL argument or a dropped catalog. Since revision
+ * @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_catalog_get_len(const zext_loaned_message_catalog_t *this_,
+                             size_t *out);
 
 /* The index of the message put on key_expr, of the message of id, and of the
  * node called name. Z_OK; ZEXT_ERR_NOT_FOUND when there is none; Z_EINVAL for
@@ -133,17 +136,22 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_message_catalog_get_entry(const zext_loaned_message_catalog_t *this_,
                                size_t index, zext_message_entry_t *out);
 
-/* Whether node publishes or subscribes to message index: the
- * ZEXT_MESSAGE_PUBLISHES and _SUBSCRIBES bits, 0 for neither or no such
- * message or node. */
-ZEXT_API zext_message_direction_t ZEXT_CALL
+/* Whether node publishes or subscribes to message index, written to out
+ * (zeroed on every error): the ZEXT_MESSAGE_PUBLISHES and _SUBSCRIBES bits, 0
+ * for neither. Z_OK; Z_EINVAL for no such message or node; ZEXT_ERR_NULL for
+ * a NULL argument or a dropped catalog. Since revision
+ * @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL
 zext_message_catalog_get_direction(const zext_loaned_message_catalog_t *this_,
-                                   size_t index, size_t node);
+                                   size_t index, size_t node,
+                                   zext_message_direction_t *out);
 
 /* The start delay every reception supervisor of the deployment is made with,
- * in milliseconds; 0 when the catalog states none. */
-ZEXT_API uint32_t ZEXT_CALL zext_message_catalog_get_supervision_start_delay(
-    const zext_loaned_message_catalog_t *this_);
+ * in milliseconds, written to out (zeroed on every error): 0 when the catalog
+ * states none. Z_OK; ZEXT_ERR_NULL for a NULL argument or a dropped catalog.
+ * Since revision @abi-revision(one-value-by-its-code). */
+ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_get_supervision_start_delay(
+    const zext_loaned_message_catalog_t *this_, uint32_t *out);
 
 /* With e2e-sender: the sender node protects message index of catalog with,
  * from the message's profile and header values and the node's address, made
@@ -224,8 +232,8 @@ zext_internal_message_catalog_check(const zext_owned_message_catalog_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_new_t)(
     zext_owned_message_catalog_t *this_, const char *text,
     z_owned_string_t *refusal);
-typedef size_t (ZEXT_CALL *zext_pfn_message_catalog_len_t)(
-    const zext_loaned_message_catalog_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_get_len_t)(
+    const zext_loaned_message_catalog_t *this_, size_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_find_t)(
     const zext_loaned_message_catalog_t *this_, const char *key_expr,
     size_t *out_index);
@@ -237,12 +245,12 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_find_node_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_get_entry_t)(
     const zext_loaned_message_catalog_t *this_, size_t index,
     zext_message_entry_t *out);
-typedef zext_message_direction_t (
-    ZEXT_CALL *zext_pfn_message_catalog_get_direction_t)(
-    const zext_loaned_message_catalog_t *this_, size_t index, size_t node);
-typedef uint32_t (
+typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_get_direction_t)(
+    const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
+    zext_message_direction_t *out);
+typedef z_result_t (
     ZEXT_CALL *zext_pfn_message_catalog_get_supervision_start_delay_t)(
-    const zext_loaned_message_catalog_t *this_);
+    const zext_loaned_message_catalog_t *this_, uint32_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_from_catalog_t)(
     zext_owned_e2e_sender_t *this_,
     const zext_loaned_message_catalog_t *catalog, size_t index, size_t node,

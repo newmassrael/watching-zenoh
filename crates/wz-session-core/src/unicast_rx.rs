@@ -58,6 +58,20 @@ pub trait RxReassembly {
     /// End the chains past their deadline at `now_ms`, telling `on_event` how many.
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, now_ms: u64, on_event: &mut F);
 
+    /// What the message answers that the fragments of `channel`, its reliability and its priority, now
+    /// go on with: by what is staged of it, or by `first`, what the link holds of its first fragment,
+    /// where none is. A receive that rejoins none reads nothing of it, as this provided form.
+    #[cfg(all(feature = "reassembly", wz_hears_parts))]
+    fn answer_under_way<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        channel: (bool, crate::qos::Priority),
+        first: &[u8],
+        actions: &SessionLinkActions<R, T>,
+    ) -> Option<crate::network_message::Answered> {
+        let _ = (channel, first, actions);
+        None
+    }
+
     /// An admissible `Fragment` of the link, staged here from where it lies, and how its unit was
     /// read.
     #[cfg(feature = "reassembly")]
@@ -69,6 +83,13 @@ pub trait RxReassembly {
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead;
+}
+
+/// What a message in fragments answers, by what is `staged` of it, or by `first` where nothing is.
+#[cfg(all(feature = "reassembly", wz_hears_parts))]
+fn answer_begun(staged: &[u8], first: &[u8]) -> Option<crate::network_message::Answered> {
+    let begun = if staged.is_empty() { first } else { staged };
+    crate::network_message::answered_by(begun).map(|(answered, _)| answered)
 }
 
 /// A receive that rejoins no fragment: every outcome is reported as it is, and a fragment is
@@ -106,6 +127,16 @@ where
         crate::reassembly_dispatch::sweep_reporting(self, now_ms, &mut forward);
     }
 
+    #[cfg(wz_hears_parts)]
+    fn answer_under_way<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        channel: (bool, crate::qos::Priority),
+        first: &[u8],
+        actions: &SessionLinkActions<R, T>,
+    ) -> Option<crate::network_message::Answered> {
+        answer_begun(crate::drive::staged_for(self, channel, actions), first)
+    }
+
     fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
         fragment: FragmentUnit<'_>,
@@ -134,6 +165,16 @@ where
     P: core::borrow::BorrowMut<crate::face_rejoin::PeerRejoin<S::Chain>>,
 {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
+
+    #[cfg(wz_hears_parts)]
+    fn answer_under_way<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        (reliable, priority): (bool, crate::qos::Priority),
+        first: &[u8],
+        _actions: &SessionLinkActions<R, T>,
+    ) -> Option<crate::network_message::Answered> {
+        answer_begun(self.staged(reliable, priority), first)
+    }
 
     fn take_fragment<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
         &mut self,
@@ -187,6 +228,19 @@ impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
         match self {
             Self::Router(router) => router.sweep_chains(now_ms, on_event),
             Self::Own(own) => own.sweep_chains(now_ms, on_event),
+        }
+    }
+
+    #[cfg(wz_hears_parts)]
+    fn answer_under_way<R2: SessionRuntime, T: TimeSource>(
+        &mut self,
+        channel: (bool, crate::qos::Priority),
+        first: &[u8],
+        actions: &SessionLinkActions<R2, T>,
+    ) -> Option<crate::network_message::Answered> {
+        match self {
+            Self::Router(router) => router.answer_under_way(channel, first, actions),
+            Self::Own(own) => own.answer_under_way(channel, first, actions),
         }
     }
 
@@ -302,6 +356,17 @@ where
 
     // The session sweeps the Router it owns once a step, with nothing lent.
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
+
+    #[cfg(all(feature = "reassembly", wz_hears_parts))]
+    fn answer_under_way<R: SessionRuntime, T: TimeSource>(
+        &mut self,
+        channel: (bool, crate::qos::Priority),
+        first: &[u8],
+        actions: &SessionLinkActions<R, T>,
+    ) -> Option<crate::network_message::Answered> {
+        self.with(|router| router.answer_under_way(channel, first, actions))
+            .flatten()
+    }
 
     // A fragment that finds no Router lent is not staged: a receive asks `ready` before it reads a
     // datagram, so the arm is the totality answer, and counted so that a test sees it never runs.
@@ -530,6 +595,25 @@ impl<Router: RxReassembly> UnicastRx<Router> {
     #[inline(never)]
     pub fn sweep<F: EventSink + ?Sized>(&mut self, now_ms: u64, on_event: &mut F) {
         self.router.sweep_chains(now_ms, on_event);
+    }
+
+    /// Tell `on_event` what the unit answers that the link holds `part` of, the batch's own bytes as
+    /// far as they came ([`IterationEvent::AnswerComes`](crate::driver_loop::IterationEvent)). Nothing
+    /// of the part is dispatched: the unit is, whole.
+    #[cfg(wz_hears_parts)]
+    #[cold]
+    #[inline(never)]
+    pub fn hear_part<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        part: &[u8],
+        actions: &SessionLinkActions<R, T>,
+        on_event: &mut F,
+    ) {
+        if let Some(answered) =
+            crate::drive::part_answers(part, actions, &mut self.router, &mut *on_event)
+        {
+            on_event.event(crate::driver_loop::IterationEvent::AnswerComes(answered));
+        }
     }
 
     /// One datagram dispatched where the link holds it, record by record, its fragments staged

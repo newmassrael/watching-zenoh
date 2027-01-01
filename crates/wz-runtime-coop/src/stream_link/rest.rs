@@ -180,6 +180,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// Every frame is taken: what the stream does not take of it stands in the ring.
+    #[inline(always)]
+    pub(super) fn takes_now(&self) -> bool {
+        true
+    }
+
     /// The record `slot` names: a slot's name says nothing more, as no write waits.
     #[inline(always)]
     pub(super) fn record_of(slot: TxSlot) -> (TxSlot, bool) {
@@ -214,7 +220,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// own the stream took part of, or one owed once the frame is written whole, and what was
     /// published behind the frame. A stream that took part of the frame, or none, has no room now:
     /// the rest is written by the next step that finds it room.
-    pub(super) fn settle(&self, tx: &TxHold<'_, C>, through: &wz_session_core::tx_ring::Through) {
+    pub(super) fn settle(
+        &self,
+        tx: &TxHold<'_, C>,
+        through: &wz_session_core::tx_ring::Through,
+        _waits: bool,
+    ) {
         let short = through.taken.is_some_and(|taken| taken < through.published);
         if self.framing().control_begun()
             || (!short && (through.owes || self.framing().owes_control()))

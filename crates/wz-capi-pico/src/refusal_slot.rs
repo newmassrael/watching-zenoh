@@ -6,12 +6,12 @@
 //!
 //! Every function reaches the core through `z_string_*` alone and holds no state of it, so both
 //! libraries compile this file for themselves: the core, for the segment sender it runs, and the
-//! doors' library (`scripts/lib/layer_direction_gate.py`'s `BOUNDARY_TOOLKIT`).
+//! doors' library. The layer-direction gate grades it as it grades a door.
 
 use alloc::string::String;
 use core::ffi::c_char;
 
-use wz_session_core::bounded::CapacityFull;
+use wz_heap::CapacityFull;
 use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;

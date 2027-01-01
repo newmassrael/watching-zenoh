@@ -145,10 +145,16 @@ impl Receiver {
         // SAFETY: every buffer `msg` names is live and writable for the length it gives; no
         // overlapped call.
         let rc = unsafe { (self.0)(socket, &mut msg, &mut got, core::ptr::null_mut(), None) };
-        // A datagram longer than the buffer fills it, and the receive says so with `WSAEMSGSIZE`.
+        // A datagram longer than the buffer fills it, and the receive says so with `WSAEMSGSIZE`. It
+        // says so of messages it cut short too, whose datagram is whole unless the flags name both.
         let (got, cut) = if rc == ws::SOCKET_ERROR {
             match last_error() {
                 ws::WSAEWOULDBLOCK | ws::WSAEINTR | ws::WSAETIMEDOUT => return Ok(None),
+                ws::WSAEMSGSIZE
+                    if msg.dwFlags & (ws::MSG_TRUNC | ws::MSG_CTRUNC) == ws::MSG_CTRUNC =>
+                {
+                    (got.min(data.len), false)
+                }
                 ws::WSAEMSGSIZE => (data.len, true),
                 other => return Err(other),
             }

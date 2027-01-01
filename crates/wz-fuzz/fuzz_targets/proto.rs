@@ -37,6 +37,7 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .zip(&texts)
         .map(|(name, text)| WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: name.as_ptr(),
             text: text.as_ptr(),
             text_len: text.len(),
@@ -62,10 +63,12 @@ fuzz_target!(|data: &[u8]| {
     // plan there is no refusal, and what is planned is what is written.
     let lent = [
         WzDissectBytes {
+            struct_size: core::mem::size_of::<WzDissectBytes>(),
             bytes: data.as_ptr(),
             len: data.len(),
         },
         WzDissectBytes {
+            struct_size: core::mem::size_of::<WzDissectBytes>(),
             bytes: core::ptr::null(),
             len: 0,
         },
@@ -114,14 +117,17 @@ fuzz_target!(|data: &[u8]| {
     // a key declared twice and a name that is no message take paths of their own.
     let pairs = [
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: key,
             root_message: root,
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: key,
             root_message: root,
         },
         WzDissectProtoBinding {
+            struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
             key_pattern: root,
             root_message: key,
         },

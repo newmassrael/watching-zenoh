@@ -179,11 +179,6 @@ unsafe extern "C" fn on_declared(event: *const Lent, context: *mut c_void) {
         watch.entity, event.entity
     );
     assert!(
-        usize::from(event.zid_len) <= event.zid.len(),
-        "a node of {} bytes",
-        event.zid_len
-    );
-    assert!(
         event.phase <= ZEXT_DECLARATION_PHASE_LIVE,
         "a watch's event in phase {}",
         event.phase
@@ -1006,11 +1001,10 @@ fn snapshot(far: &FarEnd, source: &Source, taken: &mut bool, a: &mut Reader) {
         }
         1 => {
             // SAFETY: a live session.
-            let rc = unsafe { zext_snapshot_poll(far.session()) };
-            stated("snapshot_poll", rc, &[0, 1]);
-            if rc == 1 {
-                *taken = true;
-            }
+            let mut took = false;
+            let rc = unsafe { zext_snapshot_poll(far.session(), &mut took) };
+            stated("snapshot_poll", rc, &[Z_OK]);
+            *taken |= took;
         }
         _ => {
             let size = zext_snapshot_get_size();

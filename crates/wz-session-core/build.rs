@@ -340,6 +340,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_tells_undecoded");
     }
 
+    // Whether the build reads the part of a unit that came so far for what it answers
+    // (`UnicastRx::hear_part`): it reads a link's units where the link holds them, and a get of its
+    // may count its time from its last answer.
+    println!("cargo:rustc-check-cfg=cfg(wz_hears_parts)");
+    if on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_RX_IN_PLACE")
+        && on("CARGO_FEATURE_REPLY_LOSS_MARKS")
+    {
+        println!("cargo:rustc-cfg=wz_hears_parts");
+    }
+
     // Whether the build reads what a group's members say for what it shows of the list of keys the
     // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
     // record are read with an allocator alone.
@@ -729,9 +740,10 @@ fn main() {
     // Whether a session asks the peer of a link it closes what it read (`close_confirm`): one that
     // accepts links, says a Close at their ends, writes a query and reads its Final. The link half
     // keeps the question with the Close, so only a build whose links keep one asks
-    // (`carries-close-tells-peers`).
+    // (`carries-close-tells-peers`). Said to the runtime crates (`links`) too, whose tests of a link
+    // that was asked through are of such a build.
     println!("cargo:rustc-check-cfg=cfg(wz_close_asks)");
-    if unicast_runtime_items
+    let close_asks = unicast_runtime_items
         && data_send
         && on("CARGO_FEATURE_ALLOC")
         && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT")
@@ -739,10 +751,11 @@ fn main() {
         && on("CARGO_FEATURE_CODEC_CLOSE")
         && on("CARGO_FEATURE_CODEC_FRAME")
         && on("CARGO_FEATURE_REQUEST_QUERY")
-        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL")
-    {
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL");
+    if close_asks {
         println!("cargo:rustc-cfg=wz_close_asks");
     }
+    println!("cargo:close_asks={}", u8::from(close_asks));
 
     // Whether a link counts the frames that carried what its session says of its own, apart from the
     // program's messages (`SessionLinkActions::carried_for_the_program`): in the bits a build with an

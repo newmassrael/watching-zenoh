@@ -402,7 +402,7 @@ fn a_publisher_whose_session_started_again_is_heard_from_its_first_value() {
 /// So it is however soon the second life begins, whose first values its clock puts within the instant of
 /// the last of the first, or before it: the two are told apart by who put the values, not by when.
 /// Turned red by a session that numbers its entities from 1 under an id it had before
-/// (`counts_apart` of the engine), whose second publisher is then the first one, its numbers gone back.
+/// (`entities_from` of the engine), whose second publisher is then the first one, its numbers gone back.
 #[test]
 fn a_publisher_whose_session_started_again_at_once_is_heard_from_its_first_value() {
     let _program = crate::programs::admit();

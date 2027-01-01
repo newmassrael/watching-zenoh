@@ -229,7 +229,7 @@ fn a_close_beside_one_that_panicked_ends() {
 /// peer answered.
 #[cfg(all(feature = "close-tells-peers", feature = "query"))]
 fn asked_beside(beside: fn(&IpEngine), at_the_look: bool) {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::cell::Cell;
     use std::net::SocketAddr;
     use std::rc::Rc;
@@ -240,6 +240,8 @@ fn asked_beside(beside: fn(&IpEngine), at_the_look: bool) {
     const HEARD_WITHIN_MS: u64 = 100;
     let listens_at = SocketAddr::new(super::sim::SESSION_HOST, 7447);
     let peer_host = std::net::IpAddr::from([10, 0, 0, 3]);
+    let asks = Arc::new(AtomicUsize::new(0));
+    let asks_of_all = Arc::clone(&asks);
     every_schedule(move |sim| {
         sim.reset_takes_unread();
         let config = super::client_config()
@@ -270,6 +272,10 @@ fn asked_beside(beside: fn(&IpEngine), at_the_look: bool) {
         sim.rest(&engine);
         assert_eq!(engine.faces_up(), 1, "CONTROL: the peer's link");
         assert!(!peer.read_a_close(), "CONTROL: no Close was read");
+        // A peer sent nothing of the program's is asked nothing (`close-confirm`).
+        put(&engine);
+        sim.rest(&engine);
+        let asked = peer.seen(|seen| seen.request_wire.len());
         let at = sim.dialled_from(peer_host, listens_at);
         sim.keeps_its_socket(at.expect("the peer's stream"));
         let (clock, waited_ms) = (sim.clock(), Rc::new(Cell::new(0)));
@@ -310,7 +316,14 @@ fn asked_beside(beside: fn(&IpEngine), at_the_look: bool) {
         assert!(peer.read_a_close(), "the peer read the session's Close");
         let waited_ms = waited_ms.get();
         assert!(waited_ms < HEARD_WITHIN_MS, "heard after {waited_ms} ms");
+        let asked = peer.seen(|seen| seen.request_wire.len()) - asked;
+        asks_of_all.fetch_add(asked, Ordering::Relaxed);
     });
+    // Not in every schedule: whoever holds the place past the close's wait tells the end, and asks nothing.
+    assert!(
+        asks.load(Ordering::Relaxed) > 0,
+        "CONTROL: a close asked its peer"
+    );
 }
 
 /// Beside a put: the read that hears the answer reads nothing a send moves. Turned red, in a build that

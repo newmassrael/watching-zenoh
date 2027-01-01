@@ -40,7 +40,7 @@ use wz_capi_pico::e2e_receiver::{
     zext_e2e_receiver_options_t, zext_owned_e2e_receiver_t,
 };
 use wz_capi_pico::replay_subscriber::*;
-use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
@@ -295,9 +295,10 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             1,
             "the drop ran the program's drop(context) once"
         );
+        let mut phase = u8::MAX;
         assert_eq!(
-            zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this)),
-            ZEXT_REPLAY_NO_SUBSCRIBER,
+            zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this), &mut phase),
+            Z_ERR_NULL,
             "the drop left the gravestone"
         );
 

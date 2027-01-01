@@ -727,6 +727,7 @@ segment-sender = ["dep:wz-app-frame"]
 # link what became of a publish (`link-report`), by which one that no link was there for is not sent.
 transfer-endpoint = [
     "dep:wz-app-frame",
+    "dep:wz-heap",
     "wz-app-frame/transfer-endpoint",
     "wz-capi-coop?/link-peer",
     "wz-capi-coop?/link-report",
@@ -1094,6 +1095,9 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # defaults (`alloc`), which the writer is behind. Optional, behind `segment-sender` and
 # `transfer-endpoint`.
 wz-app-frame = { path = "../wz-app-frame", optional = true }
+# The heap as the endpoint's body takes it, each block asked for and a full heap answered. Optional,
+# behind `transfer-endpoint`.
+wz-heap = { path = "../wz-heap", default-features = false, features = ["heap"], optional = true }
 # The shared memory of the process, behind `zenoh-c-shared-memory`: the providers, the buffers
 # and the segments are `zenoh-shm`'s, as zenoh-c's are, and a builder of that crate resolves by
 # `zenoh-core`'s `Wait`.

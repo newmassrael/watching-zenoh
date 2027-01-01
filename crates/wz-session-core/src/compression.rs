@@ -132,9 +132,29 @@ pub fn decompress_batch(wire: &[u8], max_decompressed: usize) -> Option<Vec<u8>>
     }
 }
 
+/// The payload of the batch `part` is the front of, as far as it came, where it was sent as it is: a
+/// compressed one reads once it is whole.
+#[cfg(wz_hears_parts)]
+pub(crate) fn sent_plain(part: &[u8]) -> Option<&[u8]> {
+    let (header, payload) = part.split_first()?;
+    (header & BATCH_HEADER_COMPRESSION == 0).then_some(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The front of a batch sent as it is reads as far as it came; one of a compressed batch, and one of
+    /// nothing, does not. Turned red by a compressed batch read as its payload.
+    #[cfg(wz_hears_parts)]
+    #[test]
+    fn a_part_reads_where_the_batch_was_sent_as_it_is() {
+        let plain = compress_batch(&[1, 2, 3]);
+        assert_eq!(sent_plain(&plain[..3]), Some(&[1, 2][..]));
+        let compressed = compress_batch(&vec![0xAB; 4096]);
+        assert_eq!(sent_plain(&compressed[..3]), None);
+        assert_eq!(sent_plain(&[]), None);
+    }
 
     /// A compressible payload round-trips and the header bit is SET — the
     /// compressed form is strictly smaller, so it is kept.

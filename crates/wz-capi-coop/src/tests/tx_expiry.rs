@@ -1268,7 +1268,7 @@ fn a_blocking_put_that_waits_keeps_the_other_links_alive() {
         };
         assert!(took_us > 2_000 * LEASE_MS, "CONTROL: {took_us} us");
         assert!(reading.established(), "seed {seed:#x}");
-        sim.keeps_alive(1, started, LEASE_MS);
+        sim.keeps_alive(1, started, LEASE_MS, 0);
     });
 }
 

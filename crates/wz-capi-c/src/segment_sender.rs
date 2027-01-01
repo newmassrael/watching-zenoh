@@ -57,11 +57,12 @@ use wz_session_core::try_sentence;
 use crate::abi::{
     z_loaned_publisher_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle,
 };
-use crate::ffi::guarded;
+use crate::ffi::{guarded, value_into};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::publisher::{put_answering, z_publisher_put_options_default, z_publisher_put_options_t};
 use crate::result::{
-    publish_refusal, ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+    publish_refusal, ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, Z_EINVAL, Z_ENULL, Z_EPARSE,
+    Z_OK,
 };
 use crate::sized::Out;
 use crate::sized_in::read_in;
@@ -564,9 +565,9 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_split(
     })
 }
 
-/// The number the next message carries. Returns `false`, and writes nothing, when
-/// the largest was sent and the sender does not restart, or when an argument is
-/// null.
+/// The number the next message carries, written to `out`. `WZ_CAPI_C_E_NOT_FOUND`
+/// when the largest was sent and the sender does not restart, `Z_ENULL` for a null
+/// argument; zeroed on every error.
 ///
 /// # Safety
 /// `this_` null or a valid loaned sender; `out` null or writable.
@@ -574,20 +575,15 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_split(
 pub unsafe extern "C" fn wz_capi_c_segment_sender_get_next(
     this_: *const wz_capi_c_loaned_segment_sender_t,
     out: *mut u64,
-) -> bool {
-    if out.is_null() {
-        return false;
-    }
-    // SAFETY: the caller's contract.
-    let Some(sender) = (unsafe { sender_of(this_) }) else {
-        return false;
-    };
-    let Some(next) = locked(sender).next() else {
-        return false;
-    };
-    // SAFETY: checked non-null above.
-    unsafe { *out = next };
-    true
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's contract.
+        let next = unsafe { sender_of(this_) }
+            .ok_or(Z_ENULL)
+            .and_then(|sender| locked(sender).next().ok_or(WZ_CAPI_C_E_NOT_FOUND));
+        // SAFETY: the caller's contract.
+        unsafe { value_into(out, next) }
+    })
 }
 
 /// Make `value` the number the next message carries. A value past the transfer
