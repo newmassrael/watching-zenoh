@@ -102,9 +102,9 @@ use crate::e2e::{
 use crate::ext_interface::{
     zext_after_answer_link_t, zext_after_answer_t, zext_interface_after_answer,
     zext_interface_declare_history_queryable, ZEXT_AFTER_ANSWER_AGAIN, ZEXT_AFTER_ANSWER_CUT,
-    ZEXT_AFTER_ANSWER_ENDED, ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINK,
-    ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS,
-    ZEXT_AFTER_ANSWER_ROOM,
+    ZEXT_AFTER_ANSWER_ENDED, ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINE,
+    ZEXT_AFTER_ANSWER_LINK, ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT,
+    ZEXT_AFTER_ANSWER_PUTS, ZEXT_AFTER_ANSWER_ROOM,
 };
 use crate::ffi::{guard_val, guarded, size_into};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
@@ -117,8 +117,6 @@ use crate::query::{
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
-#[cfg(not(wz_additional_library))]
-use crate::query_line::next_in_line;
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
@@ -544,34 +542,35 @@ impl Kept {
         unsafe { z_query_loan(&self.0) }
     }
 
-    /// [`Self::settled`], for a line of others behind one another ([`Waits`]): `None` too in a library
-    /// of its own beside the core, to which a kept query is storage it cannot read, so that none
-    /// waits there and each is told at once that there is no place.
-    ///
-    /// # Safety
-    /// As [`Self::of`]'s.
-    unsafe fn lined_up(query: *const z_loaned_query_t) -> Option<(Self, Settled)> {
-        #[cfg(wz_additional_library)]
-        {
-            let _ = query;
-            None
-        }
-        #[cfg(not(wz_additional_library))]
-        Self::settled(query)
+    /// This query by name alone: a copy of its value, which holds nothing.
+    fn name(&self) -> z_owned_query_t {
+        // SAFETY: an owned query's bytes, of which one copy is let go of ([`Self::let_go`]).
+        unsafe { core::ptr::read(&self.0) }
     }
 
-    /// The kept query `handle` names, whose hold this is from here on.
-    #[cfg(not(wz_additional_library))]
-    fn at(handle: NonNull<c_void>) -> Self {
-        // All zero is the gravestone, whose first word is the handle's.
-        let mut kept: z_owned_query_t = unsafe { core::mem::zeroed() };
-        kept.handle = handle.as_ptr();
-        Self(kept)
+    /// Have this query name `next` for the line it waits in, and answer the one it named: none as it was
+    /// kept, and none is the gravestone.
+    fn names(&self, mut next: z_owned_query_t) -> z_owned_query_t {
+        let mut ask = zext_after_answer_t {
+            run: None,
+            context: addr_of_mut!(next).cast(),
+            next: core::ptr::null_mut(),
+            waits: 0,
+            awaits: ZEXT_AFTER_ANSWER_LINE,
+        };
+        // SAFETY: a query this line alone has kept, copied as it came from the one its callback was lent,
+        // and a struct and a query's storage of this frame.
+        let code = crate::ffi::aside(|| unsafe {
+            zext_interface_after_answer(self.loan(), addr_of_mut!(ask))
+        });
+        debug_assert_eq!(code, Z_OK, "a kept query names another");
+        next
     }
 
-    #[cfg(not(wz_additional_library))]
-    fn handle(&self) -> *mut c_void {
-        self.0.handle
+    /// Whether the two name one query, whose key lies in it.
+    fn is(&self, other: &Self) -> bool {
+        // SAFETY: two kept queries.
+        unsafe { z_query_keyexpr(self.loan()) == z_query_keyexpr(other.loan()) }
     }
 
     fn let_go(mut self, _settled: Settled) {
@@ -580,47 +579,25 @@ impl Kept {
     }
 }
 
-/// No query waits in a line here ([`Kept::lined_up`]).
-#[cfg(wz_additional_library)]
 impl Waits for Kept {
     fn behind(self, last: Option<Self>) -> Self {
-        debug_assert!(last.is_none(), "a query waits behind none");
+        // The last names the first: alone, itself.
+        let first = last.map_or_else(|| self.name(), |last| last.names(self.name()));
+        self.names(first);
         self
     }
 
     fn first_of(last: Self) -> (Self, Option<Self>) {
-        (last, None)
-    }
-}
-
-#[cfg(not(wz_additional_library))]
-impl Waits for Kept {
-    fn behind(self, last: Option<Self>) -> Self {
-        let own = NonNull::new(self.handle());
-        let first = match last {
-            // SAFETY: a kept query, copied as it came from the one its callback was lent, so this
-            // line holds it alone; the new one is another such.
-            Some(last) => unsafe { core::mem::replace(&mut *next_in_line(last.handle()), own) },
-            None => own,
-        };
-        // SAFETY: as above.
-        unsafe { next_in_line(self.handle()).write(first) };
-        self
-    }
-
-    fn first_of(last: Self) -> (Self, Option<Self>) {
-        // SAFETY: the last names the first, and that the second or, alone, itself: each of them lined up
-        // by `behind`, so held by its line alone.
-        unsafe {
-            let first = (*next_in_line(last.handle())).take();
-            let Some(first) = first.filter(|first| first.as_ptr() != last.handle()) else {
-                return (last, None);
-            };
-            let first = Self::at(first);
-            let second = (*next_in_line(first.handle())).take();
-            next_in_line(last.handle()).write(second);
-            (first, Some(last))
+        // SAFETY: all zero is the gravestone.
+        let none = || unsafe { core::mem::zeroed::<z_owned_query_t>() };
+        // The last names the first, and that the second or, where it is the last but one, the last: each
+        // of them lined up by `behind`, so held by its line alone, and by this name from here on.
+        let first = Self(last.names(none()));
+        if first.is(&last) {
+            return (last, None);
         }
+        last.names(first.names(none()));
+        (first, Some(last))
     }
 }
 
@@ -1629,7 +1606,7 @@ impl Shared {
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
     unsafe fn answer(&self, query: *const z_loaned_query_t) -> Settled {
-        let arrives = locked(&self.line).arrives(|| self.place(), || Kept::lined_up(query));
+        let arrives = locked(&self.line).arrives(|| self.place(), || Kept::settled(query));
         let answer = match arrives {
             Arrives::Begins(answer) => answer,
             Arrives::Waits(settled) => return settled,

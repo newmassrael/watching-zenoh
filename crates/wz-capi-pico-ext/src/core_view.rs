@@ -303,6 +303,10 @@ pub mod ext_interface {
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_AGAIN: u32 = wz_session_core::after_answer::AGAIN;
 
+    /// `awaits` of a `zext_after_answer_t` whose call exchanges the query a kept query names.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_LINE: u32 = wz_session_core::after_answer::LINE;
+
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
     #[repr(C)]

@@ -406,6 +406,10 @@ pub const ZEXT_AFTER_ANSWER_LEFT: zext_after_answer_awaits_t = wz_capi_port::LEF
 /// the struct in its `context` (`ZEXT_AFTER_ANSWER_LINK`).
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_AGAIN: zext_after_answer_awaits_t = wz_capi_port::AGAIN;
+/// `awaits` of a `zext_after_answer_t` that waits for nothing: the call exchanges the query its
+/// `context` names with the one its kept query names for its keeper.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_LINE: zext_after_answer_awaits_t = wz_capi_port::LINE;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest.
@@ -570,6 +574,14 @@ const _: () = {
 /// keeps nothing of the struct past the call. With a `query`, or a number past 32 bits, it is
 /// `Z_EINVAL`, and nothing is put.
 ///
+/// With `ZEXT_AFTER_ANSWER_LINE` alone in `awaits`, the call exchanges the value of the owned query
+/// `context` points at (`z_owned_query_t *`) with the one `query`, the loan of a query kept
+/// (`z_query_clone`), names for who keeps it: none at first, the gravestone. `run` is not read. What a
+/// query names is a name and no hold: nothing is cloned or dropped by it. So queries that wait are a
+/// line of any length with no storage of its own. The caller alone has the query kept and reads nothing
+/// of it from naming another by it until it has taken that name back. `Z_ERR_NULL` for a null `query`
+/// or `context`, `Z_EINVAL` for a query lent to a callback and not kept.
+///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `ZEXT_ERR_UNSUPPORTED` where `ZEXT_AFTER_ANSWER_LINK` asks for the link
 /// of a query no link brought, one a session's router handed it among them, `link` zero then;
@@ -601,8 +613,9 @@ pub unsafe extern "C" fn zext_interface_after_answer(
     after: *mut zext_after_answer_t,
 ) -> ZResult {
     guarded(|| {
+        let lent = query;
         // SAFETY: the caller's.
-        let query = unsafe { crate::query::query_marshal(query) };
+        let query = unsafe { crate::query::query_marshal(lent) };
         let Some(node) = core::ptr::NonNull::new(after) else {
             return Z_ERR_NULL;
         };
@@ -619,6 +632,12 @@ pub unsafe extern "C" fn zext_interface_after_answer(
         if awaits == ZEXT_AFTER_ANSWER_AGAIN {
             // SAFETY: the caller's: a struct that awaits this is the longer one.
             return unsafe { run_again(query.is_some(), &*node.as_ptr().cast()) };
+        }
+        if awaits == ZEXT_AFTER_ANSWER_LINE {
+            // SAFETY: the caller's: a struct that awaits this has an owned query in its context.
+            return unsafe {
+                crate::query::exchange_next_in_line(lent, (*node.as_ptr()).context.cast())
+            };
         }
         if run.is_none() {
             return Z_ERR_NULL;
@@ -1424,6 +1443,34 @@ mod tests {
                 assert_eq!(code, Z_EINVAL, "{awaits:#x}");
             }
         });
+    }
+
+    /// A query lent and not kept names nobody, and the exchange with no query or no storage is refused, each
+    /// with the storage as it was. Turned red by a name written into a query its callback still reads.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_query_that_is_not_kept_names_no_other() {
+        let word = core::ptr::dangling_mut::<u32>().cast::<c_void>();
+        // SAFETY: every field of an owned query and of the struct may be zero, and no name is let go of.
+        let (mut names, mut after): (crate::query::z_owned_query_t, zext_after_answer_t) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        names.handle = word;
+        let names = addr_of_mut!(names);
+        after.awaits = ZEXT_AFTER_ANSWER_LINE;
+        crate::query::tests::with_a_query_no_session_answers(|query| {
+            for (query, context, code) in [
+                (query, names.cast::<c_void>(), Z_EINVAL),
+                (query, core::ptr::null_mut(), Z_ERR_NULL),
+                (core::ptr::null(), names.cast(), Z_ERR_NULL),
+            ] {
+                after.context = context;
+                // SAFETY: a loan, a struct and a query's storage that live for the call.
+                let answered = unsafe { zext_interface_after_answer(query, &mut after) };
+                assert_eq!(answered, code);
+            }
+        });
+        // SAFETY: the storage above.
+        assert_eq!(unsafe { (*names).handle }, word);
     }
 
     /// A null subscriber is refused before anything is read, and each answer of the engine has its

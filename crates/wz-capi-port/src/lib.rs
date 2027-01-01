@@ -159,7 +159,7 @@ pub use scout_ask::ScoutAsk;
 #[cfg(feature = "replay-cache")]
 pub use wz_session_core::after_answer::{
     AfterAnswer, AfterLink, AfterRefused, AfterRun, Awaited, LeftPut, LinkAsk, LinkOf, AGAIN, CUT,
-    ENDED, HELD, LEFT, LINK, PUTS,
+    ENDED, HELD, LEFT, LINE, LINK, PUTS,
 };
 pub use wz_session_core::callbacks::EngineDeliveries;
 // What came of an endpoint of a session is the core's, whose looks at the links' lives tell it.
