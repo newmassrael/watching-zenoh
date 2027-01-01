@@ -1979,6 +1979,11 @@ def abi_major(text: str) -> int:
     return int(found[0])
 
 
+def checkout_abi_major() -> int:
+    """The ABI major of the library a build of this checkout makes."""
+    return abi_major(REVISION_RS.read_text(encoding="utf-8"))
+
+
 def released_majors(text: str) -> tuple[int, ...]:
     """The ABI majors the ABI crate's `revision.rs` (`text`) records, in ascending
     order. A text that records them other than once, as the one constant, a major below 1, one
@@ -2077,7 +2082,7 @@ def package_dll(naming: Naming) -> str:
     (`dll_file`), which its usage notes name: by its product version, or by the ABI major the ABI
     crate states when it gives none."""
     return dll_file(naming.library, naming.product_version
-                    or abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8"))))
+                    or abi_named(checkout_abi_major()))
 
 
 def building_manifest(manifest: pathlib.Path) -> str:
@@ -6865,7 +6870,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal(refused)
     built_by = {"name": naming.crate, "manifest": building_manifest(naming.manifest)}
     revision = abi_revision(REVISION_RS.read_text(encoding="utf-8"))
-    abi = abi_major(REVISION_RS.read_text(encoding="utf-8"))
+    abi = checkout_abi_major()
     # The one library's DLL is named by the product version given, or by the ABI major; the split
     # form keeps its link's names.
     named = (naming.product_version or abi_named(abi)) if form == "single" else None
@@ -11253,7 +11258,7 @@ def selftest() -> int:
         (staged_whole / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(True, CHECK_LICENSING, maker_notes), {
             "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
             "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
-            "features": ["std"], "statement": full, "abi_major": 1}), encoding="utf-8")
+            "features": ["std"], "statement": full, "abi_major": checkout_abi_major()}), encoding="utf-8")
         expect("every file the usage and the release notes of a package name, the parts its build writes "
                f"among them, is one the package carries ({reference_findings(staged_whole)})",
                reference_findings(staged_whole) == [])
@@ -11450,7 +11455,7 @@ def selftest() -> int:
            == ["the manifest states no commit the package was built from"])
     expect("the ABI crate's major is read from its one constant, which states it",
            abi_major("//! text\npub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 3;\n") == 3
-           and abi_major(REVISION_RS.read_text(encoding="utf-8")) >= 1)
+           and checkout_abi_major() >= 1)
     for text in ("// no major\n", "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;\n" * 2,
                  "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 0;\n"):
         try:
@@ -11522,7 +11527,7 @@ def selftest() -> int:
            dll_notes(f"holds `{DLL_MARK}`; put `{DLL_MARK}` beside it", "x-0_1.dll")
            == "holds `x-0_1.dll`; put `x-0_1.dll` beside it"
            and package_dll(versioned) == "x-0_1.dll"
-           and package_dll(Naming()) == dll_file(LIBRARY, abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8")))))
+           and package_dll(Naming()) == dll_file(LIBRARY, abi_named(checkout_abi_major())))
     for text in ("no mark", f"{DLL_MARK} <!-- library: other -->"):
         try:
             dll_notes(text, "x-1.dll")
