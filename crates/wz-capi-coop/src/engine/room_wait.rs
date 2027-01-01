@@ -281,6 +281,9 @@ pub(super) struct SendWait {
     /// Whether the message is an answer ([`Self::of_an_answer`]).
     #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     answer: bool,
+    /// Whether the message restates the present ([`Self::restating`]).
+    #[cfg(wz_beats_wait)]
+    restates: bool,
 }
 
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
@@ -573,7 +576,24 @@ impl SendWait {
             late_answer: false,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: false,
+            #[cfg(wz_beats_wait)]
+            restates: false,
         }
+    }
+
+    /// The wait of a message that restates the present, where `restates`: none, as the link's room has
+    /// it made again (`Session::beat_fell_short`).
+    #[cfg(wz_beats_wait)]
+    #[inline(always)]
+    pub(super) fn restating(self, restates: bool) -> Self {
+        Self { restates, ..self }
+    }
+
+    /// Whether the message restates the present ([`Self::restating`]).
+    #[cfg(wz_beats_wait)]
+    #[inline(always)]
+    pub(super) fn restates(&self) -> bool {
+        self.restates
     }
 
     /// The wait of a message that carries `bytes`, by which a peer that has not taken one message more
@@ -1671,6 +1691,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.tell_lists(&no_room) || (self.waits_for_no_room() && self.gossips()) {
             let again = Again::outside_the_lines(no_room, false);
             no_room = self.pass_over(mark, wait, (false, false), &again, &mut pass);
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
+        }
+        // One that restates waits for no link and is dropped on none: each that had no room is owed it,
+        // and the wait is for the groups alone. A chain begun goes on, as nothing else ends it.
+        #[cfg(wz_beats_wait)]
+        if wait.restates && wait.sent.get() == 0 {
+            no_room = self.beat_fell_short(&no_room);
             if no_room.is_empty() {
                 return PassesEnded::Done;
             }

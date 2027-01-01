@@ -27085,7 +27085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(wz_asks_again, wz_beats_wait))]
     #[cold]
     #[inline(never)]
-    pub(super) fn has_room(&self, at: usize) -> bool {
+    pub(crate) fn has_room(&self, at: usize) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -32613,6 +32613,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(None) => return Ok(0),
                 Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
                 Err(why) => {
+                    #[cfg(wz_beats_wait)]
+                    if wait.restates() {
+                        self.beat_dropped_at(0);
+                    }
                     #[cfg(all(feature = "link-facts", wz_behind_waiters))]
                     self.count_dropped_on(0);
                     let told = self.tells_no_place(why);
