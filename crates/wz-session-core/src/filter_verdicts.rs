@@ -32,7 +32,6 @@ use core::ptr::{addr_of_mut, NonNull};
 use crate::atomic::{AtomicU32, Ordering};
 
 use crate::bounded::{room, rows_of, KeyBacking, ZeroEmpty};
-use crate::caps;
 use crate::locality::Locality;
 use crate::placed::PlacedRef;
 use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
