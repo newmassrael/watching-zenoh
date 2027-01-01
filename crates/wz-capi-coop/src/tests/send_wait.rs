@@ -543,8 +543,8 @@ mod searches {
 
     /// A wait ends as a step that wrote what it waits for gives its face back, though another reader sits in
     /// the reader's seat by then and stays there: the seat is let go of once the wait is over. The step is
-    /// held inside a callback of its own until the wait looked, so nothing was written by then, and the
-    /// link's room comes after. Turned red by a face given back to a reader in the seat with no wait rung
+    /// held inside a callback of its own until the wait looked, so nothing was written by then; the link's
+    /// room comes after, and a put of the callback's writes what was held ahead of itself. Turned red by a face given back to a reader in the seat with no wait rung
     /// (`Session::lead_read`).
     #[cfg(wz_leaders)]
     #[test]
@@ -554,6 +554,7 @@ mod searches {
             let (router, engine) = opened(sim);
             let (in_call, let_on) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             let (entered, goes_on) = (Arc::clone(&in_call), Arc::clone(&let_on));
+            let session = EngineHold::downgrade(&engine);
             engine
                 .declare_entity_on_wire(
                     "demo/call",
@@ -564,6 +565,7 @@ mod searches {
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             entered.unpark();
                             goes_on.park();
+                            put(&session.upgrade().expect("the session calling back"));
                         }),
                     ),
                 )
