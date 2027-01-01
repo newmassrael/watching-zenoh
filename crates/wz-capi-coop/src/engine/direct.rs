@@ -1633,9 +1633,9 @@ fn answer_awaited<
         #[cfg(feature = "liveliness")]
         notes.say_tokens_owed(tx);
     }
-    // Such a build keeps no rest of an answer.
+    // Such a build keeps no rest of an answer, and reaches the session only where it asks again.
     #[cfg(not(feature = "interest-answer"))]
-    let _ = (awaited, reads);
+    let _ = (&*session, awaited, reads);
 }
 
 /// Ask the group `notes` note once more, through `tx`, for the tokens of each liveliness get that a member
