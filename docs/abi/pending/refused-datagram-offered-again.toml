@@ -6,8 +6,8 @@ is sent, or it is given up when its wait for room ends and counted once. On a ho
 library with groups the call that sends it offers it again, for as long as the message may wait for
 room; a group's link under the policy `multicast-send-hold`, and a datagram link over the program's
 transport, keep it past the call. Without any of these it is counted as it is refused. Before, a unicast
-`udp/` link lost such a datagram at the host's first refusal and counted it once, whatever wait its
-message had.
+`udp/` link, and a group's link without the policy `multicast-send-hold`, lost such a datagram at the
+host's first refusal and counted it once, whatever wait its message had.
 '''
 change = "meaning"
 reason = '''a datagram the host will take a moment later was lost with the wait its program gave it unspent, and its put answered as sent; decided under the owner's standing instruction of 2026-12-31, by the owner's delegate and not by the owner.'''

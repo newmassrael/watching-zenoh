@@ -7,8 +7,16 @@
 use super::{
     DeclaredKind, DeclaredRow, DeclaredTable, EntityId, Going, Handle, KeyexprGone,
     LivelinessSubscriberHandle, MatchingListenerHandle, QueryableHandle, Retracting, RowCallbacks,
-    SessionTables, Storage, SubscriberHandle, TakenRow, TokenHandle, Undone, WriteFilterHandle,
+    RowGone, SessionTables, Storage, SubscriberHandle, TakenRow, TokenHandle, WriteFilterHandle,
 };
+
+/// What the one undeclaration made of a row that stood, for a test that keeps it.
+pub(crate) enum Undone<T, K> {
+    /// The row went.
+    Gone(RowGone<T, K>),
+    /// The row is a write filter a matching listener is declared on, which goes first.
+    Watched(MatchingListenerHandle),
+}
 
 /// An entity that went.
 pub(crate) struct Went<T, K> {
@@ -36,13 +44,28 @@ pub(crate) struct FilterWent {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// [`SessionTables::undeclare`], what went moved out of the place it was written at.
+    pub(crate) fn undone(
+        &mut self,
+        row: DeclaredRow,
+        word: Option<u64>,
+        going: Going<'_>,
+        joins: bool,
+    ) -> Option<Undone<TakenRow<F>, P::Key>> {
+        let mut gone = RowGone::of(row);
+        Some(match self.undeclare(row, word, going, joins, &mut gone)? {
+            Ok(()) => Undone::Gone(gone),
+            Err(listener) => Undone::Watched(listener),
+        })
+    }
+
     /// Undeclare the entity `row` names; `None` for a row of no entity.
     pub(crate) fn undeclare_entity(
         &mut self,
         row: DeclaredRow,
     ) -> Option<Went<TakenRow<F>, P::Key>> {
         row.table.listener()?;
-        let Some(Undone::Gone(gone)) = self.undeclare(row, None, Going::Told, false) else {
+        let Some(Undone::Gone(gone)) = self.undone(row, None, Going::Told, false) else {
             return None;
         };
         Some(Went {
@@ -131,7 +154,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
     ) -> Option<FilterWent> {
         let Some(Undone::Gone(gone)) =
-            self.undeclare(DeclaredRow::of(handle), None, Going::Told, false)
+            self.undone(DeclaredRow::of(handle), None, Going::Told, false)
         else {
             return None;
         };

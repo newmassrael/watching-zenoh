@@ -9,6 +9,7 @@
 use core::alloc::Layout;
 use core::fmt;
 use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -40,6 +41,15 @@ impl<T> Block<T> {
         })
     }
 
+    /// A block for a `T` yet to be written there: how a value too long for the frame of its maker is
+    /// made. `None` where no block is given.
+    pub fn try_uninit() -> Option<Block<MaybeUninit<T>>> {
+        Some(Block {
+            at: Block::<MaybeUninit<T>>::take(false)?,
+            _owns: PhantomData,
+        })
+    }
+
     /// A `T` of all zero bytes in a block of its own; `None` where no block is given.
     ///
     /// # Safety
@@ -59,6 +69,19 @@ impl<T> Block<T> {
             return Some(NonNull::dangling());
         }
         take_block(layout, zeroed).map(NonNull::cast)
+    }
+}
+
+impl<T> Block<MaybeUninit<T>> {
+    /// The block of the value written in it since.
+    ///
+    /// # Safety
+    /// A whole `T` was written in the block.
+    pub unsafe fn assume_init(self) -> Block<T> {
+        Block {
+            at: Self::into_raw(self).cast(),
+            _owns: PhantomData,
+        }
     }
 }
 
@@ -179,6 +202,23 @@ mod tests {
         fn name(&self) -> u32 {
             7
         }
+    }
+
+    /// A value written in its block stays there and is dropped once with it, and a block nothing was
+    /// written in is given back with no value dropped. Turned red by a block of another place than
+    /// the one written.
+    #[test]
+    fn a_value_written_in_its_block_is_the_blocks() {
+        let drops = Rc::new(Cell::new(0));
+        drop(Block::<Counted>::try_uninit());
+        let mut room = Block::try_uninit().expect("CONTROL: the heap has room");
+        let at = core::ptr::from_ref(room.write(Counted(drops.clone())));
+        // SAFETY: written whole just above.
+        let made = unsafe { room.assume_init() };
+        assert!(core::ptr::eq(at, &*made));
+        assert_eq!(drops.get(), 0, "CONTROL: it lives");
+        drop(made);
+        assert_eq!(drops.get(), 1);
     }
 
     /// A value, a zeroed value, a slice of values and an unsized view of a value are each dropped

@@ -581,12 +581,12 @@ impl QueryMarshal {
     /// The route the query is answered by: its keep's for an ESCAPED query, whose callback returned
     /// long ago, and the call's while the callback runs; none for a marshal built outside a
     /// dispatch.
-    fn route(&self) -> Option<Route> {
+    fn route(&self) -> Option<&Route> {
         match &self.answered {
             #[cfg(test)]
             Answered::Nothing => None,
-            Answered::Call(route) => Some(*route),
-            Answered::Kept(kept) => Some(kept.deferred.route),
+            Answered::Call(route) => Some(route),
+            Answered::Kept(kept) => Some(&kept.deferred.route),
         }
     }
 
@@ -961,8 +961,8 @@ unsafe fn clone_query_marshal(
 /// callback, the copy holding its session weakly. R2953: the hold is taken HERE, inside the
 /// callback, the handler job every terminator job of its drain batch runs after, which is what
 /// makes the hold visible to the job it must suppress; one hold per escape.
-fn keep_escaped(call: Route) -> Result<Deferred, ZResult> {
-    kept_row(call.keep()).map(|row| Deferred::kept(Route { row, ..call }))
+fn keep_escaped(call: &Route) -> Result<Deferred, ZResult> {
+    kept_row(call.keep()).map(|row| Deferred::kept(Route { row, ..*call }))
 }
 
 /// What an escape answers for the keep its call's row made: the row of the keep, or the code of
