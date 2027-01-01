@@ -378,6 +378,11 @@ impl Default for PlaceSlot {
 }
 
 impl PlaceSlot {
+    /// Whether it has a word to put now.
+    pub(super) fn owes_now(&self) -> bool {
+        !self.owes.is_none() && !self.owes.waits()
+    }
+
     /// Nothing of its message has arrived.
     fn empty(&mut self) {
         self.total = self.numbers.get(Role::Total);
