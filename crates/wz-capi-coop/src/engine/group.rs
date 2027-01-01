@@ -4357,6 +4357,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Send the group a KeepAlive now, as zenoh-pico's `zp_send_keep_alive` writes one on its multicast
+    /// transport, where no step of the group is under way: behind the JOIN its members wait for, without
+    /// which they would drop it. One the socket did not take is owed the session's next step as a JOIN,
+    /// speech as a KeepAlive.
+    pub(super) fn keep_alive_now(&self) {
+        let mut sink = wz_session_core::driver_loop::Unread;
+        if self.join_if_awaited() && self.actions.send_keep_alive(&mut sink).is_ok() {
+            self.arm_if_lost();
+        } else {
+            self.cells().ask_join();
+            self.arm_for_room();
+        }
+    }
+
     /// The id of the ask made right ahead of the ask `id` ([`GroupRow::tokens_ask`]).
     #[cfg(feature = "liveliness")]
     pub(super) fn tokens_ask(
@@ -7919,6 +7933,16 @@ impl<
     #[cfg(wz_read_leaves)]
     pub(super) fn count_reply_drop(&self) {
         self.cells().count_reply_drop();
+    }
+
+    /// Ask for the JOIN the ask of the group goes behind where it is for frames of no member
+    /// (`MulticastDispatcher::asks_unmet`): not while the next beacon is near, which their node hears as
+    /// soon, and one more would be taken for. Under the session's lock.
+    pub(super) fn join_for_unmet(&self) {
+        let asks = self.member_table().is_some_and(|table| table.asks_unmet());
+        if asks && self.cells().beacons_near() == 0 {
+            self.cells().ask_join();
+        }
     }
 
     /// Note the last ask over where every member it waits for answered it

@@ -559,8 +559,10 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
 /// A close behind a full link that is owed tokens sleeps until the link's stack takes bytes, and looks
 /// at it between to hear whether its peer lives alone, a fixed number of times in the lease that peer
 /// said: no more often for a peer that reads again after six times as long. The CONTROLs are the tokens,
-/// told once it reads, and that the close waited for that. Turned red by a rest that ends at a look where
-/// the link's room is named (`Session::rest_for_room`), or by one that names none.
+/// told once it reads, and that the close waited for that. The session's waits are told that it closes
+/// ahead of the first of its own, as the program's clock may stand until it returns. Turned red by a rest
+/// that ends at a look where the link's room is named (`Session::rest_for_room`), by one that names none,
+/// or by a close that tells its waits nothing (`LinkWaits::close_began`).
 #[cfg(all(feature = "liveliness", wz_window_waits, not(wz_told_at_once)))]
 #[test]
 fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
@@ -576,6 +578,7 @@ fn a_close_sleeps_for_its_full_links_room_and_does_not_look_for_it() {
             let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
             let _ = sim.take_waits();
             let took_ms = closed_in_ms(&sim.clock(), &engine);
+            assert_eq!(sim.close_told_after(), Some(0), "{case}");
             let waits = sim.take_waits();
             sim.turns_to_rest();
             assert_eq!(tokens_told(&router), TOKENS, "CONTROL: {case}");
@@ -817,6 +820,54 @@ fn a_close_that_gives_up_says_a_put_kept_for_the_links_place_with_the_rest() {
         said[0] + 1,
         "the kept put is one of them: {said:?}"
     );
+}
+
+/// A droppable put longer than a batch that its link had no room to take whole is its sender's drop, and
+/// counted lost as it was cut: what its link took of it and never wrote is then no message's that never
+/// left, so the close that lets go of it says no line, and its report tells no byte. The CONTROLs are the
+/// one message the cut counts, none the close adds, and that the close let go of a part of it unwritten.
+/// Turned red by a report that tells the bytes of a part whose message no one told it of
+/// (`LostFrames::add` in `wz-session-core`).
+#[cfg(all(
+    feature = "link-facts",
+    feature = "session-counts",
+    feature = "std",
+    wz_runtime_link_owes
+))]
+#[test]
+fn a_close_says_nothing_of_the_rest_of_a_put_cut_for_room() {
+    for driven in [false, true] {
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled_with(&sim, 1_000, |config| {
+            let mut config = queued(config);
+            config.tx_queue.wait_before_drop_us = 0;
+            config
+        });
+        if driven {
+            engine.driven_by_program();
+        }
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let droppable = blocking().with_congestion_control(CongestionControl::Drop);
+        let _ = put(&engine, 0, 4 * WINDOW, &droppable);
+        assert_eq!(engine.messages_lost_on_the_books(), 1, "CONTROL: it is cut");
+        let frames = engine.frames_lost_on_the_books();
+        let (told, counted) = closed_and_told(&sim, &engine);
+        assert_eq!(counted, 0, "CONTROL: {told:?}");
+        assert_ne!(
+            engine.frames_lost_on_the_books(),
+            frames,
+            "CONTROL: a part of it was let go of"
+        );
+        assert_eq!(told, Vec::<String>::new(), "driven {driven}");
+        assert_eq!(
+            engine.close_report(),
+            CloseReport::Over(Default::default()),
+            "driven {driven}"
+        );
+    }
 }
 
 /// The lines of a close beside those of its links, and the messages the session's books count lost: once

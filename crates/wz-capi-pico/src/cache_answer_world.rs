@@ -8,7 +8,7 @@
 use core::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
 
-use wz_session_core::policy::SessionPolicy;
+use wz_session_core::caps::WAIT_BEFORE_DROP_US;
 
 use crate::advanced::{
     ze_advanced_publisher_loan, ze_advanced_publisher_move, ze_advanced_publisher_options_default,
@@ -483,10 +483,19 @@ unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>, bool) {
                 for _ in 0..after {
                     world.turn();
                 }
+                let put_ms = world.now_ms();
                 went = match put_on(&publisher, EACH, BYTES) {
                     Z_OK => true,
-                    // A put that may be dropped, behind an answer that waits for the room of the link.
-                    Z_ERR_TRANSPORT_TX_FAILED if !SessionPolicy::from_build().tx_held_wait() => {
+                    // A put that may be dropped, whose link an answer fills: no turn of the world comes
+                    // inside the call, so none brings room, and the put spends its whole wait. No other
+                    // send stands ahead of it, so `tx-held-wait` has no say in it.
+                    Z_ERR_TRANSPORT_TX_FAILED => {
+                        let waited_ms = world.now_ms() - put_ms;
+                        let whole_ms = WAIT_BEFORE_DROP_US as u64 / 1_000;
+                        assert!(
+                            waited_ms >= whole_ms,
+                            "{asked:?}: dropped after {waited_ms} ms of a wait of {whole_ms}"
+                        );
                         false
                     }
                     told => panic!("{asked:?}: the sample put after: {told}"),

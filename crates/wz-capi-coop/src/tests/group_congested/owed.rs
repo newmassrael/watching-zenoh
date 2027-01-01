@@ -248,6 +248,33 @@ fn a_keep_alive_the_socket_refuses_leaves_as_a_join_by_the_next_step() {
     });
 }
 
+/// A KeepAlive a program sends at a full socket, in a session that keeps no refused datagram for its
+/// group, is owed the session's next step as its JOIN is, which is as good a sign of life: it leaves by
+/// the first step after the socket takes datagrams again. The CONTROLs are that the socket refused the
+/// KeepAlive and that no JOIN left meanwhile. Turned red by a KeepAlive a program sent that is refused
+/// and owed by none (`GroupTx::keep_alive_now`). Run under each seed of `SEEDS`.
+#[cfg(any(feature = "listen", feature = "threads"))]
+#[test]
+fn a_keep_alive_a_program_sends_at_a_full_socket_leaves_as_a_join() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let gate = Arc::new(Gate::default());
+        let (member, transport) =
+            open_refusing_under(&turns, &network, &gate, MulticastSendHold::Off);
+        let before = network.beacons_of(1);
+        gate.full.store(true, SeqCst);
+        assert_eq!(SessionDrive::send_keep_alive(&*member), Ok(()));
+        assert_eq!(gate.kept_silent.load(SeqCst), 1, "CONTROL: refused");
+        turns.turn();
+        assert_eq!(network.beacons_of(1), before, "CONTROL: no JOIN left");
+        writable(&gate, &transport);
+        turns.turn();
+        assert_eq!(network.beacons_of(1), before + 1, "the JOIN owed for it");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group whose program's stack has no room for a datagram keeps it, and its row is due when it
 /// would be with nothing kept: what the read waits for is the stack's room beside the group's
 /// input, and the program's word that it takes datagrams again is what the next step sends the kept

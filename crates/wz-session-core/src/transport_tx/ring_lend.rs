@@ -91,7 +91,10 @@ impl RingLend {
     /// the place makes of what the link made of
     /// it (`TransportTx::told`), or [`PlaceOffer::Full`] where it is the claim's still; a link that
     /// went took the record with it, and the batch is lost.
-    // The record goes on from its place: by value it is copied to this frame, under every send.
+    // The record goes on from its place: by value it is copied to this frame, under every send. Out of
+    // line, the route's commit inlined in it: a send hands a record over in one of three ways
+    // (`RecordHand`), and the commit laid out for each of them was most of its body.
+    #[inline(never)]
     fn hand_on<R: SessionRuntime>(
         &mut self,
         wire: &LinkWire<'_, '_, R>,

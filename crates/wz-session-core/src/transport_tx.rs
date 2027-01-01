@@ -3006,8 +3006,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// What the place makes of what the link made of it ([`TransportTx::told`]), or none where the link
     /// has no room for an offered one, which the claim holds still; a claim that holds
     /// none commits nothing, and its frame is lost.
+    // Inlined in its one caller, which is out of line.
     #[cfg(wz_ring_place)]
-    #[inline(never)]
+    #[inline(always)]
     fn commit_record(
         &self,
         driver: &R::Driver,
@@ -3035,7 +3036,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let Some(record) = claim.as_ref() else {
                 return Some(Took::Lost);
             };
-            let carried = record.carried();
             let outcome = crate::link::BoxedLinkDriver::ring_offer(
                 driver,
                 record,
@@ -3045,8 +3045,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 hand.parks,
                 hand.keeps,
             )?;
-            // The link's now: nothing is given back by it.
-            *claim = None;
+            // The link's now: nothing is given back by it. What it carried is read here and not kept
+            // across the offer, under which this frame lies.
+            let carried = claim
+                .take()
+                .map_or(crate::link::Carried::NONE, |record| record.carried());
             (outcome, carried)
         };
         #[cfg(not(wz_ring_offers))]

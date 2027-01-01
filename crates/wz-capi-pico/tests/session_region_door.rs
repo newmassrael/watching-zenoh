@@ -207,6 +207,64 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
     }
 }
 
+/// The log tells nothing of memory the system did not give where a door says what an open takes, which asks
+/// the system for none. The CONTROL is a line told beside it. Turned red by a measure whose block, not given,
+/// is told as the system's refusal.
+#[cfg(feature = "log-sink")]
+#[test]
+fn a_size_asked_of_an_open_tells_of_no_memory_refused() {
+    use std::ffi::c_void;
+    use std::sync::{Mutex, PoisonError};
+    use wz_capi_pico::log_sink::{
+        zext_log_record_t, zext_log_set_callback, zext_log_set_level, zext_log_sink_t,
+        ZEXT_LOG_LEVEL_WARN,
+    };
+
+    const CONTROL: &str = "a line beside it";
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn keep(_: *mut c_void, record: *const zext_log_record_t) {
+        // SAFETY: the record is the library's for the call, its message NUL-terminated.
+        let message = unsafe { CStr::from_ptr((*record).message) };
+        TOLD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(message.to_string_lossy().into_owned());
+    }
+    let sink = zext_log_sink_t {
+        struct_size: size_of::<zext_log_sink_t>(),
+        context: std::ptr::null_mut(),
+        write: Some(keep),
+        drop: None,
+    };
+    // SAFETY: the sink's function reads its record alone, and is unset below.
+    assert_eq!(unsafe { zext_log_set_callback(&sink) }, Z_OK);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let streams = Streams::new();
+    let endpoint = Streams::at(7451);
+    // SAFETY: the config is made and dropped there, through the library's own doors.
+    assert_ne!(unsafe { told(&streams, &endpoint) }, 0);
+    #[cfg(feature = "config-plan")]
+    {
+        use wz_capi_pico::config_plan::{zext_config_get_plan, zext_config_plan_t};
+        // SAFETY: a config of this frame, a plan of its size, and zeroes, which a plan may be.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let mut plan: zext_config_plan_t = std::mem::zeroed();
+            plan.struct_size = size_of::<zext_config_plan_t>();
+            assert_eq!(zext_config_get_plan(z_config_loan(&cfg), &mut plan), Z_OK);
+            z_config_drop(z_config_move(&mut cfg));
+        }
+    }
+    wz_session_core::diag_warn!("{CONTROL}");
+    wz_session_core::diag::flush();
+    // SAFETY: no sink.
+    assert_eq!(unsafe { zext_log_set_callback(std::ptr::null()) }, Z_OK);
+    let heard = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(heard.iter().any(|line| line == CONTROL), "{heard:?}");
+    let refused = heard.iter().any(|line| line.contains("the system gave no"));
+    assert!(!refused, "{heard:?}");
+}
+
 /// A queryable declared on a session in a region, where a session takes the memory of its tables at
 /// its open.
 #[cfg(feature = "queryable")]
