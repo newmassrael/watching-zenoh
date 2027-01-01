@@ -131,8 +131,11 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         #[cfg(not(feature = "group-port-kept"))]
         let port = group.group().port();
         let loopback = self.loopback_for(options);
-        #[cfg(not(feature = "group-port-kept"))]
-        let _ = joined;
+        // The host keeps the ports it chooses past the process, so one it chooses anew was no session's
+        // before but by chance.
+        if group.sends().bind.is_none_or(|bind| bind.port() == 0) {
+            joined.sends_from_new_port();
+        }
         join::<S, L>(
             group,
             port,
@@ -468,6 +471,34 @@ mod tests {
             .transport;
         assert_ne!(first.group().port(), 0, "the port the host gave");
         assert_eq!(again.group().port(), first.group().port());
+    }
+
+    /// A join sends from a port the host chose unless its endpoint names one. Turned red by a joiner that
+    /// says so of a named port, whose session would begin with no Close where one before it sent from it,
+    /// or of none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_join_says_whether_the_host_chose_the_port_it_sends_from() {
+        let port = core::cell::Cell::new(None);
+        for (keys, new) in [
+            ("", true),
+            ("#bind=127.0.0.1:0", true),
+            ("#bind=127.0.0.1:47447", false),
+        ] {
+            let iface = if keys.is_empty() {
+                "#iface=lo"
+            } else {
+                ";iface=lo"
+            };
+            let group = read(&std::format!("udp/224.0.0.1:0{keys}{iface}"));
+            let joined = JoinedGroup::read(None, &port, []);
+            groups()
+                .join(&group, GroupOptions::default(), UNSIZED, &joined)
+                .expect("the group is joined on the loopback");
+            // A build that reads no key leaves every port to the host.
+            let new = new || !cfg!(feature = "multicast-locator-keys");
+            assert_eq!(joined.is_sent_from_new_port(), new, "{keys}");
+        }
     }
 
     /// The joiner holds no table of its groups' ports in any build: it is its two link policies

@@ -6897,11 +6897,13 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
         }
         assert_eq!(tables.answer_leg(get, 3), Some(LegEnded::Owed));
         let heard = if lost {
-            FaceHeard::InPart
+            FaceHeard::Holed
         } else {
             FaceHeard::Whole
         };
         assert_eq!(tables.heard_of_face(column, 3, LINK), heard);
+        // Of one that owes its end that is what is told.
+        assert_eq!(tables.heard_of_face(column, 5, LINK), FaceHeard::InPart);
         assert_eq!(tables.answer_leg(get, 5), Some(LegEnded::Over));
         assert_eq!(
             tables.kept_pending_get(get).map(|row| row.fate()),
