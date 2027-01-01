@@ -552,6 +552,11 @@ fn the_put_of_a_piece_has_the_core_s_signature_and_layout() {
         view::publication::ZEXT_SEND_PARTIAL,
         crate::publication::ZEXT_SEND_PARTIAL
     );
+    #[cfg(feature = "replay-cache")]
+    assert_eq!(
+        view::publication::ZEXT_SEND_REFUSED,
+        crate::publication::ZEXT_SEND_REFUSED
+    );
     same_size!(
         view::publication::zext_send_report_t,
         crate::publication::zext_send_report_t

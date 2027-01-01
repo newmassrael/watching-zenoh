@@ -4127,7 +4127,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
-                        let from = super::replies::ReplyFrom {
+                        let from = super::replies::ReplySender {
                             #[cfg(wz_group_senders)]
                             sender,
                             #[cfg(all(feature = "group", feature = "advanced"))]

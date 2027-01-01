@@ -74,7 +74,7 @@ const MOST_ROWS: usize = caps::MAX_PENDING_REPLIES;
 const FEW_ROWS: usize = 8;
 
 /// Whether a session of the build may hold more replies than such a table has rows.
-const MANY_REPLIES: bool = caps::MAX_PENDING_REPLIES > FEW_ROWS;
+const MANY_REPLIES: bool = MOST_ROWS > FEW_ROWS;
 
 /// The rows of a session's own table of held replies, which it is given as it opens: the build's
 /// `MAX_PENDING_REPLIES`, or the first few of them where the rest may lie in its key arena.

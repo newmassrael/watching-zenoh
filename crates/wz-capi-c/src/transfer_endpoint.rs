@@ -136,23 +136,11 @@ mod port {
     /// Whether the subscribers of a binding are handed the samples of other nodes alone.
     pub(super) const HEARS_OTHERS_ALONE: bool = true;
 
-    /// Whether the log was told of what a binding says once.
-    pub(super) struct ToldOnce(bool);
+    /// What a binding keeps of whether its log was told of what it says once.
+    pub(super) type Told = bool;
 
-    impl ToldOnce {
-        /// Whether the log is told of any.
-        pub(super) const TELLS: bool = wz_session_core::diag::WRITES;
-
-        /// Nothing told.
-        pub(super) const fn new() -> Self {
-            Self(false)
-        }
-
-        /// Whether this is the one the log is to be told of.
-        pub(super) fn is_first(&mut self) -> bool {
-            !core::mem::replace(&mut self.0, true)
-        }
-    }
+    /// Whether the log is told of any.
+    pub(super) const TELLS: bool = wz_session_core::diag::WRITES;
 
     /// Write `text` to the library's log as a warning.
     pub(super) fn warn(text: &str) {

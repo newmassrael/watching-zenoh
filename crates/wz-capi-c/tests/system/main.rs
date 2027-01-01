@@ -33,6 +33,11 @@ mod place;
 mod session;
 #[cfg(all(unix, feature = "router-node", feature = "transport_unixsock-stream"))]
 mod stock;
+// The programs' tables of the storage test, which the unit executable takes too.
+#[cfg(all(feature = "app-transport", feature = "time-base", feature = "peer"))]
+#[allow(dead_code)]
+#[path = "../it/storage.rs"]
+mod storage;
 #[cfg(any(
     feature = "config-verdict",
     all(unix, feature = "transport_unixsock-stream")
