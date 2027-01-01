@@ -44,6 +44,13 @@ pub(crate) struct OpenMeasure {
     held: Cell<Option<Held>>,
 }
 
+/// The config a door asks the measure of an open of, and the measure.
+pub(crate) struct MeasuredConfig {
+    /// The program's, lent for the call.
+    pub(crate) config: NonNull<ConfigState>,
+    pub(crate) measure: OpenMeasure,
+}
+
 // SAFETY: a measure is a door's own, reached by the open the door runs and returned from before it
 // is read, on the door's thread alone; it gives out no memory, so nothing the open made keeps it.
 unsafe impl Sync for OpenMeasure {}
@@ -127,16 +134,14 @@ pub(crate) unsafe fn measured(
     let config = config
         .and_then(|config| NonNull::new(config.cast_mut()))
         .ok_or(Z_ERR_NULL)?;
-    let measure = OpenMeasure::new();
+    let of = MeasuredConfig {
+        config,
+        measure: OpenMeasure::new(),
+    };
     // SAFETY: the open this is handed to ends before this returns, holding nothing of it: the
     // measure gives no memory for anything to give back.
-    let lent: &'static OpenMeasure = unsafe { NonNull::from(&measure).as_ref() };
+    let lent: &'static MeasuredConfig = unsafe { NonNull::from(&of).as_ref() };
     // SAFETY: the caller's, for the config the open is lent.
-    let code = unsafe {
-        crate::session::measure_open(OpenOf::Measure {
-            config,
-            measure: lent,
-        })
-    };
-    Ok((measure, code))
+    let code = unsafe { crate::session::measure_open(OpenOf::Measure(lent)) };
+    Ok((of.measure, code))
 }

@@ -7584,9 +7584,10 @@ fn coop_node_clock_ask(
 
 /// What the steps of an open past its session's place read of the open. The session they step is
 /// in its place in the session's arena, so this is all of the open a step's caller holds.
+// A few bytes, which each frame of the open answers the next in a register: what else the open is
+// stated by lies with its statement (`OpenStated`).
 #[derive(Clone, Copy)]
 struct Opening {
-    purpose: crate::open_purpose::OpenPurpose,
     /// How far the open takes the first dial before it returns.
     until: wz_capi_coop::OpenUntil,
     /// The read task starts with the open.
@@ -8622,7 +8623,7 @@ unsafe fn prepare_stated<'a>(
             if let Some(code) = (stated.region_claim.as_ref()).and_then(|claim| claim.short()) {
                 return Err(code);
             }
-            Err(stated.opening.purpose.refused(refused))
+            Err(stated.purpose.refused(refused))
         }
     }
 }
@@ -8667,6 +8668,7 @@ struct EngineMaking<'a, 't: 'a> {
 /// What the config and the options state of a session beside its engine's making
 /// ([`EngineMaking`]).
 struct OpenStated<'t, 'cfg> {
+    purpose: crate::open_purpose::OpenPurpose,
     /// The sets of links the session numbers, taken of the heap where the open still refuses.
     #[cfg(feature = "entity-link-table")]
     link_sets: crate::link_table::LinkSets,
@@ -8904,7 +8906,6 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
     let opening = Opening {
-        purpose,
         until,
         #[cfg(feature = "multi-thread")]
         start_read_task,
@@ -8925,6 +8926,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         storage,
     });
     let stated = stated_at.write(OpenStated {
+        purpose,
         #[cfg(feature = "entity-link-table")]
         link_sets: judged.link_sets.take(),
         under,
@@ -8956,6 +8958,8 @@ unsafe fn assemble_stated<'a>(
     >,
 ) -> AssembledOpen<'a> {
     let OpenStated {
+        // A measure ended at the session's memory: this session is opened.
+        purpose: _,
         #[cfg(feature = "entity-link-table")]
         link_sets,
         under:
@@ -9127,8 +9131,8 @@ unsafe fn steps_past_place(zs: *mut z_owned_session_t, opening: &Opening) -> ZRe
 /// The step of an open that opens the placed session's links as far as `opening.until`, or holds
 /// them back: a prepared session's to its start, which then opens them as this step would have or
 /// hands them on to the session's first step; and to that step under `link-activation`
-/// `at-first-run`, whoever makes it. The engine's refusal is answered here, as the open's purpose
-/// answers it, so no refusal of the engine's leaves this step's frame.
+/// `at-first-run`, whoever makes it. The engine's refusal is answered here, as that of an open which
+/// opens its session, so no refusal of the engine's leaves this step's frame.
 ///
 /// # Safety
 /// As [`open_placed`]'s.
@@ -9145,7 +9149,7 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
     // Read where the answer holds it: a refusal is never moved out of it to be read.
     match &handle.drive.open_links(opening.until) {
         Ok(()) => Z_OK,
-        Err(refused) => opening.purpose.refused(refused),
+        Err(refused) => coop_open_refusal(refused),
     }
 }
 
