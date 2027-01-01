@@ -44,19 +44,24 @@
 #define AFTER_MS 5000u
 
 typedef struct {
+    const char *name; /* what each of its values says */
     z_owned_session_t session;
     z_owned_subscriber_t subscriber;
-    unsigned heard;
+    unsigned heard; /* the values of the other member */
 } member_t;
 
-/* Runs inside a step of the member's session, on the program's thread. */
+/* Runs inside a step of the member's session, on the program's thread, and in a library with
+ * Z_FEATURE_LOCAL_SUBSCRIBER inside the member's own put too, whose value it does not count. */
 static void on_value(z_loaned_sample_t *sample, void *arg) {
-    (void)sample;
-    ((member_t *)arg)->heard++;
+    member_t *member = (member_t *)arg;
+    char name[16];
+    ex_payload_text(z_sample_payload(sample), name, sizeof name);
+    if (strcmp(name, member->name) != 0) member->heard++;
 }
 
-/* Join the group and hear its values: 1 where both were done. */
-static int join(member_t *member, const char *locator) {
+/* Join the group as `name` and hear its values: 1 where both were done. */
+static int join(member_t *member, const char *name, const char *locator) {
+    member->name = name;
     member->heard = 0;
     z_owned_config_t config;
     z_config_default(&config);
@@ -105,8 +110,8 @@ static int hear_each_other(member_t *own, member_t *other) {
     z_clock_t start = z_clock_now();
     while (own->heard == 0 || other->heard == 0) {
         if (z_clock_elapsed_ms(&start) > 10000) return 0;
-        ex_put(z_session_loan(&own->session), KEY, "first", NULL);
-        ex_put(z_session_loan(&other->session), KEY, "first", NULL);
+        ex_put(z_session_loan(&own->session), KEY, own->name, NULL);
+        ex_put(z_session_loan(&other->session), KEY, other->name, NULL);
         if (!step(other, 10) || !step(own, 10)) return 0;
     }
     /* What is left of them is read before the count begins. */
@@ -125,8 +130,8 @@ static void run_group(const char *iface) {
     printf("%s: %s\n", EXAMPLE_NAME, locator);
     member_t own;
     member_t other;
-    if (!join(&own, locator)) return;
-    if (!join(&other, locator)) {
+    if (!join(&own, "own", locator)) return;
+    if (!join(&other, "other", locator)) {
         leave(&own);
         return;
     }
@@ -142,8 +147,8 @@ static void run_group(const char *iface) {
             continue;
         }
         sent++;
-        CHECK(ex_put(z_session_loan(&own.session), KEY, "value", NULL) == Z_OK, "a value was not sent");
-        CHECK(ex_put(z_session_loan(&other.session), KEY, "value", NULL) == Z_OK, "a value was not sent");
+        CHECK(ex_put(z_session_loan(&own.session), KEY, own.name, NULL) == Z_OK, "a value was not sent");
+        CHECK(ex_put(z_session_loan(&other.session), KEY, other.name, NULL) == Z_OK, "a value was not sent");
     }
     start = z_clock_now();
     while (stepped && (own.heard < VALUES || other.heard < VALUES) && z_clock_elapsed_ms(&start) < AFTER_MS) {
