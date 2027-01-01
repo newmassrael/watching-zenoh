@@ -11881,6 +11881,72 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
     }
 }
 
+/// A late publisher whose cache had nothing as it was asked, and whose first live sample is not its first by
+/// its number, is asked for what came before that one, which waits for the answer: the ones lost on the
+/// way come before it, and where the cache has none the first live one goes on with nothing counted. A
+/// cache that says nothing to the end counts one. Once alone: the next live one of it asks nothing. The
+/// CONTROLS are a first sample of the first number, and a subscriber that recovers no hole. Turned red by
+/// an empty answer taken to tell that nothing was before the first live sample (`SourceState::TELLS`).
+#[test]
+fn a_first_sample_past_the_first_number_asks_what_an_empty_history_left_out() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Cache {
+        Gives,
+        HasNone,
+        Silent,
+    }
+    let history = || {
+        AdvancedSubscriberOptions::new().with_history(HistoryConfig::new().detect_late_publishers())
+    };
+    let recovers = || history().with_recovery(RecoveryConfig::new());
+    for (options, first, asked, cache, counted) in [
+        (recovers(), 2u8, true, Cache::Gives, 0),
+        (recovers(), 2, true, Cache::HasNone, 0),
+        (recovers(), 2, true, Cache::Silent, 1),
+        (recovers(), 0, false, Cache::HasNone, 0),
+        (history(), 2, false, Cache::HasNone, 0),
+    ] {
+        let run = format!("first {first}, asked {asked}, {cache:?}");
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            script.answer_leg(0, 0);
+            script.token_callback(0)(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+                token_id: 1,
+            });
+            assert_eq!(script.get_count(), 2, "CONTROL: a get of its own, {run}");
+            script.answer_leg(1, 0);
+            script.callback(0)(&sample(first.into(), first).record());
+            assert_eq!(script.get_count(), 2 + usize::from(asked), "{run}");
+            assert_eq!(delivered.lock().unwrap().is_empty(), asked, "{run}");
+            let mut heard = vec![first];
+            if asked {
+                if cache == Cache::Gives {
+                    heard = vec![0, 1, 2];
+                    for sn in 0..2u8 {
+                        script.reply(2, 0, &reply(sn.into(), sn));
+                    }
+                }
+                if cache == Cache::Silent {
+                    for now in (1_000..=60_000).step_by(500) {
+                        silence_comes(script, now);
+                    }
+                } else {
+                    script.answer_leg(2, 0);
+                }
+            }
+            assert!(script.gets_over(), "{run}");
+            assert_eq!(*delivered.lock().unwrap(), heard, "{run}");
+            let gets = script.get_count();
+            script.callback(0)(&sample(u32::from(first) + 1, first + 1).record());
+            heard.push(first + 1);
+            assert_eq!(*delivered.lock().unwrap(), heard, "{run}");
+            assert_eq!(script.get_count(), gets, "asks nothing more, {run}");
+            assert_eq!(losses.load(Ordering::SeqCst), counted, "{run}");
+        });
+    }
+}
+
 /// A hole behind a publisher's first samples, whose own history never ended nor brought anything, is asked
 /// for again a silence after an answer that lost it, and one that opens meanwhile with it: nothing is told
 /// missed that a cache holds. The CONTROL is what goes on as the history falls silent, all before the
