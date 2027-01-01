@@ -468,8 +468,9 @@ impl WalkedBy {
     /// and the other would find none for as long as that peer sends.
     #[cfg(feature = "session-unicast-accept")]
     #[must_use]
-    pub const fn awaited(self, awaited: bool) -> Self {
-        Self { awaited, ..self }
+    pub const fn awaited(mut self, awaited: bool) -> Self {
+        self.awaited = awaited;
+        self
     }
 
     /// Whether the walk ends where its link gives its buffer back ([`Self::awaited`]).
