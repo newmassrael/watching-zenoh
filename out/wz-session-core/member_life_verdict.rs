@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3885ccd77aa7fc5e414079dd143ff2a81587c9cb5f97c9a4974419ff921dfff7
+// source-hash: ef6f5472837f41ccbfe2b53c65851290fd19f18b2fa0ccc82220a0404eef7490
 // source: member_life_verdict.scxml
-// SCE-MAP: member_life_verdict.scxml:13 :: _forge_body
+// SCE-MAP: member_life_verdict.scxml:15 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="enum")
 // Runtime: none
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x3885ccd77aa7fc5e;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xef6f5472837f41cc;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,6 +19,10 @@ pub enum MemberLifeVerdict {
     Same = 0,
     SameMissed = 1,
     Unknown = 2,
+    SameSkipped = 3,
+    Other = 4,
+    Before = 5,
+    UnknownNamed = 6,
 }
 
 #[allow(dead_code)]
@@ -35,6 +39,10 @@ impl MemberLifeVerdict {
             0 => Some(Self::Same),
             1 => Some(Self::SameMissed),
             2 => Some(Self::Unknown),
+            3 => Some(Self::SameSkipped),
+            4 => Some(Self::Other),
+            5 => Some(Self::Before),
+            6 => Some(Self::UnknownNamed),
             _ => None,
         }
     }
@@ -45,6 +53,10 @@ impl MemberLifeVerdict {
             Self::Same => "same",
             Self::SameMissed => "same_missed",
             Self::Unknown => "unknown",
+            Self::SameSkipped => "same_skipped",
+            Self::Other => "other",
+            Self::Before => "before",
+            Self::UnknownNamed => "unknown_named",
         }
     }
 }

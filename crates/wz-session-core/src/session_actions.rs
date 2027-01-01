@@ -4768,7 +4768,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
-            interest_id: Some(interest_id),
+            interest_id,
         })
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
@@ -14660,9 +14660,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Announce the group this binding's link sends to with the JOIN that states `params` and the
-    /// number each conduit takes next, at once and behind what the batch windows hold: whether the
-    /// link took it. A link has no handshake with a group, so its first JOIN taken is what
+    /// Announce the group this binding's link sends to with the JOIN that states `params`, the
+    /// number each conduit takes next and `says`, at once and behind what the batch windows hold:
+    /// whether the link took it. A link has no handshake with a group, so its first JOIN taken is what
     /// establishes it ([`Self::enter_established`], its caller's to make).
     ///
     /// The JOIN a session begins with (`begins`) goes behind a Close in one datagram, which ends the member
@@ -14681,33 +14681,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_join(
         &self,
         params: &crate::multicast_params::MulticastParams,
+        says: &crate::multicast_join::JoinSays,
         begins: bool,
     ) -> bool {
-        self.join_group(
-            params,
-            begins,
-            #[cfg(feature = "group-key-form")]
-            None,
-        )
-    }
-
-    /// [`Self::send_join`] of the JOIN that says `list`, the digest of the list the session names the
-    /// group's keys by, where it names them so.
-    // A door of its own: a crate built without the feature links this one built with it.
-    #[cfg(all(
-        feature = "group-key-form",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    pub fn send_join_of_list(
-        &self,
-        params: &crate::multicast_params::MulticastParams,
-        list: Option<u64>,
-        begins: bool,
-    ) -> bool {
-        self.join_group(params, begins, list)
+        self.settle_group(params);
+        let route = self.route();
+        let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
+        route.advertise(self.negotiated_sn_mask(), &mut next);
+        let mut datagram =
+            [0u8; crate::close_reason::CLOSE_BYTES + crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
+        // A build that reads no Close sends none.
+        #[cfg(feature = "codec-close")]
+        let ahead: &[u8] = if begins {
+            &crate::handshake_encode::MULTICAST_FORMER_CLOSE
+        } else {
+            &[]
+        };
+        #[cfg(not(feature = "codec-close"))]
+        let ahead: &[u8] = {
+            let _ = begins;
+            &[]
+        };
+        let (close, beacon) = datagram.split_at_mut(ahead.len());
+        close.copy_from_slice(ahead);
+        let written = crate::multicast_join::encode_join_saying(params, &next, says, beacon);
+        written
+            .ok()
+            .and_then(|len| datagram.get(..ahead.len().saturating_add(len)))
+            .is_some_and(|join| {
+                route.send_unframed(
+                    join,
+                    crate::transport_tx::Unframed::KeepAlive(
+                        crate::reliability::Reliability::Reliable,
+                    ),
+                )
+            })
     }
 
     /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
@@ -14743,59 +14751,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = params;
     }
 
-    /// Both doors' one body ([`Self::send_join`], `Self::send_join_of_list`).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    #[inline(always)]
-    fn join_group(
-        &self,
-        params: &crate::multicast_params::MulticastParams,
-        begins: bool,
-        #[cfg(feature = "group-key-form")] list: Option<u64>,
-    ) -> bool {
-        self.settle_group(params);
-        let route = self.route();
-        let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
-        route.advertise(self.negotiated_sn_mask(), &mut next);
-        let mut datagram =
-            [0u8; crate::close_reason::CLOSE_BYTES + crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
-        // A build that reads no Close sends none.
-        #[cfg(feature = "codec-close")]
-        let ahead: &[u8] = if begins {
-            &crate::handshake_encode::MULTICAST_FORMER_CLOSE
-        } else {
-            &[]
-        };
-        #[cfg(not(feature = "codec-close"))]
-        let ahead: &[u8] = {
-            let _ = begins;
-            &[]
-        };
-        let (close, beacon) = datagram.split_at_mut(ahead.len());
-        close.copy_from_slice(ahead);
-        #[cfg(feature = "group-key-form")]
-        let written = crate::multicast_join::encode_join_of_list(params, &next, list, beacon);
-        #[cfg(not(feature = "group-key-form"))]
-        let written = crate::multicast_join::encode_join_into_slice(params, &next, beacon);
-        written
-            .ok()
-            .and_then(|len| datagram.get(..ahead.len().saturating_add(len)))
-            .is_some_and(|join| {
-                route.send_unframed(
-                    join,
-                    crate::transport_tx::Unframed::KeepAlive(
-                        crate::reliability::Reliability::Reliable,
-                    ),
-                )
-            })
+    /// The numbers the next frames of the group's link take, for the group's next join to go on from.
+    #[cfg(feature = "session-multicast")]
+    pub fn next_numbers(&self) -> crate::transport_tx::NextNumbers {
+        self.tx.conduits.next_numbers()
     }
 
-    /// Lay the group's JOIN, which says `list` as [`Self::send_join_of_list`]'s does, ahead of the
+    /// Number the frames of the group's link on from `numbers`: called before its first send, whose
+    /// JOIN states them.
+    #[cfg(feature = "session-multicast")]
+    pub fn go_on_from(&self, numbers: &crate::transport_tx::NextNumbers) {
+        self.tx.conduits.go_on_from(numbers);
+    }
+
+    /// Lay the group's JOIN, which says `says` as [`Self::send_join`]'s does, ahead of the
     /// message sent next on `conduit`, so the two leave in one datagram: whether it lies there, for the
     /// send of that message ([`Self::send_message`]) to go behind, and [`Self::take_back_join`] then.
     /// `begins` is whether the message is the first of a window told whole
@@ -14812,12 +14781,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_lays_ahead)]
     #[cold]
     #[inline(never)]
-    pub fn lay_join_of_list(
+    pub fn lay_join_saying(
         &self,
         conduit: crate::transport_tx::Conduit,
         begins: bool,
         params: &crate::multicast_params::MulticastParams,
-        list: Option<u64>,
+        says: &crate::multicast_join::JoinSays,
     ) -> bool {
         let priority = self.conduit_priority(conduit.priority);
         let route = self.route();
@@ -14830,13 +14799,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = crate::transport_tx::FrameClass::of(
             crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
         );
-        crate::multicast_join::encode_join_of_list(params, &next, list, &mut join)
+        crate::multicast_join::encode_join_saying(params, &next, says, &mut join)
             .ok()
             .and_then(|len| join.get(..len))
             .is_some_and(|join| route.lay_ahead(priority, class, join))
     }
 
-    /// Take back the JOIN [`Self::lay_join_of_list`] laid on `conduit`, where no message came to be
+    /// Take back the JOIN [`Self::lay_join_saying`] laid on `conduit`, where no message came to be
     /// written behind it: refused before its conduit, as by a link that ended.
     #[cfg(wz_lays_ahead)]
     pub fn take_back_join(&self, conduit: crate::transport_tx::Conduit) {
@@ -25391,7 +25360,7 @@ mod lent_declaration_tests {
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
-            interest_id: Some(7),
+            interest_id: 7,
             token_id: 3,
             keyexpr: "lv/a",
         };

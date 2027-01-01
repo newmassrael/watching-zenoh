@@ -288,6 +288,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/direct/beats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/last_writes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/member_lines.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/peer_turns.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/send_wait.rs` | S7 | |
@@ -304,6 +305,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/group/life_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/engine/held_close.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/held_nodes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
@@ -542,6 +544,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_first_close.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_first_token.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_pace.rs` | excluded: test | Test-only file by its name. |
@@ -554,6 +557,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_said.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_restarted.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_restarted/life.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_restarted/life/apart.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_restarted/life/gets.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_restarted/life/numbers.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_start.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_unjoined.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_wire.rs` | excluded: test | Test-only file by its name. |
@@ -1600,6 +1607,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declare/matching.rs` | S2 | |
 | `crates/wz-session-core/src/declare/queryable.rs` | S2 | |
 | `crates/wz-session-core/src/declare/remote.rs` | S2 | |
+| `crates/wz-session-core/src/declare/row_said.rs` | S2 | |
 | `crates/wz-session-core/src/declare/subscriber.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_keyexpr.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_qos.rs` | S2 | |
@@ -1777,8 +1785,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/match_set.rs` | S2 | |
 | `crates/wz-session-core/src/member_row.rs` | S1 | |
 | `crates/wz-session-core/src/metadata.rs` | S3 | |
+| `crates/wz-session-core/src/member_duty.rs` | S1 | |
 | `crates/wz-session-core/src/member_life.rs` | S1 | |
+| `crates/wz-session-core/src/member_life/count_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/member_node.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_dispatch.rs` | S1 | |
+| `crates/wz-session-core/src/multicast_dispatch/nodes.rs` | S1 | |
+| `crates/wz-session-core/src/multicast_dispatch/nodes/said_life_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_params.rs` | S1 | |

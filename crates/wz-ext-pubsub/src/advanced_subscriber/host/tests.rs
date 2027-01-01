@@ -11397,7 +11397,7 @@ fn brings_two(script: &Script, get: usize, timed: bool) {
 /// source with numbers and of one ordered by time. The CONTROLs are the instants before, and the third
 /// asking, which waits twice as long. Turned red by an answer heard that is waited on as long as one
 /// that says nothing (`Attempt::before`), or by an engine told of no instant that soon
-/// (`State::note_asking`, `State::note_asking_every`).
+/// (`State::note_asking`).
 #[test]
 fn an_answer_that_speaks_is_silent_as_soon_as_the_one_before_it() {
     const NEW: u64 = 1_000;

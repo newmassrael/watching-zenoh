@@ -3513,7 +3513,8 @@ _DEFECT_CELL = re.compile(r"[A-Za-z_]\w* \d+ [a-z0-9-]+")
 # ruling covers the policies it names, and no other states its date.
 OWNER_DEFAULT_KEY = "owner_default"
 _OWNER_DEFAULT = re.compile(r"(\d{4}-\d{2}-\d{2}): \S[^\n]*")
-OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "lease-beside-read", "tx-held-wait")}
+OWNER_DEFAULT_RULINGS = {"2026-12-29": ("held-publish-drop", "keep-alive-pace", "lease-beside-read", "tx-held-wait"),
+                         "2026-12-31": ("token-end-on-link-loss",)}
 # The Kconfig symbol under which each policy so ruled defaults to zenoh-pico's own value: that
 # original's defconfig turns it on, so a preset based on it that turns on the capability a policy
 # is carried by keeps zenoh-pico's behaviour until it states another.
@@ -4275,6 +4276,7 @@ RELEASE_RULED_POLICIES = {
     "held-publish-drop": "held-faces",
     "keep-alive-pace": "after-last-send",
     "lease-beside-read": "on",
+    "token-end-on-link-loss": "at-lease-end",
     "tx-held-wait": "off",
 }
 #: The profiles that carry every extension, each to the profiles of its threading arm it covers:
@@ -17355,7 +17357,9 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                        "RELEASE_RULED_POLICIES",
                        "policy keep-alive-pace is tick in this library and after-last-send in "
                        "RELEASE_RULED_POLICIES",
-                       "policy lease-beside-read is off in this library and on in RELEASE_RULED_POLICIES"])
+                       "policy lease-beside-read is off in this library and on in RELEASE_RULED_POLICIES",
+                       "policy token-end-on-link-loss is at-once in this library and at-lease-end in "
+                       "RELEASE_RULED_POLICIES"])
             expect("a packaged library whose profile states no tx-held-wait is found at it",
                    packaged_without("held-wait.conf", "CONFIG_WZ_POLICY_TX_HELD_WAIT=n\n")
                    == ["policy tx-held-wait is on in this library and off in RELEASE_RULED_POLICIES"])

@@ -218,8 +218,17 @@ impl<P: Storage> SubscriberPeer<P> {
                     .bind_alias(keys, key, crate::id_map::AliasRow::new(text));
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
-                self.naming
-                    .unbind_alias(keys, crate::wire_id::declared_sender_peer_key(sender, u.id));
+                let key = crate::wire_id::declared_sender_peer_key(sender, u.id);
+                // One the member declared at another of its addresses goes by its word at this one.
+                #[cfg(feature = "session-multicast")]
+                let key = {
+                    use crate::id_map::IdRead;
+                    let aliases = self.naming.aliases_ref(keys);
+                    let own = aliases.find(key).is_some();
+                    let said = (!own).then(|| crate::id_map::said_elsewhere(&aliases, key, &[0]));
+                    said.flatten().map_or(key, |(key, _)| key)
+                };
+                self.naming.unbind_alias(keys, key);
             }
             // The other arms are the dedicated registries', as in the owned form.
             DeclareVariant::CodecZenohDeclSubscriber(_)
@@ -232,35 +241,6 @@ impl<P: Storage> SubscriberPeer<P> {
             | DeclareVariant::Default { .. } => {}
         }
         false
-    }
-
-    /// Bind each alias of the sender `from` under the sender `to` too, until one finds no room.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub(crate) fn share_aliases(&mut self, keys: &P::Keys, from: u64, to: u64) {
-        use crate::id_map::IdRead;
-        use crate::wire_id::sender_entity_id;
-        let end = sender_entity_id(from, u32::MAX.into());
-        let mut next = sender_entity_id(from, 0);
-        while let Some(id) = self.least_alias(keys, next..=end) {
-            next = id.saturating_add(1);
-            let row = self.naming.aliases_ref(keys).find(id);
-            let text =
-                row.map(|row| peer_key_text_within::<P>(keys, row.key(), self.naming.key_quota));
-            let Some(Ok(text)) = text else { return };
-            let row = crate::id_map::AliasRow::new(text);
-            if !self.naming.bind_alias(keys, sender_entity_id(to, id), row) {
-                return;
-            }
-        }
     }
 }
 

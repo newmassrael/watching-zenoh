@@ -62,7 +62,7 @@ where
     pub(super) fn reply_lacks_room(
         &self,
         reply: &AnswerReply<'_, L, C, Abi>,
-        place: &mut QueryPlace<'_, L, C, Abi>,
+        #[cfg_attr(not(wz_replies_wait), allow(unused_mut))] mut place: QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
         let answer = reply.answer;
         #[cfg(not(wz_replies_wait))]
@@ -104,7 +104,11 @@ where
                 reply.went.set(None);
                 reply.lacks.set(false);
                 reply.spent.set(spent);
-                stale = self.write_at_query_place(answer.generation, &OwnMsg::Reply(reply), place);
+                stale = self.write_at_query_place(
+                    answer.generation,
+                    &OwnMsg::Reply(reply),
+                    place.reborrow(),
+                );
                 if stale == Some(false) && reply.lacked() {
                     no_room.insert(at);
                 }

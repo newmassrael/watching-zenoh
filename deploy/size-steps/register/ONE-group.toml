@@ -21,4 +21,8 @@ owner = "group-session-note-1220"
 # Step 2 lands in two halves: ONE-group-2a is the send's. The receive's, which deletes join_group,
 # GroupPlace::open, GroupPump and GroupRows, is this row's (the note's 4.1).
 estimate = [7401, 25651]
-deletes = ["GroupStep", "GroupPump", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]
+# Library .text of the delivered form (size-030-structural.md R2): gross MT 116,110, ST 103,884;
+# net MT 22,700 to 49,100, ST 20,300 to 44,000, estimated, not built.
+# The member's life stays: meet_join_seated, hear_shown, depart and sweep_one judge what zenoh-pico's
+# JOIN does not, so meet_join_seated leaves the deletes below.
+deletes = ["GroupStep", "GroupPump", "GroupRows", "GroupPlace", "GroupTx", "GroupNotes", "StepReads::take", "read_one", "walk_group_kept", "keep_unmet", "RejoinPair", "Session::step_group", "Session::groups_again", "Session::settle_groups", "Session::put_on_group_rows", "Session::laid_on_group", "Session::publish_kept_to_groups", "Session::legs_beside_groups", "LendTx", "StageReplies", "MemberAnswer", "Replays::note_on_groups", "Replays::tell_groups", "DirectSink::retract_member", "Session::next_group_member"]

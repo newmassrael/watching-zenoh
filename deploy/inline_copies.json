@@ -1087,14 +1087,6 @@
         "copies": 7,
         "bytes": 701
       },
-      "wz_session_core::multicast_peer::build": {
-        "copies": 33,
-        "bytes": 698
-      },
-      "wz_session_core::multicast_peer::new_with_checked_session_id": {
-        "copies": 33,
-        "bytes": 698
-      },
       "wz_session_core::slot_map::get_mut": {
         "copies": 14,
         "bytes": 696

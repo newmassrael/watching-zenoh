@@ -304,8 +304,8 @@ fn third_reopens(seed: u64, comings: usize, watches: Option<&str>) -> usize {
         }
         declare(&coming, "demo/stock/data", Kind::Subscriber);
         let _watch = watches.map(|key| super::alive::subscribe(&coming, key, true));
-        // The number of a holder's next frame: each says as much as the other of its number.
-        let mut frame = 0;
+        // The number of each holder's next frame.
+        let mut frames = [0; HOLDERS.len()];
         for _ in 0..200 {
             turns.turn();
             let mut asked = Vec::new();
@@ -347,17 +347,16 @@ fn third_reopens(seed: u64, comings: usize, watches: Option<&str>) -> usize {
             read = network.datagrams.lock().unwrap().len();
             for (id, tokens, key) in asked {
                 let end = fx::declare_envelope_decl_final_with_interest(id);
-                for (holder, held) in HOLDERS {
+                for ((holder, held), number) in HOLDERS.into_iter().zip(&mut frames) {
                     let meets = key.as_ref().is_none_or(|key| keyexpr_intersects(key, held));
-                    let mut number = frame;
                     if tokens && meets {
                         let token = fx::declare_envelope_decl_token_with_interest(
                             fx::decl_token(1, 0, Some(held)),
                             id,
                         );
-                        let token = encode_frame_with_declare(number, fx::stamped(token), true);
+                        let token = encode_frame_with_declare(*number, fx::stamped(token), true);
                         hand_in(&network, 1, holder, &token);
-                        number += 1;
+                        *number += 1;
                         if third
                             .takes(Said::Declared(Of::Token, 1, held.to_owned()))
                             .is_err()
@@ -366,10 +365,10 @@ fn third_reopens(seed: u64, comings: usize, watches: Option<&str>) -> usize {
                             third.tokens.clear();
                         }
                     }
-                    let end = encode_frame_with_declare(number, fx::stamped(end.clone()), true);
+                    let end = encode_frame_with_declare(*number, fx::stamped(end.clone()), true);
                     hand_in(&network, 1, holder, &end);
+                    *number += 1;
                 }
-                frame += 2;
             }
         }
         SessionDrive::close(&*coming);

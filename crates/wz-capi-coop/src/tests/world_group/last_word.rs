@@ -165,7 +165,7 @@ fn passes(sim: &Sim, ms: u64) {
 /// nothing told as it is, and a keep-alive between two JOINs. Turned red by a member that says a
 /// number while it is quiet: the frame it says it in is taken for the lost one, and the JOIN, whose
 /// number is then the next, shows no loss; or by a loss for which no token is asked for again
-/// (`MulticastDispatcher::asks_tokens_again`).
+/// (`MulticastDispatcher::asks_node`).
 #[test]
 fn a_word_a_group_lost_is_known_after_the_members_next_join() {
     use ReliableGapReconnect::{Off, UntilDeclarationsSynced};

@@ -2154,13 +2154,13 @@ unsafe fn ask_history<E: SubscriberHost>(
             let by = now.saturating_add(u64::from(timeout_ms));
             // SAFETY: the caller's.
             let by = unsafe {
-                match finish {
-                    Finish::Source(tag) => {
-                        let nodes = engine.nodes_came();
-                        decide(shared, |state| state.note_asking(tag, by, nodes, at))
-                    }
-                    _ => decide(shared, |state| state.note_asking_every(by, at)),
-                }
+                let of = match finish {
+                    Finish::Source(tag) => Some(tag),
+                    _ => None,
+                };
+                // Read for a source alone.
+                let nodes = of.map_or(0, |_| engine.nodes_came());
+                decide(shared, |state| state.note_asking(of, by, nodes, at))
             };
             if by != now.saturating_add(u64::from(timeout_ms)) {
                 // Never the zero that names the session's own time.
@@ -2875,7 +2875,7 @@ unsafe fn ask_recovery<E: SubscriberHost>(
             decide(shared, |state| {
                 let by = state.first_by(tag, by);
                 state.count_asking(tag);
-                state.note_asking(tag, by, nodes, (now, silence))
+                state.note_asking(Some(tag), by, nodes, (now, silence))
             })
         };
         if let Some(engine) = &engine {
