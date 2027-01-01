@@ -2101,7 +2101,7 @@ mod at_addresses {
                             for node in nodes.iter_mut().filter(|_| answers) {
                                 if of_kind {
                                     let held = (3, OLD);
-                                    sends(&world, node, |sn| says(sn, kind, held, ask.named()));
+                                    sends(&world, node, |sn| says(sn, kind, held, Some(ask.id)));
                                 }
                                 sends(&world, node, |sn| ends(sn, ask.id));
                             }
