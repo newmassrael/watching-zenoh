@@ -553,7 +553,7 @@ mod numbered {
     use super::super::snapshot::{ask, keys};
     use super::super::{CatchAll, Command};
     use super::*;
-    use crate::engine::TOKEN_ROWS_READ;
+    use crate::engine::{KEYS_SOUGHT, TOKEN_ROWS_READ};
 
     const TOKENS: u16 = 200;
     /// A second client that dials the peer.
@@ -566,8 +566,8 @@ mod numbered {
     /// Two nodes declare a token on each of the same [`TOKENS`] keys, the second numbering its own
     /// `apart` past the first's, a snapshot reads them all, and then one link after the other is
     /// lost: each key's end is told once, at the second. The snapshot reads the two rows on a key for
-    /// each of its two tokens, the session's own twice, by its row and by its key, and the first loss
-    /// the row left on each key.
+    /// each of its two tokens, and the session's own once, by its row, and the first loss the row left
+    /// on each key.
     pub(super) fn reads_the_rows_on_each_key_alone(apart: u16) {
         let sim = Sim::new(0x5eed_70c3);
         let told = Some(crate::LivelinessToSelf::EachToken);
@@ -617,7 +617,7 @@ mod numbered {
         let own = 1;
         assert_eq!(
             TOKEN_ROWS_READ.get() - before,
-            4 * tokens + 2 * own,
+            4 * tokens + own,
             "apart {apart}"
         );
 
@@ -630,18 +630,17 @@ mod numbered {
         assert_eq!(TOKEN_ROWS_READ.get() - before, tokens, "apart {apart}");
     }
 
-    /// Each answer of a peer to a snapshot reads the rows on its key alone, however many tokens the
-    /// session holds itself: one of them on the key says that the session answered it. Turned red by a
-    /// look through the session's own tokens for each answer (`registry::own_token_stood`).
-    #[test]
-    fn an_answer_reads_the_sessions_own_tokens_on_its_key_alone() {
+    /// A snapshot of a session that holds `own` tokens, which a router answers with as many, half of
+    /// them on the session's own keys: each key is handed once. `told`: the router told its tokens
+    /// before, so the session holds a row of each. How many rows of tokens the snapshot read, and how
+    /// many keys it looked for by their text.
+    fn reads_beside_own_tokens(own: usize, told: bool) -> (usize, usize) {
         let sim = Sim::new(0x5eed_70c4);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             ..config
         }));
-        let own = wz_session_core::caps::MAX_LOCAL_TOKENS.min(TOKENS.into());
         let both = own / 2;
         let held = |id: usize| -> &'static str { format!("lab/alive/{id}").leak() };
         for id in 0..own {
@@ -658,19 +657,74 @@ mod numbered {
             let token = u64::try_from(id).expect("a small id");
             router.send(Command::HoldToken(token, held(id)));
         }
+        let came = Arc::new(AtomicUsize::new(0));
+        if told {
+            let count = came.clone();
+            engine
+                .declare_entity_on_wire(
+                    "lab/alive/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }),
+                    ),
+                )
+                .expect("the engine has liveliness");
+            for id in own - both..2 * own - both {
+                let token = fx::decl_token(id.try_into().expect("a small id"), 0, Some(held(id)));
+                let declare = NetworkMessage::Declare(Box::new(fx::stamped(fx::declare(token))));
+                router.send(Command::Say(Box::new(declare)));
+            }
+            sim.reads_until(&engine, "the session to hold the router's tokens", || {
+                came.load(Ordering::Relaxed) == own
+            });
+        }
         sim.reads_until(&engine, "the router to hold its tokens", || {
             router.seen(|seen| seen.held == own)
         });
 
-        let before = TOKEN_ROWS_READ.get();
+        let before = (TOKEN_ROWS_READ.get(), KEYS_SOUGHT.get());
         let (_, leg) = ask(&engine, "lab/alive/**", 0, None);
         sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
         assert_eq!(keys(&leg).len(), 2 * own - both, "each key once");
+        (
+            TOKEN_ROWS_READ.get() - before.0,
+            KEYS_SOUGHT.get() - before.1,
+        )
+    }
+
+    /// Each answer of a peer to a snapshot reads the rows on its key alone, however many tokens the
+    /// session holds itself: one of them on the key says that the session answered it. Turned red by a
+    /// look through the session's own tokens for each answer (`registry::own_token_stood`).
+    #[test]
+    fn an_answer_reads_the_sessions_own_tokens_on_its_key_alone() {
+        let own = wz_session_core::caps::MAX_LOCAL_TOKENS.min(TOKENS.into());
         assert_eq!(
-            TOKEN_ROWS_READ.get() - before,
-            2 * own + both,
-            "the session's own twice, by its row and by its key, and an answer the rows on its key"
+            reads_beside_own_tokens(own, false),
+            (own + own / 2, own),
+            "the session's own by its row, and an answer the rows on its key, which none of its own names"
         );
+    }
+
+    /// A snapshot answered by tokens the session was told of before looks for no key by its text, a
+    /// search of every key it keeps: each token's row names the others on its key, so what it costs
+    /// grows as the tokens do. Turned red by a token of the session's own, or an answer, whose key is
+    /// looked for among the rest (`registry::read_before`, `registry::own_token_stood`).
+    #[test]
+    fn a_snapshot_of_known_tokens_looks_for_no_key() {
+        for own in [25, 50, 100] {
+            if own > wz_session_core::caps::MAX_LOCAL_TOKENS {
+                continue;
+            }
+            assert_eq!(
+                reads_beside_own_tokens(own, true),
+                (own + 4 * (own / 2), 0),
+                "{own}: the session's own by its row, and on each key two nodes say the two rows, for each"
+            );
+        }
     }
 
     /// The same where another node says the same keys under ids of its own: as a node that declared

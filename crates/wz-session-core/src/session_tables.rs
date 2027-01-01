@@ -1138,6 +1138,12 @@ impl<Key: KeyBacking> EntityKey<Key> {
         self.key.as_str()
     }
 
+    /// The session's own token `id`, whose row keeps this key.
+    #[cfg(feature = "storage-profile")]
+    pub fn token(&self, id: EntityId) -> crate::declare::liveliness_subscriber::KnownToken<'_> {
+        crate::declare::liveliness_subscriber::KnownToken::of_row(u64::from(id), &self.key)
+    }
+
     /// The key to ask of others, with what its row read of it as it was declared.
     pub fn asked(&self) -> AskedKey<'_> {
         AskedKey::known(self.key.as_str(), self.facts)
