@@ -1651,7 +1651,7 @@ fn ask_tokens_again<
     };
     let mut cursor = 0;
     while let Some(get) = super::tables(&session.app).next_asked_again(at, &mut cursor) {
-        let mut tags = (group.members()).filter_map(|(row, _)| super::group::member_tag(row));
+        let mut tags = (group.members()).filter_map(|(row, _)| group.tag_at(row));
         let apart = tags.all(|tag| get.owed().member_owes(at, tag).is_some());
         let Some(key) = get.asked_key().filter(|_| apart) else {
             continue;
@@ -1738,8 +1738,8 @@ fn leave_unheld_final(
 /// link's own timers (its lease, its keep-alive) and a unit that only stamped the lease (a peer's
 /// keep-alive), which carry no record, the member a group's walk names ahead of each
 /// datagram's records, which none of the session's planes reads, and what a node's machine has its
-/// lines do, but where its life is over and the gets asked of it wait for it no more. Dispatched, each would count as a
-/// write of the peers' tables (`MatchingRead::wrote`) and owe the session's bookkeeping at the
+/// lines do, but where its life is, or may be, another from here on and the gets asked of it are to
+/// know. Dispatched, each would count as a write of the peers' tables (`MatchingRead::wrote`) and owe the session's bookkeeping at the
 /// face's next look, for every datagram of a stream of samples.
 fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
     matches!(
@@ -1752,7 +1752,17 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::AnswerOverlong(_)
             | IterationEvent::AnswerComes(_)
     ) || matches!(event, IterationEvent::MulticastNodeDuties(of)
-        if !of.duties.has(wz_session_core::member_duty::Duty::EndLife))
+        if another_life(of).is_none())
+}
+
+/// Whether the node may have gone on in the life it had, where `of` says that its life is, or may be,
+/// another from here on; `None` where it does not.
+pub(super) fn another_life(of: &wz_session_core::member_duty::NodeDuties) -> Option<bool> {
+    use wz_session_core::member_duty::Duty;
+    if of.duties.has(Duty::EndLife) {
+        return Some(false);
+    }
+    (of.duties.has(Duty::DoubtLife) || of.duties.has(Duty::DoubtLifeAgain)).then_some(true)
 }
 
 /// What the get of a reply that is not whole is told of it (`DirectSink::of_answered`).
@@ -2959,11 +2969,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            #[cfg(all(feature = "group", feature = "query"))]
-            let alone = core.faces.tag_beside(at, sender, None).is_none();
-            #[cfg(not(all(feature = "group", feature = "query")))]
-            let alone = true;
-            tables_mut(&mut core.app).miss_replies(at, member, sender, alone);
+            // A node's records come under one tag, at whichever address it stands.
+            tables_mut(&mut core.app).miss_replies(at, member, sender, true);
         });
     }
 

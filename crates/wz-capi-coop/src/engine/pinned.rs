@@ -388,33 +388,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the second is `true`, as it goes on in the life it said them in; with none, those its peer did not
     /// say again as it answered an ask for all it declares, the link having lost their retractions.
     #[cfg(feature = "liveliness")]
-    #[cold]
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn hand_untold_tokens(&self, at: usize, turned: Option<(u64, bool)>) {
-        #[cfg(not(feature = "group"))]
-        let _ = turned;
+        self.hand_gone_tokens(Some((at, turned)));
+    }
+
+    /// Hand the liveliness subscribers the tokens that are gone, or there again, with no word of theirs:
+    /// those [`Self::hand_untold_tokens`] says `of` a face, of an open session alone, or those of the lost
+    /// links ([`Self::hand_lost_tokens`]).
+    #[cfg(feature = "liveliness")]
+    #[inline(never)]
+    fn hand_gone_tokens(&self, of: Option<(usize, Option<(u64, bool)>)>) {
         let mut news = TokenNews::default();
         let mut after = None;
-        while let Some(mut held) = self.live() {
+        loop {
+            let mut held = match of {
+                None => LiveCore::of(self.lock()),
+                Some(_) => match self.live() {
+                    Some(held) => held,
+                    None => return,
+                },
+            };
             let_go_news(&held, &mut news);
             let core = &mut held.0;
-            news.read_after(tables(&core.app).last_entity_id());
-            let Some(place) = core.faces.get_mut(at) else {
-                return;
-            };
-            let mut tokens = place.row.peer.tokens_mut();
-            let taken = match turned {
-                #[cfg(feature = "group")]
-                Some(turned) => tokens.take_turned(turned, &mut news, after),
-                _ => {
-                    (tokens.take_unheard(&mut news, after)).then(|| (news.sample().token_id, true))
+            let taken = match of {
+                None => core
+                    .departed
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
+                    .map(|at| (at, true)),
+                Some((at, turned)) => {
+                    news.read_after(tables(&core.app).last_entity_id());
+                    #[cfg(not(feature = "group"))]
+                    let _ = turned;
+                    core.faces.get_mut(at).and_then(|place| {
+                        let mut tokens = place.row.peer.tokens_mut();
+                        let taken = match turned {
+                            #[cfg(feature = "group")]
+                            Some(turned) => tokens.take_turned(turned, &mut news, after),
+                            _ => (tokens.take_unheard(&mut news, after))
+                                .then(|| (news.sample().token_id, true)),
+                        };
+                        taken.map(|(id, told)| {
+                            after = Some(id);
+                            core.matching.wrote();
+                            (at, told)
+                        })
+                    })
                 }
             };
-            let Some((id, told)) = taken else {
+            let Some((at, told)) = taken else {
+                // Every token handed: the places departed faces kept for theirs go.
+                #[cfg(feature = "listen")]
+                if of.is_none() {
+                    core.let_go_retracted();
+                }
                 return;
             };
-            after = Some(id);
-            core.matching.wrote();
             if told {
                 self.hand_unsaid_token(held, &news, at);
             }

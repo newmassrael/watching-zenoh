@@ -1263,7 +1263,7 @@ impl<P: Storage> RemoteTokens<P> {
 /// past it, of those up to it: the next of a walk that lets go of the tables between two steps, while
 /// a row it passed may come to be one it is to take. It passes each row once, and once more for the
 /// end of the walk.
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[cfg(feature = "storage-profile")]
 fn next_round(
     ids: core::ops::RangeInclusive<u64>,
     after: Option<u64>,
@@ -2968,7 +2968,8 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The next token gone with no word of its end, past the id `after` first, its row unbound and its
     /// `Delete` written into `news`: of those the peer did not say again in its answer where
-    /// `unheard`, and of all a lost link's else. `false` once none is left, and the rows miss none.
+    /// `unheard`, and of all a lost link's else. One told gone before is let go of and passed over.
+    /// `false` once none is left, and the rows miss none.
     #[cfg(feature = "storage-profile")]
     fn take_gone(
         &mut self,

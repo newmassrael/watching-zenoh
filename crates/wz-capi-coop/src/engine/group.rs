@@ -1958,12 +1958,12 @@ impl RowCells {
     /// The gets asked once more behind a JOIN are due, one having left: whether there are any.
     #[cfg(feature = "liveliness-get")]
     fn gets_fall_due(&self) -> bool {
-        if self.histories.load(Ordering::SeqCst) & GETS_AGAIN == 0 {
+        if self.heeds.load(Ordering::SeqCst) & GETS_AGAIN == 0 {
             return false;
         }
         // Due first: a mark made between the two is of a member met before that JOIN left.
-        self.histories.fetch_or(GETS_DUE, Ordering::SeqCst);
-        self.histories.fetch_and(!GETS_AGAIN, Ordering::SeqCst);
+        self.heeds.fetch_or(GETS_DUE, Ordering::SeqCst);
+        self.heeds.fetch_and(!GETS_AGAIN, Ordering::SeqCst);
         true
     }
 
@@ -7371,6 +7371,23 @@ impl<
         }
     }
 
+    /// The tag of the node `event` tells of that comes again, and whether it may have gone on in the life
+    /// it had: one met at an address, where it opened its transport anew if it stood at another, and one
+    /// whose life is, or may be, another. Such a node drops what it is sent until it hears a JOIN, so what
+    /// it still owes is asked of it once more where it may be. Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn came_anew(&self, event: &IterationEvent<'_, '_>) -> Option<(u64, bool)> {
+        match event {
+            IterationEvent::MulticastPeerArrived(arrived) => {
+                Some((self.tag_at(arrived.addr)?, true))
+            }
+            IterationEvent::MulticastNodeDuties(of) => {
+                Some((of.sender, super::direct::another_life(of)?))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the node tagged `sender` stands at any address. Under the session's lock.
     #[cfg(feature = "query")]
     pub(super) fn stands(&self, sender: u64) -> bool {
@@ -7381,7 +7398,7 @@ impl<
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "query"))]
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         let table = self.member_table()?;
         Some(table.sender_at(table.row_of(addr)?))
@@ -7432,13 +7449,13 @@ impl<
     /// Ask the gets once more behind the next JOIN, whichever it is.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn keep_gets_again(&self) {
-        (self.cells().histories).fetch_or(GETS_AGAIN, Ordering::SeqCst);
+        (self.cells().heeds).fetch_or(GETS_AGAIN, Ordering::SeqCst);
     }
 
     /// Whether gets are to be asked once more now, taken. Under the row's send place.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn takes_gets_due(&self) -> bool {
-        let marks = &self.cells().histories;
+        let marks = &self.cells().heeds;
         marks.load(Ordering::SeqCst) & GETS_DUE != 0
             && marks.fetch_and(!GETS_DUE, Ordering::SeqCst) & GETS_DUE != 0
     }
