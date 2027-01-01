@@ -947,7 +947,7 @@ where
                 #[cfg(wz_group_counts_loss)]
                 if dispatcher
                     .get(on_event.hold())
-                    .turned_away_head(judged, src, head)
+                    .turned_away_head(judged, src, head, 1)
                 {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }
