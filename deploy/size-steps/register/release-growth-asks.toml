@@ -1,10 +1,12 @@
 title = "the history's asks: one table of asks and one body that sends and times one"
 design = "docs/size/steps/release-growth.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["adv-one-asking"]
 families = ["advanced"]
 cases = ["*"]
 owner = "size-030"
 # Part R3 of the note, up to 3,000 B read from names and sizes, not from an attempt. The one body
 # that sends and times a get is there already (`ask`), so what is left to fold is the deciding.
 deletes = ["ask_history","ask_recovery","ask_again"]
+# Folded into adv-one-asking (R4 of size-030-structural.md).

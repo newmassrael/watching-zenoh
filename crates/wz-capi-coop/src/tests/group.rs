@@ -11470,9 +11470,10 @@ mod woken {
         // close behind them, each due by itself: the reads that send them end at those dues, and
         // the read this test times begins behind the last.
         let opening = 2 + usize::from(wz_session_core::multicast_dispatch::JOINS_BEGUN);
-        while stack.sent.lock().unwrap().len() < opening {
+        until("the session to send its opening", || {
             SessionDrive::read(&*member, false).expect("the session is open");
-        }
+            stack.sent.lock().unwrap().len() >= opening
+        });
         let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
             let member = member.clone();

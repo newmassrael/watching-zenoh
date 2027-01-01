@@ -2775,18 +2775,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.owes_changes(at) {
             return OwedTurn::NONE;
         }
-        #[cfg(wz_tokens_first)]
-        let tokens_first = self
-            .faces
-            .face(at)
-            .map_or(TokensFirst::Told, |face| face.replay.tokens_first);
         let out = match self.walk_owed(at, now_ms, reach, whole) {
             Some(walked) => self.settle_owed(at, reach, whole, &walked),
             None => OwedTurn::NONE,
         };
-        // The walk let the link's sends go for its own.
+        // The walk let the link's sends go for its own. Read behind it, as it lies under no write here:
+        // tokens stand untold after a walk only where they did before it, and a replay that ended
+        // leaves none for the sends to stand behind.
         #[cfg(wz_tokens_first)]
-        if tokens_first != TokensFirst::Told {
+        if (self.faces.face(at)).is_some_and(|face| face.replay.tokens_first != TokensFirst::Told) {
             cold_path();
             self.hold_behind_tokens(at, reach);
         }
@@ -2968,17 +2965,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the row one names, and then the walk of what the face is owed, each change written here,
         // over the walk's own frame, by one body.
         let ended = loop {
-            // One place for the walk, whichever of them it is: each holds the frame under its sends.
             #[cfg(wz_tokens_first)]
-            let mut walk = match replay.tokens_ahead() {
+            let token = match replay.tokens_ahead() {
                 true => {
-                    OwedWalk::token_ahead(tables, at, told_face, Telling::Again, &mut tokens_from)
+                    OwedWalk::next_token(tables, at, told_face, Telling::Again, &mut tokens_from)
                 }
                 false => None,
             };
             #[cfg(not(wz_tokens_first))]
-            let mut walk = None::<OwedWalk>;
-            let of_token = walk.is_some();
+            let token = None::<DeclaredRow>;
+            let of_token = token.is_some();
             #[cfg(feature = "replay-cache")]
             let row = match replay.ahead {
                 Ahead::Row(row) => Some(row),
@@ -2986,28 +2982,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(not(feature = "replay-cache"))]
             let row = None::<DeclaredRow>;
-            // Whether what is told is told ahead of the turns.
-            let ahead = of_token || row.is_some();
-            if !of_token {
-                walk = if let Some(row) = row {
-                    OwedWalk::ahead(tables, at, told_face, Telling::Again, row)
-                } else {
+            // The row told ahead of the turns, where one is.
+            let row = token.or(row);
+            let ahead = row.is_some();
+            // One place for the walk, whichever of them it is: it lies in the frame under its sends.
+            let mut walk = match row {
+                Some(row) => OwedWalk::ahead(tables, at, told_face, Telling::Again, row),
+                None => {
                     let budget = replay.budget(now_ms, pacing)?;
                     // The declarations of a replay of one turn, and its end, leave together: in as
                     // few frames as hold them, in the order they are told. A paced turn's do from its
                     // first declaration on, below.
                     gathered = turn && pacing.is_none() && reach.gather(&wire);
                     Some(OwedWalk::new(at, told_face, telling, budget))
-                };
-            }
+                }
+            };
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             face.facts.declare_to();
             let ended = match &mut walk {
                 None => WriteEnd::Done,
                 Some(walk) => loop {
                     let read: &super::CoopTables<Abi> = tables;
-                    let mut change = None;
-                    let (owed, key) = match walk.next(read, &mut change) {
+                    let (mut key, mut change) = (None, None);
+                    let owed = match walk.next(read, &mut key, &mut change) {
                         Ok(next) => next,
                         Err(end) => break walk.ends(tables, end),
                     };
@@ -3418,7 +3415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let told_face = super::FaceRec::told_face(face);
         let untold =
-            || OwedWalk::token_ahead(tables, at, told_face, Telling::Again, &mut 0).is_some();
+            || OwedWalk::next_token(tables, at, told_face, Telling::Again, &mut 0).is_some();
         face.replay.tokens_first = match face.replay.tokens_first {
             _ if face.replay.finished() || !untold() => TokensFirst::Told,
             TokensFirst::Asked => TokensFirst::Asked,

@@ -1208,7 +1208,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
-            ("group rows", 1, 10_920 + JOIN_PARAMETERS),
+            ("group rows", 1, 10_408 + JOIN_PARAMETERS),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
         ],
@@ -1217,7 +1217,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
     assert_eq!(
         bytes,
-        14_418 + JOIN_PARAMETERS,
+        13_906 + JOIN_PARAMETERS,
         "the bytes of the group's rows"
     );
 }
@@ -1239,7 +1239,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         held,
         [
-            ("group row", 10_920 + JOIN_PARAMETERS),
+            ("group row", 10_408 + JOIN_PARAMETERS),
             ("read slot", 88),
             ("send part", 64),
             ("join", 8),
@@ -1248,13 +1248,13 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join parameters", JOIN_PARAMETERS),
             ("join facts", 80),
             ("row cells", 72),
-            ("member table", 10_152),
+            ("member table", 9_640),
             ("member buffers", 48),
             ("plan", 352),
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 11_072 + JOIN_PARAMETERS, "the three held apart");
+    assert_eq!(apart, 10_560 + JOIN_PARAMETERS, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds

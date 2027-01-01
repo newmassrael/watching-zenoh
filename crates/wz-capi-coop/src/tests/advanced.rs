@@ -2060,7 +2060,7 @@ fn a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end() {
 /// and over and never ends, the subscriber's process on time or late: each is heard, and what is live.
 /// Nothing is counted where the answer ends, and where it does not the history alone may be. The CONTROL is
 /// in [`a_history_whose_end_was_lost_is_asked_for_again_within_its_time`], of a get as short. Turned red by
-/// an answer taken for silent before a second (`State::note_asking_every`), or for silent again though it
+/// an answer taken for silent before a second (`State::note_asking`), or for silent again though it
 /// was heard slower than that (`Silence::of_word`), each of which asks such a cache for its first value
 /// again and again, and by a get over while the answer asked again last has its time (`speaks_until`).
 #[cfg(all(

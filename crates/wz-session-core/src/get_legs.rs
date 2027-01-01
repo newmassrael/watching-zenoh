@@ -390,7 +390,7 @@ impl<const WORDS: usize> LegPlaces<WORDS> {
 
     /// Put place `at` in the set: whether it was not in it and has a word there.
     pub fn insert(&mut self, at: usize) -> bool {
-        set_bit(words_of_mut(&mut self.0), at)
+        write_bit(words_of_mut(&mut self.0), at, true)
     }
 
     /// Put each place whose bit `places` sets in the set; a bit past its words is none of its.
@@ -555,8 +555,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     fn set(&mut self, planes: [bool; 3], at: usize) {
         let words = [&mut self.lost, &mut self.gone, &mut self.left];
         for (plane, set) in words.into_iter().zip(planes) {
-            let write = if set { set_bit } else { clear_bit };
-            let _ = write(words_of_mut(plane), at);
+            let _ = write_bit(words_of_mut(plane), at, set);
         }
     }
 
@@ -655,22 +654,24 @@ pub(crate) fn narrowed(
         if asks(at) == first {
             if first {
                 words.fill(0);
-                return set_bit(words, at);
+                return write_bit(words, at, true);
             }
-            let _ = clear_bit(words, at);
+            let _ = write_bit(words, at, false);
         }
     }
     false
 }
 
-/// Set the bit of place `at` in `owed`: whether it was clear and has a word there.
-// Out of line, as are the step and the clear below: each is a body of tens of bytes, and every
-// table of faces and of told rows sets, steps and clears through it, so a site keeps a call.
+/// Write the bit of place `at` in `owed`, set where `to` and cleared where not: whether that
+/// changed it, which nothing does past its words.
+// Out of line, as is the step below: each is a body of tens of bytes, and every table of faces and
+// of told rows writes, steps and clears through them, so a site keeps a call. One body for the set
+// and the clear, as a site that picks between two of them by a value links a table of them.
 #[inline(never)]
-pub(crate) fn set_bit(owed: &mut [u64], at: usize) -> bool {
+pub(crate) fn write_bit(owed: &mut [u64], at: usize, to: bool) -> bool {
     match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
-        Some((word, bit)) if *word & bit == 0 => {
-            *word |= bit;
+        Some((word, bit)) if (*word & bit != 0) != to => {
+            *word ^= bit;
             true
         }
         _ => false,
@@ -690,18 +691,6 @@ pub(crate) fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
         left = *owed.get(word)?;
     }
     Some(word.wrapping_shl(u64::BITS.trailing_zeros()) | left.trailing_zeros() as usize)
-}
-
-/// Clear the bit of place `at` in `owed`: whether it was set.
-#[inline(never)]
-pub(crate) fn clear_bit(owed: &mut [u64], at: usize) -> bool {
-    match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
-        Some((word, bit)) if *word & bit != 0 => {
-            *word &= !bit;
-            true
-        }
-        _ => false,
-    }
 }
 
 /// The column of a pending get's row that keeps what its legs still owe it: what the session's
@@ -1010,7 +999,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
         };
         *debt = GroupDebt(*debt).owing(most);
         if most == 0 {
-            clear_bit(owed, at);
+            write_bit(owed, at, false);
         }
         true
     }

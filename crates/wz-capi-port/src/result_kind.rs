@@ -173,6 +173,8 @@ result_kinds! {
     PayloadWire,
     /// A door of the log called from inside the log's sink.
     LogReentered,
+    /// A session's open asked for a behaviour the program did not name.
+    BehaviourUnnamed,
     /// The process's instruments are not open yet.
     ProcessNotOpen,
     /// The process's instruments were given back.

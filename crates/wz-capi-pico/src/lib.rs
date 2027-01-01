@@ -903,6 +903,9 @@ pub mod request_id;
 // (`zext.h`).
 #[cfg(feature = "entity-settings")]
 pub mod entity_settings;
+// A session opened with only the behaviours the program names: wz doors (`zext.h`).
+#[cfg(feature = "open-named")]
+pub mod behaviours;
 // A session opened with its declarations and closed with them: wz doors (`zext.h`).
 #[cfg(feature = "open-declared")]
 pub mod open_declared;

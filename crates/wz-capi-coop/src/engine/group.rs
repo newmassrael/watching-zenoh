@@ -3242,6 +3242,17 @@ impl<
         self.facts().generation == generation && !self.has_ended()
     }
 
+    /// A get is asked of the group through `push`: behind a JOIN where a member left one before it with no
+    /// word (`MulticastDispatcher::asks_members`).
+    #[cfg(feature = "query")]
+    #[inline]
+    pub(super) fn asks_behind_join(&self, push: &GroupTx<K, C>) {
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
+        if (self.table()).is_some_and(|table| table.asks_members(now_ms)) {
+            push.ask_join_ahead();
+        }
+    }
+
     /// How many members the group holds now, each of which owes a get asked of the group one Final, at
     /// however many addresses it stands (`MulticastDispatcher::members_met`).
     #[cfg(feature = "query")]
@@ -4770,7 +4781,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         if self.let_go_by() {
-            self.ask_past_the_lease();
+            self.ask_join_ahead();
         }
         let near_a_join = JOIN_AWAITED | JOIN_ASKED | JOIN_GOES_ALONG;
         let sent = if !self.cells().awaits(near_a_join) {
@@ -4991,11 +5002,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// Ask a JOIN of the message under way, by whose time the members may have let go of this node, behind what the link keeps, whose numbers it states. Until it leaves, it stays asked
-    /// ([`JOIN_ASKED`]), and the silence it ends goes on ([`Self::join_at_once`]).
+    /// Ask a JOIN of the message under way, which goes ahead of it behind what the link keeps, whose
+    /// numbers it states: where by its time the members may have let go of this node, or where a member
+    /// may not know this node that it asks ([`GroupFace::asks_behind_join`]). Until it leaves, it stays
+    /// asked ([`JOIN_ASKED`]), and the silence it ends goes on ([`Self::join_at_once`]).
     #[cold]
     #[inline(never)]
-    fn ask_past_the_lease(&self) {
+    fn ask_join_ahead(&self) {
         if !self.cells().awaits(JOIN_ASKED) {
             self.drive_held();
             self.cells().ask_join();
@@ -5013,7 +5026,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(always)]
     pub(super) fn join_if_awaited(&self) -> bool {
         if self.let_go_by() {
-            self.ask_past_the_lease();
+            self.ask_join_ahead();
         }
         !self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) || self.join_met()
     }
@@ -9260,7 +9273,7 @@ impl<
         let mut any = false;
         loop {
             let mut took = false;
-            let asked = store.keep_input(of, least, true, live, &mut |room| {
+            let mut read = |room: &mut [u8]| {
                 let mut wrote = 0;
                 let _ = receive.recv_with(&mut |datagram, source| {
                     took = true;
@@ -9274,7 +9287,9 @@ impl<
                     }
                 });
                 wrote
-            });
+            };
+            let read = wz_runtime_coop::session_drive::OnRoom::new(&mut read);
+            let asked = store.keep_input(of, least, true, live, read);
             if !took {
                 if asked.is_some() {
                     // A half that failed, or that took a datagram off its socket already, is ready to

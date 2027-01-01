@@ -2172,6 +2172,21 @@
 "wz-capi-coop:tests::advanced::a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end:a23613bd queryable" = ""
 "wz-capi-coop:tests::advanced::a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end:a23613bd replay-cache" = ""
 "wz-capi-coop:tests::advanced::a_cache_that_answers_slower_than_a_silence_is_heard_to_its_end:a23613bd ticker" = ""
+
+# A cache that gives again and again, heard whole within a short get.
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773" = "wz-capi-coop|hook|tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time|"
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 advanced" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 app-transport" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 declare" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 group" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 liveliness" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 local-queryable" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 push" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 query" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 queryable" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 std" = ""
+"wz-capi-coop:tests::advanced::a_cache_that_gives_over_and_over_is_heard_whole_within_a_gets_short_time:19aee773 ticker" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
@@ -2350,6 +2365,16 @@
 "wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e queryable" = ""
 "wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e std" = ""
 "wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e threads" = ""
+
+# Puts held for the drive thread and puts of a lost link, said with their link.
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a" = "wz-capi-coop|hook|tests::app_step::elsewhere::|"
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a app-transport" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a connectivity" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a link-facts" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a listen" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a model" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a push" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::e5811a0a std" = ""
 
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.
@@ -5755,6 +5780,19 @@
 "wz-capi-coop:tests::place_turn:::ff708fc7 queryable" = ""
 "wz-capi-coop:tests::place_turn:::ff708fc7 reader-never-waits" = ""
 
+# A droppable put answered in its wait wherever the session is kept from it.
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68" = "wz-capi-coop|hook|tests::place_turn::searches::a_droppable_put|"
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 listen" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 local-queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 local-subscriber" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 model" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 push" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 query" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 queryable" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 send-wait" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 std" = ""
+"wz-capi-coop:tests::place_turn::searches::a_droppable_put:72ae5e68 threads" = ""
+
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
 # counted by the network's counters too (`transport-stats`).
@@ -7218,6 +7256,9 @@
 "wz-capi-coop:wall::tests:::2984dcd6 node-clock" = ""
 "wz-capi-coop:wall::tests:::2984dcd6 time-base" = ""
 
+# The host's library of open tables, in its one form.
+"wz-capi-open-table:*:ffffffff" = "wz-capi-open-table|hook||"
+
 # The replay cache driven from C (`zext_replay_publisher_*`, `zext_replay_subscriber_*`):
 # the unit tests of the two modules and the file that answers a late subscriber's asking over
 # loopback, two publishers appearing at different times (`replay_cache_doors`, whose module is
@@ -8208,6 +8249,20 @@
 # behind `shared-key-ids`). The filter is each module path.
 "wz-capi-pico:app_transport::tests:::50997a15" = "wz-capi-pico|hook|app_transport::tests::|"
 "wz-capi-pico:app_transport::tests:::50997a15 app-transport" = ""
+
+# A session opened with the behaviours it names (`open-named`): every part a config may ask for
+# that this build can judge, and a table made of a config (`open-table-tool`).
+"wz-capi-pico:behaviours:::d257fc2d" = "wz-capi-pico|hook|behaviours::|"
+"wz-capi-pico:behaviours:::d257fc2d app-transport" = ""
+"wz-capi-pico:behaviours:::d257fc2d config-document" = ""
+"wz-capi-pico:behaviours:::d257fc2d link-dtls" = ""
+"wz-capi-pico:behaviours:::d257fc2d link-tls" = ""
+"wz-capi-pico:behaviours:::d257fc2d open-named" = ""
+"wz-capi-pico:behaviours:::d257fc2d open-table-tool" = ""
+"wz-capi-pico:behaviours:::d257fc2d session-groups" = ""
+"wz-capi-pico:behaviours:::d257fc2d transport-link-serial" = ""
+"wz-capi-pico:behaviours:::d257fc2d transport-link-ws" = ""
+"wz-capi-pico:behaviours:::d257fc2d udp-listen" = ""
 
 # A payload of parts holds a copy of each (`segment-sender`).
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"

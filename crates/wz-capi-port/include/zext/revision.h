@@ -18,7 +18,7 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 2
-#define ZEXT_ABI_REVISION 185
+#define ZEXT_ABI_REVISION 186
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
@@ -29,7 +29,8 @@
  *   155  window-joins, revision 122
  *   159  rest-puts, revision 122
  *   174  congestion-control-check, revision 130
- *   175  get-legs-by-face, revision 161 */
+ *   175  get-legs-by-face, revision 161
+ *   202  open-table-tool, revision 186 */
 
 /* The id of each capability not retired, the one zext_capability_present
  * takes (zext/version.h). */
@@ -225,7 +226,6 @@
 #define ZEXT_CAP_GROUP_INTERFACE_AUTO ((zext_capability_t)199)
 #define ZEXT_CAP_LOST_DECLARATIONS_ASKED ((zext_capability_t)200)
 #define ZEXT_CAP_OPEN_TABLE ((zext_capability_t)201)
-#define ZEXT_CAP_OPEN_TABLE_TOOL ((zext_capability_t)202)
 #define ZEXT_CAP_SEND_WAIT ((zext_capability_t)203)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */
