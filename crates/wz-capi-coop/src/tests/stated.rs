@@ -81,8 +81,10 @@ impl Stated {
     #[cfg(all(
         feature = "group",
         feature = "app-transport",
-        feature = "liveliness",
-        feature = "multicast-beside-unicast"
+        any(
+            all(feature = "liveliness", feature = "multicast-beside-unicast"),
+            all(feature = "push", wz_face_places)
+        )
     ))]
     pub(crate) fn over_fresh_pages(self) -> Self {
         Self {

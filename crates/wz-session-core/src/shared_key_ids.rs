@@ -2625,16 +2625,17 @@ impl LinkKeys {
 
     /// Whether an id the peer declared no key by is read in the dictionary in a message of any kind,
     /// whatever form the link names keys in: where the peer holds the same one (`Self::holds`), or may
-    /// ([`Self::may_hold`]) over a link that loses nothing, which would have brought the declaration of a
-    /// number of its own. A peer that announced another, or declared a key of its own against it,
+    /// ([`Self::may_hold`]) over a link that loses nothing and brought every number of the peer's
+    /// (`Self::miss`), and so the declaration of each of its own. A peer that announced another, or declared a key of its own against it,
     /// numbers its own keys, from 1 as every dictionary may, and such an id is none of the dictionary's.
     #[cfg(feature = "shared-key-ids")]
     pub fn reads_by_ids(&self) -> bool {
-        self.holds() || (self.may_hold() && !self.loses)
+        self.holds() || (self.may_hold() && !self.loses && self.peer.is_whole())
     }
 
     /// Which ids of the peer's messages, that no declaration names, are read in the dictionary: every
-    /// one where the peer holds it (`Self::holds`) or may over a link that loses nothing; those of what
+    /// one where the peer holds it (`Self::holds`) or may over a link that loses nothing, while no number
+    /// of the peer's was left out there; those of what
     /// it declares alone where it may over any other, while the link lost nothing of it or the deployment
     /// vouches for it ([`Self::vouches`]); and those of this node's own space
     /// whatever the peer numbers its keys: it answers by the ids it was declared
@@ -2697,7 +2698,7 @@ impl LinkKeys {
     /// have declared the number.
     #[cfg(feature = "shared-key-ids")]
     pub fn reads_while_whole(&self) -> bool {
-        self.loses && self.may_hold() && !self.stated_shared() && self.peer.is_whole()
+        self.may_hold() && !self.stated_shared() && self.peer.is_whole()
     }
 
     /// Whether the deployment said, by the link's form or by the peer's zid, that the peer holds the
@@ -2719,9 +2720,10 @@ impl LinkKeys {
     /// heard to declare a key by, on the link's reliable channel or not (`reliable`), of a peer that
     /// numbers a channel for each priority or not (`bands`): whether the peer has shown by it that it
     /// holds the dictionary, which it may ([`Self::may_hold`]) and which names a key by `id`. A
-    /// peer that holds none declares each number ahead of its first use, so one a link that loses
-    /// nothing brings shows it; over any other, one on the channel of the declarations does while
-    /// nothing of that channel was missed (`Self::miss`).
+    /// peer that holds none declares each number ahead of its first use, so one shows it while nothing
+    /// of the channel of the declarations was missed (`Self::miss`): any over a link that loses
+    /// nothing, which brings the channels in the order they were sent, and one on that channel over
+    /// another.
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_number(&mut self, id: ExprId, reliable: bool, bands: bool) -> bool {
         let names = self.ids.as_ref().is_some_and(|ids| ids.reserves(id));
@@ -2732,8 +2734,11 @@ impl LinkKeys {
         self.holds()
     }
 
-    /// The link lost something of the peer's reliable channel, a declaration it may be. Whether the
-    /// peer's numbers are read in the dictionary no more by it ([`Self::reads_while_whole`]).
+    /// A number of the peer's reliable channel is missing, a declaration it may be, whatever the link
+    /// carries: a stream loses none, and its peer may yet have given up a message it had numbered. Over a
+    /// stream it says nothing against the word of a deployment that vouches for the peer, whose numbers
+    /// are read there all the same. Whether the peer's numbers are read in the dictionary no more by it
+    /// ([`Self::reads_while_whole`]).
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "codec-frame",
@@ -2741,7 +2746,7 @@ impl LinkKeys {
     ))]
     pub(crate) fn miss(&mut self) -> bool {
         let read = self.reads_while_whole();
-        if self.loses {
+        if self.loses || !self.stated_shared() {
             self.peer.missed();
         }
         read
@@ -4189,6 +4194,40 @@ mod link_keys_tests {
             assert!(!lost.hear_number(41, true, false), "{form:?}");
             let _ = lost.admit_peer_ids(None);
             assert_eq!(lost.dictionary_read(), Said, "{form:?}: the next link");
+        }
+    }
+
+    /// A stream reads every number of a peer that announced no dictionary until one of the peer's own
+    /// numbers is missing: from there on none it was not heard to declare is read, nor shows anything, but
+    /// where `shared` vouches for the peer or a number showed the dictionary before. The next link begins
+    /// anew. Turned red by a loss counted over a link that loses alone, or against `shared`
+    /// (`LinkKeys::miss`), or by a reading that asks nothing of it (`LinkKeys::reads_by_ids`).
+    #[cfg(feature = "codec-frame")]
+    #[test]
+    fn a_stream_reads_a_silent_peer_until_a_number_of_its_is_missing() {
+        use DictionaryRead::{Every, Ours, Vouched};
+        for form in [
+            KeyWireForm::Shared,
+            KeyWireForm::Declared,
+            KeyWireForm::Literal,
+        ] {
+            let shared = form == KeyWireForm::Shared;
+            let of = || LinkKeys::new(Some(dictionary()), form, NOTED);
+            let mut shown = of();
+            assert_eq!(shown.dictionary_read(), Vouched, "{form:?}");
+            assert!(shown.hear_number(41, true, false), "{form:?}");
+            assert!(!shown.miss(), "{form:?}");
+            assert_eq!(shown.dictionary_read(), Every, "{form:?}");
+
+            let mut lost = of();
+            assert_eq!(lost.miss(), !shared, "{form:?}");
+            assert!(!lost.miss(), "{form:?}: told once");
+            let read = if shared { Vouched } else { Ours };
+            assert_eq!(lost.dictionary_read(), read, "{form:?}");
+            assert_eq!(lost.reads_by_ids(), shared, "{form:?}");
+            assert_eq!(lost.hear_number(41, true, false), shared, "{form:?}");
+            let _ = lost.admit_peer_ids(None);
+            assert_eq!(lost.dictionary_read(), Vouched, "{form:?}: the next link");
         }
     }
 

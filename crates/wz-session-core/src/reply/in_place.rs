@@ -79,10 +79,10 @@ impl<'r> LentReply<'r> {
 /// view it was read by may go once this is read, so what a get's callback is handed under holds
 /// this and not the view. The key is held as the parts its wireexpr carries and read through the
 /// peer's and our own spaces where the reply is handed ([`Self::lent`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ReplyAsk<'f> {
     rid: crate::wire_id::RequestId,
-    key: ViewedParts<'f>,
+    key: core::cell::Cell<ViewedParts<'f>>,
     /// Whether it is an error, whose payload and encoding are the body's.
     error: bool,
     /// Whether what it says was read whole, its body with it ([`Self::read_said`]). One that was not
@@ -121,7 +121,7 @@ impl<'f> ReplyAsk<'f> {
             super::kept_responder(view.responder.as_option()).unzip();
         Self {
             rid: view.request_id,
-            key: ViewedParts::of(&view.keyexpr.body),
+            key: ViewedParts::of(&view.keyexpr.body).into(),
             error: matches!(view.body, ResponseViewVariant::CodecZenohErr(_)),
             said: false,
             body: core::mem::MaybeUninit::uninit(),
@@ -218,16 +218,14 @@ impl<'f> ReplyAsk<'f> {
     /// The parts its key was sent with.
     #[cfg(wz_asked_replies)]
     pub(crate) fn key(&self) -> ViewedParts<'f> {
-        self.key
+        self.key.get()
     }
 
-    /// The reply, its key said whole as `key`.
+    /// Where it keeps the parts of its key, which are other ones while its reader hands it under the
+    /// key they name ([`InPlaceRecord::under_key`]).
     #[cfg(wz_asked_replies)]
-    pub(crate) fn under(&self, key: &'f str) -> Self {
-        Self {
-            key: ViewedParts::whole(key),
-            ..*self
-        }
+    pub(crate) fn named_by(&self) -> &core::cell::Cell<ViewedParts<'f>> {
+        &self.key
     }
 
     /// Whether it tells an error.
@@ -252,7 +250,7 @@ impl<'f> ReplyAsk<'f> {
             return Ok(None);
         };
         let (keyexpr, held) = match resolve_viewed_parts_held_over(
-            &self.key,
+            &self.key.get(),
             spaces,
             None::<&OwnSpace<'_, OS>>,
             (&mut room.composed).into(),
@@ -280,7 +278,7 @@ impl<'f> ReplyAsk<'f> {
             id,
             suffix,
             senders,
-        } = self.key;
+        } = self.key.get();
         crate::wireexpr_resolve::resolve_parts_in(senders, id, suffix, spaces)
     }
 
@@ -506,9 +504,9 @@ fn lent_reply<'r, 'f: 'r, PS: Storage, OS: Storage>(
     room: &'r mut ReplyRoom,
 ) -> LentResponse<'r> {
     match ReplyAsk::of(response) {
-        Ok(Some(mut ask)) => {
+        Ok(Some(ask)) => {
             if let Some(name) = name {
-                ask.key = ViewedParts::whole(name);
+                ask.key.set(ViewedParts::whole(name));
             }
             ask.lent(spaces, room)
         }
@@ -792,6 +790,41 @@ mod tests {
             });
             assert!(named);
             assert_eq!(hands, 1);
+        }
+    }
+
+    /// A Response handed as what it says is handed under a key said whole for the length of that hand
+    /// alone: its record names the key it was sent with again behind it, as the text the hand was lent may
+    /// be gone by then. Turned red by `InPlaceRecord::under_key` leaving the ask named by it.
+    #[cfg(wz_asked_replies)]
+    #[test]
+    fn a_reply_is_named_by_what_it_was_sent_with_behind_a_hand_under_a_whole_key() {
+        let sent = ResponseReplyBuilder::new(
+            RID,
+            crate::wire_key::WireKey::from_parts(77, Some("/end")).expect("a key"),
+            b"said",
+        )
+        .build()
+        .expect("build");
+        let wire = sent
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let decoded = read_of(&wire);
+        let ask = ReplyAsk::of(&decoded).expect("lent").expect("a reply");
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Replied(Ok(&ask)),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
+        let sent_with = record.response_key();
+        assert_eq!(sent_with.map(|key| key.id), Some(77));
+        for whole in ["demo/first/end", "demo/second/end"] {
+            let mut keys = Vec::new();
+            assert!(record.under_key(whole, &mut |named| keys.push(named.response_key())));
+            assert_eq!(keys, [Some(ViewedParts::whole(whole))]);
+            assert_eq!(record.response_key(), sent_with, "behind the hand");
         }
     }
 

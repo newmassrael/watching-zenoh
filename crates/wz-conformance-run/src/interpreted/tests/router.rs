@@ -574,7 +574,16 @@ impl Router {
 }
 
 impl SystemAdapter for Router {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+    fn start(&mut self) -> Result<RunsOn, TestSystemFailure> {
+        self.writer.start()
+    }
+
+    fn send(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+        now: Instant,
+    ) -> Result<(), TestSystemFailure> {
         let of = |ports: [&str; 4]| ports.iter().position(|port| *port == system_port);
         if let Some(from) = of(CONTROLS) {
             let Crossing::Value(message) = crossing else {
@@ -586,7 +595,8 @@ impl SystemAdapter for Router {
                 Some(Asked::Close),
                 "what a case asks of a router's link"
             );
-            return self.loses(from, now);
+            self.loses(from, now);
+            return Ok(());
         }
         let Some(from) = of(LINKS) else {
             return self.writer.send(system_port, crossing, now);
@@ -595,15 +605,19 @@ impl SystemAdapter for Router {
             panic!("a message of a codec crosses as its octets");
         };
         self.receives(from, &octets[2..], now);
+        Ok(())
     }
 
-    fn next_input(&self) -> Option<Instant> {
+    fn next_input(&mut self, until: Option<Instant>) -> Result<Option<Instant>, TestSystemFailure> {
         let faces = self.faces.iter();
         let due = faces.flat_map(|face| [face.keeps, face.expires]).flatten();
-        due.chain(self.writer.next_input()).min()
+        Ok(due.chain(self.writer.next_input(until)?).min())
     }
 
-    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+    fn take_inputs_due(
+        &mut self,
+        now: Instant,
+    ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
         for on in 0..LINKS.len() {
             if self.faces[on].keeps.is_some_and(|at| at <= now) {
                 self.keeps(on, now);
@@ -613,5 +627,9 @@ impl SystemAdapter for Router {
             }
         }
         self.writer.take_inputs_due(now)
+    }
+
+    fn close(self: Box<Self>) -> Result<(), TestSystemFailure> {
+        Ok(())
     }
 }
