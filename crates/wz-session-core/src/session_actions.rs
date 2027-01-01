@@ -3709,8 +3709,10 @@ pub fn write_kept_put<'o, B>(
 /// message its link's dispatch reads, made once of the head the take kept and the payload the put
 /// brings ([`Self::of`]) and handed down by address, so no leg writes a fact of it again.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[repr(C)]
 pub struct KeptPut<'a, B = ()> {
-    /// What its sender reads beside it at each leg, and no link does.
+    /// What its sender reads beside it at each leg, and no link does. First, whatever it is, so a
+    /// sender may lay what it reads of every leg at one place.
     pub beside: B,
     message: crate::transport_tx::OutboundMessage<'a>,
     /// What a link that judges the Put or counts it reads beside the message.
