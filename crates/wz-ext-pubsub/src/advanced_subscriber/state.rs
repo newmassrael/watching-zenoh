@@ -769,10 +769,11 @@ struct SourceState {
     /// ([`Self::let_go`]).
     #[cfg(feature = "advanced-history")]
     untold: u32,
-    /// The low bits of the nodes the engine came to reach as the source's last get was asked
-    /// ([`State::note_asking`]): one that came since may answer what a node that went did not.
+    /// The nodes the engine had come to reach as the source's last get was asked
+    /// ([`State::note_asking`]): one that came since may answer what a node that went did not, and was
+    /// told nothing of what was asked before.
     #[cfg(feature = "engine-host")]
-    asked_at_nodes: u16,
+    asked_at_nodes: u32,
     /// The [`part_mark`] of the moment the first live sample the source holds back began to wait at, or
     /// the last one at which the source went one number on or an answer brought one more it holds; zero
     /// where none did since it last held nothing.
@@ -781,10 +782,6 @@ struct SourceState {
     /// What is so of [`Self::LOST`] and the marks after it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     links: Marks,
-    /// What is so of [`Self::GONE`] and the marks after it, and whether a get of this source is asked
-    /// again, and what it waits for ([`Self::owed`]).
-    #[cfg(feature = "engine-host")]
-    said: Marks,
 }
 
 /// The gets of one kind that are out, a source's or every publisher's history: how many, what they
@@ -798,7 +795,7 @@ struct Asking {
     #[cfg(feature = "engine-host")]
     over: u32,
     /// The low bits of the host's millisecond the gets are taken for silent at, where they are watched
-    /// ([`Owes::Answer`]).
+    /// ([`Owes::ANSWER`]).
     #[cfg(feature = "engine-host")]
     silent: u32,
     /// The gets that are out, an owed one counted among them.
@@ -806,9 +803,10 @@ struct Asking {
     /// What the gets that are out were asked for, and how often.
     #[cfg(feature = "engine-host")]
     attempt: Attempt,
-    /// What is asked again, and what it waits for.
+    /// What is asked again, and what it waits for ([`Self::owes`]), beside what is so of a source whose
+    /// gets they are: [`SourceState::GONE`] and the marks after it, which take the bits [`Owes`] leaves.
     #[cfg(feature = "engine-host")]
-    owes: Owes,
+    said: Marks,
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -822,8 +820,28 @@ impl Asking {
         #[cfg(feature = "engine-host")]
         attempt: Attempt::NEW,
         #[cfg(feature = "engine-host")]
-        owes: Owes::Nothing,
+        said: Marks::NONE,
     };
+
+    /// What a get that is asked again waits for, counted in `out` meanwhile.
+    #[cfg(feature = "engine-host")]
+    fn owes(&self) -> Owes {
+        Owes(self.said.0 & Owes::BITS)
+    }
+
+    /// The gets are owed `owes` from here on.
+    #[cfg(feature = "engine-host")]
+    fn owe(&mut self, owes: Owes) {
+        self.said.0 = self.said.0 & !Owes::BITS | owes.0;
+    }
+
+    /// What the gets were owed, which they are not from here on.
+    #[cfg(feature = "engine-host")]
+    fn takes_owed(&mut self) -> Owes {
+        let owed = self.owes();
+        self.owe(Owes::NOTHING);
+        owed
+    }
 
     /// A get of the gets counted ended as `end` says, `debt` of them being owed and not out: what the
     /// machine takes it as ([`Attempt::settled`]), the count left as the taking leaves it.
@@ -1027,7 +1045,7 @@ fn silent_after(now_ms: u64, silence_ms: u32, attempt: Attempt, bound: u32) -> u
 }
 
 /// What a get of a source that is owed waits for, in the bits of its byte the marks beside it leave
-/// ([`SourceState::said`]).
+/// ([`Asking::said`]).
 #[cfg(feature = "engine-host")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Owes(u8);
@@ -1493,7 +1511,7 @@ impl SourceState {
         if !self.delivers() && self.last != 0 {
             self.none_went_before(self.last);
             // What answers brought of it goes on now, and is no late one where it comes again.
-            self.said.set(Self::LATE, self.noted().is_some());
+            self.asking.said.set(Self::LATE, self.noted().is_some());
         } else if !self.knows_first() {
             (self.first, self.asked_from) = (0, 0);
         }
@@ -1520,7 +1538,7 @@ impl SourceState {
         let Some(noted) = self.noted() else {
             return true;
         };
-        self.said.set(Self::LATE, true);
+        self.asking.said.set(Self::LATE, true);
         let new = held.seen(noted, of, false, false) == Seen::New;
         let _ = held.note(noted, of, own, true, true);
         new
@@ -1557,7 +1575,7 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn knows_first(&self) -> bool {
         #[cfg(feature = "engine-host")]
-        return self.said.has(Self::FIRST_HEARD);
+        return self.asking.said.has(Self::FIRST_HEARD);
         #[cfg(not(feature = "engine-host"))]
         false
     }
@@ -1573,7 +1591,7 @@ impl SourceState {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn none_went_before(&mut self, time: u64) {
         self.lets_go_from(time);
-        self.said.set(Self::FIRST_HEARD, true);
+        self.asking.said.set(Self::FIRST_HEARD, true);
     }
 
     /// The sample at `time` is the first of this timestamped source to go on, where none is known to be:
@@ -1588,8 +1606,8 @@ impl SourceState {
     /// A token of the source came or went: what was said of its tokens before is over.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn tokens_begin_anew(&mut self) {
-        self.said.set(Self::GONE, false);
-        self.said.set(Self::BY_SAMPLE, false);
+        self.asking.said.set(Self::GONE, false);
+        self.asking.said.set(Self::BY_SAMPLE, false);
     }
 
     /// What a drain of the source `source` that found no more to hand on leaves of what a full
@@ -1607,7 +1625,7 @@ impl SourceState {
         }
         // What came late is noted still ([`Self::late_is_new`]).
         #[cfg(feature = "engine-host")]
-        let late = self.said.has(Self::LATE);
+        let late = self.asking.said.has(Self::LATE);
         #[cfg(not(feature = "engine-host"))]
         let late = false;
         let latest = if late {
@@ -1691,7 +1709,7 @@ impl SourceState {
         let latest = held.let_go_notes(self.noted());
         self.began = 0;
         #[cfg(feature = "engine-host")]
-        self.said.set(Self::LATE, false);
+        self.asking.said.set(Self::LATE, false);
         self.went.set(Self::KEEPS_ALL, false);
         self.went.set(Self::UNNOTED, false);
         self.went.set(Self::LEFT_ANSWER, false);
@@ -1960,7 +1978,7 @@ impl SourceState {
     fn lets_go_from(&mut self, time: u64) {
         (self.first, self.asked_from) = ((!time >> 32) as u32, !time as u32);
         #[cfg(feature = "engine-host")]
-        self.said.set(Self::FIRST_HEARD, false);
+        self.asking.said.set(Self::FIRST_HEARD, false);
     }
 
     /// An answer brought the sample at `time` of this timestamped source, which holds none of that
@@ -2014,8 +2032,6 @@ impl SourceState {
             waits_from: 0,
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
             links: Marks::NONE,
-            #[cfg(feature = "engine-host")]
-            said: Marks::NONE,
         }
     }
 
@@ -2123,33 +2139,12 @@ impl SourceState {
         !first && !held.holds_key(&self.held, Order::Sn, u64::from(before))
     }
 
-    /// What a get of this source that is asked again waits for, counted in `pending_queries` meanwhile, so
-    /// what the source holds back waits for it as for one that is out.
-    #[cfg(feature = "engine-host")]
-    fn owed(&self) -> Owes {
-        Owes(self.said.0 & Owes::BITS)
-    }
-
-    /// The source is owed `owes` from here on.
-    #[cfg(feature = "engine-host")]
-    fn set_owed(&mut self, owes: Owes) {
-        self.said.0 = self.said.0 & !Owes::BITS | owes.0;
-    }
-
-    /// What the source was owed, which it is not from here on.
-    #[cfg(feature = "engine-host")]
-    fn takes_owed(&mut self) -> Owes {
-        let owed = self.owed();
-        self.set_owed(Owes::NOTHING);
-        owed
-    }
-
     /// The source waits for the end of every publisher's history no more ([`Owes::EVERY`]): an answer
     /// brings its own, or it is asked of the next node with every other's.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn waits_for_every_no_more(&mut self) {
-        if self.asking.owes == Owes::Every {
-            self.asking.owes = Owes::Nothing;
+        if self.asking.owes() == Owes::EVERY {
+            self.asking.owe(Owes::NOTHING);
             let _ = self.one_less();
         }
     }
@@ -2163,9 +2158,9 @@ impl SourceState {
         if none {
             self.asking.attempt.rest();
             #[cfg(feature = "advanced-history")]
-            self.said.set(Self::BY_SAMPLE, false);
-            if self.asking.owes == Owes::Answer {
-                self.asking.owes = Owes::Nothing;
+            self.asking.said.set(Self::BY_SAMPLE, false);
+            if self.asking.owes() == Owes::ANSWER {
+                self.asking.owe(Owes::NOTHING);
             }
         }
         none
@@ -2307,7 +2302,7 @@ impl SourceState {
         #[cfg(not(feature = "advanced-history"))]
         let (lost, _) = (0, (source, every));
         self.waits_from = 0;
-        self.asking.owes = Owes::Nothing;
+        self.asking.owe(Owes::NOTHING);
         self.asking.attempt.over();
         self.asking.out = 1;
         self.marks.set(Self::GOES_ON, true);
@@ -2901,7 +2896,7 @@ impl Outlet<'_> {
                     let met = !live && state.answered(held, (order, key), None);
                     #[cfg(feature = "engine-host")]
                     if met {
-                        state.said.set(SourceState::MET_LIVE, true);
+                        state.asking.said.set(SourceState::MET_LIVE, true);
                     }
                     #[cfg(not(feature = "engine-host"))]
                     let _ = met;
@@ -3286,7 +3281,7 @@ fn late_notes_go(
         return false;
     };
     while let Some((_, source, state)) = sources.next_held(&mut slot) {
-        if state.said.has(SourceState::LATE) && !state.waits(source, history_pending) {
+        if state.asking.said.has(SourceState::LATE) && !state.waits(source, history_pending) {
             state.gives_notes(held);
             gave = true;
         }
@@ -4277,7 +4272,7 @@ impl State {
         let (mut slot, mut waits) = (0, false);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             #[cfg(feature = "engine-host")]
-            if state.said.has(SourceState::LATE) && state.let_go_from().is_none() {
+            if state.asking.said.has(SourceState::LATE) && state.let_go_from().is_none() {
                 if let (false, 0, Some(held)) = (history_pending, out, self.held.as_mut()) {
                     state.keeps_late(held);
                 } else {
@@ -4341,7 +4336,7 @@ impl State {
     ) -> Option<(u32, bool)> {
         let node = node_beside(source, sample)?;
         // A history of every publisher that is out holds back no source that was heard already.
-        let every = match self.global_pending_queries {
+        let every = match self.every.out {
             0 => self.nodes_at_ask,
             _ => 0,
         };
@@ -4685,7 +4680,7 @@ impl State {
             |of: Attempt, waited: bool| of.speaks_until(now_ms, (silence_ms, patience_ms), waited);
         let ordered = ordered_by(&sample);
         #[cfg(feature = "engine-host")]
-        if !live && self.every.owes == Owes::Answer {
+        if !live && self.every.owes() == Owes::ANSWER {
             if self.patience_ms != 0 {
                 let waited = (ordered.as_ref()).is_some_and(|(source, key)| {
                     (self.sources.get_mut(source))
@@ -4774,7 +4769,8 @@ impl State {
                             && is_unasked(&sample, [state.asked_at_nodes, nodes_at_ask])
                     }
                 }
-                || (numbered || !linked || beside.is_some()) && state.said.has(SourceState::GONE);
+                || (numbered || !linked || beside.is_some())
+                    && state.asking.said.has(SourceState::GONE);
             if first {
                 if made && numbered {
                     out.start_job(state, tag);
@@ -4831,7 +4827,7 @@ impl State {
             };
         }
         #[cfg(feature = "engine-host")]
-        if !live && state.asking.owes == Owes::Answer {
+        if !live && state.asking.owes() == Owes::ANSWER {
             state.asking.speak(now_ms, silence_ms);
         }
         // What the source is to hand on next is in that history, whatever is live before it.
@@ -5042,7 +5038,7 @@ impl State {
                     && matches!(source, SourceKey::Timestamped(_))
                     && (out.held.as_ref()).is_some_and(|held| held.is_past_live(&state.held, key))
                 {
-                    state.said.set(SourceState::MET_LIVE, true);
+                    state.asking.said.set(SourceState::MET_LIVE, true);
                 }
             }
             #[cfg(feature = "engine-host")]
@@ -5055,10 +5051,10 @@ impl State {
                 // what is older than the first live one.
                 let fewer = brings && matches!(source, SourceKey::Sequenced(_));
                 #[cfg(feature = "advanced-history")]
-                let fewer = fewer || brings && !state.said.has(SourceState::MET_LIVE);
+                let fewer = fewer || brings && !state.asking.said.has(SourceState::MET_LIVE);
                 #[cfg(feature = "advanced-history")]
                 if begins {
-                    state.said.set(SourceState::MET_LIVE, false);
+                    state.asking.said.set(SourceState::MET_LIVE, false);
                 }
                 if begins || (fewer && state.waits_from != 0) {
                     state.waits_from = part_mark(now_ms, patience_ms);
@@ -5383,10 +5379,10 @@ impl State {
             return;
         }
         #[cfg(feature = "engine-host")]
-        let (waited, by) = (self.every.owes == Owes::Answer, self.every.over);
+        let (waited, by) = (self.every.owes() == Owes::ANSWER, self.every.over);
         #[cfg(feature = "engine-host")]
         {
-            self.every.owes = Owes::Nothing;
+            self.every.owe(Owes::NOTHING);
             self.every.attempt.rest();
         }
         let contract = self.contract.linked();
@@ -5672,7 +5668,7 @@ impl State {
                 SourceKey::Timestamped(_) => state.let_go_from().is_some(),
             };
             // The token of another publisher of a node heard already waits for no other node's.
-            let owed = state.asking.owes == Owes::Every;
+            let owed = state.asking.owes() == Owes::EVERY;
             let waits = state.held.len() != 0 || let_go;
             if owed || waits && state.behind(source.order(), true) {
                 return Some((tag, source.clone(), self.nodes_at_ask));
@@ -5686,7 +5682,11 @@ impl State {
     /// last such get is over, or another is asked of every node.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn node_answered(&mut self, tag: SourceTag) -> Run {
-        let (watched, by, held) = (self.every.owes == Owes::Answer, self.every.over, self.held);
+        let (watched, by, held) = (
+            self.every.owes() == Owes::ANSWER,
+            self.every.over,
+            self.held,
+        );
         if let Some((source, state)) = self.sources.tagged_mut(tag) {
             state.went.set(SourceState::heard(source.order()), true);
             if let (SourceKey::Timestamped(_), Some(held)) = (source, held) {
@@ -6115,11 +6115,11 @@ impl State {
         // One that goes on already, its node having given all of its answer, is brought nothing more.
         let goes_on = state.delivers() && !state.behind(source.order(), true);
         if !goes_on && !state.marks.has(SourceState::ANSWERS) {
-            match state.asking.owes {
-                Owes::Every => {}
+            match state.asking.owes() {
+                Owes::EVERY => {}
                 // Counted beside the gets of its own that are out.
-                Owes::Nothing => {
-                    state.asking.owes = Owes::Every;
+                Owes::NOTHING => {
+                    state.asking.owe(Owes::EVERY);
                     if state.asking.out == 0 {
                         state.asking.over = (now_ms as u32).wrapping_add(patience_ms);
                     }
@@ -6143,7 +6143,7 @@ impl State {
         }
         loop {
             let (tag, _, state) = self.sources.next_held(from)?;
-            if state.asking.owes == Owes::Every {
+            if state.asking.owes() == Owes::EVERY {
                 return Some(tag);
             }
         }
@@ -6161,10 +6161,10 @@ impl State {
     ) -> Option<(SourceKey, u32)> {
         let patience_ms = self.patience_ms;
         let (source, state) = self.sources.tagged_mut(tag)?;
-        if state.asking.owes != Owes::Every {
+        if state.asking.owes() != Owes::EVERY {
             return None;
         }
-        state.asking.owes = Owes::Nothing;
+        state.asking.owe(Owes::NOTHING);
         // It is asked for more than the gets out before it.
         state.asking.attempt.rest();
         let within_ms = if state.held.len() == 0 {
@@ -6320,7 +6320,7 @@ impl State {
     pub(super) fn token_gone(&mut self, source: &SourceKey, last: bool) {
         if let Some((_, state)) = self.sources.get_mut(source) {
             state.tokens_begin_anew();
-            state.said.set(SourceState::GONE, last);
+            state.asking.said.set(SourceState::GONE, last);
         }
     }
 
@@ -6329,8 +6329,8 @@ impl State {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn is_back(&mut self, source: &SourceKey) -> bool {
         (self.sources.get_mut(source)).is_some_and(|(_, state)| {
-            let gone = state.said.has(SourceState::GONE);
-            state.said.set(SourceState::GONE, false);
+            let gone = state.asking.said.has(SourceState::GONE);
+            state.asking.said.set(SourceState::GONE, false);
             gone
         })
     }
@@ -6340,7 +6340,7 @@ impl State {
     pub(super) fn first_source(&mut self, source: &SourceKey, now_ms: u64) -> Option<SourceTag> {
         let tag = self.late_source(source, now_ms)?;
         let (_, state) = self.sources.tagged_mut(tag)?;
-        state.said.set(SourceState::BY_SAMPLE, true);
+        state.asking.said.set(SourceState::BY_SAMPLE, true);
         Some(tag)
     }
 
@@ -6365,7 +6365,7 @@ impl State {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn is_asked_by_sample(&mut self, source: &SourceKey) -> bool {
         (self.sources.get_mut(source))
-            .is_some_and(|(_, state)| state.said.has(SourceState::BY_SAMPLE))
+            .is_some_and(|(_, state)| state.asking.said.has(SourceState::BY_SAMPLE))
     }
 
     /// The engine's links as they were at [`Self::stop_at_first`].
@@ -6441,11 +6441,11 @@ impl State {
             } else if state.asking.out != 0 {
                 state.asking.over = by;
             }
-            if state.asking.owes == Owes::Answer {
+            if state.asking.owes() == Owes::ANSWER {
                 state.asking.speak(now_ms, silence_ms);
             }
         }
-        if self.every.owes == Owes::Answer {
+        if self.every.owes() == Owes::ANSWER {
             self.every.over = if waited {
                 no_sooner(comes_by(self.every.attempt), self.every.over)
             } else {
@@ -6494,15 +6494,16 @@ impl State {
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             if matches!(source, SourceKey::Timestamped(_))
                 && matches!(
-                    state.asking.owes,
-                    Owes::Nothing | Owes::Answer | Owes::Every
+                    state.asking.owes(),
+                    Owes::NOTHING | Owes::ANSWER | Owes::EVERY
                 )
                 && state.behind(source.order(), true)
                 && (state.held.len() != 0 || state.let_go_from().is_some())
             {
                 // What it waited for every publisher's to bring is asked of that node too.
                 state.waits_for_every_no_more();
-                (state.asking.owes, state.asking.over) = (Owes::Node, by as u32);
+                state.asking.owe(Owes::NODE);
+                state.asking.over = by as u32;
                 state.asking.out += 1;
                 waits = true;
             }
@@ -6615,8 +6616,8 @@ impl State {
         self.unheard.set(Self::CUT, false);
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-            if matches!(source, SourceKey::Timestamped(_)) && state.asking.owes == Owes::Node {
-                state.asking.owes = Owes::Nothing;
+            if matches!(source, SourceKey::Timestamped(_)) && state.asking.owes() == Owes::NODE {
+                state.asking.owe(Owes::NOTHING);
                 let _ = state.one_less();
             }
         }
@@ -6894,12 +6895,12 @@ impl State {
                     }
                     _ => no_later(by_ms, state.asking.over),
                 };
-                (state.asking.over, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
+                (state.asking.over, state.asked_at_nodes) = (by_ms as u32, nodes);
                 // One more get of a source beside others that are out is no word of theirs.
-                if silence_ms == 0 || state.asking.owes != Owes::Nothing {
+                if silence_ms == 0 || state.asking.owes() != Owes::NOTHING {
                     return by_ms;
                 }
-                state.asking.owes = Owes::Answer;
+                state.asking.owe(Owes::ANSWER);
                 state.asking.silent =
                     silent_after(now_ms, silence_ms, state.asking.attempt, state.asking.over);
                 (by_ms, state.asking.over, state.asking.attempt)
@@ -6918,7 +6919,7 @@ impl State {
                 let over = by_ms as u32;
                 let silent = silent_after(now_ms, silence_ms, self.every.attempt, over);
                 (self.every.over, self.every.silent) = (over, silent);
-                self.every.owes = Owes::Answer;
+                self.every.owe(Owes::ANSWER);
                 (by_ms, over, self.every.attempt)
             }
         };
@@ -7021,7 +7022,7 @@ impl State {
             && (!is_numbered || !state.delivers() || state.went.has(SourceState::BRINGS));
         let takes = state.asking.settle(0, end, left);
         if takes.is_some_and(|counted| counted != out) {
-            state.asking.owes = Owes::Nothing;
+            state.asking.owe(Owes::NOTHING);
         }
         takes.map(|_| end)
     }
@@ -7047,7 +7048,7 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn silent_every(&mut self, now_ms: u64) -> Option<EverySilent> {
         let debt = u16::from(self.marks.has(Self::HISTORY_OWED));
-        if self.every.out <= debt || self.every.owes != Owes::Answer {
+        if self.every.out <= debt || self.every.owes() != Owes::ANSWER {
             return None;
         }
         let (over, silent) = (self.every.over, self.every.silent);
@@ -7061,7 +7062,7 @@ impl State {
             self.links_asked = 0;
         }
         if is_come(over, now_ms) {
-            self.every.owes = Owes::Nothing;
+            self.every.owe(Owes::NOTHING);
             self.every.attempt.over();
             self.every.out = debt + 1;
             return Some(EverySilent::Over);
@@ -7445,7 +7446,7 @@ impl State {
                     state.asking.attempt.left();
                     return Holed::Ask;
                 }
-                return if watched && state.asking.owes == Owes::Answer {
+                return if watched && state.asking.owes() == Owes::ANSWER {
                     Holed::Stands
                 } else {
                     Holed::Over
@@ -7595,7 +7596,7 @@ impl State {
         }
         let by = state.asking.over;
         let history = state.behind(Order::Sn, history);
-        let owes = matches!(state.asking.owes, Owes::Nothing | Owes::Answer)
+        let owes = matches!(state.asking.owes(), Owes::NOTHING | Owes::ANSWER)
             && if state.went.has(SourceState::FILLS) {
                 true
             } else {
@@ -7603,7 +7604,7 @@ impl State {
             }
             && !is_come(by, now_ms);
         if owes {
-            state.asking.owes = Owes::Node;
+            state.asking.owe(Owes::NODE);
             self.note_owed(by);
         }
         owes
@@ -7631,7 +7632,7 @@ impl State {
         let (SourceKey::Sequenced(source), state) = self.sources.tagged_mut(tag)? else {
             return None;
         };
-        if core::mem::replace(&mut state.asking.owes, Owes::Nothing) == Owes::Nothing {
+        if state.asking.takes_owed() == Owes::NOTHING {
             return None;
         }
         Some(RecoveryRequest {
@@ -7654,10 +7655,11 @@ impl State {
         let history = self.every.out != 0;
         let owes = match self.sources.tagged_mut(tag) {
             Some((source, state))
-                if matches!(state.asking.owes, Owes::Nothing | Owes::Answer)
+                if matches!(state.asking.owes(), Owes::NOTHING | Owes::ANSWER)
                     && (!state.behind(source.order(), history) || state.last_sn().is_some()) =>
             {
-                (state.asking.owes, state.asking.over) = (Owes::Room, by);
+                state.asking.owe(Owes::ROOM);
+                state.asking.over = by;
                 true
             }
             _ => false,
@@ -7744,13 +7746,13 @@ impl State {
     ) -> Option<Owed> {
         loop {
             let (tag, key, state) = self.sources.next_held(from)?;
-            if state.asking.owes == Owes::Answer {
+            if state.asking.owes() == Owes::ANSWER {
                 let silent = state.asking.silent;
                 if !is_come(silent, now_ms) {
                     self.note_owed(silent);
                     continue;
                 }
-                state.asking.owes = Owes::Nothing;
+                state.asking.owe(Owes::NOTHING);
                 let left = state.asking.over.wrapping_sub(now_ms as u32);
                 if !is_come(state.asking.over, now_ms) {
                     return Some(Owed::Silent(tag, left));
@@ -7765,7 +7767,7 @@ impl State {
                 return Some(Owed::Unanswered(tag));
             }
             // One that waits for every publisher's history is asked at the end of that.
-            if matches!(state.asking.owes, Owes::Nothing | Owes::Every) {
+            if matches!(state.asking.owes(), Owes::NOTHING | Owes::EVERY) {
                 continue;
             }
             let by = state.asking.over;
@@ -7776,15 +7778,15 @@ impl State {
                     self.note_owed(by);
                     continue;
                 }
-                state.asking.owes = Owes::Nothing;
+                state.asking.owe(Owes::NOTHING);
                 self.count_unheard_of(tag);
                 return Some(Owed::Unanswered(tag));
             }
             let left = by.wrapping_sub(now_ms as u32);
-            if state.asking.owes == Owes::Node {
+            if state.asking.owes() == Owes::NODE {
                 let waits = state.held.len() != 0 || state.went.has(SourceState::FILLS);
                 if room == RoomWord::Over || is_come(by, now_ms) || !waits {
-                    state.asking.owes = Owes::Nothing;
+                    state.asking.owe(Owes::NOTHING);
                     if waits && !state.delivers() {
                         self.count_unheard_of(tag);
                     }
@@ -7800,7 +7802,7 @@ impl State {
                 continue;
             }
             if over {
-                state.asking.owes = Owes::Nothing;
+                state.asking.owe(Owes::NOTHING);
                 return Some(Owed::Over(tag));
             }
             return self.take_owed(tag).map(|request| Owed::Ask(request, left));
