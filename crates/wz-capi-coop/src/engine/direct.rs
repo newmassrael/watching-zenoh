@@ -13384,6 +13384,8 @@ fn join_answered<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     #[cfg(not(feature = "app-transport"))]
     {
         let _ = (state, face, slot);
+        #[cfg(wz_lays_on_groups)]
+        let _ = answers_owed;
         #[cfg(wz_place_waits)]
         let _ = placing;
         LinkInput::DialMade
