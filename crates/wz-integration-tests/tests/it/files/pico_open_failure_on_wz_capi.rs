@@ -297,7 +297,7 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
     }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    let listen = "tcp/127.0.0.1:7447";
+    let listen = "tcp/127.0.0.2:7447";
     let listening = [listen.to_owned()];
     for exe in [&real, &wz] {
         let code = open_code(exe, "peer", "listen", &listening);
@@ -329,8 +329,9 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
 /// A host in brackets that holds a `:` and is no IPv6 address, to connect to beside a listener:
 /// zenoh-pico looks the text up as a name and opens without a word of it, wz refuses the open, the
 /// cell
-/// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address`. The host is a network of the test's
-/// own, so the ports are free. Turned red by a wz that opens on the listener.
+/// `z_open 0 scene-a-host-in-brackets-that-is-no-ipv6-address`. The listener has a loopback
+/// address of its own, so its port is free in the stack a lane's tests share. Turned red by a wz that
+/// opens on the listener.
 ///
 /// # Control
 ///
@@ -352,9 +353,9 @@ fn a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone() {
     }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    let listen = "tcp/127.0.0.1:7447";
+    let listen = "tcp/127.0.0.3:7447";
     for exe in [&real, &wz] {
-        for taken in [listen, "tcp/[127.0.0.1]:7447"] {
+        for taken in [listen, "tcp/[127.0.0.3]:7447"] {
             let code = open_code(exe, "peer", "listen", &[taken.to_owned()]);
             assert_eq!(code, "rc=0", "CONTROL: {taken} {}", exe.display());
         }
@@ -382,8 +383,9 @@ fn a_host_in_brackets_that_is_no_ipv6_address_is_refused_by_wz_alone() {
 /// A host that is neither an address nor a name, to connect to beside a listener, a bracket never
 /// closed and a number of four parts past an octet: zenoh-pico looks each up as a name and opens
 /// without a word of it, wz refuses the open, the cell
-/// `z_open 0 scene-a-host-that-is-neither-address-nor-name`. The host is a network of the test's
-/// own, so the ports are free. Turned red by a wz that opens on the listener.
+/// `z_open 0 scene-a-host-that-is-neither-address-nor-name`. The listener has a loopback
+/// address of its own, so its port is free in the stack a lane's tests share. Turned red by a wz that
+/// opens on the listener.
 ///
 /// # Control
 ///
@@ -405,9 +407,9 @@ fn a_host_that_is_neither_address_nor_name_is_refused_by_wz_alone() {
     }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    let listen = "tcp/127.0.0.1:7447";
+    let listen = "tcp/127.0.0.4:7447";
     for exe in [&real, &wz] {
-        for taken in [listen, "tcp/127.1:7447"] {
+        for taken in [listen, "tcp/127.4:7447"] {
             let code = open_code(exe, "peer", "listen", &[taken.to_owned()]);
             assert_eq!(code, "rc=0", "CONTROL: {taken} {}", exe.display());
         }
@@ -485,8 +487,9 @@ fn an_endpoint_no_link_opens_is_named_by_wz_alone_to_an_open_told_to_go_on() {
 /// A peer whose config states the file of a dialling side's private key and then its one endpoint to
 /// listen on: zenoh-pico counts the file as a second endpoint and refuses the open,
 /// `_Z_ERR_CONFIG_LOCATOR_INVALID`, and wz opens on the endpoint, the cell
-/// `z_open 0 scene-a-key-of-the-listen-keys-bucket`. The host is a network of the test's own, so the
-/// listener's port is free. Turned red by a wz that reads a key's bucket for the key's values.
+/// `z_open 0 scene-a-key-of-the-listen-keys-bucket`. The listener has a loopback address of its
+/// own, so its port is free in the stack a lane's tests share. Turned red by a wz that reads a key's
+/// bucket for the key's values.
 ///
 /// # Control
 ///
@@ -508,7 +511,7 @@ fn a_key_of_the_listen_keys_bucket_is_an_endpoint_to_zenoh_pico_alone() {
     }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    let listen = "tcp/127.0.0.1:7447".to_owned();
+    let listen = "tcp/127.0.0.5:7447".to_owned();
     for exe in [&real, &wz] {
         let code = open_code(exe, "peer", "listen", std::slice::from_ref(&listen));
         assert_eq!(code, "rc=0", "CONTROL: {}", exe.display());

@@ -156,7 +156,7 @@ impl PosixSerialLine {
             return Err(PosixSerialError::Exclusive(errno()));
         }
         // SAFETY: this line's own descriptor; the request takes no argument.
-        if unsafe { libc::ioctl(self.fd, mode) } != 0 {
+        if unsafe { libc::ioctl(self.fd, mode as _) } != 0 {
             return Err(match errno() {
                 libc::ENOTTY => PosixSerialError::NotATerminal,
                 other => PosixSerialError::Exclusive(other),
@@ -270,7 +270,7 @@ impl Drop for PosixSerialLine {
         // The exclusive mode is the tty's and outlives the descriptor, so it is let go before the
         // close, as upstream's port lets it go; the `flock` ends with the descriptor.
         // SAFETY: this line's own descriptor; the request takes no argument.
-        unsafe { libc::ioctl(self.fd, libc::TIOCNXCL) };
+        unsafe { libc::ioctl(self.fd, libc::TIOCNXCL as _) };
         // SAFETY: `fd` is this line's own descriptor, closed exactly once.
         unsafe { libc::close(self.fd) };
     }

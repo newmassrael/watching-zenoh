@@ -166,7 +166,13 @@ pub(super) struct FilterRowsApart {
 /// The bytes a value every open leaves as it was taken takes in the row.
 #[cfg(wz_rows_apart)]
 const fn value_span<T: wz_session_core::bounded::ZeroEmpty>() -> usize {
-    let bytes = wz_session_core::bounded::Arena::span(core::mem::size_of::<T>());
+    spanned(core::mem::size_of::<T>())
+}
+
+/// The bytes a span of `bytes` takes in the row, rounded up to an arena's alignment.
+#[cfg(wz_rows_apart)]
+const fn spanned(bytes: usize) -> usize {
+    let bytes = wz_session_core::bounded::Arena::span(bytes);
     assert!(
         bytes.is_some(),
         "what the write filters keep passes the address space"
@@ -268,11 +274,8 @@ pub(crate) const QUEUE_FRONT_BYTES: usize = 256;
 pub(crate) const FIRST_PREPARED: usize = {
     #[cfg(wz_prepared_puts)]
     let bytes = {
-        const SPANNED: &str = "the rows that hold these slots were spanned";
-        let slots = core::mem::size_of::<super::FilterRows>();
-        let span = wz_session_core::bounded::Arena::span(slots).expect(SPANNED);
-        let last = super::FilterRows::FIRST_BYTES + (span - slots);
-        wz_session_core::bounded::Arena::span(last).expect(SPANNED)
+        let past = FILTERS_SPAN - core::mem::size_of::<super::FilterRows>();
+        spanned(super::FilterRows::FIRST_BYTES + past)
     };
     #[cfg(not(wz_prepared_puts))]
     let bytes = 0;

@@ -606,12 +606,18 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * storage of its own and holds it until zext_time_base_drop. STORAGE OF THE
  * PROGRAM'S (zext.h) says where it may lie, what holds it beside the program
  * and when the storage is free. Beside a config and a session, each of these
- * holds a time base given to it, until the call named has returned:
+ * holds a time base given to it, until the call named has returned, a replay
+ * subscriber at times for longer:
  *   a stream supervisor     zext_stream_supervisor_drop
  *   a replay subscriber     zext_replay_subscriber_drop
  *   a transfer receiver     zext_transfer_receiver_drop
  *   a bound transfer endpoint
  *                           zext_transfer_endpoint_drop
+ * A callback of the library's for a replay subscriber may still run as
+ * zext_replay_subscriber_drop returns, on another thread or around that call.
+ * The subscriber then holds the time base until that callback has ended, and
+ * lets go of it only after its closure's drop has run: that drop does not say
+ * that the storage of the time base is free. The table's drop says it.
  * The table's drop(context), when it is not NULL, runs once, after the last
  * read, when the last of them let go.
  */

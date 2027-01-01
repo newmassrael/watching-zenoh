@@ -3224,16 +3224,10 @@ mod lent_tests {
         });
         let mut held: [BTreeMap<u64, usize>; 2] = Default::default();
         let take = |face: &mut PeerTables<Lent>, body: &DeclareOwnedVariant| {
-            let PeerTablesMut {
-                subscribers,
-                remote,
-                ..
-            } = face.views_mut();
-            let spaces = subscribers.into_shared().mapping_spaces();
+            // Each key is said whole, so no id space is read.
+            let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
             let mut news = TokenNews::default();
-            remote
-                .into_tokens()
-                .take_token(body, spaces, false, &mut news);
+            face.tokens_mut().take_token(body, &none, false, &mut news);
         };
         let run = |faces: &mut [PeerTables<Lent>; 2],
                    held: &mut [BTreeMap<u64, usize>; 2],
@@ -3340,17 +3334,11 @@ mod lent_tests {
             let mut face = PeerTables::<Lent>::lent(&mut arena(1 << 16), space, rows(1), &limits)
                 .expect("the arena has the rows");
             face.set_place(place);
-            let PeerTablesMut {
-                subscribers,
-                remote,
-                ..
-            } = face.views_mut();
             let body = DeclareOwnedVariant::CodecZenohDeclToken(decl_token(4, 0, Some("demo/a")));
-            let spaces = subscribers.into_shared().mapping_spaces();
+            // The key is said whole, so no id space is read.
+            let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
             let mut news = TokenNews::default();
-            assert!(remote
-                .into_tokens()
-                .take_token(&body, spaces, false, &mut news));
+            assert!(face.tokens_mut().take_token(&body, &none, false, &mut news));
             Some(face)
         });
         let listed = || {

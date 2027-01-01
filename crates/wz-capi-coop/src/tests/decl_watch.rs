@@ -757,13 +757,20 @@ mod watched {
         });
     }
 
-    /// Limits that keep one declaration of a kind for each peer, or `None` where the build states no
-    /// lower quota than its own or takes no two watches.
-    fn one_row_each() -> Option<wz_session_core::limits::SessionLimits> {
+    /// Limits that keep one declaration of a kind for each peer. Every build of these tests takes the
+    /// quota a session states, and two watches: one that did not would have nothing of them to run,
+    /// and says so here.
+    fn one_row_each() -> wz_session_core::limits::SessionLimits {
         use wz_session_core::limit_binding::Quota;
+        const _: () = assert!(
+            wz_session_core::caps::MAX_DECL_WATCHES > 1,
+            "two watches stand at once"
+        );
         let mut limits = wz_session_core::limits::SessionLimits::defaults();
-        let two = wz_session_core::caps::MAX_DECL_WATCHES > 1;
-        (two && limits.select_max_remote_decls(Quota::at_most(1)).is_ok()).then_some(limits)
+        limits
+            .select_max_remote_decls(Quota::at_most(1))
+            .expect("a session states a lower quota than its build's");
+        limits
     }
 
     /// A declaration the session keeps no row of is told as the loss of one to each watch it would
@@ -774,9 +781,7 @@ mod watched {
     /// room, behind what came after.
     #[test]
     fn a_declaration_no_row_was_kept_of_is_told_as_a_loss() {
-        let Some(limits) = one_row_each() else {
-            return;
-        };
+        let limits = one_row_each();
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
@@ -814,9 +819,7 @@ mod watched {
     /// Turned red by a catch-up that ends as whole over rows that are not (`missed_by`).
     #[test]
     fn a_watch_declared_late_is_told_the_rows_miss_some() {
-        let Some(limits) = one_row_each() else {
-            return;
-        };
+        let limits = one_row_each();
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);

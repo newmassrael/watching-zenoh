@@ -2825,7 +2825,11 @@ fn the_tokens_lost_on_each_of_many_keys_are_told() {
                 says(&members[1], key);
             }
             turns.for_ms(5);
-            assert_eq!(of_each(), vec![vec![]; keys.len()], "CONTROL: {case}");
+            assert_eq!(
+                of_each(),
+                vec![Vec::<bool>::new(); keys.len()],
+                "CONTROL: {case}"
+            );
             network.unheard.lock().unwrap().clear();
             if answer_lost {
                 // Till the session asked, so its JOIN is heard and what the ask brings is not.
@@ -3747,9 +3751,9 @@ fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
 
 /// The replies the maker of one says come after it.
 #[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
-struct Next<'a> {
-    answers: Vec<wz_session_core::query_sink::AnswerParts<'a>>,
-    went: std::cell::Cell<usize>,
+pub(super) struct Next<'a> {
+    pub(super) answers: Vec<wz_session_core::query_sink::AnswerParts<'a>>,
+    pub(super) went: std::cell::Cell<usize>,
 }
 
 #[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]

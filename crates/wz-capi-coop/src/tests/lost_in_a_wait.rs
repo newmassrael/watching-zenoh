@@ -980,7 +980,7 @@ fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order(
 /// with what it holds unwritten and counts none of it (`LinkTx::count_unwritten`), by a wait that
 /// ends on a link that is gone and counts nothing (`Session::count_lost_waiting`), by one that
 /// counts again what the link it asked counted (`SendWait::met`), or by a send gate that counts
-/// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_at`).
+/// nothing of a put its caller is told of (`SessionLinkActions::dispatch_network_message_of`).
 #[cfg(feature = "session-counts")]
 #[test]
 fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {

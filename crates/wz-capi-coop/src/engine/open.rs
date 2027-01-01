@@ -200,10 +200,7 @@ pub(in crate::engine) fn session_rooms<L: CoopLinks>(
             }
         })?;
     #[cfg(wz_behind_waiters)]
-    rooms
-        .get_mut()
-        .hang_bell()
-        .map_err(|_| OpenError::HeapRefused)?;
+    rooms.get_mut().hang_bell()?;
     Ok(rooms)
 }
 

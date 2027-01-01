@@ -746,12 +746,14 @@ fn call_door(root: &str, files: &[(String, String)]) -> Door {
         .iter()
         .zip(&names)
         .map(|((_, text), name)| WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: name.as_ptr(),
             text: text.as_ptr(),
             text_len: text.len(),
         })
         .collect();
     let pair = WzDissectProtoBinding {
+        struct_size: core::mem::size_of::<WzDissectProtoBinding>(),
         key_pattern: key.as_ptr(),
         root_message: root.as_ptr(),
     };
@@ -2969,6 +2971,7 @@ fn encode_with_the_door(
         .iter()
         .zip(&names)
         .map(|((_, text), name)| WzDissectProtoFile {
+            struct_size: core::mem::size_of::<WzDissectProtoFile>(),
             name: name.as_ptr(),
             text: text.as_ptr(),
             text_len: text.len(),
@@ -4039,6 +4042,7 @@ fn describe_with_the_door(root: &str, text: &str) -> Json5Value {
     let root = CString::new(root).expect("no NUL");
     let name = CString::new("a.proto").expect("no NUL");
     let entry = WzDissectProtoFile {
+        struct_size: core::mem::size_of::<WzDissectProtoFile>(),
         name: name.as_ptr(),
         text: text.as_ptr(),
         text_len: text.len(),

@@ -15,6 +15,7 @@
 
 use core::net::{IpAddr, SocketAddr};
 
+#[cfg(feature = "host-multicast")]
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::group_transport::GroupInterface;
 
@@ -109,11 +110,6 @@ impl MulticastSocket for WindowsUdpSocket {
     #[cfg(feature = "host-multicast")]
     fn set_traffic_class(&self, class: u32) -> Result<bool, WindowsNetError> {
         WindowsUdpSocket::set_traffic_class(self, class)
-    }
-
-    fn found_no_room(error: &WindowsNetError) -> bool {
-        matches!(error, WindowsNetError::Send(ws::SOCKET_ERROR, code)
-            if matches!(*code, ws::WSAEWOULDBLOCK | ws::WSAEINTR))
     }
 
     fn wait_writable(&self, timeout_us: u64) -> bool {
