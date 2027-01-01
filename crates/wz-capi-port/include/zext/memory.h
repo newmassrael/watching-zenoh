@@ -1128,6 +1128,21 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * of z_get stays the time of the whole query. Since revision
  * @abi-revision(history-past-its-time).
  *
+ * A VALUE AHEAD OF ITS PUBLISHER'S TOKEN. With detect_late_publishers a live
+ * sample may come before the token that tells of its publisher, where that came
+ * back say, or has just come. While the node it came from may still tell of what
+ * it declared, the sample waits for that node's history, which is asked for at
+ * once and not again as the token comes: about one round trip where the node
+ * keeps no cache, and query_timeout_ms only where it says nothing. A sample
+ * that came over another link waits for none of it. Since revision
+ * @abi-revision(value-ahead-of-its-token). A publisher whose samples are
+ * ordered by time, each stamped by another session than its own, is known by
+ * its link alone. So one that hands on, through a router, values with the time
+ * they came with has no older ones delivered once a later value of that time's
+ * session was: they are counted (zext_advanced_subscriber_get_losses). Its
+ * samples are heard whole where it numbers them (sample_miss_detection), or
+ * is linked to the subscriber's session with no router between.
+ *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live
  * samples that link carries are held until that history is in and handed on
