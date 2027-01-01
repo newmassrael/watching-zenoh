@@ -15,7 +15,10 @@ use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
 use super::super::super::sim::{in_one_order, SetClock, Sim};
-use super::{on_scene, Act, Call, Names, Over, Scene, Told, CALLS};
+use super::{
+    on_scene, Act, Call, CongestionControl, Locality, Names, Over, PublishOptions, Scene, Told,
+    WireKey, CALLS, KEY,
+};
 use crate::engine::ReaderBody;
 use crate::{CoopLinks, Session};
 
@@ -386,4 +389,88 @@ fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close(
         }
         assert!(stood > 0, "CONTROL: a put over {over:?} stood");
     }
+}
+
+/// How long a close of a session over `over` takes in all, in the microseconds of its clock, beside a put of
+/// `congestion` whose thread stands still after `at` of its steps for twice as long as a close may take:
+/// `None` where the put has no such step.
+fn close_beside_a_thread_that_stands(
+    over: Over,
+    congestion: CongestionControl,
+    at: usize,
+) -> Option<u64> {
+    in_one_order(move |sim| on_scene(sim, over, Stood { congestion, at }))
+}
+
+/// All a close waits for, in microseconds.
+const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+
+/// The scene of [`close_beside_a_thread_that_stands`].
+struct Stood {
+    congestion: CongestionControl,
+    at: usize,
+}
+
+impl Act for Stood {
+    type Out = Option<u64>;
+
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> Option<u64> {
+        use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
+
+        let Self { congestion, at } = self;
+        let Scene { engine, .. } = scene;
+        let read = matches!(over, Over::TcpRead).then(|| ReadTask::started(&engine));
+        sim.waits_sleep();
+        let play = || {
+            scope(|threads| {
+                let put = threads.spawn(|| {
+                    stand_back_after(at, 2_000 * CLOSE_US);
+                    let options = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion);
+                    let _ =
+                        engine.publish_on_wire_all(KEY, &WireKey::literal(), b"stands", &options);
+                    stood_back()
+                });
+                // Until the put stands or is done.
+                Parker::new().park_timeout_ns(1);
+                let began = now_ns();
+                SessionDrive::close(&*engine);
+                let took_us = (now_ns() - began) / 1_000;
+                put.join().then_some(took_us)
+            })
+        };
+        match read {
+            Some(read) => scope(|threads| {
+                let played = threads.spawn(play);
+                read.run();
+                played.join()
+            }),
+            None => play(),
+        }
+    }
+}
+
+/// A close ends within its one time wherever a thread stands still inside a put of its session: with a
+/// link's place in its hands, a lock of the session's, or none, and whatever of the session's own waits
+/// for what it holds. Turned red by a wait of the close that reads no time of its own.
+#[test]
+fn a_close_ends_within_its_time_wherever_a_put_stands() {
+    let mut late = Vec::new();
+    for over in FORMS {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let mut stood = 0;
+            for at in 0.. {
+                let Some(took_us) = close_beside_a_thread_that_stands(*over, congestion, at) else {
+                    break;
+                };
+                stood += 1;
+                if took_us > CLOSE_US {
+                    late.push(format!("{over:?} {congestion:?} {at}: {took_us}"));
+                }
+            }
+            assert!(stood > 0, "CONTROL: a put over {over:?} stood");
+        }
+    }
+    assert!(late.is_empty(), "late: {late:#?}");
 }
