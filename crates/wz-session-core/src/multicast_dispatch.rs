@@ -4793,6 +4793,26 @@ mod tests {
     use super::*;
     use crate::sn::RxAdmit;
 
+    /// Two members that began an answer in one step go on in steps of their own, and in others the next
+    /// time, none past those there are. Turned red by a draw that leaves the member or the time out.
+    #[test]
+    fn members_that_answer_at_once_go_on_apart() {
+        const SLOTS: u16 = 4;
+        const TIMES: u16 = 400;
+        let own = |byte| SessionZid::from_array([byte; 16]);
+        let (near, far) = (own(1), own(2));
+        let mut met = 0;
+        let mut drawn = [0_u16; SLOTS as usize];
+        for since in 0..TIMES {
+            let slot = answer_slot(&near, since, SLOTS);
+            drawn[usize::from(slot)] += 1;
+            met += u16::from(slot == answer_slot(&far, since, SLOTS));
+        }
+        assert!(met < TIMES / 2, "{met} of {TIMES} in one step");
+        assert!(drawn.iter().all(|of| *of > TIMES / 10), "{drawn:?}");
+        assert_eq!(answer_slot(&near, 7, 0), 0);
+    }
+
     /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
     pub(super) fn frame_head(reliable: bool, sn: u64) -> crate::peer_row::RxHead {
         crate::peer_row::RxHead {
