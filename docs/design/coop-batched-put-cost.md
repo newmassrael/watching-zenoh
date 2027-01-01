@@ -238,5 +238,7 @@ wait, `stream_link::tests::a_batch_the_owner_read_is_handed_over_with_no_read_of
 and the receive timeout set once), `tests::listen::a_lone_stream_link_is_waited_on_in_its_read_and_a_listener_polls`
 (no wait on the readiness of a lone stream link, a listener's CONTROL) and, for the ping side,
 `tests::congestion::a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking`
-and `tests::a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent`. The probes
-are the measurement.
+and `tests::a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent` (a build whose
+droppable put waits for its turn on the session spins on no holder:
+`tests::a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent`). The probes are the
+measurement.

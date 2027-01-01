@@ -2937,10 +2937,12 @@ mod tests {
             let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
                 GroupStep::opened(&mut dispatcher, &mut wire, None);
             let join = join_of([0x11, 0x22, 0x33, 0x44]);
-            wire.waiting = [(join.clone(), at(7447)), (join.clone(), at(7448))].into();
+            // Another node opens at the address the first had.
+            let other = join_of([0x55, 0x66, 0x77, 0x88]);
+            wire.waiting = [(join, at(7447)), (other.clone(), at(7447))].into();
             if goes_on {
                 wire.waiting
-                    .extend([(join.clone(), at(7448)), (join, at(7448))]);
+                    .extend([(other.clone(), at(7447)), (other, at(7447))]);
             }
             let read = run_at(
                 &mut dispatcher,
@@ -3263,11 +3265,49 @@ mod tests {
         assert_eq!(takes(3, &[(0x33, 7449)]), (2, None), "one more is met");
         assert_eq!(takes(4, &[]).0, 3, "at once all the same");
         let due_ms = 4 + JOIN_AGAIN_MS;
-        assert_eq!(takes(5, &[(0x33, 7450)]), (3, Some(due_ms)), "met again");
+        assert_eq!(
+            takes(5, &[(0x44, 7449)]),
+            (3, Some(due_ms)),
+            "opened again there"
+        );
         assert_eq!(takes(due_ms - 1, &[]).0, 3, "too soon for another");
         assert_eq!(takes(due_ms, &[]).0, 4);
         assert_eq!(takes(due_ms + 1, &[]).0, 4);
-        assert_eq!(dispatcher.active_peers(), 4, "CONTROL: every one admitted");
+        assert_eq!(dispatcher.active_peers(), 3, "CONTROL: one took an address");
+    }
+
+    /// A node that opens its socket again is met at another port under the id it had, and heard
+    /// nothing sent before: the step behind the one that met it says the session's JOIN, however
+    /// lately the session answered it. The CONTROL is the session's opening JOIN. Turned red by a
+    /// node known by its id held back at a port no member stood at
+    /// (`MulticastDispatcher::meet_join_seated`).
+    #[test]
+    fn a_node_that_opens_its_socket_again_is_answered_by_the_next_step_each_time() {
+        /// How far apart its openings lie, in ms: far under the widest interval between the JOINs
+        /// that answer one node opening again at one address.
+        const APART_MS: u64 = 20;
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let mut takes = |now_ms, port: Option<u16>| {
+            if let Some(port) = port {
+                // The port before the last is let go, so the table has room and the last one stands.
+                dispatcher.close_by_src(at(port - 2));
+                wire.inbound.push_back((join_of([0x11; 4]), at(port)));
+            }
+            let mut quiet = |_: IterationEvent<'_, '_>| {};
+            assert!(
+                step_at(&mut dispatcher, &mut wire, &mut step, now_ms, 1, &mut quiet).is_none()
+            );
+            wire.sent.len()
+        };
+        assert_eq!(takes(0, None), 1, "CONTROL: the open's");
+        for nth in 0..12u16 {
+            let now_ms = 1_000 + u64::from(nth) * APART_MS;
+            let before = takes(now_ms, Some(7_447 + nth));
+            assert_eq!(takes(now_ms + 1, None), before + 1, "opening {nth}");
+        }
     }
 
     /// A holder whose sends take a JOIN ahead where `AHEAD`, and that sent one as it says.
@@ -3303,9 +3343,9 @@ mod tests {
         let mut wire = Wire::default();
         let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
             GroupStep::opened(&mut dispatcher, &mut wire, None);
-        let mut takes = |now_ms, met: Option<u16>| {
-            if let Some(port) = met {
-                wire.inbound.push_back((join_of([0x11; 4]), at(port)));
+        let mut takes = |now_ms, met: Option<u8>| {
+            if let Some(id) = met {
+                wire.inbound.push_back((join_of([id; 4]), at(7447)));
             }
             let mut quiet = |_: IterationEvent<'_, '_>| {};
             assert!(
@@ -3313,9 +3353,9 @@ mod tests {
             );
             wire.sent.len()
         };
-        assert_eq!(takes(0, Some(7447)), 1, "CONTROL: the open's");
+        assert_eq!(takes(0, Some(0x11)), 1, "CONTROL: the open's");
         assert_eq!(takes(0, None), 2, "the answer, the same instant");
-        assert_eq!(takes(next_ms, Some(7448)), 3, "CONTROL: the beacon");
+        assert_eq!(takes(next_ms, Some(0x22)), 3, "CONTROL: the beacon");
         assert_eq!(takes(next_ms, None), 4, "one met again as well");
         assert_eq!(takes(next_ms + 1, None), 4);
     }
@@ -3336,9 +3376,9 @@ mod tests {
             let mut wire = Wire::default();
             let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
                 GroupStep::opened(&mut dispatcher, &mut wire, None);
-            let mut takes = |now_ms, met: Option<u16>, beside| {
-                if let Some(port) = met {
-                    wire.inbound.push_back((join_of([0x11; 4]), at(port)));
+            let mut takes = |now_ms, met: Option<u8>, beside| {
+                if let Some(id) = met {
+                    wire.inbound.push_back((join_of([id; 4]), at(7447)));
                 }
                 let outcome = step.step(
                     StepInput {
@@ -3359,9 +3399,9 @@ mod tests {
                 assert!(outcome.is_none());
                 wire.sent.len()
             };
-            takes(0, Some(7447), None);
+            takes(0, Some(0x11), None);
             [
-                takes(1, Some(7448), None),
+                takes(1, Some(0x22), None),
                 takes(2, None, beside),
                 takes(last_ms, None, None),
             ]

@@ -1,9 +1,0 @@
-summary = '''
-A session asks a multicast group for the tokens that stand by a key it declares for that ask alone: it declares the
-key under a number of its own that no list of keys holds, 65535 where that is free, names it by the number and takes
-the number back, in one frame. A member so sees a key declared and taken back that no program of the session
-declared. Before, the ask spelled its key, or named it by a declaration made before it.
-'''
-change = "meaning"
-reason = '''a node whose keys are named by a list it was given stops sending for good on an ask that spells its key or names none, and goes on beside this one; decided under the owner's standing instruction of 2026-12-31.'''
-approved_by = "the owner's delegate, 2027-01-01"

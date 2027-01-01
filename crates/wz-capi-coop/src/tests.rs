@@ -5670,8 +5670,9 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
 
 /// Under the pico profile a droppable publish that finds the session held by a read step waits for
 /// the step, blocked, and is sent once the step lets go: the holder holds no send, so the publish
-/// is no congestion drop, and it does not spin on the session while it waits. The CONTROL is the
-/// time it took: no less than the step held the session.
+/// is no congestion drop, and it does not spin on the session while it waits. Its one wait before a
+/// drop is longer than the step: one that is not is dropped at its end
+/// (`place_turn::searches`). The CONTROL is the time it took: no less than the step held the session.
 // Two threads on one session at once, which a build of one thread does not have.
 #[cfg(all(feature = "push", feature = "threads"))]
 #[test]
@@ -5684,7 +5685,9 @@ fn a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent() {
         HeldDrop::DropAtOnce,
         "the pico profile"
     );
-    let engine = open(&router);
+    let mut stated = config(&router);
+    stated.tx_queue.wait_before_drop_us = 10_000_000;
+    let engine = open_with(stated);
     let spins = engine.takes.spins.load(Ordering::SeqCst);
     let (holds, held) = channel();
     let step = {
@@ -5729,8 +5732,12 @@ fn a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent() {
 /// step's hold above, which the same publish waits for blocked, with no spin.
 // Two threads on one session at once, which a build of one thread does not have. A publish under
 // the session's send lock tries that lock alone, which no read holds, and takes the session as any
-// send does.
-#[cfg(all(feature = "push", feature = "threads", not(wz_send_lock)))]
+// send does; one that waits for its turn on the session spins on none of its holders.
+#[cfg(all(
+    feature = "push",
+    feature = "threads",
+    not(any(wz_send_lock, wz_session_turns))
+))]
 #[test]
 fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
     use wz_session_core::qos::CongestionControl;
@@ -9223,6 +9230,27 @@ mod group_members;
 // A full group's stage, in both forms of the engine's calls.
 #[cfg(feature = "group")]
 mod group_congested;
+
+/// Whether `datagram`, which a session sent its group, begins with a JOIN that left for its own sake or a
+/// value's: one ahead of an ask for what stands is counted as the ask, which takes one along each time
+/// (`GroupTx::behind_a_join`).
+#[cfg(feature = "group")]
+fn is_beacon(datagram: &[u8]) -> bool {
+    use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+
+    let Some((_, len)) = wz_session_core::join_decode::read_join(datagram) else {
+        return false;
+    };
+    let Ok((InboundFrame::Frame { payload, .. }, _)) = parse_inbound_consuming(&datagram[len..])
+    else {
+        return true;
+    };
+    let messages = parse_frame_payload(&payload).expect("a frame the session wrote");
+    let asks = |said: &NetworkMessage| matches!(said, NetworkMessage::Interest(asked) if asked.c());
+    !messages.iter().any(asks)
+}
+
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
 // What the tests beside it hand a group's member and read it say: those a read task steps, and

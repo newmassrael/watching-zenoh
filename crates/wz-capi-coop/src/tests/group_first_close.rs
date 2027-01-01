@@ -402,8 +402,9 @@ fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
         // Each JOIN alone by the value sent before it.
         let at_ms =
             |nth: usize| EVERY_MS * by_value.partition_point(|sent| *sent <= start + nth) as u64;
-        let joined = begun.iter().enumerate();
-        let joined = joined.filter(|(_, kind)| **kind == T_MID_JOIN);
+        let sent = network.datagrams.lock().unwrap()[start..].to_vec();
+        let joined = sent.iter().enumerate();
+        let joined = joined.filter(|(_, (_, datagram))| super::is_beacon(datagram));
         let joined: Vec<u64> = joined.map(|(nth, _)| at_ms(nth)).collect();
         let due = |(at, due): (&u64, &u64)| at.abs_diff(*due) <= 2 * EVERY_MS;
         assert!(

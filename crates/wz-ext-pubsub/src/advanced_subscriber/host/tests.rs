@@ -1003,7 +1003,8 @@ impl wz_capi_port::SessionApi for Script {
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         assert!(node != &ZID[..], "a publisher of this session");
         assert_eq!(since, self.links_moved(), "as they were at the declare");
-        self.telling.load(Ordering::SeqCst)
+        // A router never says that it told all, so nothing is waited for on its word.
+        node != [ROUTER] && self.telling.load(Ordering::SeqCst)
     }
 
     fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
@@ -5795,6 +5796,239 @@ fn a_first_sample_asks_nothing_where_no_token_can_be_on_its_way() {
         script.callback(0)(&first.record());
         assert_eq!(script.get_count(), 1, "the startup get alone");
         assert_eq!(*delivered.lock().unwrap(), [15]);
+    }
+}
+
+/// The node of a router, which the script's session reaches some publishers through.
+const ROUTER: u8 = 0x09;
+
+/// What a publisher that came back, or was never heard of, names its samples by, and the link they come
+/// over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamedBy {
+    /// A number of its own.
+    Number,
+    /// The time its own session stamped, over that session's own link or through another node.
+    Time { direct: bool },
+    /// The time another session stamped, over the link of the publisher's own.
+    AnothersTime,
+}
+
+impl NamedBy {
+    /// Each of them this build tells apart.
+    fn each() -> impl Iterator<Item = Self> {
+        let of = [
+            Self::Number,
+            Self::Time { direct: true },
+            Self::Time { direct: false },
+            Self::AnothersTime,
+        ];
+        let states = wz_session_core::sink::SampleRef::STATES_LINK_PEER;
+        (of.into_iter()).filter(move |by| states || matches!(by, Self::Number))
+    }
+
+    /// The token of the publisher.
+    fn token(self) -> String {
+        let of = if self == Self::Number { "7" } else { "uhlc" };
+        format!("demo/data/@adv/pub/{}/{of}/_", publisher_hex())
+    }
+
+    /// Its `v`th sample, live.
+    fn live(self, v: u8) -> Sample {
+        match self {
+            Self::Number => sample(u32::from(v), v),
+            Self::Time { .. } => stamped_live(v),
+            Self::AnothersTime => {
+                let mut sample = stamped_live(v);
+                sample.timestamp = TimestampHint::new(u64::from(v) << 32, &[0x05]);
+                sample
+            }
+        }
+    }
+
+    /// The same one, as its cache answers.
+    fn kept(self, v: u8) -> InboundReply {
+        let mut kept = match self {
+            Self::Number => return reply(u32::from(v), v),
+            _ => stamped(v),
+        };
+        if let (Self::AnothersTime, InboundReplyBody::Put { timestamp, .. }) =
+            (self, &mut kept.body)
+        {
+            *timestamp = TimestampHint::new(u64::from(v) << 32, &[0x05]);
+        }
+        kept
+    }
+
+    /// Hand `v` to `script`'s first subscription as it comes live.
+    fn puts(self, script: &Arc<Script>, v: u8) {
+        let over = match self {
+            Self::Time { direct: false } => [ROUTER],
+            _ => [0x02],
+        };
+        let sample = self.live(v);
+        let record = (sample.record()).stating_link_peer(SessionZid::new(&over).ok());
+        script.callback(0)(&record);
+    }
+}
+
+/// Tell `script`'s first subscription that the token `keyexpr` is of `kind`.
+fn token_told(script: &Arc<Script>, kind: LivelinessSampleKind, keyexpr: &str) {
+    script.token_callback(0)(LivelinessSample {
+        kind,
+        keyexpr,
+        token_id: 1,
+    });
+}
+
+/// A subscriber of late publishers that recovers no hole, its startup get over.
+fn detecting(script: &Arc<Script>) -> Recorded {
+    script.tells_room.store(true, Ordering::SeqCst);
+    let history = HistoryConfig::new().detect_late_publishers();
+    let recorded = recording(
+        script,
+        AdvancedSubscriberOptions::new().with_history(history),
+    );
+    script.answer_leg(0, 0);
+    recorded
+}
+
+/// A value of a publisher that comes back, ahead of its token, has the publisher's cache asked as the
+/// token would, and waits for what it put while it was away: whatever names its samples, and through
+/// whatever it is reached. The token that follows joins that get, and what comes after goes on at once.
+/// Turned red by a value that goes on past the older ones, which are then late.
+#[test]
+fn a_value_of_a_publisher_that_came_back_waits_for_its_history_ahead_of_its_token() {
+    for by in NamedBy::each() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = detecting(&script);
+        token_told(&script, LivelinessSampleKind::Put, &by.token());
+        assert_eq!(script.get_count(), 2, "CONTROL: {by:?} is asked");
+        script.reply(1, 0, &by.kept(1));
+        script.answer_leg(1, 0);
+        by.puts(&script, 2);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "CONTROL: {by:?}");
+        token_told(&script, LivelinessSampleKind::Delete, &by.token());
+        script.telling.store(true, Ordering::SeqCst);
+        by.puts(&script, 5);
+        assert_eq!(script.get_count(), 3, "{by:?}: {:?}", keys_asked(&script));
+        let node = format!("demo/data/@adv/*/{}/", publisher_hex());
+        assert!(keys_asked(&script)[2].starts_with(&node), "{by:?}");
+        token_told(&script, LivelinessSampleKind::Put, &by.token());
+        assert_eq!(script.get_count(), 3, "{by:?}: asked once");
+        by.puts(&script, 6);
+        for v in 3..=5 {
+            script.reply(2, 0, &by.kept(v));
+        }
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "{by:?}: held");
+        script.answer_leg(2, 0);
+        by.puts(&script, 7);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7], "{by:?}");
+        assert!(misses.lock().unwrap().is_empty(), "{by:?}");
+        assert_eq!(script.get_count(), 3, "{by:?}: nothing more");
+    }
+}
+
+/// The first value of a publisher nothing was heard of, while its node still tells what it declares, waits
+/// for its history whatever names its samples. One reached through a router is told of by that ahead of
+/// what it puts. Turned red by one that goes on for want of a number.
+#[test]
+fn a_first_value_waits_for_its_history_whatever_names_it() {
+    for by in NamedBy::each().filter(|by| *by != NamedBy::Time { direct: false }) {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = detecting(&script);
+        script.telling.store(true, Ordering::SeqCst);
+        by.puts(&script, 3);
+        assert_eq!(script.get_count(), 2, "{by:?}");
+        token_told(&script, LivelinessSampleKind::Put, &by.token());
+        assert_eq!(script.get_count(), 2, "{by:?}: asked once");
+        for v in 1..=3 {
+            script.reply(1, 0, &by.kept(v));
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "{by:?}: held");
+        script.answer_leg(1, 0);
+        by.puts(&script, 4);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4], "{by:?}");
+        assert!(misses.lock().unwrap().is_empty(), "{by:?}");
+        assert_eq!(script.get_count(), 2, "{by:?}: nothing more");
+    }
+}
+
+/// The first value over the link of a node nothing was heard of, which is still telling what it declares,
+/// waits for that node's history though the session that stamped it is known by another's: its token may
+/// come behind it. The CONTROLS go on at once: over a link that told all, and one of the node again once
+/// its history is over. Turned red by a value that stops only where its own source is new.
+#[test]
+fn a_value_stamped_by_a_session_already_heard_waits_for_the_node_it_came_from() {
+    let by = NamedBy::AnothersTime;
+    if !NamedBy::each().any(|of| of == by) {
+        return;
+    }
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = detecting(&script);
+    let puts = |v: u8, over: u8, untold: bool| {
+        let sample = by.live(v);
+        let record = (sample.record()).stating_link_peer(SessionZid::new(&[over]).ok());
+        let record = if untold {
+            record.stating_link_untold()
+        } else {
+            record
+        };
+        script.callback(0)(&record);
+    };
+    puts(1, 0x05, false);
+    script.telling.store(true, Ordering::SeqCst);
+    puts(2, 0x03, false);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2], "CONTROL: a told link");
+    assert_eq!(script.get_count(), 1, "CONTROL: a told link");
+    puts(4, 0x02, true);
+    assert_eq!(script.get_count(), 2);
+    token_told(&script, LivelinessSampleKind::Put, &by.token());
+    assert_eq!(script.get_count(), 2, "asked once");
+    script.reply(1, 0, &by.kept(3));
+    assert_eq!(*delivered.lock().unwrap(), [1, 2], "held");
+    script.answer_leg(1, 0);
+    puts(5, 0x02, true);
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
+    assert!(misses.lock().unwrap().is_empty());
+    assert_eq!(script.get_count(), 2, "nothing more");
+}
+
+/// The values of a node that forwards what others stamped and never says that it told all go on at once,
+/// with no history asked, where the engine has nothing to come of it. Turned red by a wait for the word alone.
+#[test]
+fn a_node_with_nothing_to_tell_is_waited_for_by_no_value() {
+    let by = NamedBy::AnothersTime;
+    if !NamedBy::each().any(|of| of == by) {
+        return;
+    }
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = detecting(&script);
+    for v in 1..=3 {
+        let sample = by.live(v);
+        let record = (sample.record()).stating_link_peer(SessionZid::new(&[0x02]).ok());
+        script.callback(0)(&record.stating_link_untold());
+        assert_eq!(delivered.lock().unwrap().last(), Some(&v));
+    }
+    assert_eq!(script.get_count(), 1, "no history asked");
+}
+
+/// A value asks nothing and goes on at once where a node that told all it declares took a token back: it
+/// is another publisher's of that node, which its clock names alike. Turned red by a get for it.
+#[test]
+fn a_value_beside_a_publisher_that_went_goes_on_at_once() {
+    for by in NamedBy::each()
+        .filter(|by| matches!(by, NamedBy::Time { direct: true } | NamedBy::AnothersTime))
+    {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = detecting(&script);
+        token_told(&script, LivelinessSampleKind::Put, &by.token());
+        script.answer_leg(1, 0);
+        by.puts(&script, 1);
+        token_told(&script, LivelinessSampleKind::Delete, &by.token());
+        by.puts(&script, 2);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "{by:?}");
+        assert_eq!(script.get_count(), 2, "{by:?}");
     }
 }
 

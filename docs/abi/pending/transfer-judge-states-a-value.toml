@@ -1,8 +1,0 @@
-summary = '''
-`zext_transfer_endpoint_judge` takes a value beside the reason, read with `ZEXT_TRANSFER_ABORT_REASON_STATED`
-alone: the message is rejected for that value of the protocol's own. It takes the place of
-`zext_transfer_endpoint_reject`, whose answers and samples it gives for the same value.
-'''
-change = "break"
-reason = '''the owner approved this change on 2026-12-31'''
-approved_by = "the owner, 2026-12-31"

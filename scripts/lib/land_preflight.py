@@ -211,6 +211,7 @@ from git_tree import (  # noqa: E402
 from derived_merge import bx_section, import_closure, landing_actions, landing_writes  # noqa: E402
 from doc_rows import CLOSED as ROW_FILES  # noqa: E402
 from doc_rows import closed_ids, made_findings  # noqa: E402
+from first_error import why_shown  # noqa: E402
 from merge_keeps_parents_gate import (  # noqa: E402
     BX_TOML,
     LandMerges,
@@ -245,9 +246,6 @@ PATHS_SHOWN = 4
 GATE_LINES_SHOWN = 20
 #: How many of them one that could not judge is told by, in a line.
 WHY_SHOWN = 6
-#: A line in which a gate says what fails, and one that says a case passed, whatever the case is named.
-SAYS_FAIL = re.compile(r"\b(?:FAIL|FAILED|ERROR)\b")
-SAYS_PASS = re.compile(r"\s*\[?ok\b|.*: ok$")
 #: How a gate that passes says of a file the item leaves behind that the landing's derive writes it.
 LANDING_WRITES = "the landing writes "
 #: How a gate that passes says what a part of it took, and the seconds from which that is shown.
@@ -832,25 +830,6 @@ def _applied(root: Path, base: str, path: str) -> bool:
     deletes the file it applies. The whole history is read: a merge that takes the file out of the side
     that brought it is otherwise read by its other side alone."""
     return bool(_text(root, "log", "--max-count=1", "--full-history", "--format=%h", base, "--", path).strip())
-
-
-def why_shown(words: str, most: int) -> list[str]:
-    """At most `most` lines of what a gate that ended red printed: all of them where they are no more, else first
-    each line that says what fails with the indented lines under it, each given an even share, and then the last
-    of the others. A gate says other things after its finding, and its last lines alone do not say why it is red."""
-    lines = [line.rstrip() for line in words.splitlines() if line.strip()]
-    if len(lines) <= most:
-        return lines
-    heads = [n for n, line in enumerate(lines) if SAYS_FAIL.search(line) and not SAYS_PASS.match(line)][:most]
-    picked: list[int] = []
-    for head in heads:
-        under = head + 1
-        while under < len(lines) and under not in heads and lines[under][:1].isspace() \
-                and under - head < most // len(heads):
-            under += 1
-        picked += range(head, under)
-    others = [n for n in range(len(lines)) if n not in picked]
-    return [lines[n] for n in picked + others[len(others) - (most - len(picked)):]]
 
 
 def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
@@ -2844,19 +2823,6 @@ def selftest() -> int:
         # Red when a gate past its time refuses the item, is waited for without end, or passes.
         expect("a gate that does not end in its time is unknown",
                got == [] and unknown == ["gate slow did not end in 0 s"], (got, unknown))
-        # Red while a gate's finding is lost behind what it says after it.
-        after = [f"counted anew {n}" for n in range(30)]
-        finding = ["held-counts: FAIL -- two holders", "  - a: 3, main has 2", "  - b: new"]
-        expect("a gate is told first by the lines that say what fails, and then by its last",
-               why_shown("\n".join(["reads 4 files", *finding, *after]), 5) == [*finding, *after[-2:]],
-               why_shown("\n".join(["reads 4 files", *finding, *after]), 5))
-        many = [line for n in range(3) for line in (f"gate {n}: FAIL", *(f"  - {n}.{m}" for m in range(9)))]
-        expect("and each of several findings has a share",
-               why_shown("\n".join(many + after), 6) == [f"{line}" for n in range(3) for line in (f"gate {n}: FAIL", f"  - {n}.0")],
-               why_shown("\n".join(many + after), 6))
-        expect("a case that passes names no finding, and what is short is shown as it was said",
-               (why_shown("\n".join(["  [ok] a FAIL is told", "a FAIL is told: ok", *after]), 2), why_shown("a\nb: FAIL\n", 2))
-               == (after[-2:], ["a", "b: FAIL"]))
         got, said, unknown = gates_say(start, judged, (
             gate("tells", "echo '  ok     a.py --selftest (0.1 s)'; echo one arm", tells=True), gate("quiet", "echo '  ok'")))
         expect("a gate that tells says what it ran where it passes, and another does not",

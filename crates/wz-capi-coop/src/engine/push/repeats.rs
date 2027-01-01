@@ -194,6 +194,9 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// The node at the link's far end, read with the key.
     #[cfg(feature = "link-peer")]
     link_peer: Option<SessionZid>,
+    /// Whether that node was still to end its initial declarations (`SampleRef::link_untold`).
+    #[cfg(feature = "link-peer")]
+    link_untold: bool,
     push: KeptPush,
     /// The row of the one subscriber the key told reaches; none where several hear it, or no one.
     row: Option<NonNull<EntityLatched<Abi>>>,
@@ -219,6 +222,8 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             names: KeptNames::new(),
             #[cfg(feature = "link-peer")]
             link_peer: None,
+            #[cfg(feature = "link-peer")]
+            link_untold: false,
             #[cfg(wz_pushes_apart)]
             heard: None,
             #[cfg(wz_face_joins)]
@@ -606,7 +611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "link-peer")]
         {
-            repeats.link_peer = link_peer_of(&live.0.faces, of.0);
+            (repeats.link_peer, repeats.link_untold) = link_told_of(&live.0, of.0);
         }
         #[cfg(wz_pushes_apart)]
         {
@@ -710,7 +715,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sample = push.sample();
         #[cfg(feature = "link-peer")]
         {
-            sample.link_peer = repeats.link_peer;
+            (sample.link_peer, sample.link_untold) = (repeats.link_peer, repeats.link_untold);
         }
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = match held {
@@ -785,7 +790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut sample = repeats.push.sample();
         #[cfg(feature = "link-peer")]
         {
-            sample.link_peer = repeats.link_peer;
+            (sample.link_peer, sample.link_untold) = (repeats.link_peer, repeats.link_untold);
         }
         let read = repeats.push.reads(left, frame, &mut sample);
         #[cfg(feature = "gossip")]

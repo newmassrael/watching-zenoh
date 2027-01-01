@@ -303,7 +303,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                till that call returned, and no link brought it whose read
  *                could stop before it: it is of a queryable or a token of the
  *                session itself, of a member of a group, or passed on by the
- *                session as a router. A
+ *                session as a router; or a node of a group that the session had
+ *                not heard join sent it, which the session reads nothing of. A
  *                reply a link brings is not lost for want of that room (A
  *                SLOW CLOSURE). A channel of zenoh-pico's says it of its own:
  *                see A CHANNEL OF REPLIES;

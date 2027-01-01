@@ -140,3 +140,38 @@ unsafe impl GlobalAlloc for TestHeap {
         unsafe { System.dealloc(at, layout) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thread that asks for a refusal gets no block, one that asks for a count has each block it
+    /// asks for counted, and a block given is the system's to take back. Read of this allocator
+    /// directly, whether or not the test binary names it. Turned red by a refusal that hands out a
+    /// block, or a count that misses one.
+    #[test]
+    fn a_refusal_hands_out_nothing_and_a_count_sees_each_block() {
+        let layout = Layout::new::<u64>();
+        let ask = || {
+            // SAFETY: a layout of a size that is not zero; a block handed out is given back with it.
+            unsafe {
+                let at = TestHeap.alloc(layout);
+                let given = !at.is_null();
+                if given {
+                    TestHeap.dealloc(at, layout);
+                }
+                given
+            }
+        };
+        assert!(ask(), "CONTROL: given");
+        assert!(!refused(ask), "refused");
+        assert!(ask(), "given again after");
+        assert_eq!(allocations(|| assert!(ask() && ask())), 2);
+        let (second, reached) = refused_at(1, || (ask(), ask()));
+        assert_eq!(
+            (second, reached),
+            ((true, false), true),
+            "the one after one given"
+        );
+    }
+}
