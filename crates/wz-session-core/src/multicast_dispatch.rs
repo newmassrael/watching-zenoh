@@ -4747,7 +4747,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     // One met at an address no member stood at is new there, whatever its id: a
                     // socket opened anew heard no JOIN sent before it. Only one that took another's
                     // address opens again where it was.
-                    self.owes_join.owe(now_ms, left.is_some());
+                    // One let go to make room stood at another address, and says nothing of this one.
+                    self.owes_join.owe(now_ms, mismatch.is_some());
                 }
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
@@ -10457,13 +10458,14 @@ mod tests {
 
     /// A node that opens its socket again and again under one id, each time at a port no member stood
     /// at, as zenoh-pico does some fifty times a second, is answered at once each time, far past
-    /// [`JOIN_SOON_MOST`] openings. The one before stands while it opens, as it does for its lease,
-    /// so each is met under a known id. Turned red by such a node held back as one that opens again
+    /// [`JOIN_SOON_MOST`] openings. Those before stand as it opens, as they do for their leases, up to
+    /// [`ADDRESSES_OF_A_NODE`], past which the one heard least lately makes room, which holds this one
+    /// back no more. Turned red by such a node held back as one that opens again
     /// where it was (`MulticastDispatcher::meet_join_seated`), or by a budget none is given back to
     /// (`JoinDebt::give_back`).
     #[test]
     fn a_node_known_by_its_id_is_answered_at_once_at_each_new_address() {
-        let mut d = running_dispatcher::<4>(60_000);
+        let mut d = running_dispatcher::<{ 2 * ADDRESSES_OF_A_NODE }>(60_000);
         let mut now_ms = 10_000;
         d.note_joined(now_ms, true);
         let at = |nth: u16| SocketAddr::from(([10, 0, 0, 9], 9_000 + nth));
@@ -10473,10 +10475,12 @@ mod tests {
             assert_eq!(met, JoinOutcome::Admitted, "{nth}");
             assert_eq!(d.join_due_ms(), 0, "opening {nth}");
             d.note_joined(now_ms, true);
-            if nth >= 1 {
-                assert!(d.close_by_src(at(nth - 1)), "CONTROL: {nth}");
-            }
         }
+        assert_eq!(
+            d.active_peers(),
+            ADDRESSES_OF_A_NODE,
+            "CONTROL: its addresses"
+        );
     }
 
     /// One node that opens again where it was, again and again, widens the one debt the session
