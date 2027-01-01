@@ -7898,6 +7898,24 @@ impl HoldersWait {
         }
     }
 
+    /// `us` of the close's time are no longer waited in, until [`Self::give_back`]: what comes after the
+    /// waits made meanwhile is left them.
+    #[cfg(wz_close_hands_on)]
+    pub(in crate::engine) fn keep_back(&mut self, us: u64) {
+        if self.given_us != u64::MAX {
+            self.given_us = self.given_us.saturating_sub(us);
+        }
+    }
+
+    /// The `us` that [`Self::keep_back`] kept are waited in from here on, but by a close that gave up
+    /// the session's lock.
+    #[cfg(wz_close_hands_on)]
+    pub(in crate::engine) fn give_back(&mut self, us: u64) {
+        if self.given_us != 0 {
+            self.given_us = self.given_us.saturating_add(us);
+        }
+    }
+
     /// Whether the time of a close that gives up is over, so nothing of it is waited for.
     #[inline]
     pub(in crate::engine) fn is_spent(&self) -> bool {
@@ -20242,6 +20260,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What `take` makes of the places a write on the link of `face` is made under, which it tries: a
+    /// thread found to hold one is waited for in what `by` has left, and its place is left to it then
+    /// ([`Lend::Held`]), as at once where nobody waits.
+    #[cfg(wz_close_hands_on)]
+    fn taken_by<U>(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        mut by: Option<&mut HoldersWait>,
+        mut take: impl FnMut() -> Lend<U>,
+    ) -> Lend<U> {
+        #[cfg(wz_face_joins)]
+        let row = face.kernel_row();
+        #[cfg(not(wz_face_joins))]
+        let row = face;
+        loop {
+            let taken = take();
+            let Some(by) = by.as_deref_mut().filter(|_| matches!(taken, Lend::Held)) else {
+                return taken;
+            };
+            // Either may be held: the one that is not ends its wait at once.
+            if !by.waits
+                || !self.wait_for_a_holder(row, by)
+                || (!core::ptr::eq(row, face) && !self.wait_for_a_holder(face, by))
+            {
+                return taken;
+            }
+        }
+    }
+
     /// One wait of a walk for the holder of the place of `face`, told to wake this thread: `false`,
     /// with no wait made, once the time of `wait` is over. No wait is made either for a place let go
     /// of since it was tried, which has no holder left to tell.
@@ -21963,11 +22010,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place, the one reach of the group's transmit state, waited for with the session's lock not
     /// taken, for a group whose link is open (its first JOIN left, its session not ended): a step of
     /// the batch window (`Self::batch_all`), a JOIN sent now (`Self::send_join_on_groups`) and a
-    /// KeepAlive (`Self::send_keep_alive`), handed the row's place. A row `passes` names is left as it is. How many groups it reached.
+    /// KeepAlive (`Self::send_keep_alive`), handed the row's place. A row `passes` names is left as it
+    /// is, and so is one whose place another thread holds past the time of the close that makes the
+    /// step (`by`). How many groups it reached.
     #[cfg(feature = "group")]
     pub(super) fn on_group_rows(
         &self,
         passes: &dyn Fn(usize) -> bool,
+        #[cfg(wz_close_hands_on)] mut by: Option<&mut HoldersWait>,
         send: &mut dyn FnMut(usize, &GroupTxOf<L, C>),
     ) -> usize {
         if !self.joins_groups {
@@ -21985,7 +22035,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.group_join_waits.fetch_add(1, Ordering::Relaxed);
             let turn = self.place_turn();
             // A row whose place holds no send part is a group no join was seated in yet.
-            let Some(mut place) = row.group_place(turn.key().waiting(Waiter::Program)) else {
+            #[cfg(not(wz_close_hands_on))]
+            let place = row.group_place(turn.key().waiting(Waiter::Program));
+            #[cfg(wz_close_hands_on)]
+            let place = match by.as_deref_mut() {
+                None => row.group_place(turn.key().waiting(Waiter::Program)),
+                by => match self.taken_by(row, by, || row.site.try_hold_send_under(turn.key())) {
+                    Lend::Lent(send) => Some(GroupRowHold::of(send)),
+                    Lend::Held | Lend::Empty => None,
+                },
+            };
+            let Some(mut place) = place else {
                 continue;
             };
             #[cfg(test)]
@@ -24900,23 +24960,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_left_by(&self, face: &DirectFace<L, C, Abi>, by: &mut HoldersWait) {
         #[cfg(wz_close_hands_on)]
         if by.gives_up {
-            loop {
-                match hold_written(face, None) {
-                    Lend::Lent(send) => return Self::write_left_on(send),
-                    Lend::Empty => return,
-                    Lend::Held => {}
-                }
-                #[cfg(wz_face_joins)]
-                let row = face.kernel_row();
-                #[cfg(not(wz_face_joins))]
-                let row = face;
-                // Either may be held: the one that is not ends its wait at once.
-                if !self.wait_for_a_holder(row, by)
-                    || (!core::ptr::eq(row, face) && !self.wait_for_a_holder(face, by))
-                {
-                    return;
-                }
+            if let Lend::Lent(send) = self.taken_by(face, Some(by), || hold_written(face, None)) {
+                Self::write_left_on(send);
             }
+            return;
         }
         let _ = by;
         self.write_left(face);
@@ -31418,13 +31465,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
     /// whether a stack failed that write and which link, the first, still owes once its hold told it.
     /// With no step no window is touched, and the holds write the links' debts alone. A face `passes`
-    /// names is left as it is.
+    /// names is left as it is, and so is one whose place another thread holds past the time of the close
+    /// that makes the step (`by`).
     #[cfg(any(wz_face_places, wz_send_lock))]
     pub(super) fn step_face_windows(
         &self,
         step: Option<BatchStep>,
         steps: &BatchSteps,
         passes: &dyn Fn(usize) -> bool,
+        #[cfg(wz_close_hands_on)] mut by: Option<&mut HoldersWait>,
         #[cfg(wz_window_waits)] mut owes: Option<&mut WindowOwes>,
     ) {
         let told = self.tells_drops();
@@ -31438,7 +31487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-            let stepped = lend_written(face, Waiter::Program, |parts| {
+            let step_window = |parts: &mut DirectParts<L, C, Abi>| {
                 #[cfg(wz_runtime_link_owes)]
                 let mark = face.site.facts().write_mark();
                 let stepped = parts
@@ -31462,9 +31511,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_runtime_link_owes)]
                 face.site.tell_written(mark, parts);
                 stepped
-            });
+            };
+            #[cfg(not(wz_close_hands_on))]
+            let stepped = lend_written(face, Some(Waiter::Program), step_window);
+            #[cfg(wz_close_hands_on)]
+            let stepped = {
+                let mut step_window = step_window;
+                let waits = by.is_none().then_some(Waiter::Program);
+                self.taken_by(face, by.as_deref_mut(), || {
+                    lend_written(face, waits, &mut step_window)
+                })
+            };
             #[cfg(wz_window_waits)]
-            if let (Some(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
+            if let (Lend::Lent(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
                 let facts = face.site.facts();
                 if !owes.owing && facts.owes_write() {
                     owes.owing = true;

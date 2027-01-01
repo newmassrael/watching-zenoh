@@ -63,6 +63,13 @@ pub(in crate::engine) struct LinksWait {
     room_came: bool,
     /// Whether the rest before this look ended as what it named had room.
     room_told: bool,
+    /// The links and groups with no room yet for what a batch window left on them
+    /// ([`Session::end_batching`]).
+    #[cfg(wz_windows_wait)]
+    windows: DroppedOn,
+    /// The link that owes its stack some of it still.
+    #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
+    window_debt: Option<usize>,
 }
 
 /// The most groups one rest names: with more, each rest is a look.
@@ -99,7 +106,33 @@ impl LinksWait {
             groups: 0,
             room_came: true,
             room_told: false,
+            #[cfg(wz_windows_wait)]
+            windows: DroppedOn::none(0),
+            #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
+            window_debt: None,
         }
+    }
+
+    /// Whether a link owes its stack some of what a batch window held.
+    fn owes_window(&self) -> bool {
+        #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
+        let owes = self.window_debt.is_some();
+        #[cfg(not(all(wz_window_waits, any(wz_face_places, wz_send_lock))))]
+        let owes = false;
+        owes
+    }
+
+    /// Whether the link or the group at place `at` is waited for by the end of a batch window.
+    #[cfg(any(feature = "group", wz_window_waits))]
+    fn ends_window_at(&self, at: usize) -> bool {
+        #[cfg(wz_windows_wait)]
+        let keeps = self.windows.contains(at);
+        #[cfg(not(wz_windows_wait))]
+        let keeps = false;
+        #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
+        let keeps = keeps || self.window_debt == Some(at);
+        let _ = at;
+        keeps
     }
 
     /// `groups` wait for the room of their links, which a look at the links says nothing of.
@@ -132,6 +165,93 @@ impl LinksWait {
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// Close the program's batch window ahead of the session's end, within `given_us`, what is left of
+    /// the close's time: what it holds was answered as sent, and waits for its links' room as a stop's
+    /// does and no longer (`Session::window_wait_us`), while the read task still makes that room. What is
+    /// left of the time then.
+    ///
+    /// Made where the window is closed and a stop that waited for no room left some of it held; a session
+    /// with none waits for no send's place here.
+    ///
+    /// Each pass takes the places and the session as every step of the close does, in what `by` has left. A
+    /// window on a link another thread has past that is left to it, as the rest of the close is, and what
+    /// it held leaves ahead of that link's Close or is counted as the link goes.
+    // Out of line: what a step of the windows notes would lie under all the close does after it.
+    #[inline(never)]
+    pub(in crate::engine) fn end_batching(&self, given_us: u64, by: &mut HoldersWait) -> u64 {
+        if self.batching.load(Ordering::SeqCst) == 0 {
+            return given_us;
+        }
+        // Counted from ahead of the first pass, which may wait for a place.
+        let began_us = self.read_out_clock_us();
+        let stop_us = self.lock_by(by).map(|held| Self::window_wait_us(&held.0));
+        let within_us = stop_us.unwrap_or(0).min(given_us);
+        let mut wait = LinksWait::begun_at(began_us, within_us);
+        // A thread that waits for no room has none come by waiting here.
+        #[cfg(wz_windows_wait)]
+        let waits = !self.waits_for_no_room();
+        #[cfg(not(wz_windows_wait))]
+        let waits = true;
+        let mut step = Some(BatchStep::Stop);
+        let _ = self.word_window(BatchStep::Stop);
+        loop {
+            let left_us = wait.left_us(self.read_out_clock_us());
+            let steps = BatchSteps::within(within_us);
+            #[cfg(wz_windows_wait)]
+            steps.spent_us.set(match left_us {
+                _ if !waits => self.wait_before_drop_us,
+                0 => u64::MAX,
+                left_us => within_us.saturating_sub(left_us),
+            });
+            let owes = self.window_pass(
+                step,
+                &steps,
+                #[cfg(wz_windows_wait)]
+                None,
+                #[cfg(wz_close_hands_on)]
+                Some(by),
+            );
+            #[cfg(wz_windows_wait)]
+            {
+                wait.windows = steps.found.get();
+                step = steps.keeps().then_some(BatchStep::Flush);
+            }
+            #[cfg(not(wz_windows_wait))]
+            {
+                step = None;
+            }
+            #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
+            {
+                let owes = owes.filter(|owes| owes.owing && !owes.failed);
+                wait.window_debt = owes.map(|owes| owes.at);
+            }
+            #[cfg(not(all(wz_window_waits, any(wz_face_places, wz_send_lock))))]
+            let _ = owes;
+            if left_us == 0 || !waits || by.is_spent() || !(step.is_some() || wait.owes_window()) {
+                break;
+            }
+            // Those whose every message may be dropped are given up sooner.
+            #[cfg(wz_windows_wait)]
+            let left_us = match steps.drops.get().is_empty() {
+                true => left_us,
+                false => {
+                    let spent_us = within_us.saturating_sub(left_us);
+                    left_us.min(self.wait_before_drop_us.saturating_sub(spent_us))
+                }
+            };
+            // Room that came and was of no use is there at the next ask too.
+            if core::mem::take(&mut wait.room_told) {
+                let us = left_us.min(LOOK_US);
+                super::super::sleep_idle(us);
+                wait.rested(us, false);
+            } else {
+                self.rest_for_room(&mut wait, left_us, by);
+            }
+        }
+        let left_us = wait.left_us(self.read_out_clock_us());
+        given_us.saturating_sub(within_us.saturating_sub(left_us))
+    }
+
     /// Send each link and group what the session's next steps would have sent for the calls made
     /// before its close, ahead of the Close (the module's head), waiting for room where a link's comes
     /// without the program, wherever the close is made, as the drain after it does
@@ -421,7 +541,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         if !core.0.engine.released {
-            for (at, _) in self.owed_rows() {
+            for (at, face) in self.direct.slots().enumerate() {
+                if !(wait.ends_window_at(at) || face.is_some_and(Self::face_is_owed)) {
+                    continue;
+                }
                 #[cfg(wz_window_waits)]
                 {
                     use wz_runtime_coop::faces::RoomOwed;
@@ -445,10 +568,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "group")]
             for group in crate::engine::groups_of(&core.0.faces).joins() {
-                if !group.waits_for_room() {
+                let at = group.at();
+                if !(group.waits_for_room() || wait.ends_window_at(at)) {
                     continue;
                 }
-                let at = group.at();
                 let on = self.rooms.room_of(at);
                 let on = on.filter(|&on| self.rooms.parks_for_room(on));
                 #[cfg(wz_waits_beside)]

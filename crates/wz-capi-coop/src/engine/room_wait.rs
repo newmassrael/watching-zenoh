@@ -192,7 +192,7 @@ pub(super) struct SendWait {
     /// When the message's own time ends, on the session's clock: a get's deadline
     /// ([`Self::ends_by`]), `u64::MAX` for a message that has none, and zero once it ended the wait
     /// ([`Self::is_over`]).
-    #[cfg(wz_windows_wait)]
+    #[cfg(wz_request_waits)]
     until_us: core::cell::Cell<u64>,
     /// The one wait of a message that may be dropped, which a wait it made before this one began.
     #[cfg(any(
@@ -656,7 +656,7 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable: core::cell::Cell::new(droppable),
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             until_us: core::cell::Cell::new(u64::MAX),
             #[cfg(any(
                 all(feature = "push", wz_send_waits),
@@ -1171,7 +1171,7 @@ impl SendWait {
     /// the links' room: the message is of no use after it, as a get's request is after the get's
     /// deadline. The links did not fail it, so none of them is made to pay for it: the last pass
     /// asks each for room once more, and leaves the message unsent where there is none.
-    #[cfg(wz_windows_wait)]
+    #[cfg(wz_request_waits)]
     pub(super) fn ends_by(&self, until_us: u64) {
         self.until_us.set(until_us);
     }
@@ -1183,11 +1183,11 @@ impl SendWait {
         any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
     ))]
     pub(super) fn is_over(&self) -> bool {
-        #[cfg(wz_windows_wait)]
+        #[cfg(wz_request_waits)]
         {
             self.until_us.get() == 0
         }
-        #[cfg(not(wz_windows_wait))]
+        #[cfg(not(wz_request_waits))]
         false
     }
 
@@ -2066,7 +2066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.lost_in_wait(wait, None);
                 return PassesEnded::Done;
             };
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             let left_us = left_us.min(self.own_left_us(wait));
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
@@ -2143,11 +2143,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let apart = false;
             // The message's own time ended first: no link's wait did, so none is asked as one whose
             // wait is spent.
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             let over = !spent && !apart && self.own_left_us(wait) == 0;
-            #[cfg(not(wz_windows_wait))]
+            #[cfg(not(wz_request_waits))]
             let over = false;
-            #[cfg(wz_windows_wait)]
+            #[cfg(wz_request_waits)]
             if over {
                 wait.ends_by(0);
             }
@@ -2197,11 +2197,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long the message of `wait` may wait by its own time ([`SendWait::ends_by`]), `u64::MAX` for one
     /// that has none, whose clock is not read.
-    #[cfg(wz_windows_wait)]
+    #[cfg(wz_request_waits)]
     fn own_left_us(&self, wait: &SendWait) -> u64 {
         match wait.until_us.get() {
             u64::MAX => u64::MAX,
-            until_us => until_us.saturating_sub(self.read_out_clock_us()),
+            until_us => until_us.saturating_sub(self.due.now_us()),
         }
     }
 
