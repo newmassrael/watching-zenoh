@@ -2416,7 +2416,7 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
 /// are the JOIN, and a node that holds no token, whose first value waits for nothing and goes right
 /// behind it. Turned red by a group whose sends are let go before its tokens were said
 /// (`GroupTx::join_at_once`), by tokens said at the pace (`GroupNotes::tell_tokens_first`), or by a put
-/// that waits for the session's reader to say them (`Session::group_leg`). Run under each seed of
+/// that waits for the session's reader to say them (`Session::tell_first`). Run under each seed of
 /// `SEEDS`.
 #[cfg(all(
     feature = "multicast-beside-unicast",
@@ -2724,11 +2724,83 @@ fn a_get_made_as_a_group_returns_says_the_tokens_its_node_holds_first() {
     });
 }
 
+/// How many messages `session` counts lost.
+#[cfg(all(
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "link-facts",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+fn lost_by(session: &WorldMember) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
+}
+
+/// A value the program puts as its node's group comes back, in a session its own steps drive, waits for
+/// none of them: it says the tokens that node holds itself and goes behind them where the socket takes them,
+/// and is refused where it does not, counted lost once. The CONTROL is the answer of each. Turned red by a
+/// put refused before the tokens are said (`Session::groups_told_first`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_group_tokens_first,
+    wz_owes_answers
+))]
+#[test]
+fn a_value_its_program_puts_as_a_group_returns_goes_behind_the_tokens_its_node_holds() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    each_seed(|seed| {
+        for room in [true, false] {
+            let case = format!("room {room}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let keys = ["demo/alive/1", "demo/alive/2"];
+            let (sessions, sent) = back_with_its_tokens_owed(&turns, &network, keys, |_, _| {});
+            let node = &sessions[1];
+            node.driven_by_program();
+            if room {
+                has_room_again(&network);
+            }
+            #[cfg(feature = "link-facts")]
+            let lost = lost_by(node);
+            let options = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            let key = WireKey::literal();
+            let answer = node.publish_on_wire_all("demo/value", &key, &[1], &options);
+            let mut said = said_since(&network, sent);
+            said.retain(|said| said != "join");
+            if room {
+                assert_eq!(answer, Ok(0), "CONTROL: a group took it, {case}");
+                assert_eq!(said, ["demo/alive/1", "demo/alive/2", "value"], "{case}");
+            } else {
+                assert_eq!(answer, Err(FanoutError::HeldConduit), "CONTROL: {case}");
+                assert_eq!(said, [""; 0], "{case}");
+            }
+            #[cfg(feature = "link-facts")]
+            assert_eq!(lost_by(node) - lost, u64::from(!room), "{case}");
+            for session in sessions {
+                SessionDrive::close(&*session);
+            }
+        }
+    });
+}
+
 /// A value a subscriber's callback puts as its node's group comes back waits for no room, so it says the
 /// tokens that node holds itself and goes behind them where the socket takes them, and is given up where
-/// it does not. One laid down ahead of it, whose caller was told it went, leaves behind the tokens in both.
+/// it does not, counted lost once. One laid down ahead of it, whose caller was told it went, leaves behind the tokens in both.
 /// The CONTROL is the callback that runs. Turned red by a put that waits for none and leaves the tokens to
-/// the group's step (`Session::group_leg`), and by one laid down that is dropped with it
+/// the group's step (`Session::groups_until_room`), and by one laid down that is dropped with it
 /// (`GroupTx::send_laid`). Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "multicast-beside-unicast",
@@ -2798,6 +2870,8 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
                 });
                 assert!(laid.is_some(), "{case}");
             }
+            #[cfg(feature = "link-facts")]
+            let lost = lost_by(&sessions[1]);
             put(&sessions[0], TELLS, 0);
             turns.turn();
             turns.turn();
@@ -2816,6 +2890,8 @@ fn a_value_a_callback_puts_as_a_group_returns_goes_behind_the_tokens_its_node_ho
             let expected = [(0, lays), (1, room)].into_iter().filter(|(_, goes)| *goes);
             let expected: Vec<u8> = expected.map(|(value, _)| value).collect();
             assert_eq!(*heard.lock().unwrap(), expected, "{said:?}: {case}");
+            #[cfg(feature = "link-facts")]
+            assert_eq!(lost_by(&sessions[1]) - lost, u64::from(!room), "{case}");
             for session in sessions {
                 SessionDrive::close(&*session);
             }
