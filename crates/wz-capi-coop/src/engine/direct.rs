@@ -16442,7 +16442,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hand_over_close();
                 return self.unless_kept(read);
             }
-            if let Some(seat) = self.sit_to_read(most_us, me) {
+            if let Some(seat) = self.sit_to_read(me) {
                 return self.unless_kept(self.read_seated(seat, most_us, at));
             }
         }
@@ -16820,9 +16820,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A read that leads a pass of the rows (`leader_seat`): it sits in the reader's seat for at
-    /// most `most_us` microseconds, a follower while another read leads, and one that does not sit
-    /// reads nothing. Seated, it leads the pass (`Self::lead`): one wait over the faces no other
+    /// A read that leads a pass of the rows (`leader_seat`): it sits in the reader's seat, a follower
+    /// while another read leads, its wait for the seat and the pass's own together at most `most_us`
+    /// microseconds, and one that does not sit reads nothing. Seated, it leads the pass (`Self::lead`): one wait over the faces no other
     /// read steps now, the faces the pass owes a turn claimed, the groups turned and the session's
     /// own entry served. It stands up, so the next read leads the next pass while this one turns
     /// the faces it claimed (`Self::step_lent`) and hands out what they read, then gives their rows
@@ -16856,19 +16856,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut left = SeatCalls::default();
         loop {
             let led = {
+                let me = super::seat::this_thread();
+                // What the pass waits at most: the read's time, less what its wait for the seat took.
+                let mut wait_us = most_us;
                 // A read made while something stands (`Self::read_while`) waits for no seat.
                 #[cfg(feature = "send-wait")]
-                let sit_us = if still.is_some() { 0 } else { most_us };
+                let seat = if still.is_some() {
+                    self.sit_to_read(me)
+                } else {
+                    self.sit_to_read_within(&mut wait_us, me)
+                };
                 #[cfg(not(feature = "send-wait"))]
-                let sit_us = most_us;
-                let Some(mut seat) = self.sit_to_read(sit_us, super::seat::this_thread()) else {
+                let seat = self.sit_to_read_within(&mut wait_us, me);
+                let Some(mut seat) = seat else {
                     return Err(self.reads_nothing());
                 };
                 if self.run_over(task) {
                     return Err(self.reads_nothing());
                 }
                 #[cfg(feature = "send-wait")]
-                let most_us = Self::waits_while(most_us, still);
+                let wait_us = Self::waits_while(wait_us, still);
                 let opened = self.open_at_step();
                 // A read that waits may have waited for the seat, and may be on a pass past its first.
                 #[cfg(any(feature = "listen", feature = "group"))]
@@ -16880,7 +16887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(test)]
                 let _inside = ReaderInside::enter(&self.takes);
                 let lead = Lead {
-                    most_us,
+                    most_us: wait_us,
                     #[cfg(any(feature = "listen", feature = "group"))]
                     task: task.is_some(),
                 };
@@ -19144,7 +19151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return took;
         }
         // The rows' slots are the sitter's; the seat is free unless a read runs below this one.
-        let Some(_seat) = self.sit_to_read(0, super::seat::this_thread()) else {
+        let Some(_seat) = self.sit_to_read(super::seat::this_thread()) else {
             return took;
         };
         let datagrams = self
@@ -23870,7 +23877,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_us: u64,
         mut each: impl FnMut(LinkWait),
     ) -> Result<u32, SessionClosed> {
-        let Some(mut seat) = self.sit_to_read(0, super::seat::this_thread()) else {
+        let Some(mut seat) = self.sit_to_read(super::seat::this_thread()) else {
             return took_nothing(Err(self.reads_nothing())).map(|_| driven_look_ms(most_us));
         };
         let own: &mut ReaderOwn = &mut seat;
