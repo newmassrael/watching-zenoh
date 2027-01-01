@@ -257,7 +257,9 @@ answers. What a cell of it records is a property a program leans on instead of t
 stands between two readings of the system's own, a sleep lasts at least what it was asked, a random
 number varies, a fill reaches the bytes it was given and none past them, a block that grew keeps what
 it held, a mutex locked twice by a non-recursive lock is a refusal on both), so two such records are
-held equal like any others. A sleep of the greatest durations ends in no run and is an exemption.
+held equal like any others. The number of an entity's id is such an answer too: wz counts the entities
+of a session whose id a config states from a place its opening draws, and zenoh-pico from one, so a cell
+reads that the entity has a number, and the session it is of whole. A sleep of the greatest durations ends in no run and is an exemption.
 
 The code a refusal of the system is answered with is no property of the machine's: wz answers one on
 every host (`crates/wz-capi-pico/src/os/answers.rs`), where zenoh-pico's backends each have their
