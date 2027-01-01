@@ -11485,13 +11485,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
     }
 
     #[cfg(feature = "query")]
-    fn tag_beside(
-        faces: &FaceTable<Self>,
-        at: usize,
-        sender: u64,
-        after: Option<u64>,
-    ) -> Option<u64> {
-        group_at(faces, at)?.tag_beside(sender, after)
+    fn node_tag(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<u64> {
+        group_at(faces, at)?.node_tag(sender)
     }
 }
 
@@ -28869,13 +28864,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let rows = tables_mut(&mut core.app);
                             // Refused of a get cancelled, or past its deadline, since its first hold, which
                             // the settle below tells.
-                            let members = group.iter().flat_map(|group| group.members());
-                            let owed = rows.owe_members(
-                                get,
-                                at,
-                                finals,
-                                members.filter_map(|(row, _)| group::member_tag(row)),
-                            );
+                            let nodes = group.iter().flat_map(|group| group.nodes());
+                            let owed = rows.owe_members(get, at, finals, nodes);
                             if !owed {
                                 // A group the get's row has no count for: asked nothing, told why when no
                                 // other leg goes out.
@@ -35048,6 +35038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let every_one_asked =
                     since.is_none_or(|since| core.engine.get_room.nodes_came() == since);
                 let tag = group::member_tag(row).filter(|_| every_one_asked);
+                let tag = tag.and_then(|tag| group.node_tag(tag));
                 heard = Some(tag.map_or(FaceHeard::InPart, |tag| {
                     tables_mut(&mut core.app).heard_of_face(owner, group.at(), tag)
                 }));

@@ -1661,8 +1661,7 @@ fn ask_tokens_again<
     };
     let mut cursor = 0;
     while let Some(get) = super::tables(&session.app).next_asked_again(at, &mut cursor) {
-        let mut tags = (group.members()).filter_map(|(row, _)| super::group::member_tag(row));
-        let apart = tags.all(|tag| get.owed().member_owes(at, tag).is_some());
+        let apart = (group.nodes()).all(|node| get.owed().member_owes(at, node).is_some());
         let Some(key) = get.asked_key().filter(|_| apart) else {
             continue;
         };
@@ -2781,6 +2780,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
+    /// The tag of the node that sent the records handed under `sender`, which a get keeps what each node
+    /// of a group owes and lost by; 0 for a link's peer and for one of no tag, which may owe as any of its
+    /// group does.
+    #[cfg(all(feature = "group", feature = "query"))]
+    fn node_of(&self, sender: u64) -> u64 {
+        let group = self.group.as_ref();
+        group
+            .and_then(|group| group.notes.node_tag(sender))
+            .unwrap_or(0)
+    }
+
     /// How the answers to the session's requests name them where the record being handed came from:
     /// as the session drew their ids on a link, and in the session's own names on a group, whose
     /// members hear the answers to each other's too (`RequestNames`).
@@ -2977,16 +2987,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let named = self.sender();
+        #[cfg(feature = "group")]
+        let node = self.node_of(sender);
+        #[cfg(not(feature = "group"))]
+        let node = sender;
         self.under_hold(|core| {
             #[cfg(wz_group_senders)]
             let member = named.as_ref().map(|zid| zid.as_slice_apart());
             #[cfg(not(wz_group_senders))]
             let member = None;
-            #[cfg(all(feature = "group", feature = "query"))]
-            let alone = core.faces.tag_beside(at, sender, None).is_none();
-            #[cfg(not(all(feature = "group", feature = "query")))]
-            let alone = true;
-            tables_mut(&mut core.app).miss_replies(at, member, sender, alone);
+            tables_mut(&mut core.app).miss_replies(at, member, node);
         });
     }
 
@@ -3115,30 +3125,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
             held.0.engine.node_came();
         }
-        // Under the hold the group's table changed under: whoever is met in the row of a member that
-        // left is met past it, and a get asked from here on asks who stands.
+        // Under the hold the group's table changed under: a get asked from here on asks who stands.
         #[cfg(all(feature = "group", feature = "query"))]
-        if let Some(group) = &self.group {
-            let at = self.records.face.at();
+        if let (Some(group), IterationEvent::MulticastPeerArrived(arrived)) = (&self.group, &event)
+        {
+            let (at, notes) = (self.records.face.at(), &group.notes);
             let tables = tables_mut(&mut held.0.app);
-            match &event {
-                IterationEvent::MulticastPeerArrived(arrived) => {
-                    if let Some((to, from)) = group.notes.beside(arrived.addr) {
-                        let _asks = tables.member_goes_on(at, from, to);
-                        #[cfg(feature = "liveliness-get")]
-                        if _asks {
-                            group.notes.ask_gets_again();
-                        }
-                    }
+            let member = notes.tag_at(arrived.addr);
+            if let Some((member, node)) = member.zip(member.and_then(|tag| notes.node_tag(tag))) {
+                if !notes.stands_beside(member) {
+                    tables.member_met(at, node);
+                } else if tables.member_began_anew(at, node, true) {
+                    #[cfg(feature = "liveliness-get")]
+                    notes.ask_gets_again();
                 }
-                IterationEvent::MulticastPeerLost(lost) => {
-                    if let Some(heir) = group.notes.heir_of(&lost.peer) {
-                        // Met at both since, it was asked again as it was met there.
-                        let _ = tables.member_goes_on(at, lost.sender, heir);
-                    }
-                    tables.member_left(at, lost.sender);
-                }
-                _ => {}
             }
         }
         self.engine
@@ -3465,23 +3465,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn forget_asked_of(&mut self, addr: core::net::SocketAddr) {
         let at = self.records.face.at();
-        let Some((member, may_go_on)) = (self.group.as_ref())
-            .and_then(|group| Some((group, group.notes.tag_at(addr)?)))
-            .map(|(group, member)| (member, group.notes.is_doubted(member)))
-        else {
+        let Some((node, may_go_on)) = self.group.as_ref().and_then(|group| {
+            let member = group.notes.tag_at(addr)?;
+            Some((
+                group.notes.node_tag(member)?,
+                group.notes.is_doubted(member),
+            ))
+        }) else {
             return;
         };
         let mut asks = false;
-        let mut next = Some((member, 0));
-        while let Some((sender, after)) = next {
-            self.under_hold(|core| {
-                asks |= tables_mut(&mut core.app).member_began_anew(at, sender, may_go_on);
-            });
-            let notes = self.group.as_ref().map(|group| &group.notes);
-            next = notes
-                .and_then(|notes| notes.next_beside(member, after))
-                .map(|other| (other, other));
-        }
+        self.under_hold(|core| {
+            asks = tables_mut(&mut core.app).member_began_anew(at, node, may_go_on);
+        });
         #[cfg(feature = "liveliness-get")]
         if let Some(group) = self.group.as_ref().filter(|_| asks) {
             group.notes.ask_gets_again();
@@ -4119,11 +4115,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     if unasked {
                         drop(held);
                     } else {
+                        #[cfg(all(feature = "group", feature = "advanced"))]
+                        let node = self.node_of(record.sender());
                         self.engine.hand_reply(
                             held,
                             face,
                             #[cfg(wz_group_senders)]
                             sender,
+                            #[cfg(all(feature = "group", feature = "advanced"))]
+                            node,
                             #[cfg(feature = "group")]
                             names,
                             #[cfg(wz_leaves_answers)]
