@@ -1,4 +1,0 @@
-[[raise]]
-count = "fact_owner_gate/waiting in repay"
-by = 1
-why = "Supervision.storage is the one storage that took the places of Supervision._slots and Supervision._values, which are gone: the supervisor is lent one block for its rows and its last values, so the same rows wait in repay under one name"
