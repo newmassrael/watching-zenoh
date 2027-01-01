@@ -7,7 +7,9 @@
 use super::pair::{alone, listens, Sender, BOTH_PATHS, LISTENERS};
 use super::*;
 use crate::sim_world::World;
-use crate::snapshot::{wz_capi_c_snapshot_poll, wz_capi_c_snapshot_read, wz_capi_c_snapshot_size};
+use crate::snapshot::{
+    wz_capi_c_snapshot_get_size, wz_capi_c_snapshot_poll, wz_capi_c_snapshot_read,
+};
 
 const ON: &str = "wz/coop/counted";
 
@@ -71,7 +73,7 @@ fn a_snapshot_records_the_messages_the_session_received() {
     let client = dials(&world);
     let counted = received(&session);
     assert!(counted > 0);
-    let mut record = vec![0u8; wz_capi_c_snapshot_size()];
+    let mut record = vec![0u8; wz_capi_c_snapshot_get_size()];
     let mut length = 0usize;
     // SAFETY: the session is live, the record writable for its length, and the length a local.
     unsafe {

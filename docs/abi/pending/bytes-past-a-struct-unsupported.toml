@@ -1,0 +1,9 @@
+summary = '''
+A byte set past this library's struct is `ZEXT_ERR_UNSUPPORTED` at three more places, which passed over
+it: an element of the array of `zext_open`, `zext_open_from` and `zext_close`, the counts of
+`zext_object_pool_storage_size`, `zext_object_pool_reserve` and `zext_object_pool_place`, and the options
+of `zext_replay_publisher_serve`. A longer struct with zeros past this library's is taken.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

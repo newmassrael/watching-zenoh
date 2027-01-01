@@ -19,6 +19,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <zenoh-pico.h>
@@ -51,7 +52,7 @@ static int failures = 0;
 static struct {
     z_owned_mutex_t lock;
     zext_owned_transport_t transport;
-    zext_transport_storage_t storage; /* where the transport lies */
+    void *storage;            /* where the transport lies, freed by its drop */
     int report;               /* report the dial connected from the task */
     int opens;
     int open_kind;
@@ -111,6 +112,7 @@ static void on_drained(void *context, zext_link_t link) {
 
 static void on_drop(void *context) {
     (void)context;
+    free(seen.storage);
     lock();
     seen.drops++;
     unlock();
@@ -157,7 +159,10 @@ static int dial(int report, unsigned long *took_ms) {
     calls.close = on_close;
     calls.drained = on_drained;
     calls.drop = on_drop;
-    CHECK(zext_transport_new(&seen.transport, &seen.storage, &calls) == Z_OK, "zext_transport_new");
+    size_t len = 0;
+    CHECK(zext_transport_storage_size(&len) == Z_OK, "zext_transport_storage_size");
+    seen.storage = malloc(len);
+    CHECK(zext_transport_new_in(&seen.transport, seen.storage, len, &calls) == Z_OK, "zext_transport_new_in");
 
     z_owned_config_t config;
     z_config_default(&config);

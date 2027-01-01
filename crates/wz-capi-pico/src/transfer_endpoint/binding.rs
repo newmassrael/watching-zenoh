@@ -47,7 +47,7 @@ use super::port::{
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
-    write_refusal, z_owned_string_t, zid_of, Binding, SizedIn, State,
+    write_refusal, z_owned_string_t, zid_of, Binding, State,
 };
 use crate::option_defaults::{defaults, Defaults};
 
@@ -58,36 +58,29 @@ use crate::option_defaults::{defaults, Defaults};
 pub struct zext_transfer_binding_options_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The clock of the endpoint's times, held while it is bound; null for the host's monotonic
     /// clock from the bind.
     pub time_base: TimeBaseLoan,
-    /// Zero: the pointer takes 8 bytes on every target.
-    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_transfer_binding_options_t, time_base) == 8);
-    assert!(size_of::<zext_transfer_binding_options_t>() == 16);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_transfer_binding_options_t, time_base) == WORD);
+    assert!(size_of::<zext_transfer_binding_options_t>() == 2 * WORD);
 };
 
 impl Default for zext_transfer_binding_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             time_base: core::ptr::null(),
-            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl SizedIn for zext_transfer_binding_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_binding_options_t);
 
 /// The defaults [`super::zext_transfer_binding_options_default`] writes.
 pub(super) const BINDING_DEFAULTS: Defaults = defaults!(sized zext_transfer_binding_options_t);
@@ -394,20 +387,12 @@ pub(super) unsafe fn bind(
                 Ok(options) => options,
                 Err(code) => {
                     if code == INVALID {
-                        tell_refusal(refusal, c"struct_size is short of the options");
+                        tell_refusal(refusal, c"struct_size is short of the base");
                     }
                     return code;
                 }
             }
         };
-        if options
-            .reserved_size
-            .iter()
-            .chain(&options.reserved_tail)
-            .any(|byte| *byte != 0)
-        {
-            return UNSUPPORTED;
-        }
         let facts = match facts(session) {
             Ok(facts) => facts,
             Err(code) => return code,

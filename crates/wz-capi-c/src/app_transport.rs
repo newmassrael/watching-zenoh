@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_capi_c_transport_*` and `wz_capi_c_config_transport`: a transport the program supplies. A
+//! `wz_capi_c_transport_*` and `wz_capi_c_config_set_transport`: a transport the program supplies. A
 //! program with a network stack of its own gives the session that stack in place of the system's
 //! sockets: a `send` the session calls with bytes, and calls the program makes when bytes arrive
 //! or a link changes state.
@@ -17,15 +17,15 @@
 //!
 //! # Who owns the transport
 //!
-//! The program makes the transport (`wz_capi_c_transport_new`) and holds it, and the calls it
+//! The program makes the transport (`wz_capi_c_transport_new_in`) and holds it, and the calls it
 //! makes name it. Not the config: a config that dials makes `z_open` wait for the handshake, whose
 //! bytes the program hands in through `wz_capi_c_transport_received` from its own thread WHILE
 //! `z_open` runs, so the program needs the object before the session exists and apart from the
-//! config, which `z_open` consumes. `wz_capi_c_config_transport` gives a config a reference to
+//! config, which `z_open` consumes. `wz_capi_c_config_set_transport` gives a config a reference to
 //! it; the session opened from that config holds one for as long as it has a link; the program's
 //! own goes when it drops it. The program's `drop(context)` runs once, when the last of them goes.
-//! The transport lies in storage the program gives (`wz_capi_c_transport_storage_t`), which is
-//! the program's again once that drop ran.
+//! The transport lies in storage the program gives, which is the program's again once the last of
+//! them went.
 //!
 //! # Handles
 //!
@@ -37,21 +37,20 @@
 use std::ffi::{c_char, c_void, CStr};
 
 use wz_capi_coop::program_port::{self, PortCalls};
+use wz_capi_port::lent::Lent;
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
-use wz_session_core::app_transport::{
-    AppTransport, TransportHold, TransportStorage, TRANSPORT_STORAGE_BYTES,
-};
+use wz_session_core::app_transport::{AppTransport, TransportHold};
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::config_state;
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, told_into};
 use crate::result::{
     ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_LINK_CLOSED, WZ_CAPI_C_E_LINK_FULL,
     WZ_CAPI_C_E_LINK_KIND, WZ_CAPI_C_E_LINK_NOT_OPEN, WZ_CAPI_C_E_LINK_UNKNOWN,
     WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
 };
-use crate::sized::{read_in, SizedIn};
+use crate::sized_in::{none_set, read_in};
 
 /// A link of a transport the program supplies. 0 never names one.
 pub type wz_capi_c_link_t = u64;
@@ -81,12 +80,11 @@ pub const WZ_CAPI_C_LINK_CLOSED: wz_capi_c_link_result_t = program_port::LINK_CL
 /// The open or the send failed.
 pub const WZ_CAPI_C_LINK_FAILED: wz_capi_c_link_result_t = program_port::LINK_FAILED;
 
-/// What the program tells the session of a link.
+/// What the program tells the session of a link that stands; its end is
+/// `wz_capi_c_transport_closed`'s.
 pub type wz_capi_c_link_event_t = u8;
 /// The link the session asked to open is up.
 pub const WZ_CAPI_C_LINK_EVENT_CONNECTED: wz_capi_c_link_event_t = program_port::EVENT_CONNECTED;
-/// The link is gone, or its open failed.
-pub const WZ_CAPI_C_LINK_EVENT_CLOSED: wz_capi_c_link_event_t = program_port::EVENT_CLOSED;
 /// A link whose send would block takes bytes again.
 pub const WZ_CAPI_C_LINK_EVENT_WRITABLE: wz_capi_c_link_event_t = program_port::EVENT_WRITABLE;
 
@@ -115,12 +113,11 @@ pub const WZ_CAPI_C_DATAGRAM_FACT_INTERFACE: wz_capi_c_datagram_facts_t =
     DatagramFacts::INTERFACE.bits();
 
 /// The calls the program supplies. `open`, `send` and `close` are required; `drained` and `drop`
-/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized`): a call
-/// added later lies past the base, and a program's table that ends before it has it as NULL.
-/// `datagram_facts`, past the base, is what the program hands with every group datagram
-/// (`WZ_CAPI_C_DATAGRAM_FACT_*`), 0 in a table that ends before it. `reserved` holds the bytes a
-/// 64-bit target would leave as padding after it, so every byte of the table is a member: zero, and
-/// a table that sets it is refused.
+/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized_in`).
+/// `datagram_facts` is what the program hands with every group datagram
+/// (`WZ_CAPI_C_DATAGRAM_FACT_*`), 0 for nothing beside its source. `reserved` holds the bytes a
+/// 64-bit target would leave as padding after it, none on a 32-bit one, so every byte of the table is
+/// a member: zero, and a table that sets it is refused.
 #[repr(C)]
 pub struct wz_capi_c_transport_t {
     pub struct_size: usize,
@@ -131,20 +128,16 @@ pub struct wz_capi_c_transport_t {
     pub drained: Option<wz_capi_c_transport_drained_fn>,
     pub drop: Option<wz_capi_c_transport_drop_fn>,
     pub datagram_facts: wz_capi_c_datagram_facts_t,
-    pub reserved: u32,
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-unsafe impl SizedIn for wz_capi_c_transport_t {
-    /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
-    const BASE: usize = core::mem::offset_of!(wz_capi_c_transport_t, drained);
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_transport_t, reserved: [reserved]);
 
 /// What the program hands with one datagram (`wz_capi_c_transport_received_meta`): the locator it
 /// came from, the address it was sent to and the interface it arrived on, each NUL-terminated or
-/// NULL. `struct_size` is the program's `sizeof` of the struct: `destination` and `iface` lie past
-/// the base and read as NULL in a struct that ends before them.
+/// NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized_in`).
 #[repr(C)]
 pub struct wz_capi_c_datagram_meta_t {
     pub struct_size: usize,
@@ -155,50 +148,47 @@ pub struct wz_capi_c_datagram_meta_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
 // string).
-unsafe impl SizedIn for wz_capi_c_datagram_meta_t {
-    /// The struct up to `source`, which a group's datagram requires.
-    const BASE: usize = core::mem::offset_of!(wz_capi_c_datagram_meta_t, destination);
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_datagram_meta_t);
 
 /// The kind of a link's cause (`WZ_CAPI_C_LINK_CAUSE_*`), the numbers of the one table every engine
 /// reads a socket's failure through (`wz_session_core::link::LinkCauseKind`).
-pub type wz_capi_c_link_cause_kind_t = u8;
+pub type wz_capi_c_cause_kind_t = u8;
 /// No cause told.
-pub const WZ_CAPI_C_LINK_CAUSE_UNSTATED: wz_capi_c_link_cause_kind_t = 0;
+pub const WZ_CAPI_C_LINK_CAUSE_UNSTATED: wz_capi_c_cause_kind_t = 0;
 /// The far end refused the connection.
-pub const WZ_CAPI_C_LINK_CAUSE_REFUSED: wz_capi_c_link_cause_kind_t = 1;
+pub const WZ_CAPI_C_LINK_CAUSE_REFUSED: wz_capi_c_cause_kind_t = 1;
 /// The connection was reset or aborted.
-pub const WZ_CAPI_C_LINK_CAUSE_RESET: wz_capi_c_link_cause_kind_t = 2;
+pub const WZ_CAPI_C_LINK_CAUSE_RESET: wz_capi_c_cause_kind_t = 2;
 /// The link timed out.
-pub const WZ_CAPI_C_LINK_CAUSE_TIMEOUT: wz_capi_c_link_cause_kind_t = 3;
+pub const WZ_CAPI_C_LINK_CAUSE_TIMEOUT: wz_capi_c_cause_kind_t = 3;
 /// The network or the host was not reachable.
-pub const WZ_CAPI_C_LINK_CAUSE_UNREACHABLE: wz_capi_c_link_cause_kind_t = 4;
+pub const WZ_CAPI_C_LINK_CAUSE_UNREACHABLE: wz_capi_c_cause_kind_t = 4;
 /// The peer ended the link in order.
-pub const WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER: wz_capi_c_link_cause_kind_t = 5;
+pub const WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER: wz_capi_c_cause_kind_t = 5;
 /// The host name stands for no address, or the build has no resolver.
-pub const WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND: wz_capi_c_link_cause_kind_t = 11;
+pub const WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND: wz_capi_c_cause_kind_t = 11;
 /// The secure channel was not agreed: a certificate, a name or a key one side did not take. Or it
 /// failed on a link that stood, its peer's certificate running out among such ends.
-pub const WZ_CAPI_C_LINK_CAUSE_SECURE: wz_capi_c_link_cause_kind_t = 12;
+pub const WZ_CAPI_C_LINK_CAUSE_SECURE: wz_capi_c_cause_kind_t = 12;
 /// The host gave no socket, port or memory for the link, or another socket holds its port, or the
 /// link of a group joined did not open.
-pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_link_cause_kind_t = 17;
+pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_cause_kind_t = 17;
 /// Another failure; its number says which.
-pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;
+pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_cause_kind_t = 255;
 
-/// Why a link went, as the program states it of a link it ends (`wz_capi_c_transport_failed`),
-/// sized by the program (`crate::sized`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
+/// Why a link went, as the program states it of a link it ends (`wz_capi_c_transport_closed`),
+/// sized by the program (`crate::sized_in`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct wz_capi_c_link_cause_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// A `WZ_CAPI_C_LINK_CAUSE_*` kind.
-    pub kind: wz_capi_c_link_cause_kind_t,
-    /// Zero.
-    pub reserved: [u8; 3],
     /// The stack's own number (`errno`, a Winsock code, the program's own); 0 for none.
     pub native: i32,
+    /// A `WZ_CAPI_C_LINK_CAUSE_*` kind.
+    pub kind: wz_capi_c_cause_kind_t,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 impl wz_capi_c_link_cause_t {
@@ -210,16 +200,7 @@ impl wz_capi_c_link_cause_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are an unstated cause.
-unsafe impl SizedIn for wz_capi_c_link_cause_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
-
-/// The bytes of a transport's storage, which the program gives `wz_capi_c_transport_new`.
-pub const WZ_CAPI_C_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;
-
-/// Where a transport lies: the program's, which it keeps where it is and uses for nothing else
-/// until the transport's `drop(context)` ran; from that call on it is the program's again.
-pub type wz_capi_c_transport_storage_t = TransportStorage;
+crate::sized_in::sized_in!(unsafe wz_capi_c_link_cause_t, reserved: [reserved]);
 
 /// An owned transport: the handle in its one word, null for the gravestone. wz-own, so there is
 /// no upstream size to pad to.
@@ -297,29 +278,43 @@ pub(crate) unsafe fn transport_of<'a>(
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live hold this crate made in `wz_capi_c_transport_new`, which stands while the
+    // SAFETY: a live hold this crate made in `wz_capi_c_transport_new_in`, which stands while the
     // loan is used.
     Some(unsafe { TransportHold::value_of(handle) })
 }
 
+/// The bytes of storage a transport takes, written to `out`: as many wherever the storage starts.
+///
+/// `Z_OK`; `Z_ENULL` for a NULL `out`.
+///
+/// # Safety
+/// `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transport_storage_size(out: *mut usize) -> ZResult {
+    // SAFETY: the caller's.
+    guarded(|| unsafe { told_into(out, TransportHold::LAYOUT) })
+}
+
 /// A transport over the program's calls in `transport`, which is copied no further than its
-/// `struct_size` (`crate::sized`), lying in `storage`. `this_` holds the gravestone on every
-/// error, and `storage` is then untouched.
+/// `struct_size` (`crate::sized_in`), lying in the `len` bytes at `storage`. `this_` holds the
+/// gravestone on every error, and the storage is then untouched.
 ///
 /// `Z_OK`; `Z_ENULL` for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
 /// `close`;
-/// `Z_EINVAL` for a `struct_size` short of `close`, or a `datagram_facts` bit no
-/// `WZ_CAPI_C_DATAGRAM_FACT_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a `reserved` that is not 0, or
+/// `Z_EINVAL` for a `struct_size` short of the base, a `datagram_facts` bit no
+/// `WZ_CAPI_C_DATAGRAM_FACT_*` names, or a `len` short of what `wz_capi_c_transport_storage_size`
+/// says; `WZ_CAPI_C_E_UNSUPPORTED` for a `reserved` that is not 0, or
 /// for a table past this build's with a call set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `storage` is null or a storage of the program's as
-/// `wz_capi_c_transport_storage_t` states; `transport` is null or holds `struct_size` readable
-/// bytes.
+/// `this_` is writable; `storage` is null or writable for `len` bytes, and stays where it is and is
+/// used for nothing else until the last hold of the transport went; `transport` is null or holds
+/// `struct_size` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_new(
+pub unsafe extern "C" fn wz_capi_c_transport_new_in(
     this_: *mut wz_capi_c_owned_transport_t,
-    storage: *mut wz_capi_c_transport_storage_t,
+    storage: *mut c_void,
+    len: usize,
     transport: *const wz_capi_c_transport_t,
 ) -> ZResult {
     guarded(|| {
@@ -339,11 +334,16 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
         let (Some(open), Some(send), Some(close)) = (calls.open, calls.send, calls.close) else {
             return Z_ENULL;
         };
-        // A later library may give the member a meaning; this one has none to give it.
-        if calls.reserved != 0 {
-            return WZ_CAPI_C_E_UNSUPPORTED;
+        // A later library may give the bytes a meaning; this one has none to give them.
+        if let Err(code) = none_set(&calls.reserved) {
+            return code;
         }
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
+            return Z_EINVAL;
+        };
+        // Judged before the calls are taken, whose drop is the program's.
+        // SAFETY: the caller's contract on `storage` and `len`.
+        let Some(at) = (unsafe { Lent::lay_in(storage, len, TransportHold::LAYOUT) }) else {
             return Z_EINVAL;
         };
         let calls =
@@ -351,10 +351,10 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
         // The links of a session the application drives are called for on its drive thread, which
         // the transport names by the calling thread's word.
         let made = program_port::transport(calls, facts, Some(wz_capi_coop::calling_thread));
-        // SAFETY: the caller's contract: the storage is the program's to give.
+        // SAFETY: the caller's contract: the place lies in the storage, the program's to give.
         unsafe {
             *this_ = wz_capi_c_owned_transport_t {
-                handle: TransportHold::place(storage, made).into_raw(),
+                handle: TransportHold::place_at(at, made).into_raw(),
             }
         };
         Z_OK
@@ -370,7 +370,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
 /// # Safety
 /// `config` is null or a loaned config; `transport` is null or a loan of a live transport.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_transport(
+pub unsafe extern "C" fn wz_capi_c_config_set_transport(
     config: *mut z_loaned_config_t,
     transport: *const wz_capi_c_loaned_transport_t,
 ) -> ZResult {
@@ -419,67 +419,29 @@ unsafe fn text_of<'a>(text: *const c_char) -> Result<Option<&'a str>, core::str:
     unsafe { CStr::from_ptr(text) }.to_str().map(Some)
 }
 
-/// The program hands in `len` bytes that arrived on `link`; `source` is the locator a datagram
-/// came from, NUL-terminated, or NULL. The bytes are copied before this returns.
+/// The program hands in `len` bytes that arrived on `link`, and in `meta` (read no further than its
+/// `struct_size`) what it knows of the datagram they are: the locator it came from, the address it
+/// was sent to and the interface it arrived on. NULL states none of them, as a stream has none. The
+/// bytes are copied before this returns. On a group link a datagram with a destination goes to every
+/// open group link of the transport that keeps it, on the interface it arrived on where both name
+/// one, whichever group link it is handed on; one that no open group link keeps is dropped and the
+/// call answers `Z_OK`. On any other link the destination and interface are not read.
 ///
-/// `Z_OK`; `Z_ENULL` for a NULL transport, or NULL data with a length; `Z_EINVAL` for a source
-/// that is not UTF-8, or for more than the link could ever hold at once (more bytes than its bound,
-/// a datagram past 65,535 bytes, a locator past 254); `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the
-/// transport does not hold; `WZ_CAPI_C_E_LINK_NOT_OPEN` before the link is up;
-/// `WZ_CAPI_C_E_LINK_CLOSED` once it is closing or closed and still held; `WZ_CAPI_C_E_LINK_KIND`
-/// for a listener; `WZ_CAPI_C_E_LINK_FULL` for a queue that cannot take them now.
-///
-/// # Safety
-/// `transport` is null or a loan of a live transport; `data` is null or `len` readable bytes;
-/// `source` is null or a C string.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_received(
-    transport: *const wz_capi_c_loaned_transport_t,
-    link: wz_capi_c_link_t,
-    data: *const u8,
-    len: usize,
-    source: *const c_char,
-) -> ZResult {
-    guarded(|| {
-        // SAFETY: the caller's contract.
-        let Some(transport) = (unsafe { transport_of(transport) }) else {
-            return Z_ENULL;
-        };
-        // SAFETY: as above.
-        let bytes = match unsafe { bytes_of(data, len) } {
-            Ok(bytes) => bytes,
-            Err(code) => return code,
-        };
-        // SAFETY: as above.
-        let Ok(source) = (unsafe { text_of(source) }) else {
-            return Z_EINVAL;
-        };
-        match transport.received(link, bytes, source) {
-            Ok(()) => Z_OK,
-            Err(refusal) => refusal_code(refusal),
-        }
-    })
-}
-
-/// `wz_capi_c_transport_received` with what the program hands with the datagram in `meta` (read
-/// no further than its `struct_size`): the locator it came from, the address it was sent to and the
-/// interface it arrived on. On a group link a datagram with a destination goes to every open group
-/// link of the transport that keeps it, on the interface it arrived on where both name one,
-/// whichever group link it is handed on; one that no open group link keeps is dropped and the call
-/// answers `Z_OK`. On any other link the destination and interface are not read.
-///
-/// `Z_OK`; `Z_ENULL` for a NULL transport or meta, NULL data with a length, or a group datagram
-/// with no source; `Z_EINVAL` for a `struct_size` short of `source`, a string that is not UTF-8,
-/// a group datagram without a fact the transport's `datagram_facts` states, or more than a link
-/// could ever hold at once; `WZ_CAPI_C_E_UNSUPPORTED` for a longer struct with a byte set past this
-/// build's; and the codes of `wz_capi_c_transport_received` for the link it is handed on, or, with
-/// a destination, for a link that keeps it.
+/// `Z_OK`; `Z_ENULL` for a NULL transport, NULL data with a length, or a group datagram with no
+/// source; `Z_EINVAL` for a `struct_size` short of `source`, a string that is not UTF-8, a group
+/// datagram without a fact the transport's `datagram_facts` states, or more than a link could ever
+/// hold at once (more bytes than its bound, a datagram past 65,535 bytes, a locator past 254);
+/// `WZ_CAPI_C_E_UNSUPPORTED` for a longer struct with a byte set past this build's;
+/// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_NOT_OPEN`
+/// before the link is up; `WZ_CAPI_C_E_LINK_CLOSED` once it is closing or closed and still held;
+/// `WZ_CAPI_C_E_LINK_KIND` for a listener; `WZ_CAPI_C_E_LINK_FULL` when a link that keeps the bytes
+/// cannot take them now, nothing taken by any.
 ///
 /// # Safety
 /// `transport` is null or a loan of a live transport; `data` is null or `len` readable bytes;
 /// `meta` is null or holds `struct_size` readable bytes, each string of it null or a C string.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_received_meta(
+pub unsafe extern "C" fn wz_capi_c_transport_received(
     transport: *const wz_capi_c_loaned_transport_t,
     link: wz_capi_c_link_t,
     data: *const u8,
@@ -492,35 +454,48 @@ pub unsafe extern "C" fn wz_capi_c_transport_received_meta(
             return Z_ENULL;
         };
         // SAFETY: as above.
-        let meta = match unsafe { read_in(meta) } {
-            Ok(meta) => meta,
-            Err(code) => return code,
-        };
-        // SAFETY: as above.
         let bytes = match unsafe { bytes_of(data, len) } {
             Ok(bytes) => bytes,
             Err(code) => return code,
         };
-        // SAFETY: as above.
-        let texts = unsafe {
-            (
-                text_of(meta.source),
-                text_of(meta.destination),
-                text_of(meta.iface),
-            )
-        };
-        let (Ok(source), Ok(destination), Ok(interface)) = texts else {
-            return Z_EINVAL;
-        };
-        let meta = DatagramMeta {
-            source,
-            destination,
-            interface,
+        let meta = if meta.is_null() {
+            DatagramMeta::default()
+        } else {
+            // SAFETY: as above.
+            match unsafe { meta_of(meta) } {
+                Ok(meta) => meta,
+                Err(code) => return code,
+            }
         };
         match transport.received_meta(link, bytes, meta) {
             Ok(()) => Z_OK,
             Err(refusal) => refusal_code(refusal),
         }
+    })
+}
+
+/// What the struct at `meta` states of a datagram; else the code of what it cannot be read for.
+///
+/// # Safety
+/// `meta` holds `struct_size` readable bytes, each string of it null or a C string, alive for `'a`.
+unsafe fn meta_of<'a>(meta: *const wz_capi_c_datagram_meta_t) -> Result<DatagramMeta<'a>, ZResult> {
+    // SAFETY: the caller's contract.
+    let meta = unsafe { read_in(meta) }?;
+    // SAFETY: as above.
+    let texts = unsafe {
+        (
+            text_of(meta.source),
+            text_of(meta.destination),
+            text_of(meta.iface),
+        )
+    };
+    let (Ok(source), Ok(destination), Ok(interface)) = texts else {
+        return Err(Z_EINVAL);
+    };
+    Ok(DatagramMeta {
+        source,
+        destination,
+        interface,
     })
 }
 
@@ -553,12 +528,12 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
     })
 }
 
-/// The program says `link` failed, and why: `cause` (no further than its `struct_size`), which
-/// the session tells of the link's end. The link is closed, as `wz_capi_c_transport_event` with
-/// `WZ_CAPI_C_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
+/// The program says `link` is gone, or its open failed, and why: `cause` (read no further than its
+/// `struct_size`), which the session tells of the link's end; NULL for a link its peer closed. The
+/// bytes the session has not read are still read first.
 ///
-/// `Z_OK`; `Z_ENULL` for a NULL transport or cause; `Z_EINVAL` for a `struct_size` short of the
-/// struct or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
+/// `Z_OK`; `Z_ENULL` for a NULL transport; `Z_EINVAL` for a `struct_size` short of the
+/// base or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
 /// reserved byte set, and for a longer struct with a byte set past this build's;
 /// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_CLOSED` for a link already closed and still held, whose cause
 /// is not taken.
@@ -567,7 +542,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
 /// `transport` is null or a loan of a live transport; `cause` is null or holds `struct_size`
 /// readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_failed(
+pub unsafe extern "C" fn wz_capi_c_transport_closed(
     transport: *const wz_capi_c_loaned_transport_t,
     link: wz_capi_c_link_t,
     cause: *const wz_capi_c_link_cause_t,
@@ -577,18 +552,23 @@ pub unsafe extern "C" fn wz_capi_c_transport_failed(
         let Some(transport) = (unsafe { transport_of(transport) }) else {
             return Z_ENULL;
         };
-        // SAFETY: as above.
-        let cause = match unsafe { read_in(cause) } {
-            Ok(cause) => cause,
-            Err(code) => return code,
+        let cause = if cause.is_null() {
+            None
+        } else {
+            // SAFETY: as above.
+            let cause = match unsafe { read_in(cause) } {
+                Ok(cause) => cause,
+                Err(code) => return code,
+            };
+            if cause.reserved != [0; 3] {
+                return WZ_CAPI_C_E_UNSUPPORTED;
+            }
+            let Some(cause) = cause.cause() else {
+                return Z_EINVAL;
+            };
+            Some(cause)
         };
-        if cause.reserved != [0; 3] {
-            return WZ_CAPI_C_E_UNSUPPORTED;
-        }
-        let Some(cause) = cause.cause() else {
-            return Z_EINVAL;
-        };
-        match transport.failed(link, cause) {
+        match transport.closed(link, cause) {
             Ok(()) => Z_OK,
             Err(refusal) => refusal_code(refusal),
         }
@@ -758,6 +738,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told_or, ProgramStorage};
+
     /// A link refused for a session whose every row holds one answers the code of a table that
     /// is full, apart from a link's queue that is. Turned red by a map that reads the two alike.
     #[test]
@@ -805,42 +787,64 @@ mod tests {
             drained: None,
             drop: Some(count_drop),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: Default::default(),
         }
     }
 
     /// Storage of the test's own, which nothing else is given.
-    fn storage() -> *mut wz_capi_c_transport_storage_t {
-        Box::leak(Box::new(wz_capi_c_transport_storage_t::new()))
+    fn storage() -> &'static ProgramStorage {
+        ProgramStorage::leaked(wz_capi_c_transport_storage_size)
     }
 
-    /// The transport lies in the storage the program gives, whose size is the one the header
-    /// states. Turned red by a transport made anywhere but the storage.
+    /// `wz_capi_c_transport_new_in` in all of `storage`.
+    ///
+    /// # Safety
+    /// As the door's.
+    unsafe fn laid(
+        this_: *mut wz_capi_c_owned_transport_t,
+        storage: &ProgramStorage,
+        calls: *const wz_capi_c_transport_t,
+    ) -> ZResult {
+        // SAFETY: the caller's.
+        unsafe { wz_capi_c_transport_new_in(this_, storage.at(), storage.bytes(), calls) }
+    }
+
+    /// A transport is laid in as many bytes as the size call answers wherever they start, whatever
+    /// they hold, and a byte fewer is refused with the slot left the gravestone and nothing of the
+    /// program's called. Turned red by a size that forgets the alignment, by a door that takes the
+    /// storage for aligned, or by one that writes before it judges.
     #[test]
-    fn a_transport_lies_in_the_programs_storage() {
-        assert!(
-            include_str!("../include/wz_capi_c.h").contains(&format!(
-                "#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE {WZ_CAPI_C_TRANSPORT_STORAGE_SIZE}\n"
-            )),
-            "the header states the storage's size"
-        );
+    fn a_transport_lies_in_the_storage_it_was_told_wherever_it_starts() {
         let drops = AtomicUsize::new(0);
-        let storage = storage();
-        // SAFETY: a slot of this frame and a storage of the test's own; dropped once.
-        unsafe {
-            let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
-            assert_eq!(
-                wz_capi_c_transport_new(&mut made, storage, &table(&drops)),
-                Z_OK
-            );
-            let bytes = storage as usize..storage as usize + WZ_CAPI_C_TRANSPORT_STORAGE_SIZE;
-            assert!(
-                bytes.contains(&(made.handle as usize)),
-                "the transport lies in the storage"
-            );
-            wz_capi_c_transport_drop(wz_capi_c_transport_move(&mut made));
-        }
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let (mut made, mut refused) = (0, 0);
+        let lay = |storage: *mut c_void, len: usize| {
+            // SAFETY: `len` bytes at `storage`, the table of this frame, and a live transport
+            // dropped once.
+            unsafe {
+                let mut slot: wz_capi_c_owned_transport_t = core::mem::zeroed();
+                slot.handle = std::ptr::dangling_mut::<c_void>();
+                let code = wz_capi_c_transport_new_in(&mut slot, storage, len, &table(&drops));
+                if code != Z_OK {
+                    assert!(!wz_capi_c_internal_transport_check(&slot));
+                    refused += 1;
+                    return code;
+                }
+                let start = storage as usize;
+                assert!((start..start + len).contains(&(slot.handle as usize)));
+                wz_capi_c_transport_drop(wz_capi_c_transport_move(&mut slot));
+                made += 1;
+                code
+            }
+        };
+        // SAFETY: every transport made is dropped before the call returns.
+        unsafe { lies_in_what_it_was_told_or(wz_capi_c_transport_storage_size, Z_EINVAL, lay) };
+        assert_eq!((made, refused), (16, 16));
+        assert_eq!(drops.load(Ordering::SeqCst), made);
+        // SAFETY: a null count is the case under test.
+        assert_eq!(
+            unsafe { wz_capi_c_transport_storage_size(core::ptr::null_mut()) },
+            Z_ENULL
+        );
     }
 
     /// A transport made, handed to a config and dropped by the program: the program's drop runs
@@ -855,12 +859,12 @@ mod tests {
         // SAFETY: a transport and a config of this frame, each dropped once.
         unsafe {
             let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
-            assert_eq!(wz_capi_c_transport_new(&mut made, storage(), &calls), Z_OK);
+            assert_eq!(laid(&mut made, storage(), &calls), Z_OK);
             assert!(wz_capi_c_internal_transport_check(&made));
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                wz_capi_c_config_transport(
+                wz_capi_c_config_set_transport(
                     z_config_loan_mut(&mut config),
                     wz_capi_c_transport_loan(&made)
                 ),
@@ -881,12 +885,12 @@ mod tests {
     #[test]
     fn the_transport_door_refuses_what_it_cannot_make() {
         let drops = AtomicUsize::new(0);
-        let made = |calls: &wz_capi_c_transport_t| {
-            // SAFETY: a slot of this frame; `calls` is a live table of its `struct_size`.
+        let made = |calls: *const wz_capi_c_transport_t| {
+            // SAFETY: a slot of this frame; `calls` is a table of its `struct_size` bytes.
             unsafe {
                 let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
                 made.handle = std::ptr::dangling_mut::<c_void>();
-                let code = wz_capi_c_transport_new(&mut made, storage(), calls);
+                let code = laid(&mut made, storage(), calls);
                 let gravestone = made.handle.is_null();
                 wz_capi_c_transport_drop(wz_capi_c_transport_move(&mut made));
                 (code, gravestone)
@@ -900,17 +904,19 @@ mod tests {
         // SAFETY: null slots and tables are the cases under test.
         unsafe {
             assert_eq!(
-                wz_capi_c_transport_new(core::ptr::null_mut(), storage(), &table(&drops)),
+                laid(core::ptr::null_mut(), storage(), &table(&drops)),
                 Z_ENULL
             );
             let mut slot: wz_capi_c_owned_transport_t = core::mem::zeroed();
-            assert_eq!(
-                wz_capi_c_transport_new(&mut slot, storage(), core::ptr::null()),
-                Z_ENULL
-            );
+            assert_eq!(laid(&mut slot, storage(), core::ptr::null()), Z_ENULL);
             slot.handle = std::ptr::dangling_mut::<c_void>();
             assert_eq!(
-                wz_capi_c_transport_new(&mut slot, core::ptr::null_mut(), &table(&drops)),
+                wz_capi_c_transport_new_in(
+                    &mut slot,
+                    core::ptr::null_mut(),
+                    storage().bytes(),
+                    &table(&drops)
+                ),
                 Z_ENULL
             );
             assert!(
@@ -934,26 +940,16 @@ mod tests {
         );
         assert_eq!(
             made(&wz_capi_c_transport_t {
-                reserved: 1,
-                ..table(&drops)
-            }),
-            (WZ_CAPI_C_E_UNSUPPORTED, true)
-        );
-        assert_eq!(
-            made(&wz_capi_c_transport_t {
                 datagram_facts: 4,
                 ..table(&drops)
             }),
             (Z_EINVAL, true)
         );
-        let short = core::mem::offset_of!(wz_capi_c_transport_t, drained) - 1;
-        assert_eq!(
-            made(&wz_capi_c_transport_t {
-                struct_size: short,
-                ..table(&drops)
-            }),
-            (Z_EINVAL, true)
-        );
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_transport_t>(&table(&drops), Z_OK, |at| {
+            let (code, gravestone) = made(at);
+            assert_eq!(gravestone, code != Z_OK);
+            code
+        });
     }
 
     /// The calls into a transport refuse a NULL transport, a link it does not hold, an event no
@@ -966,7 +962,7 @@ mod tests {
         // SAFETY: a transport of this frame, dropped once; null is a case each door handles.
         unsafe {
             let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
-            assert_eq!(wz_capi_c_transport_new(&mut made, storage(), &calls), Z_OK);
+            assert_eq!(laid(&mut made, storage(), &calls), Z_OK);
             let loan = wz_capi_c_transport_loan(&made);
             let byte = [7u8];
             assert_eq!(
@@ -987,32 +983,57 @@ mod tests {
                 wz_capi_c_transport_received(loan, 99, core::ptr::null(), 1, core::ptr::null()),
                 Z_ENULL
             );
-            assert_eq!(wz_capi_c_transport_event(loan, 99, 9), Z_EINVAL);
+            let meta = wz_capi_c_datagram_meta_t {
+                struct_size: core::mem::size_of::<wz_capi_c_datagram_meta_t>(),
+                source: c"udp/192.0.2.9:7000".as_ptr(),
+                destination: core::ptr::null(),
+                iface: core::ptr::null(),
+            };
+            crate::sized_in::the_size_rule_holds::<wz_capi_c_datagram_meta_t>(
+                &meta,
+                WZ_CAPI_C_E_LINK_UNKNOWN,
+                |meta| wz_capi_c_transport_received(loan, 99, byte.as_ptr(), 1, meta),
+            );
+            let not_text = [0xFFu8, 0];
+            let unread = wz_capi_c_datagram_meta_t {
+                source: not_text.as_ptr().cast(),
+                ..meta
+            };
             assert_eq!(
-                wz_capi_c_transport_event(loan, 99, WZ_CAPI_C_LINK_EVENT_CLOSED),
+                wz_capi_c_transport_received(loan, 99, byte.as_ptr(), 1, &unread),
+                Z_EINVAL
+            );
+            // 1 named a link's end, which is `wz_capi_c_transport_closed`'s to tell.
+            for unnamed in [1, 9] {
+                assert_eq!(wz_capi_c_transport_event(loan, 99, unnamed), Z_EINVAL);
+            }
+            assert_eq!(
+                wz_capi_c_transport_event(loan, 99, WZ_CAPI_C_LINK_EVENT_CONNECTED),
                 WZ_CAPI_C_E_LINK_UNKNOWN
             );
             let cause = |kind| wz_capi_c_link_cause_t {
                 struct_size: core::mem::size_of::<wz_capi_c_link_cause_t>(),
+                native: 0,
                 kind,
                 reserved: [0; 3],
-                native: 0,
             };
-            assert_eq!(wz_capi_c_transport_failed(loan, 99, &cause(77)), Z_EINVAL);
-            let reserved = wz_capi_c_link_cause_t {
-                reserved: [0, 0, 1],
-                ..cause(WZ_CAPI_C_LINK_CAUSE_RESET)
-            };
-            assert_eq!(
-                wz_capi_c_transport_failed(loan, 99, &reserved),
-                WZ_CAPI_C_E_UNSUPPORTED
+            assert_eq!(wz_capi_c_transport_closed(loan, 99, &cause(77)), Z_EINVAL);
+            crate::sized_in::the_size_rule_holds::<wz_capi_c_link_cause_t>(
+                &cause(WZ_CAPI_C_LINK_CAUSE_RESET),
+                WZ_CAPI_C_E_LINK_UNKNOWN,
+                |cause| wz_capi_c_transport_closed(loan, 99, cause),
             );
             assert_eq!(
-                wz_capi_c_transport_failed(loan, 99, &cause(WZ_CAPI_C_LINK_CAUSE_RESET)),
+                wz_capi_c_transport_closed(loan, 99, &cause(WZ_CAPI_C_LINK_CAUSE_RESET)),
+                WZ_CAPI_C_E_LINK_UNKNOWN
+            );
+            // No cause is a link its peer closed, not a refusal of its own.
+            assert_eq!(
+                wz_capi_c_transport_closed(loan, 99, core::ptr::null()),
                 WZ_CAPI_C_E_LINK_UNKNOWN
             );
             assert_eq!(
-                wz_capi_c_transport_failed(loan, 99, core::ptr::null()),
+                wz_capi_c_transport_closed(core::ptr::null(), 99, core::ptr::null()),
                 Z_ENULL
             );
             let mut link = 5;
@@ -1054,10 +1075,9 @@ mod tests {
         assert_eq!(
             [
                 WZ_CAPI_C_LINK_EVENT_CONNECTED,
-                WZ_CAPI_C_LINK_EVENT_CLOSED,
                 WZ_CAPI_C_LINK_EVENT_WRITABLE
             ],
-            [0, 1, 2]
+            [0, 2]
         );
         assert_eq!(
             [
@@ -1086,19 +1106,24 @@ mod tests {
         }
     }
 
-    /// The table has no byte a C compiler pads on either pointer width, and its base ends after
-    /// `close`. Turned red by a member moved before `close` or a tail left to padding.
+    /// The table has no byte a C compiler pads on either pointer width, and its base is the whole of
+    /// it. Turned red by a member moved, a tail left to padding, or a base short of the struct.
     #[test]
     fn the_transport_table_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         let word = size_of::<usize>();
         assert_eq!(offset_of!(wz_capi_c_transport_t, close), 4 * word);
         assert_eq!(
-            <wz_capi_c_transport_t as SizedIn>::BASE,
-            offset_of!(wz_capi_c_transport_t, drained)
+            crate::struct_bases::wz_capi_c_transport_t,
+            size_of::<wz_capi_c_transport_t>()
         );
         assert_eq!(offset_of!(wz_capi_c_transport_t, datagram_facts), 7 * word);
-        assert_eq!(size_of::<wz_capi_c_transport_t>(), 7 * word + 8);
+        assert_eq!(size_of::<wz_capi_c_transport_t>(), 8 * word);
+        assert_eq!(
+            crate::struct_bases::wz_capi_c_datagram_meta_t,
+            size_of::<wz_capi_c_datagram_meta_t>()
+        );
+        assert_eq!(offset_of!(wz_capi_c_link_cause_t, native), word);
         assert_eq!(size_of::<wz_capi_c_link_cause_t>(), word + 8);
     }
 

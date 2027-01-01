@@ -6,7 +6,7 @@
 // session through the zenoh-c ABI (a peer that listens on the locator, or a client that dials it;
 // `-` for none, and any further `<key>=<json5 value>` argument is one more key of its config),
 // puts `v` on `demo/x` every 100 ms for the given seconds, and closes it. Before it opens, it prints
-// what the library says the config asks of the device (`wz_capi_c_config_device_requires`), which
+// what the library says the config asks of the device (`wz_capi_c_config_get_device_requires`), which
 // the oracle holds the traced run to; the door is a door of `config-verdict`, so the oracle compiles
 // that call only against a library built with it (WZ_DRIVER_STATES_REQUIREMENT).
 //
@@ -45,7 +45,7 @@ extern z_result_t z_close(void *session, const void *options);
 extern void *z_session_loan_mut(storage *session);
 extern void z_session_drop(storage *session);
 #ifdef WZ_DRIVER_STATES_REQUIREMENT
-extern z_result_t wz_capi_c_config_device_requires(const void *config, storage *out);
+extern z_result_t wz_capi_c_config_get_device_requires(const void *config, storage *out);
 #endif
 extern const void *z_string_loan(const storage *string);
 extern const char *z_string_data(const void *string);
@@ -103,8 +103,8 @@ int main(int argc, char **argv) {
     // What the library says this config asks of the device, on the line the oracle judges the run
     // by (`device_requires <json>`), before the open consumes the config.
     static storage requirement;
-    rc = wz_capi_c_config_device_requires(z_config_loan_mut(&config), &requirement);
-    if (rc != 0) return failed("wz_capi_c_config_device_requires", rc);
+    rc = wz_capi_c_config_get_device_requires(z_config_loan_mut(&config), &requirement);
+    if (rc != 0) return failed("wz_capi_c_config_get_device_requires", rc);
     printf("device_requires %.*s\n", (int)z_string_len(z_string_loan(&requirement)),
            z_string_data(z_string_loan(&requirement)));
     fflush(stdout);

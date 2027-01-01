@@ -1275,7 +1275,7 @@ pub struct CoopConfig {
     /// The table that gives a node, by its zid, a slot of links besides the slot its face is
     /// numbered by, `None` for none: a set naming that slot reaches that node's face alone, on
     /// whichever port its link came in and whichever end dialled, each face named as it comes up.
-    /// Judged with the config against the slots the session numbers its own links by
+    /// Judged with the config: each slot one of `NODE_SLOTS`, each node named once
     /// ([`OpenError::PeerSlots`]). Always `None` in a build without `link-sets`, whose
     /// [`SessionPeerSlots`] has no value.
     pub peer_slots: Option<SessionPeerSlots>,
@@ -2972,15 +2972,7 @@ pub(crate) fn admit_config(
         return Err(OpenError::NamespaceKeyIds);
     }
     #[cfg(feature = "link-sets")]
-    judge_peer_slots(peer_rows(config), |slot| {
-        link_sets::numbered_by_session(
-            slot,
-            dial_rows(config, asks),
-            config.listen.count,
-            config.groups,
-        )
-    })
-    .map_err(OpenError::PeerSlots)?;
+    judge_peer_slots(peer_rows(config)).map_err(OpenError::PeerSlots)?;
     #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
     admit_carrier(config, asks)?;
     #[cfg(all(
@@ -3130,8 +3122,8 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     PathTasks(PathTaskRefused),
-    /// A table of peers ([`CoopConfig::peer_slots`]) giving a node a slot the session numbers a
-    /// link of its own by, or names one node twice: the slot would name two kinds of link.
+    /// A table of peers ([`CoopConfig::peer_slots`]) that gives a node a slot that is none of the
+    /// nodes', by which a set would name two kinds of link, or names one node twice.
     #[cfg(feature = "link-sets")]
     PeerSlots(PeerSlotError),
     /// A routing namespace on a session handed key ids every node of the deployment shares
@@ -3407,7 +3399,7 @@ fn session_zid(
     }
 }
 
-/// Whether the session's entities are numbered from a place its opening draws
+/// Where the session's entities are numbered from, a place its opening draws
 /// (`wz_session_core::wire_id::RequestNames::entities_from`), so that no id of theirs is another's.
 ///
 /// Where its zid is not one the opening drew, the config's own or one derived of the node's address, a
@@ -3419,8 +3411,18 @@ fn session_zid(
 /// Where the session joins a group too: a zenoh-pico member keeps what every member declared in one
 /// table, by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
 /// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+///
+/// The place is drawn of `entropy`, and is the `zid`'s alone where the source gives nothing. `None` for
+/// any other session, which counts from 1. Out of line, as [`session_zid`] is.
 #[cfg(any(feature = "group", feature = "advanced"))]
-fn counts_apart(asks: &OpenAsks, policy: &SessionPolicy, endpoints: &OpenEndpoints<'_>) -> bool {
+#[inline(never)]
+fn entities_from(
+    asks: &OpenAsks,
+    policy: &SessionPolicy,
+    endpoints: &OpenEndpoints<'_>,
+    zid: &SessionZid,
+    entropy: &mut dyn EntropySource,
+) -> Option<wz_session_core::wire_id::EntityId> {
     let drew = matches!(
         policy.zid_derivation(),
         wz_session_core::policy::ZidDerivation::Random
@@ -3429,7 +3431,10 @@ fn counts_apart(asks: &OpenAsks, policy: &SessionPolicy, endpoints: &OpenEndpoin
     let joins = !endpoints.groups.is_empty();
     #[cfg(not(feature = "group"))]
     let (joins, _) = (false, endpoints);
-    asks.zid.is_some() || !drew || joins
+    (asks.zid.is_some() || !drew || joins).then(|| {
+        let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
+        wz_session_core::wire_id::RequestNames::entities_from(zid.as_slice(), drawn)
+    })
 }
 
 /// The bound of the node clock `asks` states for the session of `config`, whose zid is `zid`,
@@ -15303,7 +15308,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
 
     /// What the session tells of the endpoint `slot` names ([`SessionApi::endpoint_facts`]), `up`
     /// being whether the faces hold a link to it or a join of its group: `None` for a slot no
-    /// endpoint of the session's is numbered by.
+    /// endpoint of the session's is numbered by, and for an endpoint past the rows the build holds,
+    /// of which nothing is kept.
     #[cfg(feature = "call-cause")]
     fn endpoint_facts(
         &self,
@@ -15324,9 +15330,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
                 (row < endpoints.listens()).then(|| self.port_listens(row))
             }
             SlotKind::Group(row) => (usize::from(row) < self.config.groups).then(|| up(kind)),
-            SlotKind::Unnumbered => None,
+            SlotKind::Node(_) => None,
         }?;
-        Some(self.tries.read(slot, stands))
+        self.tries.read(slot, stands)
     }
 
     /// Whether the dial role looks up the node it dials.
@@ -20426,13 +20432,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(asks, policy, endpoints, &mut entropy)?;
-        // Where the session counts its entities from, one that counts apart (`counts_apart`). A source
-        // that gives nothing leaves the place the zid's alone. Any other counts from 1.
         #[cfg(any(feature = "group", feature = "advanced"))]
-        let entities_from = counts_apart(asks, policy, endpoints).then(|| {
-            let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
-            wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice(), drawn)
-        });
+        let entities_from = entities_from(asks, policy, endpoints, &wire, &mut entropy);
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.
@@ -22488,7 +22489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         kind: wz_session_core::key_gate::EntityKind,
         key: &str,
-    ) -> Option<u8> {
+    ) -> Option<u16> {
         let core = self.live()?;
         let row = core.0.engine.key_set.as_ref()?.declared(kind, key)?;
         Some(row.link_set)
@@ -22505,7 +22506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         prepared: &EngineHold<Self>,
         kind: wz_session_core::key_gate::EntityKind,
         key: &str,
-    ) -> Option<u8> {
+    ) -> Option<u16> {
         // SAFETY: the caller's: the engine's place holds the key set the prepare wrote or
         // `Prepared::hold_key_set` wrote over it, and nothing else reaches it during the call.
         let held = unsafe {

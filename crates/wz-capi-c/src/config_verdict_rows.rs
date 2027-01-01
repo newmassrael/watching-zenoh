@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The config verdict as ROWS, for a caller that does not parse prose.
+//! What a config, or a set of them, cannot work for, judged and answered in ROWS.
 //!
-//! `config_verdict` answers in lines, `<VariantName>: <message>`, and says so:
-//! the name is the stable half, the message is prose. That was enough for a
-//! caller that SHOWS the verdict. It is not enough for one that attaches each
-//! reason to the config field it is about, which is what an inspector does:
-//! it needs the key path as its own value beside the reason, and, for a set
-//! of nodes, the node under the name the caller gave it rather than the
-//! position it was passed at. Both were in the domain types all along and were
-//! flattened into the sentence at this boundary.
+//! Of a row's texts the variant's name is the stable half and the message is prose. A caller that
+//! attaches each reason to the config field it is about, which is what an inspector does, reads the
+//! key path as its own value beside the reason and, for a set of nodes, the node under the name it
+//! gave. One that shows the verdict to a person joins the variant and the message of each finding.
 //!
 //! ## One handle, columns read by accessor
 //!
@@ -34,15 +30,13 @@
 //!
 //! ## A refusal is a row too
 //!
-//! A config that cannot be READ never reaches the defect list, and the string
-//! doors report it as an error code plus a sentence. Here it is the same code
-//! AND the rows: one per refusal, with the key at fault as a column. The set
+//! A config that cannot be READ never reaches the defect list. It is an error
+//! code AND rows: one per refusal, with the key at fault as a column. The set
 //! door reports EVERY refusal in the call rather than the first, because a
 //! caller with eight configs and a bad key in two of them should not have to
 //! fix and re-ask to learn about the second. The return code is the first
 //! refusal's; the verdict itself is not produced, since a verdict over a
-//! subset is a different verdict (the reason the string door fails the whole
-//! call, kept).
+//! subset is a different verdict.
 //!
 //! ## The names are the caller's
 //!
@@ -63,7 +57,7 @@ use wz_session_core::bounded::{heap_box, heap_rows, heap_text_copy, push_heap_ro
 use crate::abi::{z_loaned_config_t, z_view_string_t, Handle};
 use crate::config_verdict::{node_config, DoorRefusal, Refusal};
 use crate::ffi::{guard_val, guarded};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::string::view_string_over;
 
 /// One row of the flat table: which finding, and which of its sites.
@@ -151,8 +145,8 @@ unsafe fn verdict_state<'a>(
 ///
 /// Rows the heap has no room for, here or where they were made, leave the
 /// gravestone and no part of the table: a list cut short would read as the
-/// whole one. A clean `code` is then `Z_EINVAL`; a refusal keeps its own, which
-/// is the answer its rows explain.
+/// whole one. A clean `code` is then `WZ_CAPI_C_E_FULL`; a refusal keeps its own,
+/// which is the answer its rows explain.
 ///
 /// # Safety
 /// `out` must be valid and writable.
@@ -168,7 +162,7 @@ pub(crate) unsafe fn publish(
         Ok(verdict) => (verdict, code),
         Err(CapacityFull(())) => (
             wz_capi_c_owned_config_verdict_t::null_value(),
-            if code == Z_OK { Z_EINVAL } else { code },
+            if code == Z_OK { WZ_CAPI_C_E_FULL } else { code },
         ),
     };
     // SAFETY: the caller's contract.
@@ -259,44 +253,48 @@ impl Refused {
     }
 }
 
-/// `wz_capi_c_config_validate`'s question, answered in rows.
+/// Every reason this config cannot work, judged as a STOCK zenohd would: every
+/// link scheme zenoh carries is assumed available, which is the right question
+/// about a config written FOR a zenoh node. To ask whether THIS library could
+/// open it, use [`wz_capi_c_config_validate_for_build`]; the two differ by the
+/// `ProtocolNotCompiledIn` verdict alone.
 ///
-/// Every reason this config cannot work, judged as a stock zenohd would. A
-/// config that cannot be read returns the same code the string door does and
-/// ONE refusal row.
+/// A config that cannot be read answers its refusal's code and ONE refusal row.
 ///
 /// # Safety
 /// `config` must be null or a valid loaned config; `out` must be valid and
 /// writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_validate_rows(
+pub unsafe extern "C" fn wz_capi_c_config_validate(
     config: *const z_loaned_config_t,
     out: *mut wz_capi_c_owned_config_verdict_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, forwarded whole.
-    unsafe { validate_rows_into(config, out, false) }
+    unsafe { validate_into(config, out, false) }
 }
 
-/// `wz_capi_c_config_validate_for_build`'s question, answered in rows: the
-/// same verdict plus `ProtocolNotCompiledIn` for a scheme this build lacks.
+/// [`wz_capi_c_config_validate`], plus the one verdict that depends on who is
+/// reading: `ProtocolNotCompiledIn` for an endpoint whose scheme this library
+/// was not compiled with. The schemes are read from the engine the build has
+/// (`crate::session::link_schemes`).
 ///
 /// # Safety
-/// As `wz_capi_c_config_validate_rows`.
+/// As [`wz_capi_c_config_validate`].
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_validate_for_build_rows(
+pub unsafe extern "C" fn wz_capi_c_config_validate_for_build(
     config: *const z_loaned_config_t,
     out: *mut wz_capi_c_owned_config_verdict_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, forwarded whole.
-    unsafe { validate_rows_into(config, out, true) }
+    unsafe { validate_into(config, out, true) }
 }
 
-/// The shared body of the two single-node row doors — one body, for the reason
-/// `validate_into` is one.
+/// The shared body of the two single-node doors, which differ by ONE argument
+/// to `validate_for_build`.
 ///
 /// # Safety
 /// As the callers'.
-unsafe fn validate_rows_into(
+unsafe fn validate_into(
     config: *const z_loaned_config_t,
     out: *mut wz_capi_c_owned_config_verdict_t,
     for_this_build: bool,
@@ -327,14 +325,17 @@ unsafe fn validate_rows_into(
     })
 }
 
-/// `wz_capi_c_config_validate_topology_with_external`'s question, answered in
-/// rows and with the nodes under the caller's names.
+/// Every reason this SET of configs cannot work together, with the nodes under
+/// the caller's names: a node dialling an endpoint nobody listens on, two nodes
+/// claiming one address, a set in which nothing accepts. Each node starts
+/// cleanly and nothing attaches.
 ///
 /// `configs` is an array of `count` loaned configs. `names` is NULL, or an
 /// array of `count` entries each NULL or a NUL-terminated, non-empty UTF-8
 /// name. `external` is NULL or an array of `external_count` NUL-terminated
 /// UTF-8 endpoint strings, the addresses of nodes this deployment does not
-/// own; zero of them is the closed reading.
+/// own; zero of them is the closed reading, in which every dial out of the set
+/// is dangling.
 ///
 /// Every refusal in the call is reported, in argument order, and the verdict
 /// is not produced if there is any.
@@ -345,7 +346,7 @@ unsafe fn validate_rows_into(
 /// null or valid; `external` null or valid for `external_count` C-string
 /// pointers; `out` valid and writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_validate_topology_rows(
+pub unsafe extern "C" fn wz_capi_c_config_validate_topology(
     configs: *const *const z_loaned_config_t,
     names: *const *const c_char,
     count: usize,
@@ -383,7 +384,7 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_rows(
 /// the call is `refused`.
 ///
 /// # Safety
-/// As `wz_capi_c_config_validate_topology_rows`, with `configs` and `external`
+/// As [`wz_capi_c_config_validate_topology`], with `configs` and `external`
 /// not null when their counts are not zero.
 unsafe fn topology_findings(
     configs: *const *const z_loaned_config_t,
@@ -444,8 +445,9 @@ unsafe fn topology_findings(
                     outside.push(heap_text_copy(text).ok_or(CapacityFull(()))?);
                     continue;
                 }
-                // NOT lossy-decoded, for the reason the string door records:
-                // an endpoint is matched by STRING.
+                // NOT lossy-decoded: an endpoint is matched by STRING, and a
+                // replacement character would compare unequal to what was meant
+                // while looking plausible in the rows.
                 Err(_) => DoorRefusal::ExternalNotUtf8 { index },
             }
         };
@@ -472,7 +474,7 @@ unsafe fn topology_findings(
 /// # Safety
 /// `this_` null or a valid loaned verdict.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_len(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_count(
     this_: *const wz_capi_c_loaned_config_verdict_t,
 ) -> usize {
     guard_val(0, || {
@@ -482,12 +484,12 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_len(
 }
 
 /// How many findings the verdict has: the count of defects, which is the count
-/// of lines the string doors would have written. 0 for a null verdict.
+/// of defects. 0 for a null verdict.
 ///
 /// # Safety
 /// `this_` null or a valid loaned verdict.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_finding_count(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_finding_count(
     this_: *const wz_capi_c_loaned_config_verdict_t,
 ) -> usize {
     guard_val(0, || {
@@ -505,7 +507,7 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_finding_count(
 /// # Safety
 /// `this_` null or a valid loaned verdict; `out` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_finding(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_finding(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut usize,
@@ -528,7 +530,7 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_finding(
 }
 
 /// A column every row has, as a view. `Z_ENULL` / `Z_EINVAL` as for
-/// `wz_capi_c_config_verdict_row_finding`, and an empty view with them.
+/// `wz_capi_c_config_verdict_get_row_finding`, and an empty view with them.
 ///
 /// # Safety
 /// `this_` null or a valid loaned verdict; `out` null or writable.
@@ -583,9 +585,9 @@ unsafe fn optional_view(
 /// The finding's variant name — the stable half, the one to branch on.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_finding`, with `out` a `z_view_string_t`.
+/// As `wz_capi_c_config_verdict_get_row_finding`, with `out` a `z_view_string_t`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_variant(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_variant(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -598,9 +600,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_variant(
 /// release.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_message(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_message(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -614,9 +616,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_message(
 /// own, or a declaration typed at argv.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_node(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_node(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -630,9 +632,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_node(
 /// not JSON5, or the finding is about an endpoint declared at argv.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_key(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_key(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -645,9 +647,9 @@ pub unsafe extern "C" fn wz_capi_c_config_verdict_row_key(
 /// when it is not about one.
 ///
 /// # Safety
-/// As `wz_capi_c_config_verdict_row_variant`.
+/// As `wz_capi_c_config_verdict_get_row_variant`.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_verdict_row_endpoint(
+pub unsafe extern "C" fn wz_capi_c_config_verdict_get_row_endpoint(
     this_: *const wz_capi_c_loaned_config_verdict_t,
     index: usize,
     out: *mut z_view_string_t,
@@ -720,24 +722,26 @@ pub unsafe extern "C" fn wz_capi_c_internal_config_verdict_check(
     !this_.is_null() && !unsafe { (*this_).handle }.is_null()
 }
 
+// `pub(crate)` so the tests that reach every defect through the doors read their answers here.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::ffi::CString;
+    use std::fmt::{Debug, Display};
 
     use wz_host_test_support::heap_count::refused_at;
-    use wz_open_plan::zenoh_config::ConfigDefect;
+    use wz_open_plan::zenoh_config::{validate_topology_with_external, ConfigDefect};
+    use wz_open_plan::zenoh_config_finding::write_variant_name;
 
     use crate::abi::z_owned_config_t;
     use crate::config::z_config_loan;
-    use crate::config_verdict::tests::{ask, config_of, topology_verdict_with_external};
-    use crate::config_verdict::{wz_capi_c_config_validate, wz_capi_c_config_validate_for_build};
+    use crate::config_verdict::tests::config_of;
     use crate::heap_refusal_tests::each_refused;
     use crate::result::Z_EPARSE;
 
     /// The rows of a verdict, with each allocation they ask for refused alone:
-    /// a gravestone and no part of the table, `Z_EINVAL` where the code was
+    /// a gravestone and no part of the table, `WZ_CAPI_C_E_FULL` where the code was
     /// clean and the refusal's own code where it was one. The rows are whole
     /// once nothing is refused.
     #[test]
@@ -757,7 +761,11 @@ mod tests {
             // SAFETY: as above.
             unsafe { drop_verdict(&mut out) };
             // Three keys could have given the node a peer, one holds the lease.
-            let answer = if reached { (Z_EINVAL, 0) } else { (Z_OK, 4) };
+            let answer = if reached {
+                (WZ_CAPI_C_E_FULL, 0)
+            } else {
+                (Z_OK, 4)
+            };
             assert_eq!((code, rows.len()), answer, "allocation {given}");
             reached
         });
@@ -831,23 +839,23 @@ mod tests {
         // SAFETY: a live owned verdict.
         let loaned = unsafe { wz_capi_c_config_verdict_loan(verdict) };
         // SAFETY: as above.
-        let len = unsafe { wz_capi_c_config_verdict_len(loaned) };
+        let len = unsafe { wz_capi_c_config_verdict_get_row_count(loaned) };
         (0..len)
             .map(|index| {
                 // SAFETY: `index` is below the length the same verdict reported.
                 unsafe {
                     let mut finding = 0usize;
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_finding(loaned, index, &mut finding),
+                        wz_capi_c_config_verdict_get_row_finding(loaned, index, &mut finding),
                         Z_OK
                     );
                     let (mut variant, mut message) = (empty_view(), empty_view());
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_variant(loaned, index, &mut variant),
+                        wz_capi_c_config_verdict_get_row_variant(loaned, index, &mut variant),
                         Z_OK
                     );
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_message(loaned, index, &mut message),
+                        wz_capi_c_config_verdict_get_row_message(loaned, index, &mut message),
                         Z_OK
                     );
                     let optional = |door: unsafe extern "C" fn(
@@ -867,9 +875,9 @@ mod tests {
                         finding,
                         variant: text_of(&variant),
                         message: text_of(&message),
-                        node: optional(wz_capi_c_config_verdict_row_node),
-                        key: optional(wz_capi_c_config_verdict_row_key),
-                        endpoint: optional(wz_capi_c_config_verdict_row_endpoint),
+                        node: optional(wz_capi_c_config_verdict_get_row_node),
+                        key: optional(wz_capi_c_config_verdict_get_row_key),
+                        endpoint: optional(wz_capi_c_config_verdict_get_row_endpoint),
                     }
                 }
             })
@@ -949,7 +957,7 @@ mod tests {
         let mut out = unsafe { null_verdict() };
         // SAFETY: every array is valid for its own length; `out` is writable.
         let rc = unsafe {
-            wz_capi_c_config_validate_topology_rows(
+            wz_capi_c_config_validate_topology(
                 loaned.as_ptr(),
                 name_ptrs.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
                 loaned.len(),
@@ -969,21 +977,71 @@ mod tests {
         text.as_bytes().to_vec()
     }
 
-    /// The rows are the SAME verdict as the lines, not a second opinion: every
-    /// finding's variant and message are what the string door wrote for it, in
-    /// its order.
-    fn assert_agrees_with_lines(rows: &[RowView], text: &str) {
-        let mut findings: Vec<&RowView> = Vec::new();
+    /// The findings of `rows` in their order, a line for each: `<variant>: <message>`.
+    fn lines_of(rows: &[RowView]) -> String {
+        let mut lines: Vec<String> = Vec::new();
         for row in rows {
-            if findings.last().map(|r| r.finding) != Some(row.finding) {
-                findings.push(row);
+            // Numbered from zero, in order, and a row for each place of one.
+            if row.finding == lines.len() {
+                lines.push(format!("{}: {}", row.variant, row.message));
             }
         }
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(findings.len(), lines.len(), "{rows:?} vs {text:?}");
-        for (row, line) in findings.iter().zip(lines) {
-            assert_eq!(format!("{}: {}", row.variant, row.message), line);
-        }
+        assert_eq!(rows.last().map_or(0, |r| r.finding + 1), lines.len());
+        lines.join("\n")
+    }
+
+    /// Ask a single-config door: its answer, and its findings a line each.
+    pub(crate) unsafe fn ask_lines(
+        door: unsafe extern "C" fn(
+            *const z_loaned_config_t,
+            *mut wz_capi_c_owned_config_verdict_t,
+        ) -> ZResult,
+        entries: &[(&str, &str)],
+    ) -> (ZResult, String) {
+        // SAFETY: the caller's.
+        let (code, rows) = unsafe { ask_rows(door, entries) };
+        (code, lines_of(&rows))
+    }
+
+    /// Ask the set's door, its nodes named by the library: its answer, and its findings a line each.
+    pub(crate) fn topology_lines(
+        nodes: &[Vec<(&str, &str)>],
+        external: &[&str],
+    ) -> (ZResult, String) {
+        let external: Vec<Vec<u8>> = external.iter().map(|endpoint| bytes(endpoint)).collect();
+        // SAFETY: the fixtures and doors are the test's own.
+        let (code, rows) = unsafe { ask_topology_rows(nodes, None, &external) };
+        (code, lines_of(&rows))
+    }
+
+    /// What `defects` say of themselves, a line for each.
+    fn said_by<D: Debug + Display>(defects: &[D]) -> String {
+        let lines = defects.iter().map(|defect| {
+            let mut line = String::new();
+            write_variant_name(defect, &mut line);
+            format!("{line}: {defect}")
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
+    /// The config of `entries`, read as every door reads one.
+    fn read_node(entries: &[(&str, &str)]) -> ZenohNodeConfig {
+        // SAFETY: the test's own fixture, live for the read.
+        unsafe { node_config(z_config_loan(&config_of(entries))) }.expect("a config wz reads")
+    }
+
+    /// The domain's verdict of the set `nodes` beside the listeners of `external`, a line a defect.
+    fn said_of_set(nodes: &[Vec<(&str, &str)>], external: &[&str]) -> String {
+        let nodes: Vec<ZenohNodeConfig> = nodes.iter().map(|node| read_node(node)).collect();
+        let external: Vec<String> = external.iter().map(|&endpoint| endpoint.into()).collect();
+        said_by(&validate_topology_with_external(&nodes, &external).defects)
+    }
+
+    /// The findings are the domain's own verdict, whole and in its order. Turned red by a defect
+    /// dropped, moved or reworded on its way to the rows.
+    fn assert_says(rows: &[RowView], verdict: &str) {
+        assert!(!verdict.is_empty(), "a verdict of nothing holds nothing");
+        assert_eq!(lines_of(rows), verdict);
     }
 
     /// Ask 1 — the key path is its own column, and for a defect found
@@ -995,7 +1053,7 @@ mod tests {
             ("connect/endpoints", "[\"also-bad\"]"),
         ];
         // SAFETY: the fixtures and doors are this test's own.
-        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate_rows, &entries) };
+        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate, &entries) };
         assert_eq!(rc, Z_OK);
         assert_eq!(rows.len(), 2, "{rows:?}");
         for (row, (key, endpoint)) in rows.iter().zip([
@@ -1008,10 +1066,7 @@ mod tests {
             assert_eq!(row.node, None, "a config judged alone has no name");
         }
         assert_ne!(rows[0].finding, rows[1].finding);
-
-        // SAFETY: as above.
-        let (_, text) = unsafe { ask(wz_capi_c_config_validate, &entries) };
-        assert_agrees_with_lines(&rows, &text);
+        assert_says(&rows, &said_by(&read_node(&entries).validate()));
     }
 
     /// A defect that points at several places is ONE finding and several rows,
@@ -1020,7 +1075,7 @@ mod tests {
     fn a_defect_that_points_at_three_keys_is_one_finding_and_three_rows() {
         let entries = [("scouting/multicast/enabled", "false")];
         // SAFETY: the fixtures and doors are this test's own.
-        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate_rows, &entries) };
+        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate, &entries) };
         assert_eq!(rc, Z_OK);
         let keys: Vec<Option<&str>> = rows.iter().map(|r| r.key.as_deref()).collect();
         assert_eq!(
@@ -1039,32 +1094,32 @@ mod tests {
         let (count, ok) = unsafe {
             let cfg = config_of(&entries);
             let mut out = null_verdict();
-            let rc = wz_capi_c_config_validate_rows(z_config_loan(&cfg), &mut out);
-            let count = wz_capi_c_config_verdict_finding_count(wz_capi_c_config_verdict_loan(&out));
+            let rc = wz_capi_c_config_validate(z_config_loan(&cfg), &mut out);
+            let count =
+                wz_capi_c_config_verdict_get_finding_count(wz_capi_c_config_verdict_loan(&out));
             drop_verdict(&mut out);
             (count, rc == Z_OK)
         };
         assert!(ok);
         assert_eq!(count, 1, "three rows, one defect");
-
-        // SAFETY: as above.
-        let (_, text) = unsafe { ask(wz_capi_c_config_validate, &entries) };
-        assert_agrees_with_lines(&rows, &text);
+        assert_says(&rows, &said_by(&read_node(&entries).validate()));
     }
 
     /// The build-scoped door is the same verdict plus the one the reader adds.
     #[test]
-    fn the_build_scoped_row_door_agrees_with_its_string_door() {
-        let entries = [("listen/endpoints", "[\"tcp/127.0.0.1:17701\"]")];
+    fn the_build_scoped_door_adds_the_schemes_this_build_lacks() {
+        let listens = "[\"tcp/127.0.0.1:17701\",\"ws/127.0.0.1:17702\"]";
+        let entries = [("listen/endpoints", listens)];
         // SAFETY: the fixtures and doors are this test's own.
-        let (rc, stock) = unsafe { ask_rows(wz_capi_c_config_validate_rows, &entries) };
+        let (rc, stock) = unsafe { ask_rows(wz_capi_c_config_validate, &entries) };
         assert_eq!((rc, stock.len()), (Z_OK, 0), "{stock:?}");
         // SAFETY: as above.
-        let (rc, build) = unsafe { ask_rows(wz_capi_c_config_validate_for_build_rows, &entries) };
+        let (rc, build) = unsafe { ask_rows(wz_capi_c_config_validate_for_build, &entries) };
         assert_eq!(rc, Z_OK);
-        // SAFETY: as above.
-        let (_, text) = unsafe { ask(wz_capi_c_config_validate_for_build, &entries) };
-        assert_agrees_with_lines(&build, &text);
+        let schemes = crate::session::link_schemes();
+        let defects = read_node(&entries).validate_for_build(Some(schemes));
+        assert_eq!(lines_of(&build), said_by(&defects));
+        assert_eq!(build.is_empty(), schemes.contains(&"ws"));
     }
 
     /// Ask 1, verbatim: a refusal is `Z_EPARSE` AND a row whose key is
@@ -1073,7 +1128,7 @@ mod tests {
     fn a_refused_config_answers_with_the_key_at_fault_beside_the_reason() {
         let entries = [("transport/link/tx/batch_size", "131072")];
         // SAFETY: the fixtures and doors are this test's own.
-        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate_rows, &entries) };
+        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate, &entries) };
         assert_eq!(rc, Z_EPARSE);
         assert_eq!(
             rows,
@@ -1086,19 +1141,11 @@ mod tests {
                 endpoint: None,
             }]
         );
-        // The string door said the same words, and still does.
-        // SAFETY: as above.
-        let (string_rc, text) = unsafe { ask(wz_capi_c_config_validate, &entries) };
-        assert_eq!(
-            (string_rc, text.as_str()),
-            (Z_EPARSE, rows[0].message.as_str())
-        );
 
         // An unknown mode blames `mode`, which the reader does not put in a
         // field of the error; the key column still has it.
         // SAFETY: as above.
-        let (rc, rows) =
-            unsafe { ask_rows(wz_capi_c_config_validate_rows, &[("mode", "\"gateway\"")]) };
+        let (rc, rows) = unsafe { ask_rows(wz_capi_c_config_validate, &[("mode", "\"gateway\"")]) };
         assert_eq!(rc, Z_EPARSE);
         assert_eq!(rows[0].variant, "UnknownMode");
         assert_eq!(rows[0].key.as_deref(), Some("mode"));
@@ -1108,7 +1155,7 @@ mod tests {
         // SAFETY: as above.
         let (rc, rows) = unsafe {
             ask_rows(
-                wz_capi_c_config_validate_rows,
+                wz_capi_c_config_validate,
                 &[("mode", "\"client\""), ("mode/router", "\"peer\"")],
             )
         };
@@ -1125,24 +1172,31 @@ mod tests {
     /// No config at all is `Z_ENULL` and a row that says so, not a silence.
     #[test]
     fn a_null_config_answers_z_enull_with_a_row() {
-        // SAFETY: a null config is the case under test; `out` is writable.
-        unsafe {
-            let mut out = null_verdict();
-            let rc = wz_capi_c_config_validate_rows(std::ptr::null(), &mut out);
-            assert_eq!(rc, Z_ENULL);
-            let rows = rows_of(&out);
-            assert_eq!(rows.len(), 1, "{rows:?}");
-            assert_eq!(rows[0].variant, "NoConfig");
-            assert_eq!(
-                (rows[0].node.as_deref(), rows[0].key.as_deref()),
-                (None, None)
-            );
-            drop_verdict(&mut out);
-            // A null `out` is the one case with nowhere to write.
-            assert_eq!(
-                wz_capi_c_config_validate_rows(std::ptr::null(), std::ptr::null_mut()),
-                Z_ENULL
-            );
+        type Door = unsafe extern "C" fn(
+            *const z_loaned_config_t,
+            *mut wz_capi_c_owned_config_verdict_t,
+        ) -> ZResult;
+        let doors: [Door; 2] = [
+            wz_capi_c_config_validate,
+            wz_capi_c_config_validate_for_build,
+        ];
+        for door in doors {
+            // SAFETY: a null config is the case under test; `out` is writable.
+            unsafe {
+                let mut out = null_verdict();
+                let rc = door(std::ptr::null(), &mut out);
+                assert_eq!(rc, Z_ENULL);
+                let rows = rows_of(&out);
+                assert_eq!(rows.len(), 1, "{rows:?}");
+                assert_eq!(rows[0].variant, "NoConfig");
+                assert_eq!(
+                    (rows[0].node.as_deref(), rows[0].key.as_deref()),
+                    (None, None)
+                );
+                drop_verdict(&mut out);
+                // A null `out` is the one case with nowhere to write.
+                assert_eq!(door(std::ptr::null(), std::ptr::null_mut()), Z_ENULL);
+            }
         }
     }
 
@@ -1183,15 +1237,12 @@ mod tests {
             rows[0].message
         );
 
-        // The same set with no names is the string door's answer, index and
-        // all; the string door itself is unchanged.
+        // The same set with no names is told by index, in the domain's own words.
         // SAFETY: as above.
         let (rc, unnamed) = unsafe { ask_topology_rows(&nodes, None, &[]) };
         assert_eq!(rc, Z_OK);
         assert_eq!(unnamed[0].node.as_deref(), Some("node[0]"));
-        let (string_rc, text) = topology_verdict_with_external(&nodes, &[]);
-        assert_eq!(string_rc, Z_OK);
-        assert_agrees_with_lines(&unnamed, &text);
+        assert_says(&unnamed, &said_of_set(&nodes, &[]));
     }
 
     /// A NULL entry leaves that node to its default name, and a defect about
@@ -1265,11 +1316,11 @@ mod tests {
         );
         assert!(rows.iter().all(|r| r.node.is_none() && r.key.is_none()));
 
-        // And the row door and the string door agree about the whole verdict.
-        let (string_rc, text) =
-            topology_verdict_with_external(&nodes, &["tcp/127.0.0.1:17999", "not-an-endpoint"]);
-        assert_eq!(string_rc, Z_OK);
-        assert_agrees_with_lines(&rows, &text);
+        // And the whole of it is the domain's own verdict.
+        assert_says(
+            &rows,
+            &said_of_set(&nodes, &["tcp/127.0.0.1:17999", "not-an-endpoint"]),
+        );
     }
 
     /// EVERY refusal in a call is reported, under the names the caller gave,
@@ -1307,15 +1358,10 @@ mod tests {
             )
         );
         assert_ne!(rows[0].finding, rows[1].finding);
-
-        // The string door stops at the FIRST, and says which by index.
-        let (string_rc, text) = topology_verdict_with_external(&nodes, &[]);
-        assert_eq!(string_rc, Z_EPARSE);
-        assert!(text.starts_with("config 0: "), "{text}");
     }
 
     /// A caller's own arguments can be refused too, and each is a row that says
-    /// which one, with the code the string door uses for the same fault.
+    /// which one, with its own code.
     #[test]
     fn an_unusable_argument_is_refused_by_name() {
         let pair = vec![
@@ -1348,13 +1394,13 @@ mod tests {
     }
 
     /// Bad arguments that leave nowhere to write, or nothing to read, are the
-    /// gravestone and `Z_ENULL`, exactly as the string doors have them.
+    /// gravestone and `Z_ENULL`.
     #[test]
     fn a_missing_array_is_z_enull_and_a_droppable_verdict() {
         // SAFETY: null arrays with a non-zero count are the case under test.
         unsafe {
             let mut out = null_verdict();
-            let rc = wz_capi_c_config_validate_topology_rows(
+            let rc = wz_capi_c_config_validate_topology(
                 std::ptr::null(),
                 std::ptr::null(),
                 2,
@@ -1367,7 +1413,7 @@ mod tests {
             drop_verdict(&mut out);
 
             // A count of zero is a valid question with an empty answer.
-            let rc = wz_capi_c_config_validate_topology_rows(
+            let rc = wz_capi_c_config_validate_topology(
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
@@ -1381,7 +1427,7 @@ mod tests {
             drop_verdict(&mut out);
 
             assert_eq!(
-                wz_capi_c_config_validate_topology_rows(
+                wz_capi_c_config_validate_topology(
                     std::ptr::null(),
                     std::ptr::null(),
                     0,
@@ -1404,50 +1450,54 @@ mod tests {
             let cfg = config_of(&[("scouting/multicast/enabled", "false")]);
             let mut out = null_verdict();
             assert_eq!(
-                wz_capi_c_config_validate_rows(z_config_loan(&cfg), &mut out),
+                wz_capi_c_config_validate(z_config_loan(&cfg), &mut out),
                 Z_OK
             );
             let loaned = wz_capi_c_config_verdict_loan(&out);
-            let len = wz_capi_c_config_verdict_len(loaned);
+            let len = wz_capi_c_config_verdict_get_row_count(loaned);
             assert_eq!(len, 3);
 
             let mut view = empty_view();
             let mut n = 0usize;
             assert_eq!(
-                wz_capi_c_config_verdict_row_variant(loaned, len, &mut view),
+                wz_capi_c_config_verdict_get_row_variant(loaned, len, &mut view),
                 Z_EINVAL
             );
             assert_eq!(text_of(&view), "");
             assert_eq!(
-                wz_capi_c_config_verdict_row_message(loaned, len, &mut view),
+                wz_capi_c_config_verdict_get_row_message(loaned, len, &mut view),
                 Z_EINVAL
             );
             assert_eq!(
-                wz_capi_c_config_verdict_row_finding(loaned, len, &mut n),
+                wz_capi_c_config_verdict_get_row_finding(loaned, len, &mut n),
                 Z_EINVAL
             );
-            assert!(!wz_capi_c_config_verdict_row_node(loaned, len, &mut view));
-            assert!(!wz_capi_c_config_verdict_row_key(loaned, len, &mut view));
-            assert!(!wz_capi_c_config_verdict_row_endpoint(
+            assert!(!wz_capi_c_config_verdict_get_row_node(
+                loaned, len, &mut view
+            ));
+            assert!(!wz_capi_c_config_verdict_get_row_key(
+                loaned, len, &mut view
+            ));
+            assert!(!wz_capi_c_config_verdict_get_row_endpoint(
                 loaned, len, &mut view
             ));
             assert_eq!(text_of(&view), "");
 
             // Null everywhere.
             let none = std::ptr::null();
-            assert_eq!(wz_capi_c_config_verdict_len(none), 0);
-            assert_eq!(wz_capi_c_config_verdict_finding_count(none), 0);
+            assert_eq!(wz_capi_c_config_verdict_get_row_count(none), 0);
+            assert_eq!(wz_capi_c_config_verdict_get_finding_count(none), 0);
             assert_eq!(
-                wz_capi_c_config_verdict_row_variant(none, 0, &mut view),
+                wz_capi_c_config_verdict_get_row_variant(none, 0, &mut view),
                 Z_ENULL
             );
             assert_eq!(
-                wz_capi_c_config_verdict_row_finding(none, 0, &mut n),
+                wz_capi_c_config_verdict_get_row_finding(none, 0, &mut n),
                 Z_ENULL
             );
-            assert!(!wz_capi_c_config_verdict_row_key(none, 0, &mut view));
+            assert!(!wz_capi_c_config_verdict_get_row_key(none, 0, &mut view));
             assert_eq!(
-                wz_capi_c_config_verdict_row_variant(loaned, 0, std::ptr::null_mut()),
+                wz_capi_c_config_verdict_get_row_variant(loaned, 0, std::ptr::null_mut()),
                 Z_ENULL
             );
 

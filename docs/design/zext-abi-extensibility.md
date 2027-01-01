@@ -10,7 +10,7 @@ hold what each door does; this note holds why, and the tests each part is held b
 
 ## 1. Every zext struct carries its size
 
-**The hazard.** `zext_transport_new` and `zext_time_base_new` copy a table of the program's calls
+**The hazard.** `zext_transport_new_in` and `zext_time_base_new_in` copy a table of the program's calls
 (`zext_transport_t`, `zext_time_base_t`). The table has no size, so a member added later is read
 past the end of a table a program built against the earlier header allocated: the library reads
 memory the program never wrote and calls whatever it finds there. The options structs the doors read,
@@ -48,14 +48,13 @@ the replay publisher's and subscriber's counts, the object pool's counts and cla
   the library sets `struct_size` to the bytes it filled, and a program built against a later header
   reads a member only when its `offsetof` lies under `struct_size`.
 
-**The base** of each struct is the struct as it is when it takes its size, as the header's rule says,
-except the two callback tables, whose base ends after their last required call, so a table without
-the optional calls is a whole table.
+**The base** of each struct is the whole struct as it is when a major of the ABI starts, as the header's
+rule says; a callback table leaves an optional call NULL rather than out.
 
 | Struct | Side | Base ends after |
 |---|---|---|
-| `zext_transport_t` | read | `close` (`drained`, `drop` optional) |
-| `zext_time_base_t` | read | `now_ns` (`drop` optional) |
+| `zext_transport_t` | read | the whole struct (`drained`, `drop` may be NULL) |
+| `zext_time_base_t` | read | the whole struct (`drop` may be NULL) |
 | `zext_segment_put_options_t` | read, `*_default` | the whole struct |
 | `zext_e2e_sender_options_t` | read, `*_default` | the whole struct |
 | `zext_e2e_receiver_options_t` | read, `*_default` | the whole struct |
@@ -71,10 +70,9 @@ the optional calls is a whole table.
 | `zext_object_pool_counts_t` | read (sized already) | unchanged; its reading moves onto `In`, which adds the refusal of a non-zero tail |
 
 **Fixed, not sized**, because the program allocates arrays of them and a per-element size would make
-the stride the library's guess: `zext_stream_slot_t` and `zext_replay_publisher_slot_t` (opaque storage
-rows, whose size is frozen with the header as the size of a `pthread_mutex_t` is: a library that needs
-more per row takes a new type and door) and `zext_proto_file_t` (a pair of strings; an extension is a
-new type). A layout pin holds each size.
+the stride the library's guess: `zext_proto_file_t` (a pair of strings; an extension is a new type). A
+layout pin holds its size. A row of the library's own is no type of the header: an object that keeps rows
+takes one storage and its length, and its size function answers how many bytes to give.
 
 **Not touched:** the zenoh-pico-compatible `z_*`/`zp_*` structs, whose layout is upstream's.
 
@@ -112,7 +110,7 @@ timed out or was unreachable, and the stack's own error number, never reach the 
 **The cause.**
 
 ```c
-typedef uint8_t zext_link_cause_kind_t;
+typedef uint8_t zext_cause_kind_t;
 #define ZEXT_LINK_CAUSE_UNSTATED 0
 #define ZEXT_LINK_CAUSE_REFUSED 1
 #define ZEXT_LINK_CAUSE_RESET 2
@@ -123,12 +121,13 @@ typedef uint8_t zext_link_cause_kind_t;
 
 typedef struct zext_link_cause_t {
   size_t struct_size;          /* section 1 */
-  zext_link_cause_kind_t kind;
-  int32_t native_code;         /* the stack's own number (errno, a WSA code, ...); 0 if none */
+  int32_t native;              /* the stack's own number (errno, a WSA code, ...); 0 if none */
+  zext_cause_kind_t kind;
+  uint8_t reserved[3];         /* zero */
 } zext_link_cause_t;
 ```
 
-**From the program's transport:** `zext_transport_failed(transport, link, const zext_link_cause_t *)`
+**From the program's transport:** `zext_transport_closed(transport, link, const zext_link_cause_t *)`
 states the cause of the link's failure. Called from inside `open` or `send` before it answers
 `FAILED` or `CLOSED`, or before `zext_transport_event(..., CLOSED)`, it is the cause the session
 records for that close; a second call before the close replaces the first; on a link that is not

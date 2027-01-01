@@ -361,7 +361,7 @@ whether it reads the calendar. Each artifact has a door that answers one JSON ob
 `requires`, `may_require` (`null` when part of it has no facility name) and `unknown`
 (why):
 
-- the zenoh-c drop-in and the Rust API, `wz_capi_c_config_device_requires`, from the
+- the zenoh-c drop-in and the Rust API, `wz_capi_c_config_get_device_requires`, from the
   `OpenPlan` the open runs (`crates/wz-open-plan/src/open_facilities.rs`);
 - the pico library, `zext_config_get_device_requires` (`zext.h`, `device-requires`), from the
   config as `z_open` reads it: one attempt at its one locator, a listened group as its one

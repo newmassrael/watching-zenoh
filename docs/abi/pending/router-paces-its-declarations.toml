@@ -1,0 +1,12 @@
+summary = '''
+A session that routes for other nodes does what `declaration-sync-pacing` `on` says: it tells a link that
+comes up, and a node its tree gains, what it holds in turns of `DECLARATION_SYNC_BURST_MESSAGES`, and
+`declaration-sync-final-in-burst` says where the final of them goes. It holds what a link has no room for
+until the link has, so `DECLARATION_SYNC_RETRY_INTERVAL_MS` and `DECLARATION_SYNC_TX_NO_PROGRESS_MS` say
+nothing of it. Before, such a session sent all at once under either value, and a peer that states `on` never
+routed between its clients, which kept them apart: it routes between them now. Under `off` both are as
+before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a policy holds in a session of every role, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

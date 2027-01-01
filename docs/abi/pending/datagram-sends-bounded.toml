@@ -1,0 +1,9 @@
+summary = '''
+A send to a multicast group, or on a udp/ link, whose socket has no room for the datagram waits for it
+within the message's own wait, and is a congestion drop when that ends. Before, it waited in the system for
+as long as the interface took nothing, whatever the message's wait was. So it is of a group under
+`multicast-send-hold` `off`; with that policy `on` the datagram is held as before.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a call takes no longer than the wait the program stated, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

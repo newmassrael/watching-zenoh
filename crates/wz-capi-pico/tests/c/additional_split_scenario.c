@@ -103,8 +103,8 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     if (handed.count < HANDED) {
         int n = handed.count++;
         handed.from_replay[n] = sample->from_replay;
-        handed.status[n] = sample->judged ? sample->verdict.status : 0xFF;
-        handed.counter[n] = sample->verdict.counter;
+        handed.status[n] = sample->judged ? sample->verdict->status : 0xFF;
+        handed.counter[n] = sample->verdict->counter;
     } else {
         handed.extra++;
     }
@@ -148,6 +148,16 @@ static void check_one_failure(uint32_t before, z_result_t code, const char *what
     uint32_t now = failures_told(&told);
     CHECK(now - before == 1 && told == code, "%s: %u failure(s) were told, the last %d, not one of %d", what,
           (unsigned)(now - before), (int)told, (int)code);
+}
+
+/* The last call that failed on this thread was refused for storage `bytes` short: what the door's
+ * library found is told by the core as the core tells its own. */
+static void check_short_storage(int32_t bytes, const char *what) {
+    zext_call_cause_t cause = {.struct_size = sizeof(zext_call_cause_t)};
+    CHECK(zext_call_get_cause(&cause) == Z_OK, "the library does not tell why a call failed");
+    CHECK(cause.kind == ZEXT_CAUSE_SHORT_STORAGE && cause.native == bytes,
+          "%s: the cause is %u of %d, not storage %d byte(s) short", what, (unsigned)cause.kind, (int)cause.native,
+          (int)bytes);
 }
 
 /* The replay query the publishing session keeps and does not answer, so that it stands until the one
@@ -194,13 +204,15 @@ static int comes_to_one(const int *count) {
 /* A subscriber let go of ends the query it asked: its hold of the program's time base, which the query
  * keeps as long as it stands, goes with it, and not a minute later at the query's deadline. */
 static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *session) {
-    static zext_time_base_storage_t place;
-    static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
+    size_t place_len = 0;
+    CHECK(zext_time_base_storage_size(&place_len) == Z_OK, "zext_time_base_storage_size");
+    void *place = malloc(place_len);
+    CHECK(place != NULL, "no memory for %zu bytes of the time base's", place_len);
     zext_time_base_t calls = {.struct_size = sizeof(zext_time_base_t)};
     calls.now_ns = still_time;
     calls.drop = on_time_dropped;
     zext_owned_time_base_t time_base;
-    CHECK(zext_time_base_new(&time_base, &place, &calls) == Z_OK, "the program's time base was refused");
+    CHECK(zext_time_base_new_in(&time_base, place, place_len, &calls) == Z_OK, "the program's time base was refused");
 
     z_owned_string_t refusal;
     zext_owned_e2e_receiver_t receiver;
@@ -209,20 +221,23 @@ static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *ses
     CHECK(rc == Z_OK, "the second receiver was refused (rc %d)", (int)rc);
     zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
     zext_replay_subscriber_options_default(&options);
-    options.slots = rows;
     options.slot_count = PUBLISHER_ROWS;
     options.depth = DEPTH;
     options.progress_ms = 60000;
     options.round_ms = 60000;
     options.time_base = zext_time_base_loan(&time_base);
+    size_t rows_len = 0;
+    CHECK(zext_replay_subscriber_storage_size(&options, &rows_len) == Z_OK, "zext_replay_subscriber_storage_size");
+    void *rows = malloc(rows_len);
+    CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
     zext_owned_closure_replay_sample_t no_frames;
     CHECK(zext_closure_replay_sample(&no_frames, on_frame, NULL, NULL) == Z_OK, "zext_closure_replay_sample");
     z_view_keyexpr_t ke;
     z_view_keyexpr_from_str(&ke, KEPT_KEY);
     zext_owned_replay_subscriber_t subscriber;
-    rc = zext_replay_subscriber_new(&subscriber, session, z_view_keyexpr_loan(&ke), SUFFIX,
-                                      zext_e2e_receiver_move(&receiver), zext_closure_replay_sample_move(&no_frames),
-                                      &options);
+    rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, session, z_view_keyexpr_loan(&ke), SUFFIX,
+                                       zext_e2e_receiver_move(&receiver), zext_closure_replay_sample_move(&no_frames),
+                                       &options);
     CHECK(rc == Z_OK, "the second replay subscriber was refused (rc %d)", (int)rc);
     zext_time_base_drop(zext_time_base_move(&time_base));
     CHECK(comes_to_one(&kept.asked), "the publishing session was not asked once");
@@ -230,6 +245,9 @@ static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *ses
     zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
     CHECK(comes_to_one(&kept.time_dropped), "the query stands on past the subscriber that asked it");
     z_query_drop(z_query_move(&kept.query));
+    free(rows);
+    /* The time base went, as its drop told. */
+    free(place);
 }
 
 static void close_session(z_owned_session_t *session) {
@@ -305,8 +323,8 @@ int main(int argc, char **argv) {
     CHECK(needed.major == core_version.major && needed.minor <= core_version.minor,
           "the doors need %u.%u and the core is %u.%u", (unsigned)needed.major, (unsigned)needed.minor,
           (unsigned)core_version.major, (unsigned)core_version.minor);
-    CHECK(zext_interface_major_2() == ZEXT_INTERFACE_MAJOR, "the major version's function answers %u",
-          (unsigned)zext_interface_major_2());
+    CHECK(zext_interface_major_3() == ZEXT_INTERFACE_MAJOR, "the major version's function answers %u",
+          (unsigned)zext_interface_major_3());
 
     z_view_keyexpr_t ke;
     z_view_keyexpr_from_str(&ke, KEY);
@@ -359,15 +377,15 @@ int main(int argc, char **argv) {
     if (storage != NULL) {
         zext_owned_replay_publisher_t short_cache;
         uint32_t failed = failures_told(NULL);
-        rc = zext_replay_publisher_new(&short_cache, z_session_loan(&pub_session), z_publisher_loan(&publisher),
-                                         storage, storage_len - 1, &shape, &refusal);
-        CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE, "a cache over storage one byte short was not refused (rc %d)",
-              (int)rc);
-        CHECK(drop_refusal(&refusal), "the refused cache wrote no refusal");
-        check_one_failure(failed, _Z_ERR_CONFIG_INVALID_VALUE, "the refused cache");
+        rc = zext_replay_publisher_new_in(&short_cache, storage, storage_len - 1, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        CHECK(rc == Z_EINVAL, "a cache over storage one byte short was not refused (rc %d)", (int)rc);
+        CHECK(!drop_refusal(&refusal), "the code says it, and no refusal is written");
+        check_one_failure(failed, Z_EINVAL, "the refused cache");
+        check_short_storage(1, "the refused cache");
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
-        rc = zext_replay_publisher_new(&cache, z_session_loan(&pub_session), z_publisher_loan(&publisher), storage,
-                                         storage_len, &shape, &refusal);
+        rc = zext_replay_publisher_new_in(&cache, storage, storage_len, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
         drop_refusal(&refusal);
         CHECK(rc == Z_OK, "the cache was refused (rc %d)", (int)rc);
     }
@@ -397,25 +415,26 @@ int main(int argc, char **argv) {
             rc = zext_e2e_receiver_new(&receiver, PROFILE, NULL, NULL, &refusal);
             drop_refusal(&refusal);
             CHECK(rc == Z_OK, "the receiver was refused (rc %d)", (int)rc);
-            static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
-            static uint8_t held[8 * (4 + FRAME_MAX)];
             zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
             zext_replay_subscriber_options_default(&options);
-            options.slots = rows;
             options.slot_count = PUBLISHER_ROWS;
-            options.held = held;
-            options.held_len = sizeof held;
+            options.held_count = 8;
             options.held_cell = FRAME_MAX;
             options.depth = DEPTH;
             options.progress_ms = 3000;
             options.round_ms = 9000;
+            size_t rows_len = 0;
+            rc = zext_replay_subscriber_storage_size(&options, &rows_len);
+            CHECK(rc == Z_OK, "zext_replay_subscriber_storage_size answered %d", (int)rc);
+            void *rows = malloc(rows_len);
+            CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
             zext_owned_closure_replay_sample_t on_frames;
             CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
                   "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
-            rc = zext_replay_subscriber_new(&subscriber, z_session_loan(&sub_session), z_view_keyexpr_loan(&ke),
-                                              SUFFIX, zext_e2e_receiver_move(&receiver),
-                                              zext_closure_replay_sample_move(&on_frames), &options);
+            rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, z_session_loan(&sub_session),
+                                               z_view_keyexpr_loan(&ke), SUFFIX, zext_e2e_receiver_move(&receiver),
+                                               zext_closure_replay_sample_move(&on_frames), &options);
             CHECK(rc == Z_OK, "the replay subscriber was refused (rc %d)", (int)rc);
             if (rc == Z_OK) {
                 const zext_loaned_replay_subscriber_t *sub = zext_replay_subscriber_loan(&subscriber);
@@ -441,6 +460,7 @@ int main(int argc, char **argv) {
                 z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
                 zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
             }
+            free(rows);
             z_mutex_lock(z_mutex_loan_mut(&handed.lock));
             CHECK(handed.context_dropped == 1, "the subscriber let go of its context %d times, not once",
                   handed.context_dropped);

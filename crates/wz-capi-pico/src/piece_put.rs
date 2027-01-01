@@ -65,7 +65,7 @@ impl PiecePuts {
         let mut report = zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: ZEXT_SEND_SENT,
-            reserved: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
         };
         let code = put(&mut report);
         self.came_to(code, report.outcome == ZEXT_SEND_PARTIAL)

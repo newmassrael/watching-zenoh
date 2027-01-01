@@ -37,14 +37,15 @@ static int failures = 0;
     } while (0)
 
 static void check_layout(void) {
-    /* A bool, 33 chars, then two pointers: the Rust struct is repr(C) in the
-     * same order. */
-    size_t align = _Alignof(const char *);
-    size_t file_at = ((1 + WZ_CAPI_C_IDENTITY_ZID_MAX + align - 1) / align) * align;
-    CHECK(offsetof(wz_capi_c_identity_t, made) == 0, "made");
-    CHECK(offsetof(wz_capi_c_identity_t, zid) == 1, "zid");
-    CHECK(offsetof(wz_capi_c_identity_t, file) == file_at, "file");
-    CHECK(offsetof(wz_capi_c_identity_t, reason) == file_at + sizeof(void *), "reason");
+    /* The size, two pointers, then a bool, 33 chars and what is reserved: the
+     * Rust struct is repr(C) in the same order, with no padding. */
+    CHECK(offsetof(wz_capi_c_identity_t, struct_size) == 0, "struct_size");
+    CHECK(offsetof(wz_capi_c_identity_t, file) == sizeof(void *), "file");
+    CHECK(offsetof(wz_capi_c_identity_t, reason) == 2 * sizeof(void *), "reason");
+    CHECK(offsetof(wz_capi_c_identity_t, made) == 3 * sizeof(void *), "made");
+    CHECK(offsetof(wz_capi_c_identity_t, zid) == 3 * sizeof(void *) + 1, "zid");
+    CHECK(offsetof(wz_capi_c_identity_t, reserved) == 3 * sizeof(void *) + 34, "reserved");
+    CHECK(sizeof(wz_capi_c_identity_t) == 3 * sizeof(void *) + 40, "identity");
 }
 
 static bool is_zid_text(const char *zid) {
@@ -69,7 +70,12 @@ static void check_make(const char *dir) {
 
     wz_capi_c_identity_t first;
     memset(&first, 0xa5, sizeof first);
+    first.struct_size = sizeof first - 1;
+    CHECK(wz_capi_c_identity_make(cert, key, &first) == Z_EINVAL, "a struct short of the base");
+    CHECK(access(key, F_OK) != 0 && access(cert, F_OK) != 0, "a refused call made a file");
+    first.struct_size = sizeof first;
     CHECK(wz_capi_c_identity_make(cert, key, &first) == Z_OK, "the first make");
+    CHECK(first.struct_size == sizeof first, "the bytes written");
     CHECK(first.made, "the first call made nothing");
     CHECK(is_zid_text(first.zid), "zid %s", first.zid);
     CHECK(first.file == NULL && first.reason == NULL, "a refusal on success");
@@ -78,13 +84,13 @@ static void check_make(const char *dir) {
     CHECK(stat(key, &st) == 0 && (st.st_mode & 0777) == 0600, "key mode %o",
           (unsigned)(st.st_mode & 0777));
 
-    wz_capi_c_identity_t again;
+    wz_capi_c_identity_t again = {.struct_size = sizeof again};
     CHECK(wz_capi_c_identity_make(cert, key, &again) == Z_OK, "the second make");
     CHECK(!again.made, "the second call made the files again");
     CHECK(strcmp(again.zid, first.zid) == 0, "zid %s then %s", first.zid, again.zid);
 
     CHECK(unlink(key) == 0, "remove the key");
-    wz_capi_c_identity_t half;
+    wz_capi_c_identity_t half = {.struct_size = sizeof half};
     CHECK(wz_capi_c_identity_make(cert, key, &half) == Z_EIO, "half an identity");
     CHECK(!half.made && half.zid[0] == '\0', "half an identity answered a zid");
     CHECK(half.file != NULL && strcmp(half.file, "the private key") == 0, "file %s",

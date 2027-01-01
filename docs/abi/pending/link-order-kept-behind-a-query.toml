@@ -1,0 +1,12 @@
+summary = '''
+What a link brings is handed in the order its peer sent it. Where a query waits, just after the link came up
+or while an answer the session owes the link has no room, what the link brings behind it waits with it: a
+put or a delete to a subscriber, a token to a liveliness subscriber, a reply to its get and the get's end.
+Before, all of that was handed as it came, ahead of the query, so a program that answers from what its
+subscriber was handed could answer with a value the asking node wrote after it asked. Only where the
+session's one place for what waits is full is the oldest that is no query handed before the queries it came
+behind, which the log says. The queries of a group do not wait.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a program reads what one peer sent in the order the peer sent it, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

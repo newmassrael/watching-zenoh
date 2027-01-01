@@ -1,0 +1,10 @@
+summary = '''
+`zext_supervision_set_hook` is gone and `zext_supervision_set_callback` takes its place, with
+`zext_pfn_supervision_set_callback_t` for `zext_pfn_supervision_set_hook_t`; the owner approved this change on
+2026-12-31. The callback it replaces is dropped once, after its last call has returned, and the door neither
+waits for that call nor refuses: a callback may replace or clear itself as often as it likes, where a second
+replacement in one call answered `ZEXT_ERR_GENERIC`. A program that names the old door does not compile.
+'''
+change = "break"
+reason = '''a door that waited for a call of the callback, or refused inside one, asked its program to know which of its threads was in the library; and a callback is set by a function of one name wherever the library takes one.'''
+approved_by = "the owner, 2026-12-31"

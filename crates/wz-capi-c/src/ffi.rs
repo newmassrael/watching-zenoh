@@ -17,6 +17,21 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::result::{ZResult, Z_EINVAL};
 
+/// The bytes of storage a program is told to give for what `layout` says, written to `out`.
+/// `Z_ENULL` for a null `out`.
+///
+/// # Safety
+/// `out` is null or writable.
+#[cfg(any(feature = "app-transport", feature = "time-base"))]
+pub(crate) unsafe fn told_into(out: *mut usize, layout: core::alloc::Layout) -> ZResult {
+    if out.is_null() {
+        return crate::result::Z_ENULL;
+    }
+    // SAFETY: the caller's.
+    unsafe { out.write(wz_capi_port::lent::Lent::told(layout)) };
+    crate::result::Z_OK
+}
+
 /// A raw C pointer the caller has asserted is safe to move across threads: a
 /// handler queue's items and a task's argument, which the C side hands over for
 /// another thread to use. The safety obligation stays with the C caller; this is

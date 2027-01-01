@@ -117,6 +117,8 @@ mod peers;
 mod query;
 pub mod result_kind;
 pub mod scout_ask;
+// The bytes a program must state of each struct it sizes, for the doors of both ABIs.
+pub mod struct_bases;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
 #[cfg(feature = "test-groups")]
 pub mod test_groups;

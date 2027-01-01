@@ -1,0 +1,5 @@
+summary = '''
+`zext_tls_memory_storage_size` answers the bytes to hand `zext_tls_memory_place` for as many TLS sessions held at
+once, wherever the bytes start. For `zext_tls_memory_storage_size` the owner approved this function on 2026-12-31.
+'''
+change = "addition"

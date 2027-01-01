@@ -52,7 +52,7 @@ enum Failure {
     Failed,
     /// A value no `ZEXT_LINK_*` constant names, every byte taken.
     Unnamed,
-    /// The link was told closed (`ZEXT_LINK_EVENT_CLOSED`) before the write, and no step of the
+    /// The link was told closed (`zext_transport_closed`) before the write, and no step of the
     /// session ran between.
     ToldClosed,
 }

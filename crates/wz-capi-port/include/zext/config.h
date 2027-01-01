@@ -16,7 +16,7 @@
 
 #include "api.h"
 #include "errors.h"
-#include "session.h"
+#include "open_table.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,7 +63,7 @@ extern "C" {
 #define ZEXT_CONFIG_LIMITS_KEY ((uint8_t)0xC0)
 
 /* The most bytes a file zext_config_apply_file reads holds, 1 MiB; zenoh's own
- * reference document is about 51 KB. Since revision
+ * reference document is about 51 KB. The same in this major. Since revision
  * @abi-revision(cfgfile-1207-apply-file). */
 #define ZEXT_CONFIG_FILE_MOST_BYTES 1048576
 
@@ -217,7 +217,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * A put so dropped on every link of
  * a session is told to its caller in a client, and in a peer whose peer-drop-told
  * policy is on, and one dropped on a group where no link was there for it in any
- * peer (ZEXT_SEND_DROPPED, zext/publication.h). A thread the system stops amid its
+ * peer (ZEXT_SEND_DROPPED, zext/report.h). A thread the system stops amid its
  * own put keeps its peer, or its group, until it runs again. What other threads
  * put there meanwhile that may be dropped waits its wait_before_drop at most and
  * is then kept, answered as sent, up to 64 messages of 64 KiB in all there, which
@@ -408,7 +408,7 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * revision @abi-revision(zext-final-form).
  *
  * ORDER. The process's first such machine takes the limits: the first call
- * of a zext_supervision_* function, zext_stream_supervisor_new,
+ * of a zext_supervision_* function, zext_stream_supervisor_new_in,
  * zext_message_catalog_new, zext_e2e_receiver_new or a function that makes an
  * instance keyer, and, with the event-ring or the clock-source capability,
  * the process's first object (z_config_default or any other), which lays the
@@ -422,7 +422,7 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * Text that is no JSON5 object, a document nested deeper than
  * CONFIG_DOCUMENT_DEPTH (the outermost object being 1), as
  * zext_config_apply_document refuses one, a zext member of a refused shape,
- * the zext member under its former name, a profile, a policy, key ids, a limit
+ * a profile, a policy, key ids, a limit
  * of a session, a limit
  * the build does not have or decides alone, and a value the build's domain
  * leaves out or that is over the build's value answer
@@ -442,7 +442,8 @@ zext_runtime_limits_apply_document(const char *json5);
  * config is lent and stays as it was. flags is 0 or ZEXT_OPEN_TABLE_BOUND: what
  * the table asks is the config's to say.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag it does not take;
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag only a table's own
+ * head holds; ZEXT_ERR_UNSUPPORTED for a bit no ZEXT_OPEN_TABLE_* names;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a config that states a secret, the log naming
  * its key and never its value; the code z_open refuses the config with. What only
  * the device brings is judged at the open alone: the whole of a config that names

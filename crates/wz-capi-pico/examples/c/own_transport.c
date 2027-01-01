@@ -17,8 +17,8 @@
  *      of sends fills a stream's window: a send then takes part of what it is offered, or
  *      nothing until the wire has carried some of it.
  *   2. THE GLUE. The calls the library makes into the stack (open, send, close, drained, drop)
- *      and the three the stack makes into the library when something happens on the wire
- *      (zext_transport_received, _event and _accepted). This is the part to write for a real
+ *      and the four the stack makes into the library when something happens on the wire
+ *      (zext_transport_received, _event, _accepted and _closed). This is the part to write for a real
  *      stack: open is its connect, bind or group join; send its non-blocking send; close its
  *      close; and its receive, connected and writable callbacks become the calls into the
  *      library.
@@ -73,6 +73,7 @@ static z_result_t upcall_received(int host, zext_link_t link, const uint8_t *dat
                                   const char *source);
 static z_result_t upcall_accepted(int host, zext_link_t listener, const char *remote, zext_link_t *out);
 static void upcall_event(int host, zext_link_t link, zext_link_event_t event);
+static void upcall_closed(int host, zext_link_t link);
 
 /* A bounded byte queue: a stream end's window, or a datagram end's queue of length-prefixed
  * datagrams. */
@@ -168,9 +169,7 @@ static struct {
     z_owned_mutex_t lock;
     wire_end_t end[ENDS];
     zext_owned_transport_t transport[HOSTS];
-    /* Where each host's transport lies: the program's, kept until the
-     * transport's drop ran. A static starts all zero. */
-    zext_transport_storage_t storage[HOSTS];
+    void *storage[HOSTS]; /* where each host's transport lies, freed by its drop */
     int host_id[HOSTS];
     unsigned next_port;
     int stopping;
@@ -273,7 +272,7 @@ static void wire_connect(int i) {
         zext_link_t refused = dial->link;
         dial->state = END_CLOSED;
         net_unlock();
-        upcall_event(dial_host, refused, ZEXT_LINK_EVENT_CLOSED);
+        upcall_closed(dial_host, refused);
         return;
     }
     wire_end_t *acc = &net.end[a];
@@ -311,7 +310,7 @@ static void wire_connect(int i) {
     }
     net_unlock();
     if (connected != 0) upcall_event(dial_host, connected, ZEXT_LINK_EVENT_CONNECTED);
-    if (refused != 0) upcall_event(dial_host, refused, ZEXT_LINK_EVENT_CLOSED);
+    if (refused != 0) upcall_closed(dial_host, refused);
 }
 
 /* Carry up to WIRE_CHUNK bytes of stream end `i` to its peer. */
@@ -506,7 +505,7 @@ static void wire_finish(int i) {
     }
     end_release(i);
     net_unlock();
-    if (tell != 0) upcall_event(tell_host, tell, ZEXT_LINK_EVENT_CLOSED);
+    if (tell != 0) upcall_closed(tell_host, tell);
 }
 
 /* One tick of end `i`. */
@@ -672,9 +671,10 @@ static void glue_drained(void *context, zext_link_t link) {
     net_unlock();
 }
 
-/* The last reference to the transport is gone: no call of open, send or close comes after. */
+/* The last reference to the transport is gone: no call of open, send or close comes after, and the
+ * memory it lay in is the program's again. */
 static void glue_drop(void *context) {
-    (void)context;
+    free(net.storage[*(const int *)context]);
     net_lock();
     net.drops++;
     net_unlock();
@@ -688,7 +688,9 @@ static const zext_loaned_transport_t *host_transport(int host) {
  * session holds all it takes, nothing taken. */
 static z_result_t upcall_received(int host, zext_link_t link, const uint8_t *data, size_t len,
                                   const char *source) {
-    return zext_transport_received(host_transport(host), link, data, len, source);
+    zext_datagram_meta_t meta = {.struct_size = sizeof meta, .source = source};
+    return zext_transport_received(host_transport(host), link, data, len,
+                                   source != NULL ? &meta : NULL);
 }
 
 /* A stream, or a datagram source, the stack accepted on `listener`: the handle the session names
@@ -697,10 +699,16 @@ static z_result_t upcall_accepted(int host, zext_link_t listener, const char *re
     return zext_transport_accepted(host_transport(host), listener, remote, out);
 }
 
-/* CONNECTED, CLOSED or WRITABLE. A report that crosses the session's close of the link is
- * refused (ZEXT_ERR_LINK_UNKNOWN or _CLOSED), and there is nothing more to tell then. */
+/* CONNECTED or WRITABLE. A report that crosses the session's close of the link is refused
+ * (ZEXT_ERR_LINK_UNKNOWN or _CLOSED), and there is nothing more to tell then. */
 static void upcall_event(int host, zext_link_t link, zext_link_event_t event) {
     (void)zext_transport_event(host_transport(host), link, event);
+}
+
+/* The link's other end closed it, or its open was refused: this wire has no error of its own to
+ * name. A stack that has one states it in a zext_link_cause_t. */
+static void upcall_closed(int host, zext_link_t link) {
+    (void)zext_transport_closed(host_transport(host), link, NULL);
 }
 
 /* One transport for each host, over the glue, and the stack's thread. */
@@ -719,7 +727,11 @@ static int stack_start(void) {
         calls.close = glue_close;
         calls.drained = glue_drained;
         calls.drop = glue_drop;
-        if (zext_transport_new(&net.transport[h], &net.storage[h], &calls) != Z_OK) return 0;
+        /* The transport lies in memory of the program's, as much as the library says it takes. */
+        size_t len;
+        if (zext_transport_storage_size(&len) != Z_OK) return 0;
+        net.storage[h] = malloc(len);
+        if (zext_transport_new_in(&net.transport[h], net.storage[h], len, &calls) != Z_OK) return 0;
     }
     return z_task_init(&net.wire, NULL, wire_task, NULL) == Z_OK;
 }

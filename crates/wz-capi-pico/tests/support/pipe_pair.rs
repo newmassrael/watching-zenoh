@@ -29,18 +29,20 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_host_test_support::stall::until;
 
 #[path = "program_transports.rs"]
 mod program_transports;
-use program_transports::{ProgramTransports, TransportPlace};
+use program_transports::ProgramTransports;
 
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_event,
-    zext_transport_loan, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP,
-    ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_datagram_meta_t, zext_link_kind_t, zext_link_result_t,
+    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_closed, zext_transport_event, zext_transport_loan, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
+    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -886,7 +888,7 @@ impl Pipe {
                 .is_ok()
             {
                 let _ = self.through(Side::Dialling, |transport| unsafe {
-                    zext_transport_event(transport, link, ZEXT_LINK_EVENT_CLOSED)
+                    zext_transport_closed(transport, link, core::ptr::null())
                 });
             }
         }
@@ -1003,7 +1005,7 @@ impl Pipe {
                 self.report_connected(&mut connecting);
             }
             let _ = self.through(side.other(), |transport| unsafe {
-                zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(transport, peer, core::ptr::null())
             });
         }
     }
@@ -1013,7 +1015,7 @@ pub(crate) struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
     /// Where the side's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -1226,8 +1228,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 /// A transport of `side` over the pipe, owned at a stable address.
 #[cfg(feature = "link-tcp")]
 pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
@@ -1242,7 +1244,7 @@ pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_tr
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     pipe.transports.make(side.index(), &calls, storage)
 }
@@ -1795,7 +1797,7 @@ struct MemberCtx {
     group: Arc<Group>,
     member: usize,
     /// Where the member's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn member_ctx<'a>(context: *mut c_void) -> &'a MemberCtx {
@@ -1857,14 +1859,14 @@ unsafe extern "C" fn group_send(
     let other = 1 - ctx.member;
     let peer = ctx.group.links[other][place].load(Ordering::SeqCst);
     if peer != 0 {
+        let meta = zext_datagram_meta_t {
+            struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+            source: MEMBER_SOURCES[ctx.member].as_ptr(),
+            destination: core::ptr::null(),
+            iface: core::ptr::null(),
+        };
         let _ = ctx.group.transports.call(other, |transport| {
-            zext_transport_received(
-                transport,
-                peer,
-                data,
-                len,
-                MEMBER_SOURCES[ctx.member].as_ptr(),
-            )
+            zext_transport_received(transport, peer, data, len, &meta)
         });
     }
     ctx.group.carried[place].fetch_add(1, Ordering::SeqCst);
@@ -1887,8 +1889,8 @@ unsafe extern "C" fn group_drop(context: *mut c_void) {
 
 /// A member's transport over the group, owned at a stable address.
 fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_transport_t {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(MemberCtx {
         group: Arc::clone(group),
         member,
@@ -1903,7 +1905,7 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
         drained: Some(group_drained),
         drop: Some(group_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     group.transports.make(member, &calls, storage)
 }

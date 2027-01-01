@@ -34,7 +34,7 @@ use crate::result::Z_ERR_SESSION_CLOSED;
 use crate::result::{ZResult, Z_OK};
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::session::EngineHold;
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::write_filter::FilterOn;
 
@@ -72,7 +72,7 @@ pub struct zext_matching_links_t {
     /// Whether a write goes to a link no slot names.
     pub routed_unnamed: bool,
     /// Zero: the bytes a C compiler would pad the struct with, named.
-    pub reserved_tail: [u8; 6],
+    pub reserved: [u8; 6],
 }
 
 // The layout `zext.h` declares, the same on every target.
@@ -83,15 +83,13 @@ const _: () = {
     assert!(offset_of!(zext_matching_links_t, routed) == 16);
     assert!(offset_of!(zext_matching_links_t, matching_unnamed) == 24);
     assert!(offset_of!(zext_matching_links_t, routed_unnamed) == 25);
-    assert!(offset_of!(zext_matching_links_t, reserved_tail) == 26);
+    assert!(offset_of!(zext_matching_links_t, reserved) == 26);
     assert!(size_of::<zext_matching_links_t>() == 32);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(feature = "matching-links")]
-unsafe impl SizedOut for zext_matching_links_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_matching_links_t);
 
 /// The body of the two matching-links doors: `out` judged first, then the entity's filter, then
 /// the engine's answer.
@@ -125,7 +123,7 @@ unsafe fn matching_links(
                 },
                 matching_unnamed: links.matching_unnamed,
                 routed_unnamed: links.routed_unnamed,
-                reserved_tail: [0; 6],
+                reserved: [0; 6],
             });
             Z_OK
         }
@@ -141,7 +139,7 @@ unsafe fn matching_links(
 /// same declarations, per link.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or publisher; `Z_EINVAL` for a `struct_size` short of
-/// the struct; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
+/// the base; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
 /// `ZEXT_ERR_UNSUPPORTED` for an engine with no answer by link. A refusal writes nothing.
 ///
 /// # Safety
@@ -193,29 +191,27 @@ pub struct zext_entity_links_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// Whether the entity states a set; `false` for one that reaches every link.
-    pub restricted: bool,
-    /// Zero: the bytes a C compiler would pad `links` with, named.
-    pub reserved: [u8; 7],
     /// Its set while `restricted`; no slot otherwise.
     pub links: zext_link_set_t,
+    /// Whether the entity states a set; `false` for one that reaches every link.
+    pub restricted: bool,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
 // The layout `zext.h` declares, the same on every target.
 #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_entity_links_t, restricted) == 8);
-    assert!(offset_of!(zext_entity_links_t, reserved) == 9);
-    assert!(offset_of!(zext_entity_links_t, links) == 16);
+    assert!(offset_of!(zext_entity_links_t, links) == 8);
+    assert!(offset_of!(zext_entity_links_t, restricted) == 16);
+    assert!(offset_of!(zext_entity_links_t, reserved) == 17);
     assert!(size_of::<zext_entity_links_t>() == 24);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
-unsafe impl SizedOut for zext_entity_links_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_entity_links_t);
 
 /// What an entity's set is read off: the session's record of its row (a subscriber, a liveliness
 /// subscriber, a queryable, a token), or the record of its write filter, which keeps the set every
@@ -285,7 +281,7 @@ fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult 
 /// reads it. zenoh-pico's declared key has no set to read.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or key; `Z_EINVAL` for a `struct_size` short of the
-/// struct; `Z_EINVAL` for a key that holds no declaration (a view, a key made with no session,
+/// base; `Z_EINVAL` for a key that holds no declaration (a view, a key made with no session,
 /// an entity's key), as `z_undeclare_keyexpr` refuses one. A refusal writes nothing.
 ///
 /// # Safety
@@ -333,7 +329,7 @@ unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Result<SetHolder<'a
 /// to read.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or publisher; `Z_EINVAL` for a `struct_size` short of
-/// the struct; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
+/// the base; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
 /// `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A refusal writes nothing.
 ///
 /// # Safety
@@ -439,7 +435,7 @@ mod tests {
     use crate::sized::a_short_struct_is_refused_untouched;
 
     /// A struct of no publisher or querier is refused `Z_ERR_NULL` and left as it was, and one
-    /// short of the struct is refused `Z_EINVAL` before the entity is read, untouched. Turned red
+    /// short of the base is refused `Z_EINVAL` before the entity is read, untouched. Turned red
     /// by a door that reads the entity first, or writes before it judges the struct.
     #[cfg(feature = "matching-links")]
     #[test]
@@ -464,7 +460,7 @@ mod tests {
                 routed: zext_link_set_t { slots: 0xA5 },
                 matching_unnamed: true,
                 routed_unnamed: true,
-                reserved_tail: [0xA5; 6],
+                reserved: [0xA5; 6],
             };
             let before = out;
             assert_eq!(door(&mut out), Z_ERR_NULL, "no entity");
@@ -473,7 +469,7 @@ mod tests {
         }
     }
 
-    /// Every set door refuses a struct of no entity `Z_ERR_NULL` and one short of the struct
+    /// Every set door refuses a struct of no entity `Z_ERR_NULL` and one short of the base
     /// `Z_EINVAL`, before the entity is read, and writes nothing either way. Turned red by a door
     /// that reads the entity first, or writes before it judges the struct.
     #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
@@ -565,7 +561,7 @@ mod tests {
                 routed: zext_link_set_t { slots: u64::MAX },
                 matching_unnamed: true,
                 routed_unnamed: true,
-                reserved_tail: [0xFF; 6],
+                reserved: [0xFF; 6],
             }
         }
 
@@ -583,7 +579,7 @@ mod tests {
             assert!(
                 out.reserved_size
                     .iter()
-                    .chain(&out.reserved_tail)
+                    .chain(&out.reserved)
                     .all(|b| *b == 0),
                 "the reserved bytes are written zero"
             );

@@ -128,6 +128,9 @@ mod refused_moves;
 // The doors that take memory, met by a heap that refuses.
 #[cfg(test)]
 mod heap_refusal_tests;
+
+#[cfg(test)]
+mod header_constants_tests;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
 // Separate module because the two answer different questions and rot at
 // different rates: `abi` is the layout, this is its provenance, and only the
@@ -288,15 +291,7 @@ pub mod log;
 pub mod matching;
 #[path = "../../wz-capi-pico/src/option_defaults.rs"]
 mod option_defaults;
-// The defaults of an options struct the program sizes, the pico ABI's file, which names the
-// reader of such a struct by the pico ABI's path (`sized_in`).
-#[cfg(feature = "transfer-endpoint")]
-#[path = "../../wz-capi-pico/src/sized_options.rs"]
-mod sized_options;
-#[cfg(feature = "transfer-endpoint")]
-mod sized_in {
-    pub(crate) use crate::sized::SizedIn;
-}
+// The defaults of an options struct the program sizes, the pico ABI's file.
 pub mod platform;
 pub mod publisher;
 pub mod put;
@@ -304,6 +299,15 @@ pub mod put;
 pub mod querier;
 #[cfg(feature = "queryable")]
 pub mod query;
+#[cfg(any(
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    all(feature = "group", not(feature = "zenoh-c-no-unstable-api"))
+))]
+#[path = "../../wz-capi-pico/src/sized_options.rs"]
+mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 #[cfg(feature = "supervision")]
@@ -356,8 +360,8 @@ pub(crate) mod statement;
 pub mod string;
 pub mod string_array;
 pub mod sub;
-// The wz-only statements the zenoh-c option structs have no field for, as `wz_capi_c_*_ext` doors:
-// the links an entity may use, a publish's retry and all-or-none form, a query's target node. A
+// The wz-only statements the zenoh-c option structs have no field for, as doors of this library's
+// names: the links an entity may use, a publish's retry and all-or-none form, a query's target node. A
 // wz-own door set upstream has no counterpart of, off by default (`switch-doors`).
 #[cfg(feature = "switch-doors")]
 pub mod switch_doors;
@@ -373,12 +377,12 @@ pub mod task;
 pub mod time_base;
 pub mod timestamp;
 // A transport the program supplies in place of the system's sockets (`wz_capi_c_transport_*`,
-// `wz_capi_c_config_transport`), the pico ABI's `zext_transport_*` under this ABI's names. A
+// `wz_capi_c_config_set_transport`), the pico ABI's `zext_transport_*` under this ABI's names. A
 // wz-own door set upstream has no counterpart of, off by default.
 #[cfg(feature = "app-transport")]
 pub mod app_transport;
 // How a session is driven, by its read task or by the application on the thread that opened it
-// (`wz_capi_c_config_drive`), the pico ABI's `zext_config_set_drive`. wz's own, off by default.
+// (`wz_capi_c_config_set_drive`), the pico ABI's `zext_config_set_drive`. wz's own, off by default.
 #[cfg(feature = "config-drive")]
 pub mod drive_mode;
 // One step of a session on the program's thread (`wz_capi_c_session_step`), the pico ABI's
@@ -416,14 +420,50 @@ static TEST_HEAP: wz_host_test_support::heap_count::CountedHeap =
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 mod heap_after_open;
-// The program's own size of a struct it hands a door or has one fill.
+// The program's own size of a struct it has a door fill, and of one it hands a door.
+#[cfg(any(
+    feature = "session-step",
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "event-ring",
+    feature = "lifecycle-doors",
+    feature = "rx-callback-offload",
+    all(feature = "identity-make", unix)
+))]
+mod sized;
+#[cfg(any(
+    feature = "app-transport",
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "lifecycle-doors",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    feature = "time-base",
+    all(
+        any(feature = "advanced", feature = "group"),
+        not(feature = "zenoh-c-no-unstable-api")
+    )
+))]
+mod sized_in;
+// The base of each struct of either, the port's table, by the path the door files the pico ABI
+// shares name.
 #[cfg(any(
     feature = "app-transport",
     feature = "session-step",
     feature = "transfer-endpoint",
-    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+    feature = "segment-sender",
+    feature = "event-ring",
+    feature = "lifecycle-doors",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    feature = "time-base",
+    all(feature = "identity-make", unix),
+    all(
+        any(feature = "advanced", feature = "group"),
+        not(feature = "zenoh-c-no-unstable-api")
+    )
 ))]
-mod sized;
+use wz_capi_port::struct_bases;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
 // behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,
