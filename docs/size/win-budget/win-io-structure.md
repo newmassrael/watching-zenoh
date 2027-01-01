@@ -375,15 +375,15 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   (`posted::OWNERS`, each port made the first time a set takes its place and kept for the process's
   life), after a probe once a process that moves a fresh datagram socket between two ports: a
   system that refuses it gets no set, and the team keeps today's form. The pool keeps an owner's
-  set for the process's life and gives it faces of any session (`engine/owners.rs`), so one set
-  holds sockets of many sessions' ports, each moved from its own session's port and back to it.
+  set for the process's life and gives it faces of one session at a time (`engine/owners.rs`), so one set
+  holds sockets of many sessions' ports over its life, each moved from its own session's port and back to it.
   `LinkWaits::makes_ready_sets` tells true exactly there, without taking a place. A session that
   holds the program's transport makes no set (`JoinedWaits`): its program's links are no socket an
   owner's port could hold, so its faces stay with the seat. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
   dequeue (`Port::wait_for`), answering the keys of the held sockets the dequeue or a read left
   ready, so readiness stays level as on the session's port.
-- **The move.** `ReadySet::hold` is called as a face is given (`CoopEngine::give_owner`) and as an
-  owner takes a stuck owner's face (`OwnerPool::take_stuck`), with no read of the link beside it. The socket's standing
+- **The move.** `ReadySet::hold` is called as an owner takes in a face it was given
+  (`Owned::held_by`), with no read of the link beside it. The socket's standing
   operation is settled on the port it leaves: cancelled, and waited for as a drop waits
   (`Cell::settle`, dequeuing that port); a receive that completed first keeps its bytes as the
   completed receive the next read takes, and its packet's landing is carried to the new port. The
@@ -391,8 +391,8 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   switched (`Cell::port`, once-set today, becomes a lock's), and the socket marked on the new port,
   so the owner's first wait answers it and its first read posts the next receive there.
   `ReadySet::let_go` is the same move back to the socket's session's port, made only from the set's
-  own port: the pool takes a stuck owner's face by holding it in the taker's set before the stuck
-  one's lets go of it, so a let-go that finds the socket on another owner's port leaves it there. A
+  own port, by the owner itself or by the thread that gives a stuck owner's faces back
+  (`OwnerPool::shed`), so a let-go that finds the socket on another owner's port leaves it there. A
   lock of the socket's cell keeps two moves of one socket apart.
   The system refuses the replace while an operation of the socket stands (`STATUS_UNSUCCESSFUL`,
   read on pc3-win) and moves it once the send completed, and a send of a live link is never
@@ -468,7 +468,7 @@ The design:
 - **S2, the owners form.** The pool runs a session's owed hand-outs as a turn of that session
   (`OwnerPool`: an entry of the session, like a face's, that a pass of the seat marks owed and wakes
   an owner for; `PooledSession` turns it). It is a turn like any other: `block_here` marks it, and
-  `take_stuck` takes the blocked owner's other faces. One kind of hand-out is made by one thread at
+  `shed` gives the blocked owner's other faces back to the session's seat. One kind of hand-out is made by one thread at
   a time, as now, so a get's end whose callback blocks holds back the next get's end. Upstream's
   network runtime has one worker and does the same.
 - **S3, the leading form** (a stack that makes no sets). The read that led the pass hands out what

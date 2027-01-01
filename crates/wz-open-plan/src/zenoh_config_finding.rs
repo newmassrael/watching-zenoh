@@ -188,7 +188,7 @@ fn add_site(
     node: Option<&str>,
     key: Option<&str>,
 ) -> Result<(), CapacityFull<()>> {
-    push_heap_row(sites, BlamedSite::at(node, key)?).map_err(|_| CapacityFull(()))
+    push_heap_row(sites, BlamedSite::at(node, key)?)
 }
 
 /// One site per key, all in `node`. A defect that names no key still names its

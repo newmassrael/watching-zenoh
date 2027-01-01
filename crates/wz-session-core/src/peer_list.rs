@@ -151,7 +151,7 @@ impl Evidence {
 /// key ids ([`crate::shared_key_ids::LinkKeys`]). A member's is written under the lock the member
 /// table is read under, by the read of the group alone; the words are shared for writes as the row's
 /// debt is.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct PeerList(AtomicU8);
 
 impl Clone for PeerList {

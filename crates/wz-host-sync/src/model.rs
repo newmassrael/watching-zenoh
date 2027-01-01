@@ -481,8 +481,9 @@ impl Run {
     }
 
     /// Every thread sleeps or stands still: move the clock to the earliest deadline one sleeps to
-    /// or stands still until, and wake each that sleeps to it.
-    fn pass_time(&mut self) {
+    /// or stands still until, and wake each that sleeps to it. Whether it did either: a thread woken
+    /// may stand still past its deadline, and its turn then comes as the clock moves once more.
+    fn pass_time(&mut self) -> bool {
         let Some(next_ns) = self
             .threads
             .iter()
@@ -494,8 +495,9 @@ impl Run {
             })
             .min()
         else {
-            return;
+            return false;
         };
+        let mut passed = next_ns > self.now_ns;
         self.now_ns = self.now_ns.max(next_ns);
         let now_ns = self.now_ns;
         for status in &mut self.threads {
@@ -506,9 +508,11 @@ impl Run {
             {
                 if deadline <= now_ns {
                     *status = Status::Ready;
+                    passed = true;
                 }
             }
         }
+        passed
     }
 
     /// Whose turn comes next, made the current thread: `continuing` is the thread at the point
@@ -548,16 +552,14 @@ impl Run {
                     .collect()
             };
             let mut rest = others(self);
-            if rest.is_empty() {
-                self.pass_time();
+            while rest.is_empty() && self.pass_time() {
                 rest = others(self);
             }
             if !rest.is_empty() {
                 options = rest;
             }
         }
-        if options.is_empty() {
-            self.pass_time();
+        while options.is_empty() && self.pass_time() {
             options = self.ready();
         }
         if options.is_empty() {

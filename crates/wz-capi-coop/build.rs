@@ -1282,9 +1282,9 @@ fn main() {
             pushes_apart = true;
         }
     }
-    // A wait that reads on sleeps on the sockets of what is no link of its session too, each under a
-    // hold of what receives there (`HeldReads`): a group's, and another session's in the pool.
-    if reads_on && waits_beside && (set("CARGO_FEATURE_GROUP") || owners) {
+    // A wait that reads on sleeps on the sockets its session's groups receive by too, each under a hold
+    // of what receives there (`HeldReads`).
+    if reads_on && waits_beside && set("CARGO_FEATURE_GROUP") {
         println!("cargo:rustc-cfg=wz_holds_reads");
     }
     // A link's read keeps the keys its peer's ids name, each with the row it reached: with their texts
