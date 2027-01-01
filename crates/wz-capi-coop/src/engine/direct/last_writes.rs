@@ -201,7 +201,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             steps.spent_us.set(match left_us {
                 _ if !waits => self.wait_before_drop_us,
                 0 => u64::MAX,
-                left_us => within_us - left_us,
+                left_us => within_us.saturating_sub(left_us),
             });
             let owes = self.window_pass(
                 step,
@@ -235,7 +235,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let left_us = match steps.drops.get().is_empty() {
                 true => left_us,
                 false => {
-                    left_us.min((self.wait_before_drop_us).saturating_sub(within_us - left_us))
+                    let spent_us = within_us.saturating_sub(left_us);
+                    left_us.min(self.wait_before_drop_us.saturating_sub(spent_us))
                 }
             };
             // Room that came and was of no use is there at the next ask too.
@@ -247,7 +248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.rest_for_room(&mut wait, left_us, by);
             }
         }
-        given_us - (within_us - wait.left_us(self.read_out_clock_us()))
+        let left_us = wait.left_us(self.read_out_clock_us());
+        given_us.saturating_sub(within_us.saturating_sub(left_us))
     }
 
     /// Send each link and group what the session's next steps would have sent for the calls made
