@@ -33,7 +33,8 @@ pub struct PosixRawEth {
 }
 
 impl RawEthDevice for PosixRawEth {
-    // A full device queue is `EAGAIN` or `ENOBUFS`: nothing was sent, and the frame waits for room.
+    // A full device queue is `EAGAIN` or `ENOBUFS`, which the one table of refused datagram sends
+    // reads as no room: nothing was sent, and the frame waits for it.
     fn send_frame(&self, frame: &[u8]) -> GroupSend {
         loop {
             // SAFETY: `frame` is live and readable for its length.
@@ -43,9 +44,7 @@ impl RawEthDevice for PosixRawEth {
             }
             match errno() {
                 libc::EINTR => continue,
-                libc::EAGAIN | libc::ENOBUFS => return GroupSend::Full,
-                code if crate::datagram_loss::ended_by(code).is_some() => return GroupSend::Lost,
-                _ => return GroupSend::Failed,
+                code => return GroupSend::from(crate::datagram_loss::lost_datagram(code)),
             }
         }
     }
