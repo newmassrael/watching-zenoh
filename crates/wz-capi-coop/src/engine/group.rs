@@ -1208,14 +1208,14 @@ const _: () = {
 };
 
 /// Whether no two of `marks` share a bit.
-const fn are_apart(marks: &[u8]) -> bool {
-    let (mut at, mut seen) = (0, 0);
-    while at < marks.len() {
-        if seen & marks[at] != 0 {
+const fn are_apart(mut marks: &[u8]) -> bool {
+    let mut seen = 0;
+    while let [mark, rest @ ..] = marks {
+        if seen & *mark != 0 {
             return false;
         }
-        seen |= marks[at];
-        at += 1;
+        seen |= *mark;
+        marks = rest;
     }
     true
 }
