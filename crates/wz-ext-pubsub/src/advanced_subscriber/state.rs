@@ -637,7 +637,7 @@ impl core::fmt::Debug for SampleMissListener {
 
 /// Per-source ordering state. Tracks the last in-order delivered sequence
 /// number; the recovery build adds the in-flight recovery-GET count
-/// ([`Self::pending_queries`]), and the samples a source holds back lie in the
+/// (`asking.out`), and the samples a source holds back lie in the
 /// subscriber's share as a tree its row holds the root of (`State::held`)
 /// — the wz mirror of zenoh-ext `SourceState<u32>` (advanced_subscriber.rs:
 /// 444-448).
@@ -4643,8 +4643,8 @@ impl State {
                     (self.sources.get_mut(source))
                         .is_some_and(|(_, state)| state.waited_past(source, *key))
                 });
-                let until = speaks_until(self.every_attempt, waited);
-                self.every_by.0 = no_sooner(until, self.every_by.0);
+                let until = speaks_until(self.every.attempt, waited);
+                self.every.over = no_sooner(until, self.every.over);
             }
             self.every.speak(now_ms, silence_ms);
         }
@@ -4762,8 +4762,8 @@ impl State {
             state.asking.over = if silence_ms == 0 {
                 waits_until as u32
             } else {
-                let until = speaks_until(state.attempt, state.waited_past(&source, key));
-                no_sooner(until, state.owed_by)
+                let until = speaks_until(state.asking.attempt, state.waited_past(&source, key));
+                no_sooner(until, state.asking.over)
             };
         }
         #[cfg(feature = "engine-host")]
@@ -6357,17 +6357,17 @@ impl State {
             }
             // A hole just seen is waited for by `by` too.
             if waited {
-                state.owed_by = no_sooner(comes_by(state.attempt), state.owed_by);
-            } else if state.pending_queries != 0 {
-                state.owed_by = by;
+                state.asking.over = no_sooner(comes_by(state.asking.attempt), state.asking.over);
+            } else if state.asking.out != 0 {
+                state.asking.over = by;
             }
             if state.asking.owes == Owes::Answer {
                 state.asking.speak(now_ms, silence_ms);
             }
         }
-        if self.marks.has(Self::WATCHED) {
-            self.every_by.0 = if waited {
-                no_sooner(comes_by(self.every_attempt), self.every_by.0)
+        if self.every.owes == Owes::Answer {
+            self.every.over = if waited {
+                no_sooner(comes_by(self.every.attempt), self.every.over)
             } else {
                 by
             };
@@ -6802,10 +6802,17 @@ impl State {
                         .went
                         .set(SourceState::LONE_GET, state.noted().is_none());
                 }
-                let by_ms = if state.asking.attempt.step() == 0 && !state.waited(source) {
-                    by_ms
-                } else {
-                    no_later(by_ms, state.asking.over)
+                let waited = state.waited(source);
+                let by_ms = match state.asking.attempt.step() {
+                    0 if !waited => by_ms,
+                    // What the history's words that brought nothing new had it wait past that is
+                    // its own.
+                    0 => {
+                        let by_ms = no_later(by_ms, state.asking.over);
+                        let silent = now_ms.saturating_add(u64::from(silence_ms));
+                        no_later(by_ms, no_sooner(silent, self.heard_by as u32))
+                    }
+                    _ => no_later(by_ms, state.asking.over),
                 };
                 (state.asking.over, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
                 // One more get of a source beside others that are out is no word of theirs.
@@ -6835,61 +6842,8 @@ impl State {
                 (by_ms, over, self.every.attempt)
             }
         };
-        #[cfg(feature = "advanced-history")]
-        if matches!(source, SourceKey::Timestamped(_)) {
-            state
-                .went
-                .set(SourceState::LONE_GET, state.noted().is_none());
-        }
-        let waited = state.waited(source);
-        let by_ms = match state.attempt.step() {
-            0 if !waited => by_ms,
-            // What the history's words that brought nothing new had it wait past that is its own.
-            0 => {
-                let by_ms = no_later(by_ms, state.owed_by);
-                let silent = now_ms.saturating_add(u64::from(silence_ms));
-                no_later(by_ms, no_sooner(silent, self.heard_by as u32))
-            }
-            _ => no_later(by_ms, state.owed_by),
-        };
-        (state.owed_by, state.asked_at_nodes) = (by_ms as u32, nodes as u16);
-        // One more get of a source beside others that are out is no word of theirs.
-        if silence_ms != 0 && state.owed == Owes::Nothing {
-            state.owed = Owes::Answer;
-            state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
-            // One that speaks may be silent sooner, and tells nobody of it.
-            let by = silent_after(now_ms, silence_ms, state.attempt.before(), state.owed_by);
-            self.note_owed(by);
-        }
-        by_ms
-    }
-
-    /// [`Self::note_asking`] of a get of every publisher's history.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn note_asking_every(
-        &mut self,
-        by_ms: u64,
-        (now_ms, silence_ms): (u64, u32),
-    ) -> u64 {
-        self.silence_ms = silence_ms;
-        self.note_get();
-        #[cfg(feature = "advanced-history")]
-        self.asks_anew();
-        if silence_ms == 0 {
-            return by_ms;
-        }
-        let by_ms = if self.every_attempt.step() == 0 {
-            by_ms
-        } else {
-            no_later(by_ms, self.every_by.0)
-        };
-        let over = by_ms as u32;
-        let silent = silent_after(now_ms, silence_ms, self.every_attempt, over);
-        self.every_by = (over, silent);
-        self.marks.set(Self::WATCHED, true);
-        // As a source's is ([`Self::note_asking`]).
-        let heard = self.every_attempt.before();
-        self.note_owed(silent_after(now_ms, silence_ms, heard, over));
+        // One that speaks may be silent sooner, and tells nobody of it.
+        self.note_owed(silent_after(now_ms, silence_ms, attempt.before(), over));
         by_ms
     }
 
@@ -7202,13 +7156,13 @@ impl State {
             Some(tag) => {
                 (self.sources.tagged_mut(tag)).map_or((0, Attempt::NEW, 0), |(_, state)| {
                     (
-                        usize::from(state.pending_queries),
-                        state.attempt,
-                        state.owed_by,
+                        usize::from(state.asking.out),
+                        state.asking.attempt,
+                        state.asking.over,
                     )
                 })
             }
-            None => (self.every_out(), self.every_attempt, self.every_by.0),
+            None => (self.every_out(), self.every.attempt, self.every.over),
         };
         let heard = self.heard_by > now_ms
             || self.silence_ms != 0 && attempt.step() != 0 && !is_come(over, now_ms);
