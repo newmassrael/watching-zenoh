@@ -75,7 +75,8 @@ structure's sake, which is to be given one body.
 ## The verdict
 
 Every function whose difference is not zero is a finding unless a structure is charged with it or the
-table carries it (`carried`, per case, the absolute difference allowed), and so is a structure past
+table carries it (`carried`, per case, the absolute difference allowed and the name of its reason
+among `whys`, which says how it is known), and so is a structure past
 its bytes, and a carried function whose difference grew past its row: a row is never raised. A row that carries more than its function
 differs by now is printed as a tighter row and refused nothing, so a landing that takes a function
 off a capacity is never made red for it (the inline copies gate prints its tighter rows the same
@@ -406,6 +407,11 @@ def grade(case_id: str, diffs: Mapping[str, int], carried: Mapping[str, int]) ->
     return out
 
 
+def carried_bytes(table: Mapping, case_id: str) -> dict[str, int]:
+    """The bytes each function the table carries in the case may differ by."""
+    return {name: row["bytes"] for name, row in table.get("carried", {}).get(case_id, {}).items()}
+
+
 def table_findings(table: object, known: Iterable[str]) -> list[str]:
     """What is wrong with the table itself."""
     if not isinstance(table, dict):
@@ -421,6 +427,10 @@ def table_findings(table: object, known: Iterable[str]) -> list[str]:
         out.append(f"`small`: {small} is not a file of this tree")
     known = set(known)
     out += [f"`cases`: {c} is no size case of capability_cost_gate.py" for c in cases if c not in known]
+    whys = table.get("whys")
+    if not isinstance(whys, dict) or not all(isinstance(v, str) and v for v in whys.values()):
+        out.append("`whys` is not an object of reason to what it says")
+        whys = {}
     if not isinstance(carried, dict):
         out.append("`carried` is not an object of case to rows")
     else:
@@ -428,8 +438,15 @@ def table_findings(table: object, known: Iterable[str]) -> list[str]:
             if case_id not in cases:
                 out.append(f"`carried`: {case_id} is not a case of the table")
             elif not isinstance(rows, dict) or not all(
-                    isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in rows.values()):
+                    isinstance(row, dict) and isinstance(row.get("bytes"), int)
+                    and not isinstance(row["bytes"], bool) and row["bytes"] > 0 for row in rows.values()):
                 out.append(f"`carried`: {case_id}'s rows are not positive byte counts")
+            else:
+                out += [f"`carried`: {case_id}: {name}: its reason is none of `whys`"
+                        for name, row in rows.items() if row.get("why") not in whys]
+        named = {row.get("why") for rows in carried.values() if isinstance(rows, dict)
+                 for row in rows.values() if isinstance(row, dict)}
+        out += [f"`whys`: no row is carried for `{why}`" for why in whys if why not in named]
     return out
 
 
@@ -590,7 +607,7 @@ def cmd_run(mode: str, shard: cost.Selection | None, only: Iterable[str]) -> int
         if mode == "measure":
             print(json.dumps({case_id: measured(texts, structures)}, indent=1))
             continue
-        carried = table.get("carried", {}).get(case_id, {})
+        carried = carried_bytes(table, case_id)
         rest, charged = split(diffs, structures)
         over, notes = grade_structures(case_id, charged, structures)
         for note in tighter_rows(case_id, rest, carried) + notes:
@@ -725,16 +742,25 @@ def cmd_selftest() -> int:
            and [(r["path"], r["bytes"], r["structure"]) for r in told["turned_on"]]
            == [("w::row_pool::RawRows::hang::{closure#0}", 20, "tree"), ("g", 1, None)]
            and [(r["path"], r["bytes"]) for r in told["no_structure"]] == [("f", 2)])
-    good = {"cases": ["a"], "small": "deploy/wz-config.toml", "carried": {"a": {"f": 3}}}
+    good = {"cases": ["a"], "small": "deploy/wz-config.toml", "carried": {"a": {"f": {"bytes": 3, "why": "w"}}},
+            "whys": {"w": "an offset"}}
     expect("a well-formed table has no finding", table_findings(good, ["a"]) == [])
     expect("a case the cost gate does not have is refused",
            any("no size case" in f for f in table_findings({**good, "cases": ["a", "z"]}, ["a"])))
     expect("a row that is not a positive count is refused",
            any("positive byte counts" in f
-               for f in table_findings({**good, "carried": {"a": {"f": 0}}}, ["a"])))
+               for f in table_findings({**good, "carried": {"a": {"f": {"bytes": 0, "why": "w"}}}}, ["a"])))
+    expect("a row of no reason the table gives is refused, and a reason no row names",
+           any("none of `whys`" in f
+               for f in table_findings({**good, "carried": {"a": {"f": {"bytes": 3, "why": "z"}}}}, ["a"]))
+           and any("no row is carried for" in f
+                   for f in table_findings({**good, "whys": {"w": "an offset", "x": "a loop"}}, ["a"]))
+           and table_findings({**good, "carried": {}, "whys": {}}, ["a"]) == [])
+    expect("the bytes of a case's rows are read out of them",
+           carried_bytes(good, "a") == {"f": 3} and carried_bytes(good, "b") == {})
     expect("a carried case the table does not build is refused",
            any("not a case of the table" in f
-               for f in table_findings({**good, "carried": {"b": {"f": 1}}}, ["a"])))
+               for f in table_findings({**good, "carried": {"b": {"f": {"bytes": 1, "why": "w"}}}}, ["a"])))
     bounds = {"WZ_LIMIT_A", "WZ_LIMIT_B"}
     vec = vector_limits({"WZ_LIMIT_A": "2", "WZ_LIMIT_P": "9", "WZ_POLICY_X": "on"}, bounds,
                         {"WZ_LIMIT_A": "1", "WZ_LIMIT_B": "3", "WZ_LIMIT_P": "7"})
