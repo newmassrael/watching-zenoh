@@ -4435,7 +4435,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Send the puts laid for the group while another held its row's send place
     /// (`Session::laid_on_group`), in the order they were laid: the priorities whose first found no room,
     /// the rest of which stays laid behind it. One a group that carries nothing was to send, or made for
-    /// a join before, is counted dropped. Under the row's send place.
+    /// a join before, never leaves ([`Self::count_laid_gone`]). Under the row's send place.
     #[cfg(wz_lays_on_groups)]
     #[cold]
     #[inline(never)]
@@ -4444,7 +4444,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         while let Some(mut hand) = self.steps.wake.laid.first(past) {
             let put = hand.put();
             if put.generation != self.facts().generation || !self.is_live() {
-                self.cells().count_told_drop();
+                self.count_laid_gone(hand.bytes());
                 hand.sent();
                 continue;
             }
@@ -4466,11 +4466,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     hand.note_offered();
                     continue;
                 }
+                // The link went under the write.
+                _ if !self.is_live() => self.count_laid_gone(hand.bytes()),
                 _ => self.cells().count_told_drop(),
             }
             hand.sent();
         }
         past
+    }
+
+    /// Count lost a put of `bytes` whose caller was told it went, and that never left as the group's
+    /// link went before it: by that link, whose end says it (`GroupFace::take_never_left`).
+    #[cfg(wz_lays_on_groups)]
+    fn count_laid_gone(&self, bytes: &[u8]) {
+        #[cfg(feature = "link-facts")]
+        (self.actions.link.tx).count_never_left(1, bytes.len() as u64);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = bytes;
     }
 
     /// Whether the group's link keeps a chain its sender goes on with, which nothing the group owes its
