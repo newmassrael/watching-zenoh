@@ -4435,9 +4435,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut groups_to = None;
         let taken = self.take_put(
             put,
-            droppable,
             #[cfg(wz_session_turns)]
-            began,
+            droppable.then_some(began),
+            #[cfg(not(wz_session_turns))]
+            droppable,
             &mut reached,
             #[cfg(feature = "group")]
             &mut groups_to,
@@ -4547,8 +4548,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_put<'p, 't>(
         &self,
         put: &PutOn<'p>,
-        droppable: bool,
-        #[cfg(wz_session_turns)] wait: &crate::engine::room_wait::DropWait,
+        #[cfg(wz_session_turns)] drops: crate::engine::room_wait::Drops<'_>,
+        #[cfg(not(wz_session_turns))] droppable: bool,
         reached: &'t mut DroppedOn,
         #[cfg(feature = "group")] groups_at: &'t mut Option<filter_scope::GroupPlaces>,
         #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
@@ -4585,7 +4586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session is dropped, if at all, on each face's place after.
         let deciding: LinkTxOf<'_, C, L> = direct::FaceTx::deciding();
         #[cfg(wz_session_turns)]
-        let fresh = match Fresh::in_turn(self, droppable.then_some(wait)) {
+        let fresh = match Fresh::in_turn(self, drops) {
             Ok(fresh) => fresh,
             Err(NoTake::Closed) => {
                 return LeftToSend::Settled(Some(self.closed_answer()), Ok(0));
@@ -4616,6 +4617,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg_attr(not(wz_two_ways), allow(unused_mut))]
         let mut goes = fresh.decide(|state| {
+            #[cfg(all(wz_session_turns, any(test, feature = "filter-room")))]
+            let droppable = drops.is_some();
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
