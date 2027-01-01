@@ -74,6 +74,7 @@ fn puts(world: &World, congestion: CongestionControl, payload: &[u8]) -> bool {
 }
 
 /// The program says the link of the session reported on to its one peer is gone.
+#[cfg(feature = "model")]
 fn link_goes(world: &World) {
     let mut far = world.net.far.lock().unwrap();
     let at = far.keys().find(|(of, _)| *of == SUBJECT).copied();
