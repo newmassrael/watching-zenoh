@@ -27849,14 +27849,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             read.set(Some((
                 actions.reask_pace(),
                 actions.asks_declarations(),
-                actions.may_ask_tokens(),
                 actions.adopted_lease_ms(),
                 actions.peer_session_zid(),
             )));
             true
         };
         let _ = super::send_through(&wire, tx, &reads);
-        let Some((pace, asks, tokens, lease_ms, zid)) = read.into_inner() else {
+        let Some((pace, asks, lease_ms, zid)) = read.into_inner() else {
             // Another holder has the link: the step is taken again.
             reask.put_off(now_us);
             self.arm_reask(core, at);
@@ -27869,7 +27868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (reopened, times) = self.reopened(&zid, at);
         reask.reopened(times);
         // What another holds the link from has no room either: the step is taken again.
-        let ask = |asks: Reasks| {
+        let ask = |asks: Reasks<'_>| {
             let wrote = Cell::new(Wrote::NoRoom);
             let asks = |actions: &LinkActions<C, SinkOf<L>>| {
                 wrote.set(ask(actions, asks));
@@ -27923,7 +27922,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         reask.stop();
                         break;
                     };
-                    if ask(Reasks::All { id, tokens }) == Wrote::Took {
+                    let tokens = Cell::new(true);
+                    let wrote = ask(Reasks::All {
+                        id,
+                        tokens: &tokens,
+                    });
+                    let tokens = tokens.get();
+                    if wrote == Wrote::Took {
                         // An answer to an ask that left the tokens out says nothing of them.
                         let asked = &mut |kind, _: Option<&str>| {
                             tokens || kind != wz_session_core::declare::remote::DeclKind::Token

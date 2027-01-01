@@ -3428,10 +3428,14 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
 
 /// What the peer of a link that may have lost a declaration is asked.
 #[derive(Clone, Copy)]
-pub(super) enum Reasks {
-    /// For all it declares, its tokens where `tokens`, under the Interest `id`
-    /// (`SessionLinkActions::ask_declarations`).
-    All { id: EntityId, tokens: bool },
+pub(super) enum Reasks<'a> {
+    /// For all it declares, under the Interest `id` (`SessionLinkActions::ask_declarations`), without
+    /// its tokens where the link's rules refuse an ask for them, which `tokens` is told. The rules are
+    /// asked with this ask alone: some of them note when they last let a message by.
+    All {
+        id: EntityId,
+        tokens: &'a core::cell::Cell<bool>,
+    },
     /// Nothing more: the ask of this id ends.
     End(EntityId),
     /// For the key it declared under this number (`SessionLinkActions::ask_key`).
@@ -3443,11 +3447,14 @@ pub(super) enum Reasks {
 #[inline(never)]
 pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    asks: Reasks,
+    asks: Reasks<'_>,
 ) -> Wrote {
     let ask = || {
         let asked = match asks {
-            Reasks::All { id, tokens } => actions.ask_declarations(id.into(), false, tokens),
+            Reasks::All { id, tokens } => {
+                tokens.set(actions.may_ask_tokens());
+                actions.ask_declarations(id.into(), false, tokens.get())
+            }
             Reasks::End(id) => actions.ask_declarations(id.into(), true, true),
             Reasks::Key(number) => actions.ask_key(wz_session_core::reask::key_ask(number), number),
         };
