@@ -354,6 +354,24 @@ pub mod ext_interface {
                 session: *const super::session::z_loaned_session_t,
                 out: *mut zext_session_facts_t,
             ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_admits_histories(
+                session: *const super::session::z_loaned_session_t,
+            ) -> crate::result::ZResult;
+            #[cfg(all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer",
+                feature = "connectivity"
+            ))]
+            pub fn zext_interface_admits_bindings(
+                session: *const super::session::z_loaned_session_t,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "transfer-sender")]
+            pub fn zext_interface_admits_transfers(
+                publisher: *const super::pubsub::z_loaned_publisher_t,
+            ) -> crate::result::ZResult;
             pub fn zext_interface_runtime_facts(
                 out: *mut zext_runtime_facts_t,
             ) -> crate::result::ZResult;

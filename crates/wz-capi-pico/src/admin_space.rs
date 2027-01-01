@@ -181,6 +181,10 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             Ok(found) => found,
             Err(code) => return code,
         };
+        #[cfg(feature = "open-named")]
+        if crate::behaviours::withheld(zs, crate::behaviours::ADMIN_SPACE) {
+            return crate::result::ZEXT_ERR_BEHAVIOUR_UNNAMED;
+        }
         let ext = &handle.ext;
         // Held across the declaration, as pico holds its admin-space mutex, so
         // two starts at once declare one queryable.

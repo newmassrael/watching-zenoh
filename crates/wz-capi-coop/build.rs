@@ -152,7 +152,9 @@
 //! And of whether the read of a group names the member each of its records came from, as the cfg
 //! `wz_group_senders` reads it: where the build joins groups (`group`) and addresses gets
 //! (`get-to-peer`), a get addressed to one node that falls back to the groups holding it takes
-//! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`).
+//! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`); where it holds the
+//! advanced subscriber (`advanced`), what one member lost is told with that one's next sample alone
+//! (`wz_session_core::session_tables`), so a history is counted short of no other publisher's loss.
 //!
 //! And of whether a write fills its caller's report of its sends, as the cfg `wz_write_reports`
 //! reads it: where the build reports sends (`link-report`) and each face's leg is sent apart
@@ -414,9 +416,13 @@ fn main() {
         println!("cargo:rustc-cfg=wz_host_group_path_tests");
     }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
-    // member's replies and Final alone: the read of a group names the member each record came from
-    // where the build joins groups (`group`) and addresses gets (`get-to-peer`).
-    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_GET_TO_PEER") {
+    // member's replies and Final alone, and a subscriber's history is short of what the member lost
+    // that its next sample is of: the read of a group names the member each record came from where
+    // the build joins groups (`group`) and addresses gets (`get-to-peer`) or holds the advanced
+    // subscriber (`advanced`).
+    if set("CARGO_FEATURE_GROUP")
+        && (set("CARGO_FEATURE_GET_TO_PEER") || set("CARGO_FEATURE_ADVANCED"))
+    {
         println!("cargo:rustc-cfg=wz_group_senders");
     }
     // A peer's gossip holds its nodes in the rows the open reserved, where what the peers add is

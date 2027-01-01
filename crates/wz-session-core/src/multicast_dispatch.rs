@@ -1032,7 +1032,11 @@ struct JoinDebt {
 }
 
 // The debt's own bytes and the asks fill one word ahead of its two instants.
-const _: () = assert!(core::mem::size_of::<JoinDebt>() == 24, "the debt of a JOIN");
+const _: () = assert!(
+    core::mem::size_of::<JoinDebt>()
+        == (4 + 2 * core::mem::size_of::<u64>()).next_multiple_of(core::mem::align_of::<u64>()),
+    "the debt of a JOIN"
+);
 
 impl JoinDebt {
     const NONE: u8 = 0;
