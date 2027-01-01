@@ -490,12 +490,7 @@ mod of_a_group {
                     node.sends(&sim, &member, &join);
                     node.sends(&sim, &member, &frame(next, true));
                 }
-                let back = if rule == GroupJoinRule::Pico { 2 } else { 5 };
-                assert_eq!(
-                    unread(&member),
-                    (4 + back, 3),
-                    "CONTROL: none refused, {case}"
-                );
+                assert_eq!(unread(&member), (6, 3), "CONTROL: none refused, {case}");
                 SessionDrive::close(&*member);
             }
         });
@@ -507,16 +502,16 @@ mod of_a_group {
     #[test]
     fn what_was_heard_of_a_member_at_another_address_is_not_missed() {
         each_seed(|seed| {
-            for lost in [0, 2] {
-                let case = format!("{lost} lost (seed {seed:#x})");
+            for (rule, lost) in rules().flat_map(|rule| [0, 2].map(|lost| (rule, lost))) {
+                let case = format!("{lost} lost, {rule:?} (seed {seed:#x})");
                 let sim = Sim::new(seed);
-                let member = member(&sim, GroupJoinRule::Pico, 8);
+                let member = member(&sim, rule, 8);
                 let mut node = Node::new(7);
                 let first = node.socket.local().port();
                 let mut next = 0;
                 for port in [first, first + 1, first] {
                     node.moves_to(port);
-                    if port != first {
+                    if next != 0 {
                         next += lost;
                     }
                     let join = node.join(next, 0);
@@ -526,9 +521,41 @@ mod of_a_group {
                         next += 1;
                     }
                 }
-                assert_eq!(unread(&member), (lost, 0), "{case}");
+                assert_eq!(unread(&member), (2 * lost, 0), "{case}");
                 SessionDrive::close(&*member);
             }
+        });
+    }
+
+    /// The frames of several members refused at their new addresses ahead of their JOINs there are noted
+    /// apart, and none is counted missed. Turned red by a note of the last address alone
+    /// (`MulticastDispatcher::stranger_row`).
+    #[test]
+    fn members_that_move_at_once_are_told_apart_until_their_joins() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = member(&sim, GroupJoinRule::Pico, 8);
+            // At addresses that fall to one row, in a table of any small number of them.
+            let mut nodes =
+                [0, 1, 2, 3].map(|nth| (Node::new(7 + nth), 7_600 + 119 * u16::from(nth)));
+            for (node, _) in &mut nodes {
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(0, true));
+            }
+            for sn in [1, 2] {
+                for (node, port) in &mut nodes {
+                    node.moves_to(*port);
+                    node.sends(&sim, &member, &frame(sn, true));
+                }
+            }
+            for (node, _) in &mut nodes {
+                let join = node.join(3, 0);
+                node.sends(&sim, &member, &join);
+                node.sends(&sim, &member, &frame(3, true));
+            }
+            assert_eq!(unread(&member), (0, 8), "seed {seed:#x}");
+            SessionDrive::close(&*member);
         });
     }
 
