@@ -498,8 +498,8 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     /// to send, or say why not. By default it is laid nowhere, and dropped there.
     #[cfg(wz_lays_puts)]
     #[inline(always)]
-    fn lays_at(&mut self, _at: usize) -> Result<(), NoPlace> {
-        Err(NoPlace::Held)
+    fn lays_at(&mut self, _at: usize) -> Result<(), LegUnplaced> {
+        Err(LegUnplaced::Held)
     }
 
     /// The publish is dropped on the face at place `at`, behind another send there. Nothing by
@@ -26293,9 +26293,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         leg: super::push::put::Leg<'_, '_>,
         sender: u64,
-    ) -> Result<(), NoPlace> {
+    ) -> Result<(), LegUnplaced> {
         let Some(face) = self.direct.get(at) else {
-            return Err(NoPlace::Held);
+            return Err(LegUnplaced::Held);
         };
         let stands = || face.up_when_read(reached);
         self.laid_for(face, sender, stands, |free| {
@@ -26313,10 +26313,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: &DirectFace<L, C, Abi>,
         put: &GroupPut<'_>,
         sender: u64,
-    ) -> Result<(), NoPlace> {
+    ) -> Result<(), LegUnplaced> {
         use wz_session_core::session_actions::{write_put, PushParts, SendAs};
         let Some(key) = wz_session_core::named_key::NamedKey::literal(put.keyexpr) else {
-            return Err(NoPlace::Held);
+            return Err(LegUnplaced::Held);
         };
         let parts = PushParts {
             kind: put.kind,
@@ -26347,7 +26347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         write: impl FnOnce(
             wz_session_core::laid_puts::PutRoom<'_, '_>,
         ) -> Option<wz_session_core::session_actions::WrittenPut>,
-    ) -> Result<(), NoPlace> {
+    ) -> Result<(), LegUnplaced> {
         let generation = face.generation();
         if generation == 0 || !stands() {
             return Err(self.not_laid());
@@ -26375,11 +26375,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Why a put kept out of a place was not laid for it: the session's close takes no more of them, or
     /// there was no room for it, or no link to lay it for.
     #[cfg(wz_lays_puts)]
-    fn not_laid(&self) -> NoPlace {
+    fn not_laid(&self) -> LegUnplaced {
         if self.answers_owed.lays_over() {
-            NoPlace::Closing
+            LegUnplaced::Closing
         } else {
-            NoPlace::Held
+            LegUnplaced::Held
         }
     }
 
@@ -31026,7 +31026,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // One judged on all of its faces together goes to none where the first is told the close.
             #[cfg(wz_lays_puts)]
-            Err(NoPlace::Closing) => {
+            Err(LegUnplaced::Closing) => {
                 walk.failed = Some(FanoutError::SessionClosed);
                 return (walk.whole && !walk.judged).then(|| self.walk_ends(walk));
             }
@@ -31137,7 +31137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         leg: &mut (impl FaceLeg<C, SinkOf<L>, P> + ?Sized),
         pass: &mut P,
-    ) -> Result<Option<Option<FanoutError>>, NoPlace> {
+    ) -> Result<Option<Option<FanoutError>>, LegUnplaced> {
         let place = self.leg_place_of(face, at, drops);
         #[cfg(wz_lays_puts)]
         let place = match place {
@@ -31900,7 +31900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.leg_place_of(row, at, drops);
         #[cfg(wz_lays_on_groups)]
         let held = match held {
-            Err(NoPlace::Held) => match self.laid_on_group(row, put, sender) {
+            Err(LegUnplaced::Held) => match self.laid_on_group(row, put, sender) {
                 Ok(()) => return Err(GroupsSent::row(Ok(0), true)),
                 Err(why) => Err(why),
             },
