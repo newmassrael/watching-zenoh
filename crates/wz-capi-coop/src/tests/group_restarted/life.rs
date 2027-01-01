@@ -11,6 +11,8 @@ use crate::tests::group_wire::saying_life;
 
 #[cfg(feature = "liveliness-get")]
 mod gets;
+#[cfg(feature = "push")]
+mod numbers;
 
 const LEASE_MS: u64 = 2_000;
 /// How often a node says a JOIN.
