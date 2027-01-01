@@ -1734,9 +1734,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Bind `id` in the rows of `kind` to `row`, as [`Self::bind`] does with a key: `None` when refused.
-    // Out of line: a row bound anew and one held under another name are bound by this one body.
+    // Out of line where a group's member renames what it declared: that and a row bound anew are
+    // bound by this one body. A build of no group binds in one place.
     #[cfg(feature = "codec-declare")]
-    #[inline(never)]
+    #[cfg_attr(feature = "session-multicast", inline(never))]
     fn bind_row<'a>(
         &'a mut self,
         keys: &'a P::Keys,

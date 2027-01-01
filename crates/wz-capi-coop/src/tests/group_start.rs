@@ -28,7 +28,7 @@ use wz_session_core::wire_id::EntityId;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 use super::group_wire::says_behind_a_join;
 use super::group_wire::{
     asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
@@ -2195,7 +2195,7 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
 /// was away past its lease. Turned red by a join that says none (`GroupTx::say_tokens`), by one that
 /// says them where it holds none yet (`Groups::ask_group`), or by a token held that is news again
 /// (`DirectSink::on_declare`). Run under each seed of `SEEDS`.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
     const JOIN_MS: u64 = 1_000;
@@ -2262,7 +2262,7 @@ fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
 }
 
 /// What becomes of the first datagrams of a node that joined its group again.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum First {
     Heard,
@@ -2271,7 +2271,7 @@ enum First {
 }
 
 /// How often `member` said the token on `key` answering no ask.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
     let mut said = 0;
     for (from, datagram) in &*network.datagrams.lock().unwrap() {
@@ -2303,7 +2303,7 @@ fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
 /// (`Groups::ask_group`), by tokens said behind the first JOIN alone (`GroupTx::say_tokens`), or by a
 /// number heard last of the life before that is not the next one's first (`sn::JoinBegins`). Run under
 /// each seed of `SEEDS`.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
     const LEASE_MS: u64 = 1_000;
@@ -2414,7 +2414,7 @@ fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
 /// told once. Turned red by a second time that says what the first did
 /// (`GroupNotes::say_tokens_owed`), or by an answer to its watcher's asks that names none
 /// (`docs/group-token-knowledge.md`, rule 5). Run under each seed of `SEEDS`.
-#[cfg(feature = "interest-answer")]
+#[cfg(feature = "liveliness")]
 #[test]
 fn a_node_says_again_the_tokens_it_holds_then() {
     const JOIN_MS: u64 = 1_000;
@@ -5414,6 +5414,82 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         assert_eq!(joins(), before, "the node stays, seed {seed:#x}");
         for session in &members {
             SessionDrive::close(&**session);
+        }
+    });
+}
+
+/// A node that opens its transport again and again beside a member that stays and puts, each time at
+/// another port under the id it had and with its numbers from 0, and that takes nothing of the member
+/// before a JOIN of it, hears each value put once its last JOIN is two milliseconds old: behind two
+/// openings 5 ms apart, whether it leaves with a Close or not, and 80 or 400 ms between the rounds. The
+/// CONTROL is a value put ahead of that JOIN, which it does not take. Turned red by a JOIN from an address no
+/// member stood at that is paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "push", feature = "group-key-form"))]
+#[test]
+fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
+    use wz_session_core_test_support as fx;
+    /// The milliseconds of a round, and when in it the node forgets the member and opens again.
+    const PUTS_MS: u64 = 60;
+    const FORGETS_MS: u64 = 5;
+    const AGAIN_MS: u64 = 10;
+    let options = wz_session_core::publish_options::PublishOptions::put()
+        .with_locality(wz_session_core::locality::Locality::Remote);
+    each_seed(|seed| {
+        for (closes, rest_ms) in [(false, 80), (false, 400), (true, 80)] {
+            let case = format!("closes {closes}, {rest_ms} ms apart, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members = open_members(&turns, &network, 1, 0, 2_500);
+            turns.for_ms(1_000);
+            let at = |port: u16| format!("udp/192.0.2.{STOCK}:{port}");
+            let opens = |port: u16| {
+                hand_in_from(&network, 1, &at(port), &beacon(STOCK));
+                let said = fx::decl_subscriber(1, 0, Some("demo/said"));
+                let said = fx::declare_envelope_decl_subscriber(said);
+                let said = wz_session_core::frame_encode::encode_frame_with_declare(0, said, true);
+                hand_in_from(&network, 1, &at(port), &said);
+            };
+            let mut port = 10_000;
+            let (mut lost, mut unheard) = (Vec::new(), 0);
+            for round in 0..20 {
+                opens(port);
+                let mut stock = Stock::opens(&network, true);
+                for ms in 0..PUTS_MS {
+                    if ms == FORGETS_MS {
+                        stock.known.clear();
+                    }
+                    if ms == AGAIN_MS {
+                        stock.known.clear();
+                        if closes {
+                            let close = wz_session_core::handshake_encode::encode_multicast_close();
+                            hand_in_from(&network, 1, &at(port), &close);
+                        }
+                        port += 1;
+                        opens(port);
+                    }
+                    turns.turn_of(1, 0);
+                    let before = stock.puts;
+                    members[0]
+                        .publish_on_wire_all("demo/said", &WireKey::literal(), b"v", &options)
+                        .expect("a put the group carries");
+                    stock.reads(&network);
+                    if stock.puts != before {
+                    } else if ms >= AGAIN_MS + 2 {
+                        lost.push((round, ms));
+                    } else {
+                        unheard += 1;
+                    }
+                    turns.turn_of(1, 1);
+                }
+                port += 1;
+                turns.for_ms(rest_ms);
+            }
+            assert!(lost.is_empty(), "{lost:?} (round, ms) unheard, {case}");
+            assert_ne!(unheard, 0, "CONTROL: none ahead of its JOIN, {case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
         }
     });
 }

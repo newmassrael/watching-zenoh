@@ -1917,7 +1917,11 @@ mod tests {
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),
-            node: crate::zid::z_id_t::from_wire(&[7, 7]),
+            // The literal every build of this file has: one of its two crates' `z_id_t` alone
+            // reads a wire id.
+            node: crate::zid::z_id_t {
+                id: core::array::from_fn(|at| if at < 2 { 7 } else { 0 }),
+            },
             phase: 0,
         };
         let declared = event(ZEXT_DECLARATION_DECLARED, 3, Some(key));
