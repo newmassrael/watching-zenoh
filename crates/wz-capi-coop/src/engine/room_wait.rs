@@ -284,7 +284,7 @@ pub(super) struct SendWait {
 }
 
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
-/// however often it is asked: when it began, on the session's clock, zero before it did. A turn on a
+/// however often it is asked: when it began, on the session's clock. A turn on a
 /// held send place, or on the send lock the faces share, is of it too (`Session::place_in_turn`,
 /// `Session::send_to_publish`), so all a put is held for is one wait.
 #[cfg(all(
@@ -292,6 +292,8 @@ pub(super) struct SendWait {
     not(wz_one_link)
 ))]
 pub(super) struct DropWait {
+    /// Zero before the wait began, and one more than the clock read then once it did: the clock may
+    /// read zero.
     began_us: core::cell::Cell<u64>,
     /// The bytes the message carries ([`SendWait::carrying`]), zero where its sender names none.
     #[cfg(wz_drop_marks)]
@@ -340,9 +342,9 @@ impl DropWait {
     #[cfg(any(wz_behind_waiters, wz_send_waits, wz_waits_in_turn))]
     fn from_us(&self, now_us: u64) -> u64 {
         if self.began_us.get() == 0 {
-            self.began_us.set(now_us.max(1));
+            self.began_us.set(now_us.saturating_add(1));
         }
-        self.began_us.get().min(now_us)
+        (self.began_us.get() - 1).min(now_us)
     }
 
     /// What of `whole_us` a turn on a held send place, or on the held send lock, may take at
