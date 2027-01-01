@@ -5414,10 +5414,9 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
 /// A node that opens its transport again and again beside a member that stays and puts, each time at
 /// another port under the id it had and with its numbers from 0, and that takes nothing of the member
 /// before a JOIN of it, hears each value put once its last JOIN is two milliseconds old: behind two
-/// openings 5 ms apart, whether it leaves with a Close or not, and 80 or 400 ms between the rounds. Some of
-/// those values are in one datagram with the JOIN ahead of them, so a node that reads a datagram to its
-/// first message alone misses them: the CONTROL. Turned red by a JOIN from an address no member stood at
-/// that is paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
+/// openings 5 ms apart, whether it leaves with a Close or not, and 80 or 400 ms between the rounds. The
+/// CONTROL is a value put ahead of that JOIN, which it does not take. Turned red by a JOIN from an address no
+/// member stood at that is paced as one from its own (`JoinDebt::owe`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "group-key-form"))]
 #[test]
 fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
@@ -5445,7 +5444,7 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                 hand_in_from(&network, 1, &at(port), &said);
             };
             let mut port = 10_000;
-            let (mut lost, mut behind_a_join) = (Vec::new(), 0);
+            let (mut lost, mut unheard) = (Vec::new(), 0);
             for round in 0..20 {
                 opens(port);
                 let mut stock = Stock::opens(&network, true);
@@ -5463,19 +5462,16 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                         opens(port);
                     }
                     turns.turn_of(1, 0);
-                    let (before, from) = (stock.puts, stock.at);
+                    let before = stock.puts;
                     members[0]
                         .publish_on_wire_all("demo/said", &WireKey::literal(), b"v", &options)
                         .expect("a put the group carries");
                     stock.reads(&network);
-                    if ms >= AGAIN_MS + 2 {
-                        if stock.puts == before {
-                            lost.push((round, ms));
-                        }
-                        let sent = &network.datagrams.lock().unwrap()[from..];
-                        let whole =
-                            |said: &[u8]| read_join(said).is_some_and(|(_, len)| said.len() > len);
-                        behind_a_join += sent.iter().filter(|(_, said)| whole(said)).count();
+                    if stock.puts != before {
+                    } else if ms >= AGAIN_MS + 2 {
+                        lost.push((round, ms));
+                    } else {
+                        unheard += 1;
                     }
                     turns.turn_of(1, 1);
                 }
@@ -5483,7 +5479,7 @@ fn a_node_that_opens_twice_in_a_row_hears_what_is_put_behind_its_last_join() {
                 turns.for_ms(rest_ms);
             }
             assert!(lost.is_empty(), "{lost:?} (round, ms) unheard, {case}");
-            assert_ne!(behind_a_join, 0, "CONTROL: {case}");
+            assert_ne!(unheard, 0, "CONTROL: none ahead of its JOIN, {case}");
             for session in &members {
                 SessionDrive::close(&**session);
             }

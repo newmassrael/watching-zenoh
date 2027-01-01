@@ -153,6 +153,15 @@ pub(crate) fn member_life(ring: Sn, sent: Sn, held: Option<Numbers>) -> MemberLi
     })
 }
 
+/// Whether the two numbers lie as near one another on the ring `ring` as one count leaves them while a row
+/// is kept: those of two addresses that count apart do not (`sources/algorithms/member_join_was.scxml`).
+#[cfg(wz_group_counts_loss)]
+pub(crate) fn one_count(ring: Sn, one: Sn, other: Sn) -> bool {
+    let (one, other, ring) = (word(one), word(other), word(ring));
+    let apart = (one.wrapping_sub(other) & ring).min(other.wrapping_sub(one) & ring);
+    apart <= generated::member_near::member_near(ring)
+}
+
 /// `numbers` as the documents take them.
 fn given(numbers: Option<Numbers>) -> generated::member_numbers_schema::MemberNumbersSchemaPayload {
     generated::member_numbers_schema::MemberNumbersSchemaPayload {

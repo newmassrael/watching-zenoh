@@ -132,7 +132,7 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 mod nodes;
 pub use nodes::{AnswerEnd, HeadMet, Lapsed, TokenSaid};
-use nodes::{Departs, Ear, JoinEnds, NodeSeat};
+use nodes::{Departs, Ear, Home, JoinEnds, NodeSeat};
 
 // The bits [`Untold`] holds are set and cleared by a read-modify-write, which a core with no
 // compare-and-swap (`thumbv6m`) has not, so its byte is portable-atomic's there.
@@ -1378,7 +1378,7 @@ struct PeerSlot<W: MemberRow> {
     /// told, and keeping the row from the next member while it holds it ([`Self::is_free`]).
     told: W::Told,
     /// The row whose seat the node of the address has, of a row of an address.
-    home: u16,
+    home: Home,
     /// Whether a member stands at the address.
     ear: Ear,
     /// The room of a node.
@@ -1477,7 +1477,7 @@ impl<W: MemberRow> PeerSlot<W> {
             crate::peer_row::PeerCommon::write_at(addr_of_mut!((*at).rx), 0);
             addr_of_mut!((*at).chains).write(MemberColumn::EMPTY);
             addr_of_mut!((*at).told).write(MemberTold::EMPTY);
-            addr_of_mut!((*at).home).write(0);
+            addr_of_mut!((*at).home).write(Home::of(0));
             addr_of_mut!((*at).ear).write(Ear::Stands);
             addr_of_mut!((*at).seat).write(NodeSeat::free());
             #[cfg(feature = "transport-qos")]
@@ -2706,7 +2706,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// still to come, as a member met it in the middle of what it says or its first JOIN was lost, one the
     /// table had no room for, or one let go of. Nothing tells the sender that it goes unheard. Of an
     /// address whose numbers the table holds yet the reliable ones are counted as its next JOIN passes over
-    /// them ([`Self::frames_missed_by`]), and the others here, which that JOIN is then past.
+    /// them ([`Self::frames_missed_by`]), and the others here, which that JOIN is then past. Of any other
+    /// `numbers` of its channel are noted as not lost, for the JOIN of a node that moved there.
     #[cfg(wz_group_counts_loss)]
     #[cold]
     pub(crate) fn turned_away_head(
@@ -2714,13 +2715,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         judged: HeadIngest,
         src: SocketAddr,
         head: crate::peer_row::RxHead,
+        numbers: u32,
     ) -> bool {
         if judged != HeadIngest::UnknownPeer {
             return false;
         }
         match self.ear_at(src).and_then(|row| self.peers.get(row)) {
             Some(slot) => !head.reliable && slot.rx.admit_head(head) != sn::RxAdmit::Stale,
-            None => true,
+            None => {
+                self.notes_stranger(source_hash(src), numbers);
+                true
+            }
         }
     }
 
@@ -2908,8 +2913,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// numbers say nothing of those before; none of another node at the address. One whose reliable
     /// channel rests states the number it stated before, which is back of none heard: it went on.
     ///
-    /// The JOIN a member let go of is back by seeds its channels under either rule. None of one not known
-    /// to go on from there, and none where another node took its row.
+    /// The JOIN a member let go of is back by seeds its channels under either rule, as does the one it is
+    /// met by at a new address, and one of a member that was heard further on at another address
+    /// ([`Self::heard_beside`]). A node that counts by one run of numbers does so wherever it stands, so
+    /// none that any of its addresses heard is missed, and none that came to a new one ahead of the JOIN
+    /// ([`Self::turned_away_head`]): the lost are the expected less the received, as a receiver of RTP
+    /// counts them (RFC 3550, 6.4.1). None of one not known to go on from there, and none where another
+    /// node took its row.
     ///
     /// Asked before the JOIN is met, and told where it is taken.
     #[cfg(wz_group_counts_loss)]
@@ -2927,28 +2937,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         };
         let next = next_reliable(baseline, qos_next_sns.as_ref());
         let ring = sn::mask_from_res(baseline.sn_res);
-        let known = self
-            .ear_at(heard.src)
-            .and_then(|row| Some((row, self.peers.get(row)?)))
-            .filter(|(_, slot)| slot.rx.zid() == Some(&heard.zid));
-        let Some((row, slot)) = known else {
+        let of = |row: &usize| {
+            let slot = self.peers.get(*row);
+            slot.is_some_and(|slot| slot.rx.zid() == Some(&heard.zid))
+        };
+        let here = self.ear_at(heard.src).filter(of);
+        let states = (baseline, qos_next_sns.as_ref());
+        let shown_by_the_next = heard.judges_rejoin
+            && here.is_some_and(|row| {
+                self.standing_at(row).is_some() && !self.heard_beside(row, states)
+            });
+        let known = here.or_else(|| self.met_last_at(&heard.zid));
+        let Some(known) = known.filter(|row| {
+            !shown_by_the_next && self.is_of_life((*row, here.is_some()), heard, next, ring)
+        }) else {
             return 0;
         };
-        // One further on than a life is known to go passed over what lies between, or is of another.
-        let ahead = slot.stands() && !slot.rx.gates().numbers_anew(next) && heard.life.is_none();
-        if (heard.judges_rejoin && slot.stands())
-            || !(ahead || self.goes_on(row, heard, next, ring))
-        {
-            return 0;
-        }
-        slot.rx.gates().passed_over(
-            ring,
-            crate::sn::MulticastRxPair {
-                reliable: sn::from_wire(baseline.next_sn_reliable),
-                best_effort: sn::from_wire(baseline.next_sn_best_effort),
-            },
-            qos_next_sns.as_ref(),
-        )
+        let missed = self.missed_by_all(known, here, states);
+        missed.saturating_sub(self.stranger_numbers(source_hash(heard.src)))
     }
 
     /// The least lease a member that stood at the last whole walk of the leases stated, `None`
@@ -4197,11 +4203,14 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             },
         ),
         HeadIngest::Unsettled | HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => {
+            // Of one that carries nothing its sender left out the number ahead of it too (below).
             #[cfg(wz_group_counts_loss)]
-            if dispatcher
-                .get(on_event.hold())
-                .turned_away_head(judged, src, head)
-            {
+            if dispatcher.get(on_event.hold()).turned_away_head(
+                judged,
+                src,
+                head,
+                u32::from(fragment.payload.is_empty()).saturating_add(1),
+            ) {
                 on_event.event(crate::driver_loop::IterationEvent::FrameTurnedAway);
             }
             // Its first fragment says what it answers (`multicast_rx::tell_unmet_answers`).
