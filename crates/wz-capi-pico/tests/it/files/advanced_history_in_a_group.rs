@@ -793,7 +793,14 @@ fn a_history_past_the_room_hides_no_other_that_came_in_part() {
                 let live_came = live.eq(second.iter().copied().filter(|&at| at >= KEEPS));
                 let unheard = KEEPS - second.iter().filter(|&&at| at < KEEPS).count();
                 let before = second.first().map_or(KEEPS, |&at| at.min(KEEPS));
-                let counts: &[u32] = if before > 0 { &[0, 1] } else { &[0] };
+                // What lacks the last value of it is told by none past that till the wait for it is over
+                // where its link stays full, so it is counted then, and taken back as the numbers tell it.
+                let lacks_the_last = !second.contains(&(KEEPS - 1));
+                let counts: &[u32] = match (before, falls) {
+                    (0, Falls::Full(_)) if lacks_the_last => &[0, 1, 0],
+                    (0, _) => &[0],
+                    _ => &[0, 1],
+                };
                 if !(is_whole && in_order && live_came && unheard > 0)
                     || (seen.missed as usize, &seen.counts[..]) != (unheard - before, counts)
                 {
